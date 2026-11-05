@@ -1,0 +1,1787 @@
+import AppKit
+import SwiftUI
+
+/// State for the full-screen playback: every frame on disk, the one being shown, decoding,
+/// text search and range deletion.
+@MainActor
+final class PlaybackModel: ObservableObject {
+  @Published private(set) var segments: [Segment] = []
+  @Published private(set) var frames: [FrameRef] = []
+  @Published private(set) var position: Int = 0
+  @Published private(set) var image: CGImage?
+  @Published private(set) var loading = true
+  /// Set once the first frame is on screen; the backdrop stays opaque from then on.
+  @Published private(set) var hasShownFrame = false
+  /// Only show a spinner if loading takes long enough to notice.
+  @Published private(set) var loadingIsSlow = false
+
+  // Search
+  @Published var query = "" { didSet { if query != oldValue { scheduleSearch() } } }
+  @Published private(set) var hits: [TextDatabase.SearchHit] = []
+  /// When the query was on screen, for the timeline.
+  @Published private(set) var matchRanges: [ClosedRange<TimeInterval>] = []
+  @Published private(set) var searching = false
+  @Published var selectedHit: Int?
+  /// Normalized, top-left-origin rects of query matches on the current frame.
+  @Published private(set) var highlights: [CGRect] = []
+  @Published private(set) var context: AppContext?
+  @Published var focusSearchToken = 0
+
+  // Region selection (normalized, top-left origin, in frame coordinates)
+  @Published var selection: CGRect? {
+    didSet {
+      // The search bar and timeline come back once there's no selection to keep clear.
+      if selection == nil, chromeCollapsed { setChromeCollapsed(false) }
+    }
+  }
+  /// Search bar + timeline tucked away into a nub because a selection reached under them.
+  @Published private(set) var chromeCollapsed = false
+
+  /// Height at the bottom of the screen covered by the search bar and timeline.
+  static let bottomChromeHeight: CGFloat = 250
+
+  func setChromeCollapsed(_ collapsed: Bool) {
+    guard collapsed != chromeCollapsed else { return }
+    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { chromeCollapsed = collapsed }
+  }
+  /// The corner of the selection where the drag ended (where the mouse is), for placing the toolbar.
+  @Published var selectionCorner: SelectionCorner = .bottomRight
+  @Published private(set) var copyFeedback: String?
+  private var feedbackTask: Task<Void, Never>?
+
+  // Deletion
+  @Published var deleting = false
+  @Published var pendingDeleteRange: ClosedRange<Date>?
+  @Published private(set) var deleteMessage: String?
+
+  var database: TextDatabase?
+
+  /// Set while the full-screen bookmarks grid is showing.
+  @Published private(set) var bookmarks: BookmarksModel?
+
+  func toggleBookmarks() {
+    if bookmarks != nil {
+      bookmarks = nil
+      return
+    }
+    guard let database else { return }
+    let m = BookmarksModel(db: database, folder: folder)
+    m.openInPlayback = { [weak self] b in
+      self?.bookmarks = nil
+      self?.show(bookmarkAt: b.time, region: b.region)
+    }
+    m.onEscape = { [weak self] in self?.bookmarks = nil }
+    selection = nil
+    bookmarks = m
+  }
+
+  var performDelete: ((ClosedRange<Date>) async -> String?)?
+  /// Closes Playback (set by the controller).
+  var dismiss: (() -> Void)?
+
+  // Timeline: which app/site was in front, for the day being shown
+  struct AppRun: Identifiable {
+    let start: TimeInterval
+    var end: TimeInterval
+    let key: String          // site for browsers, else app; "Unknown" when not recorded
+    let app: String?
+    let bundleID: String?
+    var id: TimeInterval { start }
+  }
+  struct LegendItem: Identifiable {
+    let key: String
+    let duration: TimeInterval
+    let bundleID: String?
+    var id: String { key }
+  }
+  @Published private(set) var dayRuns: [AppRun] = []
+  /// Bookmarks on the day being shown, for the timeline.
+  @Published private(set) var dayBookmarks: [TextDatabase.Bookmark] = []
+  /// Stretches on the shown day where the screen didn't change (compacted to first/last frame).
+  @Published private(set) var dayIdle: [ClosedRange<TimeInterval>] = []
+  /// Copying from a selection also bookmarks it (Settings).
+  var bookmarkCopies = true
+  @Published private(set) var dayLegend: [LegendItem] = []
+  /// Palette index per key for the shown day (collision-free).
+  @Published private(set) var dayColors: [String: Int] = [:]
+  private var loadedRunsDay: TimeInterval?
+  private var runsTask: Task<Void, Never>?
+
+  // Indexing progress
+  @Published private(set) var indexTotal = 0
+  @Published private(set) var indexPending = 0
+  /// Why indexing isn't running right now (battery, Low Power Mode, turned off), if it isn't.
+  @Published private(set) var indexPausedReason: String?
+  @Published private(set) var indexETA: TimeInterval?
+  var pausedReason: () -> String? = { nil }
+  private var indexPoll: Task<Void, Never>?
+  private var rateSamples: [(at: Date, pending: Int)] = []
+
+  var indexFraction: Double {
+    indexTotal == 0 ? 1 : Double(indexTotal - indexPending) / Double(indexTotal)
+  }
+  private(set) var folder: URL = Settings.shared.storageFolder
+  private var relativePaths: [String] = []
+  private var segmentByPath: [String: Int] = [:]
+
+  private let decoder = FrameDecoder()
+  private var decoding = false
+  private var pendingPosition: Int?
+  private var scrollAccumulator: CGFloat = 0
+  private var searchTask: Task<Void, Never>?
+  private var overlayTask: Task<Void, Never>?
+
+  var currentTime: Date? {
+    frames.indices.contains(position) ? Date(timeIntervalSince1970: frames[position].time) : nil
+  }
+
+  func load(folder: URL) async {
+    self.folder = folder
+    loading = true
+    let slowTimer = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 400_000_000)
+      if !Task.isCancelled, self?.loading == true, self?.image == nil { self?.loadingIsSlow = true }
+    }
+    defer { slowTimer.cancel() }
+    let (segs, frs) = await Task.detached(priority: .userInitiated) {
+      let s = RecordingsLibrary.loadSegments(in: folder)
+      return (s, RecordingsLibrary.frames(for: s))
+    }.value
+    segments = segs
+    frames = frs
+    relativePaths = segs.map { RecordingEditor.relativePath($0.url, in: folder) }
+    segmentByPath = Dictionary(relativePaths.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+    loading = false
+    if frs.isEmpty { image = nil }
+    seek(to: max(0, frs.count - 1))
+  }
+
+  func seek(to index: Int) {
+    guard !frames.isEmpty else { return }
+    let clamped = min(max(0, index), frames.count - 1)
+    // A selection belongs to the frame it was drawn on.
+    if clamped != position { selection = nil }
+    position = clamped
+    requestDecode(clamped)
+  }
+
+  func seek(toTime t: TimeInterval) {
+    guard !frames.isEmpty else { return }
+    seek(to: index(nearest: t))
+  }
+
+  func index(nearest t: TimeInterval) -> Int {
+    var lo = 0, hi = frames.count - 1
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if frames[mid].time < t { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0, abs(frames[lo - 1].time - t) < abs(frames[lo].time - t) { lo -= 1 }
+    return lo
+  }
+
+  func step(_ delta: Int) { seek(to: position + delta) }
+
+  /// Positive delta moves back in time.
+  func scroll(delta: CGFloat, precise: Bool) {
+    let pointsPerFrame: CGFloat = precise ? 4 : 0.5
+    scrollAccumulator += delta
+    let steps = Int(scrollAccumulator / pointsPerFrame)
+    guard steps != 0 else { return }
+    scrollAccumulator -= CGFloat(steps) * pointsPerFrame
+    step(-steps)
+  }
+
+  private func requestDecode(_ index: Int) {
+    if decoding {
+      pendingPosition = index
+      return
+    }
+    decoding = true
+    Task {
+      var target: Int? = index
+      while let t = target {
+        pendingPosition = nil
+        guard frames.indices.contains(t) else { break }
+        let ref = frames[t]
+        if let img = await decoder.image(segment: segments[ref.segment], index: ref.index) {
+          // Skip stale results if the user has already moved on.
+          if pendingPosition == nil || t == position {
+            if !hasShownFrame {
+              withAnimation(.easeOut(duration: 0.12)) {
+                image = img
+                hasShownFrame = true
+              }
+              loadingIsSlow = false
+            } else {
+              image = img
+            }
+            refreshOverlay()
+            refreshRuns()
+          }
+        }
+        target = pendingPosition
+      }
+      decoding = false
+    }
+  }
+
+  // MARK: Search
+
+  private func scheduleSearch() {
+    searchTask?.cancel()
+    let q = query.trimmingCharacters(in: .whitespaces)
+    guard !q.isEmpty, let db = database else {
+      hits = []
+      matchRanges = []
+      selectedHit = nil
+      searching = false
+      refreshOverlay()
+      return
+    }
+    searching = true
+    searchTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 220_000_000)
+      if Task.isCancelled { return }
+      let (h, t) = await Task.detached(priority: .userInitiated) {
+        (db.search(q), db.matchingRanges(q))
+      }.value
+      guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q else { return }
+      let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
+      self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
+      self.matchRanges = t
+      // Keep the same result selected if it's still there (results can land after ↑/↓ was pressed).
+      self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
+      self.searching = false
+      self.refreshOverlay()
+    }
+  }
+
+  func selectHit(_ i: Int) {
+    guard hits.indices.contains(i) else { return }
+    selectedHit = i
+    seek(toTime: hits[i].time)
+  }
+
+  /// Older match on Return, newer with Shift-Return.
+  func nextHit(backwards: Bool = false) {
+    guard !hits.isEmpty else { return }
+    let cur = selectedHit ?? -1
+    selectHit(backwards ? max(0, cur - 1) : min(hits.count - 1, cur + 1))
+  }
+
+  func focusSearch() { focusSearchToken += 1 }
+
+  /// Loads the current frame's app/window/URL and the boxes of words matching the query.
+  private func refreshOverlay() {
+    overlayTask?.cancel()
+    guard let db = database, frames.indices.contains(position) else {
+      highlights = []
+      context = nil
+      return
+    }
+    let ref = frames[position]
+    let path = relativePaths[ref.segment]
+    let terms = TextDatabase.searchTerms(query)
+    let pos = position
+    let frameImage = image
+    overlayTask = Task { [weak self] in
+      // Database lookups are quick; do them first so the app/URL chip updates right away.
+      let (ctx, lines) = await Task.detached(priority: .userInitiated) { () -> (AppContext?, [TextDatabase.TextBox]) in
+        (db.context(segmentPath: path, frameIndex: ref.index),
+         terms.isEmpty ? [] : db.boxes(segmentPath: path, frameIndex: ref.index))
+      }.value
+      guard let self, !Task.isCancelled, self.position == pos else { return }
+      self.context = ctx
+      guard !terms.isEmpty else {
+        self.highlights = []
+        return
+      }
+      // Rough boxes immediately, exact ones once scrubbing pauses.
+      self.highlights = PlaybackModel.matchRects(lines, terms: terms)
+      guard let frameImage else { return }
+      try? await Task.sleep(nanoseconds: 150_000_000)
+      guard !Task.isCancelled, self.position == pos else { return }
+      let exact = await VisionWorker.shared.run(key: "highlight") {
+        HighlightLocator.locate(in: frameImage, lines: lines, terms: terms)
+      }
+      guard let exact, !Task.isCancelled, self.position == pos else { return }
+      self.highlights = exact
+    }
+  }
+
+  /// Approximates each match's rect inside its OCR line by character position.
+  nonisolated static func matchRects(_ boxes: [TextDatabase.TextBox], terms: [String]) -> [CGRect] {
+    var out: [CGRect] = []
+    for b in boxes {
+      let lower = b.text.lowercased()
+      let n = max(1, lower.count)
+      for term in terms {
+        var searchStart = lower.startIndex
+        while let r = lower.range(of: term, range: searchStart..<lower.endIndex) {
+          let start = lower.distance(from: lower.startIndex, to: r.lowerBound)
+          // Extend to the end of the word, since search is by prefix.
+          var end = r.upperBound
+          while end < lower.endIndex, lower[end].isLetter || lower[end].isNumber { end = lower.index(after: end) }
+          let len = lower.distance(from: r.lowerBound, to: end)
+          out.append(CGRect(x: b.rect.minX + b.rect.width * CGFloat(start) / CGFloat(n),
+                            y: b.rect.minY,
+                            width: b.rect.width * CGFloat(len) / CGFloat(n),
+                            height: b.rect.height))
+          searchStart = end
+        }
+      }
+    }
+    return out
+  }
+
+  // MARK: Copy from a selection
+
+  /// The selected part of the current frame at full recorded resolution.
+  func selectedImage() -> CGImage? {
+    guard let img = image, let sel = selection else { return nil }
+    let w = CGFloat(img.width), h = CGFloat(img.height)
+    let px = CGRect(x: sel.minX * w, y: sel.minY * h, width: sel.width * w, height: sel.height * h).integral
+      .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+    guard px.width >= 1, px.height >= 1 else { return nil }
+    return img.cropping(to: px)
+  }
+
+  func copySelectionAsImage() {
+    guard let cropped = selectedImage() else { return }
+    if bookmarkCopies { addBookmark(kind: .image) }
+    // Close first so it feels instant; encoding the PNG is quick but needn't hold the UI.
+    dismiss?()
+    let rep = NSBitmapImageRep(cgImage: cropped)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setData(png, forType: .png)
+    pb.setData(rep.tiffRepresentation, forType: .tiff)  // for apps that only paste TIFF
+  }
+
+  /// Closes Playback immediately and puts a *promise* of the text on the clipboard: reading it
+  /// takes a moment, and a paste made before it's ready waits for it instead of getting stale
+  /// clipboard contents. Beeps if the selection turns out to contain no text.
+  func copySelectionAsText() {
+    guard let img = image, let sel = selection else { return }
+    let bookmarkID = bookmarkCopies ? addBookmark(kind: .text, readText: false) : nil
+    let db = database
+    dismiss?()
+    TextClipboardPromise.copy {
+      let text = SelectionText.read(img, region: sel)
+      if let bookmarkID, !text.isEmpty { db?.setBookmarkText(id: bookmarkID, text: text) }
+      return text
+    }
+  }
+
+  /// Bookmarks the selected region of this frame; Playback stays open.
+  func bookmarkSelection() {
+    guard selection != nil, addBookmark(kind: .bookmark) != nil else { return }
+    selection = nil
+    showFeedback("Bookmarked")
+  }
+
+  /// Saves the selection as a bookmark and (unless the caller will) reads its text in the background.
+  @discardableResult
+  private func addBookmark(kind: TextDatabase.Bookmark.Kind, readText: Bool = true) -> Int64? {
+    guard let db = database, let sel = selection, frames.indices.contains(position) else { return nil }
+    let ref = frames[position]
+    guard let id = db.addBookmark(segmentPath: relativePaths[ref.segment], time: ref.time, region: sel, kind: kind) else { return nil }
+    if readText, let img = image {
+      // On the UI Vision queue (never the shared pool); a unique key so it's never skipped.
+      Task {
+        let text = await VisionWorker.shared.run(key: "bookmark-\(id)", timeout: 30) { SelectionText.read(img, region: sel) } ?? ""
+        if !text.isEmpty { db.setBookmarkText(id: id, text: text) }
+      }
+    }
+    refreshRuns(force: true)
+    return id
+  }
+
+  /// Jumps to a bookmark and shows its region selected.
+  func show(bookmarkAt time: TimeInterval, region: CGRect) {
+    seek(toTime: time)
+    selection = region
+    selectionCorner = .bottomRight
+  }
+
+  private func showFeedback(_ msg: String, sticky: Bool = false) {
+    feedbackTask?.cancel()
+    copyFeedback = msg
+    guard !sticky else { return }
+    feedbackTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 1_400_000_000)
+      if !Task.isCancelled { self?.copyFeedback = nil }
+    }
+  }
+
+  // MARK: Deletion
+
+  func framesIn(_ range: ClosedRange<Date>) -> Int {
+    let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
+    return frames.lazy.filter { $0.time >= lo && $0.time <= hi }.count
+  }
+
+  // MARK: App runs
+
+  /// Reloads the app/site runs when the shown day changes (or when forced, as inference fills in).
+  func refreshRuns(force: Bool = false) {
+    guard let db = database, let t = currentTime else { return }
+    let cal = Calendar.current
+    let start = cal.startOfDay(for: t)
+    let end = cal.date(byAdding: .day, value: 1, to: start)!
+    let dayKey = start.timeIntervalSince1970
+    guard force || loadedRunsDay != dayKey else { return }
+    loadedRunsDay = dayKey
+    runsTask?.cancel()
+    runsTask = Task { [weak self] in
+      let (runs, legend, marks, idle) = await Task.detached(priority: .userInitiated) {
+        let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
+        let (r, l) = PlaybackModel.buildRuns(db.appSamples(from: lo, to: hi))
+        return (r, l, db.bookmarks(from: lo, to: hi), db.idlePeriods(from: lo, to: hi))
+      }.value
+      guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
+      self.dayBookmarks = marks
+      self.dayIdle = idle
+      self.dayRuns = runs
+      self.dayLegend = legend
+      self.dayColors = AppPalette.assign(legend.map(\.key))
+    }
+  }
+
+  /// Groups consecutive frames with the same app/site. A gap of over 2 minutes ends a run.
+  nonisolated static func buildRuns(_ samples: [TextDatabase.AppSample]) -> ([AppRun], [LegendItem]) {
+    let maxGap: TimeInterval = 120
+    var runs: [AppRun] = []
+    for (i, s) in samples.enumerated() {
+      let key = ContextInference.key(app: s.app, bundleID: s.bundleID, url: s.url) ?? "Unknown"
+      // Each frame stands for the time until the next one (capped), so runs have real width.
+      let next = i + 1 < samples.count ? samples[i + 1].time : s.time + 2
+      let until = next - s.time <= maxGap ? next : s.time + min(10, maxGap)
+      if var last = runs.last, last.key == key, s.time - last.end <= maxGap {
+        last.end = until
+        runs[runs.count - 1] = last
+      } else {
+        runs.append(AppRun(start: s.time, end: until, key: key, app: s.app, bundleID: s.bundleID))
+      }
+    }
+    var totals: [String: (TimeInterval, String?)] = [:]
+    for r in runs where r.key != "Unknown" {
+      totals[r.key, default: (0, r.bundleID)].0 += r.end - r.start
+    }
+    let legend = totals.map { LegendItem(key: $0.key, duration: $0.value.0, bundleID: $0.value.1) }
+      .sorted { $0.duration > $1.duration }
+    return (runs, legend)
+  }
+
+  // MARK: Indexing progress
+
+  func startIndexPolling() {
+    indexPoll?.cancel()
+    indexPoll = Task { [weak self] in
+      var tick = 0
+      while !Task.isCancelled {
+        guard let self, let db = self.database else { return }
+        let stats = await Task.detached(priority: .utility) { db.stats() }.value
+        // Fast-read frames still need a full-quality read, so they count as remaining work.
+        self.updateIndex(total: stats.frames, pending: stats.pending + stats.fast, unreadOnly: stats.pending)
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        // Inference keeps filling in apps for imported frames; pick that up now and then.
+        tick += 1
+        if tick % 8 == 0 { self.refreshRuns(force: true) }
+      }
+    }
+  }
+
+  func stopIndexPolling() {
+    indexPoll?.cancel()
+    indexPoll = nil
+  }
+
+  private func updateIndex(total: Int, pending: Int, unreadOnly: Int) {
+    indexTotal = total
+    indexPending = pending
+    indexPausedReason = pending > 0 ? pausedReason() : nil
+    // ETA from how fast the backlog shrank over the last minute.
+    let now = Date()
+    rateSamples.append((now, pending))
+    rateSamples.removeAll { now.timeIntervalSince($0.at) > 60 }
+    if let first = rateSamples.first, now.timeIntervalSince(first.at) >= 6, first.pending > pending, indexPausedReason == nil {
+      let perSecond = Double(first.pending - pending) / now.timeIntervalSince(first.at)
+      indexETA = Double(pending) / perSecond
+    } else if pending == 0 || indexPausedReason != nil {
+      indexETA = nil
+    }
+  }
+
+  func delete(_ range: ClosedRange<Date>) async {
+    guard let performDelete else { return }
+    deleteMessage = "Deleting…"
+    let keepTime = currentTime?.timeIntervalSince1970
+    if let err = await performDelete(range) {
+      deleteMessage = err
+      return
+    }
+    deleteMessage = nil
+    deleting = false
+    pendingDeleteRange = nil
+    image = nil
+    loadedRunsDay = nil
+    let q = query
+    await load(folder: folder)
+    if let keepTime { seek(toTime: keepTime) }
+    if !q.isEmpty { scheduleSearch() }
+  }
+}
+
+/// Clipboard text that's still being computed. The clipboard is claimed immediately; the
+/// text is produced on a background thread, and a paste that arrives first blocks briefly
+/// (up to 5 s) for it.
+final class TextClipboardPromise: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
+  /// Kept alive while it owns the clipboard (only touched on the main thread).
+  nonisolated(unsafe) private static var current: TextClipboardPromise?
+
+  private let done = DispatchSemaphore(value: 0)
+  private let lock = NSLock()
+  private var text: String?
+
+  static func copy(to pb: NSPasteboard = .general, _ produce: @escaping @Sendable () -> String) {
+    let promise = TextClipboardPromise()
+    current = promise
+    let item = NSPasteboardItem()
+    item.setDataProvider(promise, forTypes: [.string])
+    pb.clearContents()
+    pb.writeObjects([item])
+    DispatchQueue.global(qos: .userInitiated).async {
+      let result = produce()
+      promise.lock.withLock { promise.text = result }
+      promise.done.signal()
+      if result.isEmpty { DispatchQueue.main.async { NSSound.beep() } }
+    }
+  }
+
+  func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+    if done.wait(timeout: .now() + 5) == .success { done.signal() }  // leave it signalled for later requests
+    let value = lock.withLock { text } ?? ""
+    item.setString(value, forType: .string)
+  }
+
+  func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
+    DispatchQueue.main.async { if TextClipboardPromise.current === self { TextClipboardPromise.current = nil } }
+  }
+}
+
+/// Borderless full-screen panel that hosts the playback UI and routes scroll/keys to the model.
+final class PlaybackPanel: NSPanel {
+  var onScroll: ((NSEvent) -> Void)?
+  var onKey: ((NSEvent) -> Bool)?
+  /// When true, scrolling goes to the views (e.g. the bookmarks grid) instead of moving through time.
+  var scrollsContent: () -> Bool = { false }
+
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { true }
+
+  // Catch scrolls before SwiftUI sees them, wherever the cursor is in the panel.
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .scrollWheel, !scrollsContent() {
+      onScroll?(event)
+      return
+    }
+    // ⌘F focuses search even while the text field has focus.
+    if event.type == .keyDown, event.modifierFlags.contains(.command),
+      ["f", "c", "b"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "")
+    {
+      // ⌘F always; ⌘C / ⇧⌘C only when a region is selected (onKey decides), else the field copies.
+      if onKey?(event) == true { return }
+    }
+    super.sendEvent(event)
+  }
+
+  override func keyDown(with event: NSEvent) {
+    if onKey?(event) != true { super.keyDown(with: event) }
+  }
+
+  override func cancelOperation(_ sender: Any?) {
+    if let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                  context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                  isARepeat: false, keyCode: 53), onKey?(esc) == true { return }
+    close()
+  }
+}
+
+@MainActor
+final class PlaybackController: NSObject, NSWindowDelegate {
+  private var panel: PlaybackPanel?
+  private var model: PlaybackModel?
+  private let recorder: ScreenRecorder
+
+  /// Told when Playback opens/closes so recording can pause meanwhile.
+  var onVisibilityChange: (Bool) -> Void = { _ in }
+  var database: () -> TextDatabase? = { nil }
+  /// Deletes a range; returns an error message on failure.
+  var deleteRange: (ClosedRange<Date>) async -> String? = { _ in nil }
+  /// Why OCR isn't running right now, if it isn't.
+  var indexPausedReason: () -> String? = { nil }
+
+  var isVisible: Bool { panel?.isVisible == true }
+
+  /// The app that was in front when Playback opened; it gets focus back when Playback closes.
+  private var previousApp: NSRunningApplication?
+
+  init(recorder: ScreenRecorder) {
+    self.recorder = recorder
+  }
+
+  func toggle() { isVisible ? close() : show() }
+
+  /// Opens Playback at a bookmark, with its region selected.
+  func show(bookmark: TextDatabase.Bookmark) {
+    if !isVisible { show() }
+    pendingBookmark = bookmark
+    if let model, !model.frames.isEmpty { model.show(bookmarkAt: bookmark.time, region: bookmark.region); pendingBookmark = nil }
+  }
+
+  private var pendingBookmark: TextDatabase.Bookmark?
+
+  func show(initialScroll: CGFloat = 0) {
+    if isVisible {
+      if initialScroll != 0 { model?.scroll(delta: initialScroll, precise: true) }
+      return
+    }
+    onVisibilityChange(true)
+    let mouse = NSEvent.mouseLocation
+    let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main!
+
+    let model = PlaybackModel()
+    model.database = database()
+    model.performDelete = { [weak self] range in await self?.deleteRange(range) }
+    model.pausedReason = { [weak self] in self?.indexPausedReason() }
+    model.bookmarkCopies = Settings.shared.bookmarkCopies
+    model.dismiss = { [weak self] in self?.close() }
+    model.startIndexPolling()
+    self.model = model
+    let panel = PlaybackPanel(
+      contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.level = .screenSaver
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    // Transparent until the first frame is decoded, so opening doesn't flash black.
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = false
+    panel.isReleasedWhenClosed = false
+    panel.delegate = self
+    panel.contentView = NSHostingView(rootView: PlaybackView(model: model, close: { [weak self] in self?.close() }))
+    panel.setFrame(screen.frame, display: true)
+    panel.onScroll = { [weak model] e in
+      model?.scroll(delta: playbackDelta(dy: e.scrollingDeltaY, dx: e.scrollingDeltaX,
+                                       precise: e.hasPreciseScrollingDeltas),
+                    precise: e.hasPreciseScrollingDeltas)
+    }
+    panel.scrollsContent = { [weak model] in model?.bookmarks != nil }
+    panel.onKey = { [weak self, weak model] e in
+      guard let model else { return false }
+      // The bookmarks grid handles its own keys; Esc that reaches here leaves it.
+      if model.bookmarks != nil {
+        if e.keyCode == 53 { model.toggleBookmarks(); return true }
+        return false
+      }
+      if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "f" {
+        model.focusSearch()
+        return true
+      }
+      if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "b", model.selection != nil {
+        model.bookmarkSelection()
+        return true
+      }
+      if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "c", model.selection != nil {
+        e.modifierFlags.contains(.shift) ? model.copySelectionAsImage() : model.copySelectionAsText()
+        return true
+      }
+      switch e.keyCode {
+      case 53:  // esc: selection, then the delete panel, then search, then close Playback
+        if model.selection != nil {
+          model.selection = nil
+        } else if model.deleting {
+          model.deleting = false
+          model.pendingDeleteRange = nil
+        } else if !model.query.isEmpty {
+          model.query = ""
+        } else {
+          self?.close()
+        }
+        return true
+      case 36: model.nextHit(backwards: e.modifierFlags.contains(.shift)); return true  // return
+      case 123: model.step(e.modifierFlags.contains(.shift) ? -30 : -1); return true  // left
+      case 124: model.step(e.modifierFlags.contains(.shift) ? 30 : 1); return true    // right
+      case 126: model.step(-300); return true                    // up
+      case 125: model.step(300); return true                     // down
+      default:
+        if e.charactersIgnoringModifiers == "/" { model.focusSearch(); return true }
+        return false
+      }
+    }
+    self.panel = panel
+
+    let front = NSWorkspace.shared.frontmostApplication
+    previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+    NSApp.activate(ignoringOtherApps: true)
+    panel.makeKeyAndOrderFront(nil)
+
+    let folder = Settings.shared.storageFolder
+    Task {
+      // Close the in-progress segment so the last few minutes are viewable too.
+      await recorder.finishSegment()
+      await model.load(folder: folder)
+      if initialScroll != 0 { model.scroll(delta: initialScroll, precise: true) }
+      if let b = pendingBookmark {
+        model.show(bookmarkAt: b.time, region: b.region)
+        pendingBookmark = nil
+      }
+    }
+  }
+
+  func close() {
+    panel?.orderOut(nil)
+    panel?.close()
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    model?.stopIndexPolling()
+    panel = nil
+    model = nil
+    onVisibilityChange(false)
+    restoreFocus()
+  }
+
+  /// Hands focus back to the app (and so the window) that had it before Playback opened.
+  private func restoreFocus() {
+    guard let app = previousApp, !app.isTerminated else { return }
+    previousApp = nil
+    // Only give focus back if Playback still has it (not if the user clicked into another app).
+    guard NSApp.isActive else { return }
+    // macOS 14+: an app may only activate another one it has explicitly yielded to.
+    NSApp.yieldActivation(to: app)
+    app.activate()
+  }
+}
+
+// MARK: - Views
+
+struct PlaybackView: View {
+  @ObservedObject var model: PlaybackModel
+  let close: () -> Void
+
+  var body: some View {
+    ZStack {
+      // Black backdrop only once there's something to show (or nothing to show at all).
+      Color.black.ignoresSafeArea()
+        .opacity(model.hasShownFrame ? 1 : (!model.loading && model.frames.isEmpty ? 0.85 : 0))
+      if let img = model.image {
+        FrameWithHighlights(image: img, highlights: model.highlights, model: model)
+          .transition(.opacity)
+      } else if model.loading && model.loadingIsSlow {
+        ProgressView().controlSize(.large).tint(.white)
+      } else if !model.loading && model.frames.isEmpty {
+        VStack(spacing: 12) {
+          Image(systemName: "film.stack").font(.system(size: 48))
+          Text("No recordings yet").font(.title2)
+          Text("Frames will show up here once Opticon has captured a few.").foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.white)
+      }
+
+      VStack(spacing: 0) {
+        HStack(alignment: .top, spacing: 12) {
+          Spacer()
+          HStack(spacing: 10) {
+            CircleButton(symbol: model.bookmarks == nil ? "bookmark" : "bookmark.fill",
+                         help: model.bookmarks == nil ? "Show bookmarks" : "Back to Playback (Esc)",
+                         active: model.bookmarks != nil) {
+              model.toggleBookmarks()
+            }
+            .disabled(model.database == nil)
+            CircleButton(symbol: "trash", help: "Delete recordings…") {
+              model.pendingDeleteRange = model.currentTime.map { $0.addingTimeInterval(-300)...$0.addingTimeInterval(300) }
+              model.deleting = true
+            }
+            .disabled(model.frames.isEmpty || model.bookmarks != nil)
+            CircleButton(symbol: "xmark", help: "Close (Esc)", action: close)
+          }
+        }
+        .padding(20)
+        if let bm = model.bookmarks {
+          BookmarksView(model: bm, fullScreen: true)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 40)
+            .padding(.bottom, 40)
+            .transition(.opacity)
+        }
+        Spacer(minLength: 0)
+        if !model.frames.isEmpty && model.bookmarks == nil {
+          if model.chromeCollapsed {
+            ChromeNub(model: model)
+              .padding(.bottom, 10)
+              .transition(.move(edge: .bottom).combined(with: .opacity))
+          } else {
+            VStack(spacing: 12) {
+              SearchPanel(model: model, close: close)
+                .frame(width: 600)
+              PlaybackHUD(model: model)
+            }
+            .padding(.horizontal, 40)
+            .padding(.bottom, 28)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+          }
+        }
+      }
+
+      if model.deleting {
+        Color.black.opacity(0.45).ignoresSafeArea()
+          .onTapGesture {
+            model.deleting = false
+            model.pendingDeleteRange = nil
+          }
+        DeleteRangeCard(model: model)
+      }
+    }
+    .environment(\.colorScheme, .dark)
+  }
+}
+
+private struct CircleButton: View {
+  let symbol: String
+  let help: String
+  var active = false
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: symbol)
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(active ? Color.white : Color.primary)
+        .frame(width: 34, height: 34)
+        .background(.ultraThinMaterial, in: Circle())
+        .background(Circle().fill(active ? Color.accentColor : Color.clear))
+    }
+    .buttonStyle(.plain)
+    .help(help)
+  }
+}
+
+/// The frame, aspect-fit, with yellow boxes over search matches.
+struct FrameWithHighlights: View {
+  let image: CGImage
+  let highlights: [CGRect]
+  var model: PlaybackModel? = nil
+
+  var body: some View {
+    GeometryReader { geo in
+      let iw = CGFloat(image.width), ih = CGFloat(image.height)
+      let scale = min(geo.size.width / iw, geo.size.height / ih)
+      let fw = iw * scale, fh = ih * scale
+      let ox = (geo.size.width - fw) / 2, oy = (geo.size.height - fh) / 2
+      // View point → normalized frame coordinates, clamped to the frame.
+      let norm: (CGPoint) -> CGPoint = { p in
+        CGPoint(x: min(max((p.x - ox) / fw, 0), 1), y: min(max((p.y - oy) / fh, 0), 1))
+      }
+      ZStack(alignment: .topLeading) {
+        Image(decorative: image, scale: 1)
+          .resizable()
+          .interpolation(.high)
+          .frame(width: fw, height: fh)
+          .offset(x: ox, y: oy)
+          // A plain click on the frame clears the selection (the toolbar isn't inside this view).
+          .onTapGesture { model?.selection = nil }
+        ForEach(Array(highlights.enumerated()), id: \.offset) { _, r in
+          RoundedRectangle(cornerRadius: 3)
+            .fill(Color.yellow.opacity(0.35))
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.yellow, lineWidth: 2))
+            .frame(width: r.width * fw + 6, height: r.height * fh + 4)
+            .offset(x: ox + r.minX * fw - 3, y: oy + r.minY * fh - 2)
+            .allowsHitTesting(false)
+        }
+        if let model {
+          SelectionOverlay(model: model, frameRect: CGRect(x: ox, y: oy, width: fw, height: fh),
+                           containerSize: geo.size)
+        }
+      }
+      .contentShape(Rectangle())
+      .gesture(
+        DragGesture(minimumDistance: 4)
+          .onChanged { v in
+            guard let model else { return }
+            let a = norm(v.startLocation), b = norm(v.location)
+            switch (b.x >= a.x, b.y >= a.y) {
+            case (true, true): model.selectionCorner = .bottomRight
+            case (false, true): model.selectionCorner = .bottomLeft
+            case (true, false): model.selectionCorner = .topRight
+            case (false, false): model.selectionCorner = .topLeft
+            }
+            model.selection = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            // Reaching under the search bar/timeline pushes them out of the way.
+            let bottom = oy + max(a.y, b.y) * fh
+            if bottom > geo.size.height - PlaybackModel.bottomChromeHeight { model.setChromeCollapsed(true) }
+          }
+          .onEnded { _ in
+            // A tiny box is almost certainly an accidental drag.
+            if let s = model?.selection, s.width * fw < 6 || s.height * fh < 6 { model?.selection = nil }
+          }
+      )
+    }
+  }
+}
+
+/// What's left of the search bar and timeline while a selection needs the space: click to restore.
+private struct ChromeNub: View {
+  @ObservedObject var model: PlaybackModel
+  @State private var hover = false
+  private static let fmt: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "h:mm:ss a"
+    return f
+  }()
+
+  var body: some View {
+    Button { model.setChromeCollapsed(false) } label: {
+      HStack(spacing: 6) {
+        Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
+        if let t = model.currentTime {
+          Text(Self.fmt.string(from: t)).font(.system(size: 11, weight: .medium).monospacedDigit())
+        }
+      }
+      .foregroundStyle(.white.opacity(hover ? 1 : 0.8))
+      .padding(.horizontal, 12).frame(height: 24)
+      .background(Capsule().fill(Color(white: hover ? 0.22 : 0.13)))
+      .overlay(Capsule().strokeBorder(Color.white.opacity(0.15)))
+    }
+    .buttonStyle(.plain)
+    .onHover { hover = $0 }
+    .help("Show search and timeline")
+  }
+}
+
+enum SelectionCorner {
+  case topLeft, topRight, bottomLeft, bottomRight
+  var isRight: Bool { self == .topRight || self == .bottomRight }
+  var isBottom: Bool { self == .bottomLeft || self == .bottomRight }
+}
+
+/// The rubber band, a dimmed surround, and Copy Text / Copy Image buttons.
+private struct SelectionOverlay: View {
+  @ObservedObject var model: PlaybackModel
+  let frameRect: CGRect
+  let containerSize: CGSize
+
+  /// Space reserved at the bottom for the search bar and timeline.
+  private var bottomChrome: CGFloat { model.chromeCollapsed ? 44 : PlaybackModel.bottomChromeHeight }
+  private let gap: CGFloat = 8
+
+  private var toolbar: some View {
+    HStack(spacing: 6) {
+      if let fb = model.copyFeedback, model.selectionCorner.isRight {
+        Text(fb).font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
+      }
+      ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: "⌘C") { model.copySelectionAsText() }
+      ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: "⇧⌘C") { model.copySelectionAsImage() }
+      ToolbarButton(title: "Bookmark", symbol: "bookmark", shortcut: "⌘B") { model.bookmarkSelection() }
+      Button { model.selection = nil } label: {
+        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26)
+      }
+      .buttonStyle(.plain)
+      .help("Clear selection (Esc)")
+      if let fb = model.copyFeedback, !model.selectionCorner.isRight {
+        Text(fb).font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
+      }
+    }
+    .padding(5)
+    .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.13)))
+    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.12)))
+  }
+
+  /// Top-left point for the toolbar: just outside the corner where the drag ended, aligned to
+  /// that side; flipped inside the selection when outside would leave the screen or cover the
+  /// search bar and timeline.
+  private func toolbarOrigin(for r: CGRect, size: CGSize) -> CGPoint {
+    let w = size.width, h = size.height
+    let corner = model.selectionCorner
+    var x = corner.isRight ? r.maxX - w : r.minX
+    var y: CGFloat
+    if corner.isBottom {
+      y = r.maxY + gap
+      if y + h > containerSize.height - bottomChrome { y = r.maxY - h - gap }  // inside, bottom
+    } else {
+      y = r.minY - h - gap
+      if y < gap { y = r.minY + gap }  // inside, top
+    }
+    x = min(max(x, gap), containerSize.width - w - gap)
+    y = min(max(y, gap), containerSize.height - h - gap)
+    return CGPoint(x: x, y: y)
+  }
+
+  var body: some View {
+    if let sel = model.selection {
+      let r = CGRect(x: frameRect.minX + sel.minX * frameRect.width, y: frameRect.minY + sel.minY * frameRect.height,
+                     width: sel.width * frameRect.width, height: sel.height * frameRect.height)
+      ZStack(alignment: .topLeading) {
+        // Dim everything but the selection.
+        Path { p in
+          p.addRect(CGRect(origin: .zero, size: containerSize))
+          p.addRect(r)
+        }
+        .fill(Color.black.opacity(0.35), style: FillStyle(eoFill: true))
+        .allowsHitTesting(false)
+
+        Rectangle()
+          .strokeBorder(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+          .frame(width: r.width, height: r.height)
+          .offset(x: r.minX, y: r.minY)
+          .allowsHitTesting(false)
+
+        // Alignment guides get the toolbar's real size, so it can sit flush with the corner.
+        toolbar
+          .fixedSize()
+          .alignmentGuide(.leading) { d in -toolbarOrigin(for: r, size: CGSize(width: d.width, height: d.height)).x }
+          .alignmentGuide(.top) { d in -toolbarOrigin(for: r, size: CGSize(width: d.width, height: d.height)).y }
+      }
+      .environment(\.colorScheme, .dark)
+    }
+  }
+}
+
+private struct ToolbarButton: View {
+  let title: String
+  let symbol: String
+  let shortcut: String
+  let action: () -> Void
+  @State private var hover = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 5) {
+        Image(systemName: symbol)
+        Text(title)
+        Text(shortcut)
+          .font(.system(size: 11).monospaced())
+          .foregroundStyle(hover ? Color.white.opacity(0.75) : Color.secondary)
+      }
+      .font(.system(size: 12, weight: .medium))
+      .padding(.horizontal, 9).frame(height: 26)
+      .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Color.accentColor : Color.white.opacity(0.08)))
+    }
+    .buttonStyle(.plain)
+    .onHover { hover = $0 }
+    .help("\(title) (\(shortcut))")
+  }
+}
+
+/// Search field above the timeline; results open upward. Focused as soon as Playback opens,
+/// so it also handles the frame-stepping keys while empty.
+private struct SearchPanel: View {
+  @ObservedObject var model: PlaybackModel
+  let close: () -> Void
+  @FocusState private var focused: Bool
+
+  private static let timeFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "MMM d, h:mm a"
+    return f
+  }()
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if !model.hits.isEmpty && !model.query.isEmpty {
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVStack(spacing: 0) {
+              // Newest sits next to the field; ↑ walks up into older matches.
+              // One identity per row (the hit's id). A second `.id(index)` here made the lazy
+              // list reuse rows for the wrong hit, so the highlight drifted from the selection.
+              ForEach(Array(model.hits.enumerated()).reversed(), id: \.element.id) { i, hit in
+                HitRow(hit: hit, selected: model.selectedHit == i, timeFormat: Self.timeFormat)
+                  .contentShape(Rectangle())
+                  .onTapGesture { model.selectHit(i) }
+              }
+            }
+          }
+          // ScrollView is greedy; size it to the rows it has (~50 pt each), up to 320.
+          .frame(height: min(320, CGFloat(model.hits.count) * 50))
+          .defaultScrollAnchor(.bottom)
+          .onChange(of: model.selectedHit) { _, i in
+            if let i, model.hits.indices.contains(i) {
+              withAnimation(.easeOut(duration: 0.1)) { proxy.scrollTo(model.hits[i].id, anchor: .center) }
+            }
+          }
+        }
+        if model.indexPending > 0 {
+          Text("Still indexing — \(model.indexPending.formatted()) frames not searchable yet")
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 5)
+        }
+        Divider()
+      }
+
+      HStack(spacing: 8) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("Search everything you've seen", text: $model.query)
+          .textFieldStyle(.plain)
+          .font(.system(size: 15))
+          .focused($focused)
+          .onSubmit { model.nextHit() }
+          .onKeyPress(.upArrow) {
+            if model.hits.isEmpty { model.step(-300) } else { model.nextHit() }
+            return .handled
+          }
+          .onKeyPress(.downArrow) {
+            if model.hits.isEmpty { model.step(300) } else { model.nextHit(backwards: true) }
+            return .handled
+          }
+          // With nothing typed, ←/→ step through frames instead of moving the cursor.
+          .onKeyPress(.leftArrow, phases: .down) { press in
+            guard model.query.isEmpty else { return .ignored }
+            model.step(press.modifiers.contains(.shift) ? -30 : -1)
+            return .handled
+          }
+          .onKeyPress(.rightArrow, phases: .down) { press in
+            guard model.query.isEmpty else { return .ignored }
+            model.step(press.modifiers.contains(.shift) ? 30 : 1)
+            return .handled
+          }
+          .onExitCommand {
+            if model.selection != nil {
+              model.selection = nil
+            } else if model.deleting {
+              model.deleting = false
+              model.pendingDeleteRange = nil
+            } else if model.query.isEmpty {
+              close()
+            } else {
+              model.query = ""
+            }
+          }
+        if model.searching {
+          ProgressView().controlSize(.small)
+        } else if !model.query.isEmpty {
+          Text(model.hits.isEmpty ? "No matches" : "\(model.hits.count)\(model.hits.count >= 300 ? "+" : "") results")
+            .font(.system(size: 12)).foregroundStyle(.secondary)
+          Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+            .buttonStyle(.plain)
+        }
+        // Always last, so the ring stays pinned to the right edge.
+        if model.indexPending > 0 {
+          IndexingIndicator(model: model, compact: !model.query.isEmpty)
+        }
+      }
+      .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    .onAppear {
+      // The panel becomes key just after it's shown.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
+    }
+    .onChange(of: model.focusSearchToken) { _, _ in focused = true }
+    .onChange(of: model.deleting) { _, d in if !d { focused = true } }
+  }
+}
+
+/// "Indexing 18% · ~40 min left" with a progress ring. Compact (ring only) while searching.
+private struct IndexingIndicator: View {
+  @ObservedObject var model: PlaybackModel
+  let compact: Bool
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if !compact {
+        Text(label).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+      }
+      ZStack {
+        Circle().stroke(Color.white.opacity(0.15), lineWidth: 2.5)
+        Circle().trim(from: 0, to: model.indexFraction)
+          .stroke(model.indexPausedReason == nil ? Color.accentColor : Color.orange,
+                  style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+          .animation(.easeOut(duration: 0.4), value: model.indexFraction)
+      }
+      .frame(width: 14, height: 14)
+    }
+    .help(help)
+  }
+
+  private var percent: String { "\(Int((model.indexFraction * 100).rounded(.down)))%" }
+
+  private var label: String {
+    let progress = "Indexing \(percent)"
+    if let reason = model.indexPausedReason { return "\(reason.prefix(1).uppercased() + reason.dropFirst()) · \(progress)" }
+    if let eta = model.indexETA { return "\(Self.duration(eta)) left · \(progress)" }
+    return progress
+  }
+
+  private var help: String {
+    let done = model.indexTotal - model.indexPending
+    var s = "Text indexed for \(done.formatted()) of \(model.indexTotal.formatted()) frames."
+    if let r = model.indexPausedReason { s += " \(r)." }
+    if !model.query.isEmpty { s += " Results may be incomplete until indexing finishes." }
+    return s
+  }
+
+  /// "<1 min", "12 min", "1 hour 20 min", "4 hours".
+  static func duration(_ t: TimeInterval) -> String {
+    let mins = Int((t / 60).rounded())
+    if mins < 1 { return "<1 min" }
+    if mins < 60 { return "\(mins) min" }
+    if mins < 120 {
+      let m = mins - 60
+      return m == 0 ? "1 hour" : "1 hour \(m) min"
+    }
+    return "\(Int((Double(mins) / 60).rounded())) hours"
+  }
+
+}
+
+private struct HitRow: View {
+  let hit: TextDatabase.SearchHit
+  let selected: Bool
+  let timeFormat: DateFormatter
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 6) {
+        Text(timeLabel)
+          .font(.system(size: 11, weight: .semibold).monospacedDigit())
+        if let app = hit.app {
+          Text("· \(app)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+        }
+        Spacer()
+        if hit.matchedContext {
+          Image(systemName: hit.url != nil ? "link" : "macwindow")
+            .font(.system(size: 10)).foregroundStyle(.secondary)
+            .help("Matched the window title or URL")
+        }
+      }
+      snippet.font(.system(size: 13)).lineLimit(1)
+    }
+    .frame(height: 36)
+    .padding(.horizontal, 14).padding(.vertical, 7)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(selected ? Color.accentColor.opacity(0.35) : Color.clear)
+  }
+
+  /// "Nov 4, 2:10 PM", or "Nov 4, 2:10 PM – 2:34 PM" when the match stayed on screen a while.
+  private var timeLabel: String {
+    let end = timeFormat.string(from: Date(timeIntervalSince1970: hit.time))
+    guard hit.time - hit.start >= 60 else { return end }
+    let f = DateFormatter()
+    f.dateFormat = "h:mm a"
+    return "\(timeFormat.string(from: Date(timeIntervalSince1970: hit.start))) – \(f.string(from: Date(timeIntervalSince1970: hit.time)))"
+  }
+
+  /// Renders FTS snippet markers [like this] in bold yellow.
+  private var snippet: Text {
+    var result = Text("")
+    var rest = Substring(hit.snippet.replacingOccurrences(of: "\n", with: " "))
+    while let open = rest.firstIndex(of: "[") {
+      result = result + Text(String(rest[..<open]))
+      let after = rest[rest.index(after: open)...]
+      guard let close = after.firstIndex(of: "]") else {
+        rest = after
+        break
+      }
+      result = result + Text(String(after[..<close])).bold().foregroundColor(.yellow)
+      rest = after[after.index(after: close)...]
+    }
+    return result + Text(String(rest))
+  }
+}
+
+private struct DeleteRangeCard: View {
+  @ObservedObject var model: PlaybackModel
+  @State private var from = Date()
+  @State private var to = Date()
+  @State private var confirming = false
+
+  var body: some View {
+    let count = model.framesIn(min(from, to)...max(from, to))
+    VStack(alignment: .leading, spacing: 16) {
+      HStack {
+        Image(systemName: "trash").foregroundStyle(.red)
+        Text("Delete recordings").font(.title3.weight(.semibold))
+      }
+      Text("Removes the video, screen text and app history for this time range. This can't be undone.")
+        .font(.callout).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+
+      HStack(spacing: 8) {
+        preset("This moment") { around(60) }
+        preset("Last 15 min") { last(15 * 60) }
+        preset("Last hour") { last(3600) }
+        // The whole day you're looking at (deleting everything lives in Settings).
+        preset(dayLabel) { viewedDay() }
+      }
+
+      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+        GridRow {
+          Text("From").foregroundStyle(.secondary)
+          DatePicker("", selection: $from, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+        }
+        GridRow {
+          Text("To").foregroundStyle(.secondary)
+          DatePicker("", selection: $to, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+        }
+      }
+
+      if let msg = model.deleteMessage {
+        Text(msg).font(.callout).foregroundStyle(msg == "Deleting…" ? Color.secondary : Color.orange)
+      }
+
+      HStack {
+        Text(count == 1 ? "1 frame" : "\(count) frames").foregroundStyle(.secondary).monospacedDigit()
+        Spacer()
+        Button("Cancel") {
+          model.deleting = false
+          model.pendingDeleteRange = nil
+        }
+        if confirming {
+          Button("Delete \(count) frames", role: .destructive) {
+            Task { await model.delete(min(from, to)...max(from, to)) }
+          }
+          .buttonStyle(.borderedProminent).tint(.red)
+          .disabled(model.deleteMessage == "Deleting…")
+        } else {
+          Button("Delete…") { confirming = true }
+            .buttonStyle(.borderedProminent).tint(.red)
+            .disabled(count == 0)
+        }
+      }
+    }
+    .padding(22)
+    .frame(width: 520)
+    .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.13)))
+    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.1)))
+    .onAppear {
+      if let r = model.pendingDeleteRange {
+        from = r.lowerBound
+        to = r.upperBound
+      }
+    }
+    .onChange(of: from) { _, _ in sync() }
+    .onChange(of: to) { _, _ in sync() }
+  }
+
+  private func sync() {
+    confirming = false
+    model.pendingDeleteRange = min(from, to)...max(from, to)
+  }
+
+  private func around(_ seconds: TimeInterval) -> ClosedRange<Date>? {
+    guard let t = model.currentTime else { return nil }
+    return t.addingTimeInterval(-seconds)...t.addingTimeInterval(seconds)
+  }
+
+  /// "Wed, Nov 4" for the day of the frame on screen.
+  private var dayLabel: String {
+    let f = DateFormatter()
+    f.dateFormat = "EEE, MMM d"
+    return f.string(from: model.currentTime ?? Date())
+  }
+
+  private func viewedDay() -> ClosedRange<Date> {
+    let cal = Calendar.current
+    let start = cal.startOfDay(for: model.currentTime ?? Date())
+    let end = cal.date(byAdding: .day, value: 1, to: start)!.addingTimeInterval(-0.001)
+    return start...min(end, Date())
+  }
+
+  private func last(_ seconds: TimeInterval) -> ClosedRange<Date> {
+    Date().addingTimeInterval(-seconds)...Date()
+  }
+
+  private func preset(_ title: String, _ range: @escaping () -> ClosedRange<Date>?) -> some View {
+    Button(title) {
+      if let r = range() {
+        from = r.lowerBound
+        to = r.upperBound
+      }
+    }
+    .controlSize(.small)
+  }
+}
+
+private struct PlaybackHUD: View {
+  @ObservedObject var model: PlaybackModel
+
+  private static let timeFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "h:mm:ss a"
+    return f
+  }()
+  private static let dayFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "EEEE, MMMM d"
+    return f
+  }()
+
+  var body: some View {
+    VStack(spacing: 10) {
+      if let t = model.currentTime {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+          Text(Self.timeFormat.string(from: t)).font(.system(size: 22, weight: .semibold).monospacedDigit())
+          Text(Self.dayFormat.string(from: t)).font(.system(size: 14)).foregroundStyle(.secondary)
+          if let note = idleNote(t) {
+            Label(note, systemImage: "moon.zzz").font(.system(size: 12)).foregroundStyle(.secondary)
+          }
+          Spacer()
+          Text(relative(t)).font(.system(size: 13)).foregroundStyle(.secondary)
+        }
+      }
+      DayTimeline(model: model)
+        .frame(height: 34)
+        .padding(.top, 36)  // room for the label over the playhead
+      HourLabels(day: model.currentTime ?? Date())
+        .frame(height: 12)
+      HStack(alignment: .firstTextBaseline, spacing: 14) {
+        AppLegend(items: Array(model.dayLegend.prefix(8)), colors: model.dayColors,
+                  idle: model.dayIdle.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) })
+        Text("Drag to select · Esc to close")
+          .font(.system(size: 11))
+          .foregroundStyle(.tertiary)
+          .fixedSize()
+      }
+    }
+    .padding(16)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+  }
+
+  /// "Inactive for 2h 10m after this" on the first frame of an inactive stretch, and the
+  /// reverse on its last frame.
+  private func idleNote(_ d: Date) -> String? {
+    let t = d.timeIntervalSince1970
+    for r in model.dayIdle {
+      let len = AppLegend.duration(r.upperBound - r.lowerBound)
+      if abs(r.lowerBound - t) < 0.5 { return "Inactive for \(len) after this" }
+      if abs(r.upperBound - t) < 0.5 { return "After \(len) inactive" }
+    }
+    return nil
+  }
+
+  private func relative(_ d: Date) -> String {
+    let f = RelativeDateTimeFormatter()
+    f.unitsStyle = .full
+    return f.localizedString(for: d, relativeTo: Date())
+  }
+}
+
+/// The day containing the current frame: recorded spans, search matches, the pending delete
+/// range, and a draggable playhead.
+private struct DayTimeline: View {
+  @ObservedObject var model: PlaybackModel
+  @State private var hoverX: CGFloat?
+
+  private func run(at t: TimeInterval) -> PlaybackModel.AppRun? {
+    model.dayRuns.first { $0.start <= t && t <= $0.end }
+  }
+
+  var body: some View {
+    GeometryReader { geo in
+      let range = dayRange()
+      let span = max(1, range.upperBound - range.lowerBound)
+      let x: (TimeInterval) -> CGFloat = { CGFloat(($0 - range.lowerBound) / span) * geo.size.width }
+
+      ZStack(alignment: .leading) {
+        RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08))
+
+        // Recorded time, colored by the app or site in front.
+        Canvas { ctx, size in
+          for r in model.dayRuns where r.end >= range.lowerBound && r.start <= range.upperBound {
+            let x0 = x(max(range.lowerBound, r.start)), x1 = x(min(range.upperBound, r.end))
+            let rect = CGRect(x: x0, y: (size.height - 18) / 2, width: max(1.5, x1 - x0), height: 18)
+            ctx.fill(Path(rect), with: .color(AppPalette.color(for: r.key, in: model.dayColors)))
+          }
+        }
+        .allowsHitTesting(false)
+
+        // Inactive stretches: the screen didn't change (only the first and last frame are kept).
+        Canvas { ctx, size in
+          for r in model.dayIdle where r.upperBound >= range.lowerBound && r.lowerBound <= range.upperBound {
+            let x0 = x(max(range.lowerBound, r.lowerBound)), x1 = x(min(range.upperBound, r.upperBound))
+            let rect = CGRect(x: x0, y: (size.height - 10) / 2, width: max(1.5, x1 - x0), height: 10)
+            ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color.white.opacity(0.22)))
+          }
+        }
+        .allowsHitTesting(false)
+
+        // When the search matched: a band per stretch of time (at least 2 pt wide).
+        Canvas { ctx, size in
+          for r in model.matchRanges where r.upperBound >= range.lowerBound && r.lowerBound <= range.upperBound {
+            let x0 = x(max(range.lowerBound, r.lowerBound)), x1 = x(min(range.upperBound, r.upperBound))
+            ctx.fill(Path(CGRect(x: x0, y: 4, width: max(2, x1 - x0), height: size.height - 8)), with: .color(.yellow.opacity(0.85)))
+          }
+        }
+        .allowsHitTesting(false)
+
+        if let r = model.pendingDeleteRange {
+          let s = max(range.lowerBound, r.lowerBound.timeIntervalSince1970)
+          let e = min(range.upperBound, r.upperBound.timeIntervalSince1970)
+          if e > s {
+            Rectangle().fill(Color.red.opacity(0.45))
+              .frame(width: max(2, x(e) - x(s)))
+              .offset(x: x(s))
+              .allowsHitTesting(false)
+          }
+        }
+
+        // The rest of today hasn't happened yet.
+        let now = Date().timeIntervalSince1970
+        if now < range.upperBound {
+          let fs = max(range.lowerBound, now)
+          // Hatched gray: "not yet".
+          Canvas { ctx, size in
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.gray.opacity(0.22)))
+            var x: CGFloat = -size.height
+            while x < size.width {
+              var p = Path()
+              p.move(to: CGPoint(x: x, y: size.height))
+              p.addLine(to: CGPoint(x: x + size.height, y: 0))
+              ctx.stroke(p, with: .color(Color.white.opacity(0.07)), lineWidth: 1)
+              x += 7
+            }
+          }
+          .frame(width: max(0, geo.size.width - x(fs)))
+          .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6))
+          .offset(x: x(fs))
+          .allowsHitTesting(false)
+          Rectangle().fill(Color.white.opacity(0.5)).frame(width: 1)
+            .offset(x: x(fs))
+            .allowsHitTesting(false)
+        }
+
+        ForEach(hourMarks(range), id: \.self) { h in
+          Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 8)
+            .offset(x: x(h), y: 13)
+        }
+
+        // Bookmarks: a small flag above the bar; click to jump there with the region selected.
+        ForEach(model.dayBookmarks.filter { $0.time >= range.lowerBound && $0.time <= range.upperBound }) { b in
+          Button { model.show(bookmarkAt: b.time, region: b.region) } label: {
+            Image(systemName: "bookmark.fill")
+              .font(.system(size: 10))
+              .foregroundStyle(Color.orange)
+              .shadow(color: .black.opacity(0.6), radius: 1)
+          }
+          .buttonStyle(.plain)
+          .help(bookmarkHelp(b))
+          .offset(x: x(b.time) - 5, y: -15)
+        }
+
+        if let t = model.currentTime?.timeIntervalSince1970 {
+          Capsule().fill(Color.white)
+            .frame(width: 3, height: 30)
+            .shadow(radius: 2)
+            .offset(x: x(t) - 1.5)
+        }
+      }
+      .overlay(alignment: .topLeading) {
+        // The label sits over the hovered point, or else over the playhead (following it while scrubbing).
+        let hoverX = hoverX ?? model.currentTime.map { x($0.timeIntervalSince1970) }
+        if let hx = hoverX, let idle = model.dayIdle.first(where: { $0.contains(range.lowerBound + Double(hx / geo.size.width) * span) }) {
+          IdleHoverLabel(range: idle)
+            .fixedSize()
+            .offset(x: min(max(hx - 80, 0), geo.size.width - 200), y: -42)
+            .allowsHitTesting(false)
+        } else if let hx = hoverX, let run = run(at: range.lowerBound + Double(hx / geo.size.width) * span) {
+          HoverLabel(run: run, color: AppPalette.color(for: run.key, in: model.dayColors))
+            .fixedSize()
+            .offset(x: min(max(hx - 80, 0), geo.size.width - 160), y: -42)
+            .allowsHitTesting(false)
+        }
+      }
+      .onContinuousHover { phase in
+        switch phase {
+        case .active(let p): hoverX = p.x
+        case .ended: hoverX = nil
+        }
+      }
+      .contentShape(Rectangle())
+      .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+        let frac = min(max(0, v.location.x / geo.size.width), 1)
+        model.seek(toTime: range.lowerBound + Double(frac) * span)
+      })
+    }
+  }
+
+  /// Always the whole calendar day containing the current frame, midnight to midnight.
+  private func dayRange() -> ClosedRange<TimeInterval> {
+    let t = model.currentTime ?? Date()
+    let cal = Calendar.current
+    let start = cal.startOfDay(for: t)
+    // Use the calendar (not +86,400) so DST days are 23 or 25 hours long.
+    let end = cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+    return start.timeIntervalSince1970...end.timeIntervalSince1970
+  }
+
+  private func bookmarkHelp(_ b: TextDatabase.Bookmark) -> String {
+    let f = DateFormatter()
+    f.dateFormat = "h:mm:ss a"
+    let what = b.text.map { " — " + String($0.prefix(80)) } ?? ""
+    return "Bookmark, \(f.string(from: Date(timeIntervalSince1970: b.time)))\(what)"
+  }
+
+  private func hourMarks(_ r: ClosedRange<TimeInterval>) -> [TimeInterval] {
+    stride(from: ceil(r.lowerBound / 3600) * 3600, through: r.upperBound, by: 3600).map { $0 }
+  }
+}
+
+/// Stable colors per app/site so the same thing looks the same every day.
+enum AppPalette {
+  static let colors: [Color] = [
+    Color(red: 0.30, green: 0.56, blue: 0.96), Color(red: 0.96, green: 0.55, blue: 0.24),
+    Color(red: 0.36, green: 0.78, blue: 0.47), Color(red: 0.86, green: 0.36, blue: 0.52),
+    Color(red: 0.62, green: 0.47, blue: 0.93), Color(red: 0.25, green: 0.77, blue: 0.80),
+    Color(red: 0.93, green: 0.79, blue: 0.27), Color(red: 0.89, green: 0.40, blue: 0.33),
+    Color(red: 0.55, green: 0.73, blue: 0.29), Color(red: 0.80, green: 0.52, blue: 0.85),
+    Color(red: 0.45, green: 0.62, blue: 0.75), Color(red: 0.78, green: 0.63, blue: 0.47),
+  ]
+
+  /// Each key's preferred color, from a stable hash so it's the same every day.
+  static func preferred(_ key: String) -> Int {
+    // FNV-1a so the color doesn't change between launches (Swift's hashValue is seeded).
+    var h: UInt32 = 2_166_136_261
+    for b in key.lowercased().utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
+    return Int(h % UInt32(colors.count))
+  }
+
+  /// Gives each key (most-used first) its preferred color, or the next free one if a busier
+  /// key already took it, so no two of the day's top apps share a color.
+  static func assign(_ keysByUsage: [String]) -> [String: Int] {
+    var taken = Set<Int>(), out: [String: Int] = [:]
+    for key in keysByUsage {
+      var i = preferred(key)
+      if taken.count < colors.count {
+        while taken.contains(i) { i = (i + 1) % colors.count }
+      }
+      taken.insert(i)
+      out[key] = i
+    }
+    return out
+  }
+
+  static func color(for key: String, in map: [String: Int] = [:]) -> Color {
+    if key == "Unknown" { return Color.white.opacity(0.28) }
+    return colors[map[key] ?? preferred(key)]
+  }
+}
+
+private struct AppLegend: View {
+  let items: [PlaybackModel.LegendItem]
+  let colors: [String: Int]
+  var idle: TimeInterval = 0
+
+  var body: some View {
+    HStack(spacing: 14) {
+      ForEach(items) { item in
+        HStack(spacing: 5) {
+          RoundedRectangle(cornerRadius: 2).fill(AppPalette.color(for: item.key, in: colors)).frame(width: 9, height: 9)
+          Text(item.key).lineLimit(1)
+          Text(Self.duration(item.duration)).foregroundStyle(.tertiary).monospacedDigit()
+        }
+      }
+      if idle >= 60 {
+        HStack(spacing: 5) {
+          RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.22)).frame(width: 9, height: 9)
+          Text("Inactive")
+          Text(Self.duration(idle)).foregroundStyle(.tertiary).monospacedDigit()
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .font(.system(size: 11))
+    .foregroundStyle(.secondary)
+  }
+
+  static func duration(_ t: TimeInterval) -> String {
+    let m = Int(t / 60)
+    return m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(max(1, m))m"
+  }
+}
+
+private struct IdleHoverLabel: View {
+  let range: ClosedRange<TimeInterval>
+  private static let fmt: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "h:mm a"
+    return f
+  }()
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "moon.zzz").font(.system(size: 10))
+      Text("Inactive").font(.system(size: 12, weight: .semibold))
+      Text("\(Self.fmt.string(from: Date(timeIntervalSince1970: range.lowerBound)))–\(Self.fmt.string(from: Date(timeIntervalSince1970: range.upperBound))) · \(AppLegend.duration(range.upperBound - range.lowerBound))")
+        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+    }
+    .padding(.horizontal, 9).padding(.vertical, 5)
+    .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+  }
+}
+
+private struct HoverLabel: View {
+  let run: PlaybackModel.AppRun
+  let color: Color
+  private static let fmt: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "h:mm a"
+    return f
+  }()
+
+  var body: some View {
+    HStack(spacing: 6) {
+      RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 9, height: 9)
+      Text(run.key).font(.system(size: 12, weight: .semibold))
+      if let app = run.app, app != run.key { Text(app).font(.system(size: 11)).foregroundStyle(.secondary) }
+      Text("\(Self.fmt.string(from: Date(timeIntervalSince1970: run.start)))–\(Self.fmt.string(from: Date(timeIntervalSince1970: run.end)))")
+        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+    }
+    .padding(.horizontal, 9).padding(.vertical, 5)
+    .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+  }
+}
+
+/// 12 AM, 3 AM, … under the full-day timeline.
+private struct HourLabels: View {
+  let day: Date
+
+  var body: some View {
+    GeometryReader { geo in
+      let cal = Calendar.current
+      let start = cal.startOfDay(for: day)
+      let end = cal.date(byAdding: .day, value: 1, to: start)!
+      let span = end.timeIntervalSince(start)
+      ForEach(Array(stride(from: 0, through: 24, by: 3)), id: \.self) { h in
+        if let t = cal.date(byAdding: .hour, value: h, to: start), t <= end {
+          let x = CGFloat(t.timeIntervalSince(start) / span) * geo.size.width
+          Text(label(h))
+            .font(.system(size: 10).monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .fixedSize()
+            .position(x: min(max(x, 14), geo.size.width - 14), y: 6)
+        }
+      }
+    }
+  }
+
+  private func label(_ h: Int) -> String {
+    switch h % 24 {
+    case 0: return "12 AM"
+    case 12: return "12 PM"
+    case let x where x < 12: return "\(x) AM"
+    case let x: return "\(x - 12) PM"
+    }
+  }
+}
+
+/// Positive = back in time. Vertical: scroll up goes back. Horizontal trackpad swipes are
+/// flipped so swiping left moves back in time. A plain mouse wheel with ⇧ held arrives as
+/// horizontal but should behave like the vertical wheel, so it isn't flipped.
+func playbackDelta(dy: CGFloat, dx: CGFloat, precise: Bool) -> CGFloat {
+  if abs(dy) >= abs(dx) { return dy }
+  return precise ? -dx : dx
+}

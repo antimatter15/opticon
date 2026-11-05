@@ -1,0 +1,744 @@
+import AVFoundation
+import CoreGraphics
+import Foundation
+import ImageIO
+import IOKit.ps
+import UniformTypeIdentifiers
+import Vision
+
+// MARK: - Tile change detection
+
+struct TileGridConfig {
+  /// Tile size in pixels.
+  var tileSize = 64
+  /// Fraction of sampled pixels that must differ for a tile to count as changed.
+  var changeThreshold = 0.02
+  /// Per-channel difference (0–255) for a pixel to count as different. 13 ≈ 5%.
+  var pixelDifferenceThreshold = 13
+  /// Check every Nth pixel in each direction.
+  var samplingStride = 2
+}
+
+/// A frame rendered to tightly packed RGBA8 so tiles can be compared.
+struct PixelFrame {
+  let width: Int
+  let height: Int
+  let bytesPerRow: Int
+  let data: [UInt8]
+
+  init?(_ image: CGImage) {
+    let w = image.width, h = image.height, bpr = w * 4
+    width = w
+    height = h
+    bytesPerRow = bpr
+    var buf = [UInt8](repeating: 0, count: bpr * h)
+    let ok = buf.withUnsafeMutableBytes { ptr -> Bool in
+      guard let ctx = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                bytesPerRow: bpr, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+      ctx.interpolationQuality = .none
+      ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+      return true
+    }
+    guard ok else { return nil }
+    data = buf
+  }
+}
+
+struct Tile: Hashable {
+  let col: Int
+  let row: Int
+}
+
+struct TileChangeDetector {
+  let config: TileGridConfig
+
+  func columns(_ f: PixelFrame) -> Int { (f.width + config.tileSize - 1) / config.tileSize }
+  func rows(_ f: PixelFrame) -> Int { (f.height + config.tileSize - 1) / config.tileSize }
+
+  /// Changed tiles, or nil when the frames can't be compared (different sizes).
+  func changedTiles(current: PixelFrame, previous: PixelFrame) -> (changed: [Tile], total: Int)? {
+    guard current.width == previous.width, current.height == previous.height else { return nil }
+    let ts = config.tileSize, stride = config.samplingStride, thr = config.pixelDifferenceThreshold
+    let cols = columns(current), rws = rows(current)
+    var changed: [Tile] = []
+    current.data.withUnsafeBufferPointer { a in
+      previous.data.withUnsafeBufferPointer { b in
+        for row in 0..<rws {
+          for col in 0..<cols {
+            let x0 = col * ts, y0 = row * ts
+            let x1 = min(x0 + ts, current.width), y1 = min(y0 + ts, current.height)
+            var samples = 0, diffs = 0
+            var y = y0
+            while y < y1 {
+              var i = y * current.bytesPerRow + x0 * 4
+              let end = y * current.bytesPerRow + x1 * 4
+              while i < end {
+                let dr = abs(Int(a[i]) - Int(b[i]))
+                let dg = abs(Int(a[i + 1]) - Int(b[i + 1]))
+                let db = abs(Int(a[i + 2]) - Int(b[i + 2]))
+                if max(dr, dg, db) > thr { diffs += 1 }
+                samples += 1
+                i += 4 * stride
+              }
+              y += stride
+            }
+            if samples > 0, Double(diffs) / Double(samples) > config.changeThreshold {
+              changed.append(Tile(col: col, row: row))
+            }
+          }
+        }
+      }
+    }
+    return (changed, cols * rws)
+  }
+}
+
+// MARK: - OCR with a region cache
+
+/// Runs Vision OCR on a stream of frames. After the first full-frame pass, only regions whose
+/// tiles changed are re-recognized; text from untouched regions is reused from the cache.
+final class TileOCREngine {
+  private let config = TileGridConfig()
+  private lazy var detector = TileChangeDetector(config: config)
+  private var previous: PixelFrame?
+  private var cached: [TextDatabase.TextBox] = []
+  private var cachedContext: String?
+  private let languages: [String]
+  private let minimumConfidence: Float = 0.3
+  /// Above this fraction of changed tiles a single full-frame pass is cheaper.
+  private let fullFrameRatio = 0.5
+  /// Above this fraction of the screen (after growing/merging regions), read the full frame.
+  private let maxRegionalArea: CGFloat = 0.45
+
+  private(set) var stats = (full: 0, regional: 0, skipped: 0)
+
+  init(languages: [String] = ["en-US"]) {
+    self.languages = languages
+  }
+
+  func reset() {
+    previous = nil
+    cached = []
+    cachedContext = nil
+  }
+
+  /// Vision's `.fast` (on battery) or `.accurate` recognition.
+  enum Level { case fast, accurate }
+  /// Level of the next recognition; changing it drops the cache (fast and accurate text don't mix).
+  var level: Level = .accurate {
+    didSet { if level != oldValue { reset() } }
+  }
+
+  /// `context` invalidates the cache when it changes (the frontmost app).
+  func recognize(_ image: CGImage, context: String?, level: Level = .accurate) throws -> [TextDatabase.TextBox] {
+    self.level = level
+    guard let pixels = PixelFrame(image) else { return try fullFrame(image, pixels: nil, context: context) }
+    guard let prev = previous, context == cachedContext,
+      let diff = detector.changedTiles(current: pixels, previous: prev)
+    else { return try fullFrame(image, pixels: pixels, context: context) }
+
+    if diff.changed.isEmpty {
+      stats.skipped += 1
+      previous = pixels
+      return cached
+    }
+    if Double(diff.changed.count) / Double(diff.total) > fullFrameRatio {
+      return try fullFrame(image, pixels: pixels, context: context)
+    }
+
+    // Group changed tiles into regions, padded by a tile and grown to cover any cached line
+    // they cut through, so lines are re-read whole.
+    let w = CGFloat(pixels.width), h = CGFloat(pixels.height)
+    var regions = Self.components(diff.changed).map { tiles -> CGRect in
+      let minC = tiles.map(\.col).min()!, maxC = tiles.map(\.col).max()!
+      let minR = tiles.map(\.row).min()!, maxR = tiles.map(\.row).max()!
+      let ts = CGFloat(config.tileSize)
+      return CGRect(x: CGFloat(minC - 1) * ts, y: CGFloat(minR - 1) * ts,
+                    width: CGFloat(maxC - minC + 3) * ts, height: CGFloat(maxR - minR + 3) * ts)
+        .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        .applying(CGAffineTransform(scaleX: 1 / w, y: 1 / h))  // normalized, top-left origin
+    }
+    // Vision boxes can poke fractionally outside the image; keep regions inside [0,1].
+    regions = Self.grow(regions, toCover: cached.map(\.rect)).map(Self.clampToUnit).filter { $0.width > 0 && $0.height > 0 }
+
+    // Each Vision pass has a fixed cost, so several regions are read as one bounding box, and a
+    // large change is read as a full frame (it's no slower and catches lines split by edges).
+    if regions.count > 2, let first = regions.first {
+      regions = [regions.dropFirst().reduce(first) { $0.union($1) }]
+    }
+    let area = regions.reduce(0) { $0 + $1.width * $1.height }
+    if area > maxRegionalArea {
+      return try fullFrame(image, pixels: pixels, context: context)
+    }
+
+    var kept = cached.filter { box in !regions.contains { $0.intersects(box.rect) } }
+    do {
+      for r in regions {
+        // Language correction roughly doubles the cost and barely helps on UI text.
+        kept += try ocr(image, region: r, languageCorrection: false)
+      }
+    } catch {
+      return try fullFrame(image, pixels: pixels, context: context)
+    }
+    stats.regional += 1
+    cached = Self.readingOrder(kept)
+    previous = pixels
+    return cached
+  }
+
+  private func fullFrame(_ image: CGImage, pixels: PixelFrame?, context: String?) throws -> [TextDatabase.TextBox] {
+    let boxes = try ocr(image, region: nil, languageCorrection: false)
+    stats.full += 1
+    cached = Self.readingOrder(boxes)
+    previous = pixels
+    cachedContext = context
+    return cached
+  }
+
+  /// `region` is normalized with a top-left origin. Returned rects are too, in full-frame space.
+  private func ocr(_ image: CGImage, region: CGRect?, languageCorrection: Bool) throws -> [TextDatabase.TextBox] {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = level == .fast ? .fast : .accurate
+    request.recognitionLanguages = languages
+    request.usesLanguageCorrection = languageCorrection
+    if let region {
+      // Vision wants a bottom-left origin.
+      request.regionOfInterest = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
+    }
+    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    let roi = request.regionOfInterest
+    return (request.results ?? []).compactMap { obs in
+      guard obs.confidence >= minimumConfidence, let c = obs.topCandidates(1).first else { return nil }
+      let text = c.string.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !text.isEmpty else { return nil }
+      // Boxes are relative to the region of interest, bottom-left origin.
+      let b = obs.boundingBox
+      let full = CGRect(x: roi.minX + b.minX * roi.width, y: roi.minY + b.minY * roi.height,
+                        width: b.width * roi.width, height: b.height * roi.height)
+      let rect = Self.clampToUnit(CGRect(x: full.minX, y: 1 - full.maxY, width: full.width, height: full.height))
+      // Boxes entirely outside the image clamp to nothing; drop them.
+      guard rect.width > 0, rect.height > 0 else { return nil }
+      return TextDatabase.TextBox(text: text, rect: rect)
+    }
+  }
+
+  static func clampToUnit(_ r: CGRect) -> CGRect {
+    let x0 = min(max(r.minX, 0), 1), y0 = min(max(r.minY, 0), 1)
+    let x1 = min(max(r.maxX, 0), 1), y1 = min(max(r.maxY, 0), 1)
+    return CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
+  }
+
+  /// 4-connected groups of tiles.
+  static func components(_ tiles: [Tile]) -> [[Tile]] {
+    var remaining = Set(tiles)
+    var groups: [[Tile]] = []
+    while let seed = remaining.first {
+      remaining.remove(seed)
+      var group = [seed], stack = [seed]
+      while let t = stack.popLast() {
+        for n in [Tile(col: t.col + 1, row: t.row), Tile(col: t.col - 1, row: t.row),
+                  Tile(col: t.col, row: t.row + 1), Tile(col: t.col, row: t.row - 1)] where remaining.contains(n) {
+          remaining.remove(n)
+          group.append(n)
+          stack.append(n)
+        }
+      }
+      groups.append(group)
+    }
+    return groups
+  }
+
+  /// Expands regions to fully contain any box they touch and merges overlapping regions.
+  static func grow(_ regions: [CGRect], toCover allBoxes: [CGRect]) -> [CGRect] {
+    // Empty rects are never "contained" (CGRect.contains is false for them), which would loop forever.
+    let boxes = allBoxes.filter { $0.width > 0 && $0.height > 0 && !$0.isInfinite && !$0.isNull }
+    var rs = regions
+    var changed = true
+    var passes = 0
+    while changed && passes < 32 {  // backstop: a handful of passes always suffices
+      passes += 1
+      changed = false
+      for i in rs.indices {
+        for b in boxes where rs[i].intersects(b) && !rs[i].contains(b) {
+          rs[i] = rs[i].union(b)
+          changed = true
+        }
+      }
+      var merged: [CGRect] = []
+      for r in rs {
+        if let j = merged.firstIndex(where: { $0.intersects(r) }) {
+          merged[j] = merged[j].union(r)
+          changed = true
+        } else {
+          merged.append(r)
+        }
+      }
+      rs = merged
+    }
+    return rs
+  }
+
+  static func readingOrder(_ boxes: [TextDatabase.TextBox]) -> [TextDatabase.TextBox] {
+    boxes.sorted {
+      abs($0.rect.minY - $1.rect.minY) > 0.006 ? $0.rect.minY < $1.rect.minY : $0.rect.minX < $1.rect.minX
+    }
+  }
+}
+
+// MARK: - Indexer
+
+enum OCRMode: Sendable { case off, fast, accurate }
+
+/// Feeds frames to OCR as they're captured and backfills anything that was skipped
+/// (busy, on battery, Low Power Mode, or recorded before indexing was on).
+final class TextIndexer: @unchecked Sendable {
+  let db: TextDatabase
+  let folder: URL
+  /// Path (relative to `folder`) of the segment being written; it can't be decoded yet.
+  var activeSegmentPath: () -> String? = { nil }
+  /// How to read text right now (decided by settings and power state).
+  var mode: () -> OCRMode = { .accurate }
+  /// True while heavy rewriting must wait (e.g. Playback is open and reading the files).
+  var holdRewrites: () -> Bool = { false }
+  /// Live/new frames are read in any mode but `.off`; the backlog only at full quality.
+  private func isEnabled() -> Bool { mode() != .off }
+  private func backlogAllowed() -> Bool { mode() == .accurate }
+
+  private let liveQueue = DispatchQueue(label: "opticon.ocr.live", qos: .utility)
+  private let backfillQueue = DispatchQueue(label: "opticon.ocr.backfill", qos: .utility)
+  private let liveEngine = TileOCREngine()
+  private let lock = NSLock()
+  private var liveBacklog = 0
+  private var backfillRunning = false
+  private var timer: DispatchSourceTimer?
+
+  /// Live frames beyond this many waiting are left for the backfill.
+  private let maxLiveBacklog = 3
+
+  init?(folder: URL) {
+    guard let db = TextDatabase(folder: folder) else { return nil }
+    self.db = db
+    self.folder = folder
+  }
+
+  func start() {
+    let t = DispatchSource.makeTimerSource(queue: backfillQueue)
+    t.schedule(deadline: .now() + 5, repeating: 60, leeway: .seconds(10))
+    t.setEventHandler { [weak self] in self?.runBackfill() }
+    t.resume()
+    timer = t
+    backfillQueue.async { [weak self] in
+      guard let self else { return }
+      if self.db.needsSpanMigration {
+        let t0 = Date()
+        self.db.migrateToSpans { done, total in
+          if done % 25 == 0 || done == total { NSLog("Opticon: migrating text index \(done)/\(total)") }
+        }
+        NSLog("Opticon: text index migrated to line spans in \(Int(Date().timeIntervalSince(t0))) s")
+      }
+      self.registerExistingSegments()
+      self.db.retryFailed()
+    }
+  }
+
+  func stop() {
+    timer?.cancel()
+    timer = nil
+  }
+
+  func relativePath(_ url: URL) -> String {
+    let base = folder.standardizedFileURL.path + "/"
+    let p = url.standardizedFileURL.path
+    return p.hasPrefix(base) ? String(p.dropFirst(base.count)) : p
+  }
+
+  /// Called on the encode queue right after a frame was written.
+  func frameCaptured(_ image: CGImage, segment: URL, segmentStart: Date, index: Int, time: Date,
+                     context: AppContext?, axText: [AXTextItem] = [], precomputedOCR: [TextDatabase.TextBox]? = nil) {
+    let path = relativePath(segment)
+    let app = context?.bundleID ?? context?.app
+    guard let frameID = db.insertFrame(segmentPath: path, segmentStart: segmentStart.timeIntervalSince1970,
+                                       index: index, time: time.timeIntervalSince1970, context: context)
+    else { return }
+    guard isEnabled() else { return }
+    if let ocr = precomputedOCR {
+      // Already read before saving (redaction); just store it.
+      let fast = mode() == .fast
+      liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: fast) }
+      return
+    }
+    let accept = lock.withLock { () -> Bool in
+      guard liveBacklog < maxLiveBacklog else { return false }
+      liveBacklog += 1
+      return true
+    }
+    guard accept else {
+      // Busy: save the screenshot and OCR it as soon as there's room, rather than waiting
+      // (up to 30 min) for this segment to close so the backfill can decode it.
+      spill(image, frameID: frameID, axText: axText)
+      return
+    }
+    let m = mode()
+    liveQueue.async { [self] in
+      autoreleasepool {
+        do {
+          let ocr = try liveEngine.recognize(image, context: app, level: m == .fast ? .fast : .accurate)
+          db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: m == .fast)
+        } catch {
+          NSLog("Opticon: OCR failed: \(error)")
+          db.markFailed(frameID: frameID)
+        }
+      }
+      let idle = lock.withLock { () -> Bool in
+        liveBacklog -= 1
+        return liveBacklog == 0
+      }
+      if idle { drainSpilled(limit: 2) }
+    }
+  }
+
+  /// Kinds of sensitive text (API keys, personal information) scrubbed from everything stored.
+  nonisolated(unsafe) static var scrubKinds: SecretPatterns.Kinds = []
+
+  /// Reads a frame right away (used before saving it, for redaction). Runs on the live OCR
+  /// queue so it shares the tile cache with normal indexing.
+  func recognizeNow(_ image: CGImage, app: String?) -> [TextDatabase.TextBox] {
+    let level: TileOCREngine.Level = mode() == .fast ? .fast : .accurate
+    return liveQueue.sync { (try? liveEngine.recognize(image, context: app, level: level)) ?? [] }
+  }
+
+  /// OCR lines corrected with (and completed by) the Accessibility text read at capture time.
+  static func merged(_ ocr: [TextDatabase.TextBox], _ ax: [AXTextItem]) -> [TextDatabase.TextBox] {
+    let boxes = mergedUnscrubbed(ocr, ax)
+    let kinds = scrubKinds
+    guard !kinds.isEmpty else { return boxes }
+    return boxes.map { TextDatabase.TextBox(text: SecretPatterns.scrub($0.text, kinds: kinds), rect: $0.rect) }
+  }
+
+  private static func mergedUnscrubbed(_ ocr: [TextDatabase.TextBox], _ ax: [AXTextItem]) -> [TextDatabase.TextBox] {
+    guard !ax.isEmpty else { return ocr }
+    let r = TextMerger.merge(ocr: ocr, ax: ax)
+    return r.boxes
+  }
+
+  // MARK: Spilled frames
+
+  /// `<storage>/.ocr-pending/<frameID>.heic`: screenshots waiting for OCR. Deleted once read.
+  var spillFolder: URL { folder.appendingPathComponent(".ocr-pending", isDirectory: true) }
+  private let spillQueue = DispatchQueue(label: "opticon.ocr.spill", qos: .utility)
+  private let spillEngine = TileOCREngine()
+
+  private func spill(_ image: CGImage, frameID: Int64, axText: [AXTextItem] = []) {
+    spillQueue.async { [self] in
+      try? FileManager.default.createDirectory(at: spillFolder, withIntermediateDirectories: true)
+      if !axText.isEmpty, let data = try? JSONEncoder().encode(axText) {
+        try? data.write(to: spillFolder.appendingPathComponent("\(frameID).axtext.json"))
+      }
+      let url = spillFolder.appendingPathComponent("\(frameID).heic")
+      guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil) else { return }
+      // High quality: small UI text has to survive for OCR.
+      CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+      CGImageDestinationFinalize(dest)
+    }
+  }
+
+  /// OCRs up to `limit` spilled frames (oldest first). Runs on the live queue.
+  private func drainSpilled(limit: Int) {
+    let fm = FileManager.default
+    guard let files = try? fm.contentsOfDirectory(at: spillFolder, includingPropertiesForKeys: [.creationDateKey]),
+      !files.isEmpty
+    else { return }
+    let sorted = files.filter { $0.pathExtension == "heic" }.sorted {
+      (Int64($0.deletingPathExtension().lastPathComponent) ?? 0) < (Int64($1.deletingPathExtension().lastPathComponent) ?? 0)
+    }
+    for url in sorted.prefix(limit) {
+      guard isEnabled() else { return }
+      autoreleasepool {
+        let axURL = spillFolder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).axtext.json")
+        defer {
+          try? fm.removeItem(at: url)
+          try? fm.removeItem(at: axURL)
+        }
+        let axText = (try? Data(contentsOf: axURL)).flatMap { try? JSONDecoder().decode([AXTextItem].self, from: $0) } ?? []
+        guard let frameID = Int64(url.deletingPathExtension().lastPathComponent),
+          db.isPending(frameID: frameID),  // deleted or already indexed: just drop the file
+          let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        else { return }
+        let fast = mode() == .fast
+        do {
+          let ocr = try spillEngine.recognize(image, context: "spill", level: fast ? .fast : .accurate)
+          db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: fast)
+        } catch {
+          db.markFailed(frameID: frameID)
+        }
+      }
+    }
+  }
+
+  /// Number of spilled screenshots waiting for OCR.
+  var spilledCount: Int {
+    (try? FileManager.default.contentsOfDirectory(atPath: spillFolder.path).filter { $0.hasSuffix(".heic") }.count) ?? 0
+  }
+
+  /// Adds rows for segments on disk that the database hasn't seen.
+  private func registerExistingSegments() {
+    let active = activeSegmentPath()
+    let segments = RecordingsLibrary.loadSegments(in: folder)
+    // Only the last segments written can have been cut off by a crash or force-quit.
+    for seg in segments.suffix(3) where relativePath(seg.url) != active {
+      RecordingEditor.repair(segment: seg, folder: folder, db: db)
+    }
+    for seg in RecordingsLibrary.loadSegments(in: folder) {
+      let path = relativePath(seg.url)
+      if path == active { continue }
+      db.insertSegmentIfMissing(path: path, start: seg.start.timeIntervalSince1970, times: seg.frameTimes)
+    }
+  }
+
+  func runBackfillSoon() {
+    backfillQueue.async { [weak self] in self?.runBackfill() }
+  }
+
+  /// A segment just closed: its skipped frames can be decoded now.
+  func segmentFinished() {
+    runBackfillSoon()
+  }
+
+  /// Decodes pending frames from finished segments and OCRs them, newest first.
+  private func runBackfill() {
+    guard !backfillRunning else { return }
+    backfillRunning = true
+    defer { backfillRunning = false }
+    let engine = TileOCREngine()
+    var generators: [String: AVAssetImageGenerator] = [:]
+
+    // The backlog (and redoing fast-read text) waits for full power.
+    while backlogAllowed() {
+      // Back off only when live OCR is falling behind; otherwise both run side by side.
+      if lock.withLock({ liveBacklog }) >= 2 {
+        Thread.sleep(forTimeInterval: 0.5)
+        continue
+      }
+      inferMissingContexts()
+      if spilledCount > 0 {
+        liveQueue.sync { drainSpilled(limit: 10) }
+        continue
+      }
+      let batch = db.pendingFrames(limit: 20, excludingSegment: activeSegmentPath())
+      if batch.isEmpty {
+        // Backlog done: re-read one segment of battery-time (fast) text at full quality.
+        if db.requeueFastSegment(excluding: activeSegmentPath()) { continue }
+        // Then collapse long stretches where the screen didn't change (one segment at a time).
+        if !holdRewrites(), let seg = db.nextSegmentToCompact(excluding: activeSegmentPath()) {
+          do {
+            let removed = try IdleCompactor.compact(segmentPath: seg, folder: folder, db: db)
+            if removed > 0 { NSLog("Opticon: compacted \(seg), removed \(removed) unchanged frames") }
+          } catch {
+            NSLog("Opticon: compacting \(seg) failed: \(error)")
+            db.markCompacted(segmentPath: seg)  // don't retry forever
+          }
+          continue
+        }
+        inferMissingContexts()
+        return
+      }
+      for f in batch {
+        guard backlogAllowed() else { return }
+        autoreleasepool {
+          let url = folder.appendingPathComponent(f.segmentPath)
+          guard FileManager.default.fileExists(atPath: url.path) else {
+            db.markFailed(frameID: f.id)
+            return
+          }
+          let gen = generators[f.segmentPath] ?? {
+            let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            g.requestedTimeToleranceBefore = .zero
+            g.requestedTimeToleranceAfter = .zero
+            if generators.count > 4 { generators.removeAll() }
+            generators[f.segmentPath] = g
+            return g
+          }()
+          let time = CMTime(value: CMTimeValue(f.frameIndex), timescale: SegmentFormat.playbackFPS)
+          guard let image = Self.decode(gen, at: time) else {
+            db.markFailed(frameID: f.id)
+            return
+          }
+          do {
+            db.setText(frameID: f.id, boxes: Self.merged(try engine.recognize(image, context: f.segmentPath), []))
+          } catch {
+            db.markFailed(frameID: f.id)
+          }
+        }
+      }
+    }
+  }
+
+  /// Fills in app/URL for frames recorded without it (e.g. the app info read timed out) from their OCR'd
+  /// menu bar and address bar. Cheap: no image work, and frames sharing text share the result.
+  func inferMissingContexts() {
+    while true {
+      let batch = db.framesNeedingInference(limit: 2000)
+      if batch.isEmpty { return }
+      // Group frames by what was inferred so each context is written once.
+      var byContext: [AppContext?: [Int64]] = [:]
+      for f in batch {
+        byContext[ContextInference.infer(from: db.boxes(segmentID: f.segmentID, time: f.time)), default: []].append(f.frameID)
+      }
+      for (ctx, ids) in byContext { db.setContext(frameIDs: ids, ctx) }
+    }
+  }
+
+  private static func decode(_ gen: AVAssetImageGenerator, at time: CMTime) -> CGImage? {
+    let sem = DispatchSemaphore(value: 0)
+    var out: CGImage?
+    gen.generateCGImageAsynchronously(for: time) { img, _, _ in
+      out = img
+      sem.signal()
+    }
+    sem.wait()
+    return out
+  }
+
+  // MARK: Power
+
+  /// True on battery power (laptops).
+  static var onBattery: Bool {
+    guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+      let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
+    else { return false }
+    return (type as String) == kIOPSBatteryPowerValue
+  }
+}
+
+// MARK: - Exact highlight boxes
+
+/// Finds exactly where query words sit in a frame. The index only stores whole-line boxes, so
+/// this re-reads just the lines that contain a match (tiny Vision passes) and asks Vision for each
+/// word's own box, instead of guessing from character counts (wrong for proportional fonts).
+enum HighlightLocator {
+  /// `lines` are the frame's stored line boxes; returns normalized top-left rects.
+  static func locate(in image: CGImage, lines: [TextDatabase.TextBox], terms: [String]) -> [CGRect] {
+    let candidates = lines.filter { b in
+      let lower = b.text.lowercased()
+      return terms.contains { lower.contains($0) }
+    }
+    var out: [CGRect] = []
+    for line in candidates.prefix(24) {
+      // Pad the line a little so edge characters aren't clipped, staying inside the image.
+      let padded = TileOCREngine.clampToUnit(line.rect.insetBy(dx: -0.01, dy: -line.rect.height * 0.6))
+      let found = (try? words(in: image, region: padded, terms: terms)) ?? []
+      // Fall back to the estimate if Vision reads the line differently this time.
+      out += found.isEmpty ? PlaybackModel.matchRects([line], terms: terms) : found
+    }
+    return out
+  }
+
+  private static func words(in image: CGImage, region: CGRect, terms: [String]) throws -> [CGRect] {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    let roi = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
+    request.regionOfInterest = roi
+    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    var out: [CGRect] = []
+    for obs in request.results ?? [] {
+      guard let c = obs.topCandidates(1).first else { continue }
+      let s = c.string
+      let lower = s.lowercased()
+      for term in terms {
+        var from = lower.startIndex
+        while let r = lower.range(of: term, range: from..<lower.endIndex) {
+          // Extend to the end of the word (search matches prefixes).
+          var end = r.upperBound
+          while end < lower.endIndex, lower[end].isLetter || lower[end].isNumber { end = lower.index(after: end) }
+          // Same offsets in the original string (lowercasing can change length in rare scripts).
+          if let lo = s.index(s.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: r.lowerBound), limitedBy: s.endIndex),
+            let hi = s.index(s.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: end), limitedBy: s.endIndex),
+            let box = try? c.boundingBox(for: lo..<hi)?.boundingBox
+          {
+            // Relative to the region of interest, bottom-left origin → full image, top-left.
+            let full = CGRect(x: roi.minX + box.minX * roi.width, y: roi.minY + box.minY * roi.height,
+                              width: box.width * roi.width, height: box.height * roi.height)
+            out.append(CGRect(x: full.minX, y: 1 - full.maxY, width: full.width, height: full.height))
+          }
+          from = end
+        }
+      }
+    }
+    return out
+  }
+}
+
+// MARK: - Text from a selected region
+
+enum SelectionText {
+  /// OCRs `region` (normalized, top-left) of `image` and returns its text in reading order,
+  /// one line per row of text.
+  static func read(_ image: CGImage, region: CGRect) -> String {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true  // it's going on the clipboard: favor clean text over speed
+    let r = TileOCREngine.clampToUnit(region)
+    guard r.width > 0, r.height > 0 else { return "" }
+    request.regionOfInterest = CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height)
+    guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil else { return "" }
+    let items = (request.results ?? []).compactMap { obs -> (text: String, box: CGRect)? in
+      guard let t = obs.topCandidates(1).first?.string else { return nil }
+      // Bottom-left origin within the region → top-left.
+      let b = obs.boundingBox
+      return (t, CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
+    }
+    // Group observations into rows (overlapping vertically), then left to right.
+    var rows: [[(text: String, box: CGRect)]] = []
+    for item in items.sorted(by: { $0.box.midY < $1.box.midY }) {
+      if let i = rows.firstIndex(where: { row in
+        let ref = row[0].box
+        return abs(ref.midY - item.box.midY) < min(ref.height, item.box.height) * 0.5
+      }) {
+        rows[i].append(item)
+      } else {
+        rows.append([item])
+      }
+    }
+    return rows
+      .map { $0.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ") }
+      .joined(separator: "\n")
+  }
+}
+
+// MARK: - On-demand Vision work for the UI
+
+/// Runs UI-triggered Vision work (highlight boxes, Copy Text) one at a time on its own queue,
+/// never on Swift's shared cooperative pool: Vision calls block, and a burst of them (one per
+/// frame while scrubbing) used to fill that pool and stall everything else in the app.
+/// A newer request with the same key makes queued older ones skip.
+final class VisionWorker: @unchecked Sendable {
+  static let shared = VisionWorker()
+  private let queue = DispatchQueue(label: "opticon.vision.ui", qos: .userInitiated)
+  private let lock = NSLock()
+  private var latest: [String: Int] = [:]
+
+  /// Returns nil if superseded before it started, or if it took longer than `timeout`.
+  func run<T: Sendable>(key: String, timeout: TimeInterval = 8, _ work: @escaping @Sendable () -> T) async -> T? {
+    let generation = lock.withLock { () -> Int in
+      latest[key, default: 0] += 1
+      return latest[key]!
+    }
+    return await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
+      let once = OnceFlag()
+      queue.async { [self] in
+        guard lock.withLock({ latest[key] == generation }) else {
+          if once.claim() { c.resume(returning: nil) }
+          return
+        }
+        let value = work()
+        if once.claim() { c.resume(returning: value) }
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+        if once.claim() { c.resume(returning: nil) }
+      }
+    }
+  }
+}

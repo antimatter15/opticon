@@ -1,0 +1,623 @@
+import AppKit
+import SQLite3
+import XCTest
+@testable import Opticon
+
+final class IndexTests: XCTestCase {
+  private func tempFolder() -> URL {
+    let u = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-idx-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: u) }
+    return u
+  }
+
+  /// A 1600×900 "screen" with lines of text; `extra` is drawn in the bottom-right corner.
+  private func screen(_ lines: [String], extra: String? = nil, shade: CGFloat = 1) -> CGImage {
+    let w = 1600, h = 900
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8,
+                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                               bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor(white: shade, alpha: 1).setFill()
+    NSRect(x: 0, y: 0, width: w, height: h).fill()
+    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 34), .foregroundColor: NSColor.black]
+    for (i, l) in lines.enumerated() {
+      (l as NSString).draw(at: NSPoint(x: 80, y: CGFloat(h - 120 - i * 70)), withAttributes: attrs)
+    }
+    if let extra { (extra as NSString).draw(at: NSPoint(x: 1150, y: 80), withAttributes: attrs) }
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.cgImage!
+  }
+
+  func testHighlightBoxesLandOnTheWord() throws {
+    let lines = ["Alpha Beta Gamma", "illicit little lilies Mammoth WWWW"]
+    let image = screen(lines)
+    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 34)]
+    // Where each word really starts/ends (screen() draws lines at x = 80 on a 1600 px canvas).
+    func expected(_ line: String, _ word: String) -> (x0: CGFloat, x1: CGFloat) {
+      let prefix = String(line[..<line.range(of: word)!.lowerBound])
+      let x0 = 80 + (prefix as NSString).size(withAttributes: attrs).width
+      return (x0 / 1600, (x0 + (word as NSString).size(withAttributes: attrs).width) / 1600)
+    }
+    let ocr = try TileOCREngine().recognize(image, context: nil)
+
+    for (line, word) in [(lines[0], "Gamma"), (lines[1], "Mammoth")] {
+      let rects = HighlightLocator.locate(in: image, lines: ocr, terms: [word.lowercased()])
+      let r = try XCTUnwrap(rects.first, word)
+      let e = expected(line, word)
+      // Within ~8 px of the true word edges.
+      XCTAssertEqual(r.minX, e.x0, accuracy: 0.005, "\(word) left edge")
+      XCTAssertEqual(r.maxX, e.x1, accuracy: 0.005, "\(word) right edge")
+    }
+
+    // The old character-count estimate is visibly off on narrow/wide text; the exact boxes aren't.
+    let estimate = PlaybackModel.matchRects(ocr.filter { $0.text.contains("Mammoth") }, terms: ["mammoth"])[0]
+    let e = expected(lines[1], "Mammoth")
+    XCTAssertGreaterThan(abs(estimate.minX - e.x0), 0.01, "estimate should be off by >16 px here")
+  }
+
+  func testSelectionTextReadsOnlyTheRegionInOrder() {
+    // screen() draws line i with its baseline at y = 900 - 120 - 70 i (bottom-left), x from 80.
+    let image = screen(["First line of the note", "Second line follows here", "Third line is not selected"])
+    // Top-left normalized box covering the first two lines only.
+    let text = SelectionText.read(image, region: CGRect(x: 0.03, y: 0.06, width: 0.6, height: 0.16))
+    XCTAssertEqual(text.components(separatedBy: "\n"), ["First line of the note", "Second line follows here"], text)
+  }
+
+  @MainActor
+  func testSelectionImageCropsAtFullResolution() async throws {
+    let folder = tempFolder()
+    _ = try await writeSegment(in: folder, start: Date(timeIntervalSince1970: 1_700_000_000), count: 2)
+    let model = PlaybackModel()
+    await model.load(folder: folder)
+    for _ in 0..<100 where model.image == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+    model.selection = CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.25)
+    let crop = try XCTUnwrap(model.selectedImage())
+    XCTAssertEqual(crop.width, 320)   // half of 640
+    XCTAssertEqual(crop.height, 90)   // quarter of 360
+    model.step(-1)
+    XCTAssertNil(model.selection, "moving to another frame clears the selection")
+  }
+
+  func testFastRecognitionReadsTextAndSwitchingLevelsResetsCache() throws {
+    let engine = TileOCREngine()
+    let img = screen(["Battery mode still reads this line", "And this second one too"])
+    let fast = try engine.recognize(img, context: "a", level: .fast).map(\.text).joined(separator: " ")
+    XCTAssertTrue(fast.localizedCaseInsensitiveContains("battery"), fast)
+    XCTAssertEqual(engine.stats.full, 1)
+    _ = try engine.recognize(img, context: "a", level: .fast)
+    XCTAssertEqual(engine.stats.skipped, 1)       // same level, same screen: cached
+    _ = try engine.recognize(img, context: "a", level: .accurate)
+    XCTAssertEqual(engine.stats.full, 2)          // level changed: read again, not reused
+  }
+
+  func testBookmarksFollowFramesAndRangeDeletes() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-04/13-00-00.mp4"
+    let ctx = AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Docs", url: "https://example.com/docs")
+    for i in 0..<6 {
+      _ = db.insertFrame(segmentPath: seg, segmentStart: 3000, index: i, time: 3000 + Double(i) * 2, context: ctx)
+    }
+    let region = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1)
+    let a = try XCTUnwrap(db.addBookmark(segmentPath: seg, time: 3002, region: region, kind: .bookmark))
+    _ = try XCTUnwrap(db.addBookmark(segmentPath: seg, time: 3008, region: region, kind: .text))
+    db.setBookmarkText(id: a, text: "Pricing table")
+
+    var all = db.bookmarks()
+    XCTAssertEqual(all.map(\.time), [3008, 3002])            // newest first
+    XCTAssertEqual(all[1].text, "Pricing table")
+    XCTAssertEqual(all[1].region, region)
+    XCTAssertEqual(all[1].frameIndex, 1)
+    XCTAssertEqual(all[1].url, "https://example.com/docs")
+    XCTAssertEqual(all[0].kind, .text)
+    XCTAssertEqual(db.bookmarks(from: 3000, to: 3004).count, 1)
+
+    // Deleting 3000–3004 removes the bookmark at 3002; the one at 3008 now sits at frame 1.
+    db.deleteFrames(segmentPath: seg, from: 3000, to: 3004)
+    all = db.bookmarks()
+    XCTAssertEqual(all.map(\.time), [3008])
+    XCTAssertEqual(all[0].frameIndex, 1)
+
+    // Deleting the recording removes its bookmarks too.
+    db.deleteSegments(pathPrefix: seg)
+    XCTAssertTrue(db.bookmarks().isEmpty)
+  }
+
+  func testFastTextIsReplacedByFullQualityLater() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-04/12-00-00.mp4"
+    var ids: [Int64] = []
+    for i in 0..<5 {
+      ids.append(try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 2000, index: i, time: 2000 + Double(i) * 2, context: nil)))
+    }
+    let line = TextDatabase.TextBox(text: "Quarterly roadmap", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))
+    let misread = TextDatabase.TextBox(text: "Quarterlv roadrnap", rect: line.rect)  // what fast OCR might produce
+    // On battery: frames 0-2 read fast (with a misread); back on power: 3-4 accurate.
+    for id in ids[0..<3] { db.setText(frameID: id, boxes: [misread], fast: true) }
+    for id in ids[3..<5] { db.setText(frameID: id, boxes: [line]) }
+    XCTAssertEqual(db.spanCount(), 2)               // fast and accurate spans never merge
+    XCTAssertEqual(db.fastCount(), 3)
+    XCTAssertEqual(db.stats().pending, 0)           // fast-read frames are searchable, not pending
+    XCTAssertEqual(db.stats().fast, 3)              // …but still count as work in the progress indicator
+    XCTAssertFalse(db.search("roadrnap").isEmpty)
+
+    // On power with the backlog clear: the fast segment is queued for a full-quality read.
+    XCTAssertTrue(db.requeueFastSegment(excluding: nil))
+    XCTAssertEqual(db.fastCount(), 0)
+    XCTAssertEqual(db.stats().pending, 3)
+    XCTAssertTrue(db.search("roadrnap").isEmpty)     // misread text is gone
+    for id in ids[0..<3] { db.setText(frameID: id, boxes: [line]) }
+    XCTAssertEqual(db.stats().pending, 0)
+    XCTAssertEqual(db.spanCount(), 1)               // one accurate span for the whole stretch
+    XCTAssertEqual(db.search("roadmap").first?.start, 2000)
+    XCTAssertFalse(db.requeueFastSegment(excluding: nil))
+  }
+
+  func testTileOCRReusesUnchangedRegions() throws {
+    let engine = TileOCREngine()
+    let lines = ["Quarterly planning notes for Opticon", "Search should find this sentence", "Third line stays put"]
+    let a = try engine.recognize(screen(lines), context: "app")
+    let textA = a.map(\.text).joined(separator: " ")
+    XCTAssertTrue(textA.contains("Opticon"), textA)
+    XCTAssertTrue(textA.contains("sentence"), textA)
+    XCTAssertEqual(engine.stats.full, 1)
+
+    // Identical frame: no OCR at all.
+    _ = try engine.recognize(screen(lines), context: "app")
+    XCTAssertEqual(engine.stats.skipped, 1)
+
+    // A small change: only that region is re-read, the rest comes from the cache.
+    let c = try engine.recognize(screen(lines, extra: "Zebra crossing"), context: "app")
+    let textC = c.map(\.text).joined(separator: " ")
+    XCTAssertEqual(engine.stats.regional, 1)
+    XCTAssertEqual(engine.stats.full, 1)
+    XCTAssertTrue(textC.contains("Zebra"), textC)
+    XCTAssertTrue(textC.contains("Opticon"), textC)
+
+    // A different app invalidates the cache.
+    _ = try engine.recognize(screen(lines, extra: "Zebra crossing"), context: "other")
+    XCTAssertEqual(engine.stats.full, 2)
+
+    // Boxes are normalized with a top-left origin: the first line is near the top.
+    let top = try XCTUnwrap(a.first { $0.text.contains("Quarterly") })
+    XCTAssertLessThan(top.rect.minY, 0.2)
+  }
+
+  func testInferAppAndURLFromMenuBarAndAddressBar() {
+    func box(_ t: String, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat = 0.05) -> TextDatabase.TextBox {
+      .init(text: t, rect: CGRect(x: x, y: y, width: w, height: 0.015))
+    }
+    // Chrome: menu bar says "Chrome", address bar has the URL below the tab strip.
+    let chrome = ContextInference.infer(from: [
+      box("Chrome", 0.025, 0.004), box("File", 0.06, 0.004), box("Edit", 0.08, 0.004),
+      box("X Home / X", 0.10, 0.035, 0.1), box("example.com/s/alex/21ac6ab2", 0.08, 0.07, 0.3),
+      box("Some page text with example.com in it", 0.2, 0.5, 0.4),
+    ])
+    XCTAssertEqual(chrome?.url, "example.com/s/alex/21ac6ab2")
+    XCTAssertEqual(ContextInference.key(app: chrome?.app, bundleID: chrome?.bundleID, url: chrome?.url), "example.com")
+    if ContextInference.installedApps["chrome"] != nil || ContextInference.installedApps["google chrome"] != nil {
+      XCTAssertEqual(chrome?.app, "Google Chrome")
+    }
+
+    // A non-browser never gets a URL even if one is visible near the top.
+    let term = ContextInference.infer(from: [box("iTerm2 Shell Edit View", 0.025, 0.004, 0.2),
+                                             box("tidal.chat/rooms/648114bd", 0.1, 0.07, 0.3)])
+    XCTAssertEqual(term?.app?.lowercased().hasPrefix("iterm"), true)
+    XCTAssertNil(term?.url)
+
+    // Truncated tab titles aren't URLs.
+    let tabs = ContextInference.infer(from: [box("Chrome", 0.025, 0.004), box("L. Trai", 0.3, 0.035), box("O Lab", 0.1, 0.035)])
+    XCTAssertNil(tabs?.url)
+
+    // No menu bar (full-screen app) → unknown.
+    XCTAssertNil(ContextInference.infer(from: [box("Just body text", 0.2, 0.4)]))
+    XCTAssertEqual(ContextInference.host(of: "https://www.github.com/x"), "github.com")
+    XCTAssertEqual(ContextInference.infer(from: [box("Chrome", 0.025, 0.004), box("x.com/home", 0.1, 0.07)])?.url, "x.com/home")
+  }
+
+  func testBuildRunsMergesAndSplitsOnGaps() {
+    let s: [TextDatabase.AppSample] = [
+      .init(time: 0, app: "Google Chrome", bundleID: nil, url: "https://github.com/a"),
+      .init(time: 2, app: "Google Chrome", bundleID: nil, url: "https://github.com/b"),
+      .init(time: 4, app: "iTerm2", bundleID: nil, url: nil),
+      .init(time: 6, app: "iTerm2", bundleID: nil, url: nil),
+      .init(time: 1000, app: "iTerm2", bundleID: nil, url: nil),  // long gap → new run
+    ]
+    let (runs, legend) = PlaybackModel.buildRuns(s)
+    XCTAssertEqual(runs.map(\.key), ["github.com", "iTerm2", "iTerm2"])
+    XCTAssertEqual(runs[0].end, 4)
+    XCTAssertEqual(legend.first?.key, "iTerm2")
+  }
+
+  func testPaletteHasNoCollisionsWithinADay() {
+    let keys = ["iTerm2", "docs.google.com", "x.com", "Messages", "turns.dev", "github.com", "Slack", "Figma"]
+    XCTAssertEqual(Set(AppPalette.assign(keys).values).count, keys.count)
+    XCTAssertEqual(AppPalette.assign(keys)[keys[0]], AppPalette.preferred(keys[0]))  // busiest keeps its color
+  }
+
+  func testBurstOfFramesIsFullyIndexedViaSpill() async throws {
+    let folder = tempFolder()
+    let idx = try XCTUnwrap(TextIndexer(folder: folder))
+    idx.activeSegmentPath = { "2026-01-01/active.mp4" }  // pretend the segment is still open
+    let segment = folder.appendingPathComponent("2026-01-01/active.mp4")
+    // 12 frames at once: live OCR takes 3, the rest must be spilled, not left for the segment to close.
+    for i in 0..<12 {
+      idx.frameCaptured(screen(["Burst frame number \(i) with words"]), segment: segment, segmentStart: Date(timeIntervalSince1970: 1_700_000_000),
+                        index: i, time: Date(timeIntervalSince1970: 1_700_000_000 + Double(i) * 2), context: nil)
+    }
+    var pending = idx.db.stats().pending
+    for _ in 0..<300 where pending > 0 {
+      try await Task.sleep(nanoseconds: 100_000_000)
+      pending = idx.db.stats().pending
+      if pending > 0 { idx.runBackfillSoon() }
+    }
+    XCTAssertEqual(pending, 0)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: idx.spillFolder.path), "burst should have spilled")
+    XCTAssertEqual(idx.spilledCount, 0)
+    XCTAssertFalse(idx.db.search("burst").isEmpty)
+  }
+
+  func testGrowTerminatesWithEmptyBoxes() {
+    // A box clamped to zero width (it was entirely off-image) used to make grow() loop forever.
+    let empty = CGRect(x: 1, y: 0.25, width: 0, height: 0.02)
+    let out = TileOCREngine.grow([CGRect(x: 0.9, y: 0.2, width: 0.1, height: 0.1)], toCover: [empty, CGRect(x: 0.5, y: 0.22, width: 0.45, height: 0.02)])
+    XCTAssertEqual(out.count, 1)
+    XCTAssertEqual(out[0].minX, 0.5, accuracy: 1e-9)
+  }
+
+  func testRegionsStayInsideImage() {
+    // A cached box that pokes just outside the frame (Vision does this) must not push the
+    // region of interest out of bounds.
+    let grown = TileOCREngine.grow([CGRect(x: 0.0, y: 0.2, width: 0.3, height: 0.1)],
+                                   toCover: [CGRect(x: -3.4e-9, y: 0.22, width: 0.5, height: 0.03)])
+    let r = TileOCREngine.clampToUnit(grown[0])
+    XCTAssertGreaterThanOrEqual(r.minX, 0)
+    XCTAssertLessThanOrEqual(r.maxX, 1)
+    XCTAssertEqual(r.width, 0.5, accuracy: 1e-6)
+  }
+
+  func testLineSpansSearchHighlightsAndDelete() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-04/10-00-00.mp4"
+    let ctx = AppContext(app: "Google Chrome", bundleID: "com.google.Chrome", window: "Pricing — Acme",
+                         url: "https://acme.example/pricing", windows: [.init(app: "Slack", title: "general")])
+    var ids: [Int64] = []
+    for i in 0..<6 {
+      ids.append(try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 1000, index: i, time: 1000 + Double(i) * 2, context: ctx)))
+    }
+    let invoice = TextDatabase.TextBox(text: "Invoice total due Friday", rect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.04))
+    let header = TextDatabase.TextBox(text: "Header line", rect: CGRect(x: 0.1, y: 0.02, width: 0.2, height: 0.03))
+    for id in ids[0..<3] { db.setText(frameID: id, boxes: [header, invoice]) }      // 1000–1004
+    db.setText(frameID: ids[3], boxes: [.init(text: "Something else", rect: CGRect(x: 0.1, y: 0.5, width: 0.2, height: 0.03))])  // 1006
+    for id in ids[4..<6] { db.setText(frameID: id, boxes: [invoice]) }             // 1008–1010
+
+    // Three frames of the same screen are one span per line, not three copies.
+    XCTAssertEqual(db.stats().lines, 3)
+    XCTAssertEqual(db.spanCount(), 4)  // header, invoice ×2 (it vanished at 1006), something else
+
+    // One result for the whole stretch, jumping to the latest moment.
+    let hits = db.search("invo")
+    XCTAssertEqual(hits.count, 1)
+    XCTAssertEqual(hits[0].start, 1000)
+    XCTAssertEqual(hits[0].time, 1010)
+    XCTAssertEqual(hits[0].frameIndex, 5)
+    XCTAssertEqual(hits[0].url, "https://acme.example/pricing")
+    XCTAssertTrue(hits[0].snippet.contains("[Invoice]"), hits[0].snippet)
+
+    // All words must be on screen together: "header" left the screen before 1008.
+    XCTAssertEqual(db.search("invoice header").first?.time, 1004)
+    XCTAssertTrue(db.search("invoice something").isEmpty)
+
+    // The frame where the line wasn't visible doesn't get its box.
+    XCTAssertEqual(db.boxes(segmentPath: seg, frameIndex: 3).map(\.text), ["Something else"])
+    XCTAssertEqual(Set(db.boxes(segmentPath: seg, frameIndex: 1).map(\.text)), ["Header line", "Invoice total due Friday"])
+
+    // Context (URL/title) matches.
+    XCTAssertFalse(db.search("acme pricing").isEmpty)
+    XCTAssertEqual(db.context(segmentPath: seg, frameIndex: 0), ctx)
+    XCTAssertEqual(db.matchingRanges("invoice").first?.lowerBound, 1000)
+
+    // Delete frames 1–2 (1002–1004): spans are trimmed to the remaining frames, frames renumbered.
+    db.deleteFrames(segmentPath: seg, from: 1002, to: 1004)
+    XCTAssertEqual(Set(db.boxes(segmentPath: seg, frameIndex: 0).map(\.text)), ["Header line", "Invoice total due Friday"])
+    XCTAssertEqual(db.search("invoice header").first?.time, 1000)
+    XCTAssertEqual(db.search("invoice").first?.frameIndex, 3)  // old frame 5
+    db.deleteFrames(segmentPath: seg, from: 1000, to: 1000)
+    XCTAssertTrue(db.search("header").isEmpty)
+    XCTAssertEqual(db.stats().lines, 2)  // "Header line" no longer stored
+
+    let rects = PlaybackModel.matchRects([invoice], terms: ["total"])
+    XCTAssertEqual(rects.count, 1)
+    XCTAssertGreaterThan(rects[0].minX, 0.1)
+  }
+
+  func testMigratesPerFrameTextToSpans() throws {
+    let folder = tempFolder()
+    // An index in the old format: one texts row per distinct screen, boxes per text.
+    var raw: OpaquePointer?
+    sqlite3_open(folder.appendingPathComponent("opticon.sqlite").path, &raw)
+    sqlite3_exec(raw, """
+      CREATE TABLE segments(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, start REAL NOT NULL);
+      CREATE TABLE contexts(id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, app TEXT, bundle_id TEXT, window TEXT, url TEXT, windows_json TEXT);
+      CREATE TABLE texts(id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+      CREATE TABLE frames(id INTEGER PRIMARY KEY, segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+        frame_index INTEGER NOT NULL, time REAL NOT NULL, context_id INTEGER REFERENCES contexts(id),
+        ocr_state INTEGER NOT NULL DEFAULT 0, text_id INTEGER REFERENCES texts(id), UNIQUE(segment_id, frame_index));
+      CREATE INDEX frames_text ON frames(text_id, time);
+      CREATE TABLE boxes(text_id INTEGER NOT NULL REFERENCES texts(id) ON DELETE CASCADE, text TEXT NOT NULL, x REAL, y REAL, w REAL, h REAL);
+      CREATE VIRTUAL TABLE texts_fts USING fts5(body, content='texts', content_rowid='id');
+      INSERT INTO segments VALUES (1, '2026-11-02/09-00-00.mp4', 5000);
+      INSERT INTO texts VALUES (1, 'a', 'Draft one'), (2, 'b', 'Draft two');
+      INSERT INTO boxes VALUES (1, 'Quarterly memo', 0.1, 0.1, 0.3, 0.03), (1, 'Draft one', 0.1, 0.2, 0.3, 0.03),
+                               (2, 'Quarterly memo', 0.1, 0.1, 0.3, 0.03), (2, 'Draft two', 0.1, 0.2, 0.3, 0.03);
+      INSERT INTO frames(segment_id, frame_index, time, ocr_state, text_id) VALUES
+        (1, 0, 5000, 1, 1), (1, 1, 5002, 1, 1), (1, 2, 5004, 1, 2), (1, 3, 5006, 1, 2), (1, 4, 5008, 0, NULL);
+      """, nil, nil, nil)
+    sqlite3_close(raw)
+
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    XCTAssertTrue(db.needsSpanMigration)
+    db.migrateToSpans()
+    XCTAssertFalse(db.needsSpanMigration)
+
+    // "Quarterly memo" stayed put across both versions of the draft: one span.
+    XCTAssertEqual(db.spanCount(), 3)
+    let memo = db.search("quarterly")
+    XCTAssertEqual(memo.count, 1)
+    XCTAssertEqual(memo[0].start, 5000)
+    XCTAssertEqual(memo[0].time, 5006)
+    XCTAssertEqual(db.search("draft two").first?.start, 5004)
+    XCTAssertEqual(Set(db.boxes(segmentPath: "2026-11-02/09-00-00.mp4", frameIndex: 1).map(\.text)), ["Quarterly memo", "Draft one"])
+    XCTAssertEqual(db.stats().pending, 1)
+
+    // The migrated index keeps working for new frames.
+    let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-02/09-00-00.mp4", segmentStart: 5000, index: 4, time: 5008, context: nil))
+    db.setText(frameID: id, boxes: [.init(text: "Quarterly memo", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))])
+    XCTAssertEqual(db.search("quarterly").first?.time, 5008)
+    XCTAssertEqual(db.spanCount(), 3)
+  }
+
+  private func writeSegment(in folder: URL, start: Date, count: Int, step: TimeInterval = 2) async throws -> URL {
+    let url = SegmentFormat.newSegmentURL(in: folder, at: start)
+    let w = try XCTUnwrap(SegmentWriter(url: url, width: 640, height: 360))
+    for i in 0..<count {
+      var ok = false
+      for _ in 0..<100 where !ok {
+        ok = w.append(screen(["Frame number \(i)"], shade: CGFloat(i) / CGFloat(count)), capturedAt: start.addingTimeInterval(Double(i) * step))
+        if !ok { try await Task.sleep(nanoseconds: 5_000_000) }
+      }
+      XCTAssertTrue(ok)
+    }
+    w.finish()
+    return url
+  }
+
+  func testDeleteRangeTrimsAndRemovesSegments() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let a = try await writeSegment(in: folder, start: base, count: 10)
+    let b = try await writeSegment(in: folder, start: base.addingTimeInterval(100), count: 5)
+    for seg in RecordingsLibrary.loadSegments(in: folder) {
+      db.insertSegmentIfMissing(path: RecordingEditor.relativePath(seg.url, in: folder),
+                                start: seg.start.timeIntervalSince1970, times: seg.frameTimes)
+    }
+    XCTAssertEqual(db.stats().frames, 15)
+    // Brightness of every original frame of A, decoded before editing.
+    let before = await FrameDecoder()
+    let segA = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder).first { $0.url.lastPathComponent == a.lastPathComponent })
+    var original: [CGFloat] = []
+    for i in 0..<10 {
+      let im = await before.image(segment: segA, index: i)
+      original.append(gray(try XCTUnwrap(im)))
+    }
+
+    // Frames 3,4,5 of A (t+6...t+10) and all of B.
+    let r1 = try RecordingEditor.deleteRange(base.addingTimeInterval(6)...base.addingTimeInterval(10), folder: folder, db: db)
+    XCTAssertEqual(r1.framesDeleted, 3)
+    XCTAssertEqual(r1.segmentsTrimmed, 1)
+    let r2 = try RecordingEditor.deleteRange(base.addingTimeInterval(90)...base.addingTimeInterval(200), folder: folder, db: db)
+    XCTAssertEqual(r2.segmentsDeleted, 1)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: b.path))
+
+    let segs = RecordingsLibrary.loadSegments(in: folder)
+    XCTAssertEqual(segs.count, 1)
+    XCTAssertEqual(segs[0].url.lastPathComponent, a.lastPathComponent)
+    XCTAssertEqual(segs[0].frameTimes, [0, 2, 4, 12, 14, 16, 18].map { base.timeIntervalSince1970 + $0 })
+    XCTAssertEqual(db.stats().frames, 7)
+
+    // The rewritten video has exactly the kept frames, in order: frame 3 is old frame 6.
+    let decoder = await FrameDecoder()
+    for (newIndex, oldIndex) in [(0, 0), (2, 2), (3, 6), (6, 9)] {
+      let decoded = await decoder.image(segment: segs[0], index: newIndex)
+      let img = try XCTUnwrap(decoded)
+      XCTAssertEqual(gray(img), original[oldIndex], accuracy: 0.02, "new frame \(newIndex)")
+    }
+  }
+
+  /// Brightness of a background pixel (bottom-left corner area, away from text).
+  private func gray(_ img: CGImage) -> CGFloat {
+    var px = [UInt8](repeating: 0, count: 4)
+    let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.draw(img, in: CGRect(x: -20, y: -20, width: CGFloat(img.width), height: CGFloat(img.height)))
+    return CGFloat(px[1]) / 255
+  }
+
+  @MainActor
+  func testSearchSelectionSurvivesRefreshedResults() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    // Three separate sessions (far apart in time) mentioning "budget".
+    for k in 0..<3 {
+      let start = base.addingTimeInterval(Double(k) * 1000)
+      let url = try await writeSegment(in: folder, start: start, count: 3)
+      let rel = RecordingEditor.relativePath(url, in: folder)
+      for i in 0..<3 {
+        let id = try XCTUnwrap(db.insertFrame(segmentPath: rel, segmentStart: start.timeIntervalSince1970, index: i,
+                                              time: start.timeIntervalSince1970 + Double(i) * 2, context: nil))
+        db.setText(frameID: id, boxes: [.init(text: "Budget review \(k)", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))])
+      }
+    }
+    let model = PlaybackModel()
+    model.database = db
+    await model.load(folder: folder)
+    model.query = "budget"
+    for _ in 0..<100 where model.hits.count < 3 { try await Task.sleep(nanoseconds: 20_000_000) }
+    XCTAssertEqual(model.hits.count, 3)
+    XCTAssertEqual(Set(model.hits.map(\.id)).count, 3)
+
+    model.selectHit(1)
+    let selectedID = model.hits[1].id
+    // Results refresh (e.g. typing a trailing space) after the selection was made.
+    model.query = "budget "
+    try await Task.sleep(nanoseconds: 600_000_000)
+    XCTAssertEqual(model.selectedHit.map { model.hits[$0].id }, selectedID)
+  }
+
+}
+
+@MainActor
+final class BookmarkSelectionTests: XCTestCase {
+  func testClickCommandShiftArrowsAndDelete() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-bm-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let seg = "2026-11-04/14-00-00.mp4"
+    for i in 0..<5 {
+      _ = db.insertFrame(segmentPath: seg, segmentStart: 4000, index: i, time: 4000 + Double(i), context: nil)
+      db.addBookmark(segmentPath: seg, time: 4000 + Double(i), region: CGRect(x: 0, y: 0, width: 0.5, height: 0.5), kind: .bookmark)
+    }
+    let m = BookmarksModel(db: db, folder: folder)
+    m.reload()
+    for _ in 0..<50 where m.bookmarks.count < 5 { try await Task.sleep(nanoseconds: 10_000_000) }
+    let b = m.bookmarks  // newest first
+    XCTAssertEqual(b.count, 5)
+
+    m.click(b[1], modifiers: [])
+    XCTAssertEqual(m.selection, [b[1].id])
+    m.click(b[3], modifiers: .shift)                   // range 1...3
+    XCTAssertEqual(m.selection, Set(b[1...3].map(\.id)))
+    m.click(b[2], modifiers: .command)                 // toggle one off
+    XCTAssertEqual(m.selection, [b[1].id, b[3].id])
+    m.move(1)                                          // single selection after the last selected
+    XCTAssertEqual(m.selection, [b[4].id])
+    m.move(1)                                          // clamps at the end
+    XCTAssertEqual(m.selection, [b[4].id])
+    m.selectAll()
+    XCTAssertEqual(m.selection.count, 5)
+
+    m.selection = [b[0].id, b[2].id]
+    m.deleteSelected()
+    XCTAssertEqual(m.bookmarks.map(\.id), [b[1].id, b[3].id, b[4].id])
+    XCTAssertEqual(db.bookmarks().count, 3)
+    XCTAssertTrue(m.selection.isEmpty)
+  }
+}
+
+final class SkylineLayoutTests: XCTestCase {
+  func testPacksWithoutOverlapOrShrinking() {
+    let layout = SkylineLayout(spacing: 10)
+    let sizes = [CGSize(width: 500, height: 300), CGSize(width: 200, height: 80), CGSize(width: 200, height: 80),
+                 CGSize(width: 300, height: 120), CGSize(width: 1400, height: 200), CGSize(width: 150, height: 60)]
+    let (frames, height) = layout.place(sizes: sizes, width: 1000)
+
+    // Kept at full size, except the one wider than the container (narrowed, same shape).
+    for (f, s) in zip(frames, sizes) where s.width <= 1000 { XCTAssertEqual(f.size, s) }
+    XCTAssertEqual(frames[4].width, 1000)
+    XCTAssertEqual(frames[4].height, 200 * 1000 / 1400, accuracy: 0.01)
+
+    // Nothing overlaps and everything stays inside the width.
+    for i in frames.indices {
+      XCTAssertLessThanOrEqual(frames[i].maxX, 1000.5)
+      for j in frames.indices where j > i { XCTAssertFalse(frames[i].intersects(frames[j]), "\(i) overlaps \(j)") }
+    }
+    // The small items sit beside the tall first one (filling the gap), not below it.
+    XCTAssertEqual(frames[1].minY, 0)
+    XCTAssertEqual(frames[2].minY, 0)
+    XCTAssertLessThan(frames[3].minY, frames[0].maxY)
+    // Roughly ordered: the full-width one comes after the first row.
+    XCTAssertGreaterThanOrEqual(frames[4].minY, frames[0].maxY)
+    XCTAssertEqual(height, frames.map(\.maxY).max()!)
+  }
+}
+
+final class IdleCompactionTests: XCTestCase {
+  private func sig(_ v: UInt8, count: Int = 400, poke: Int? = nil) -> IdleCompactor.Signature {
+    var b = [UInt8](repeating: v, count: count)
+    if let poke { b[poke] = v &+ 80 }  // one block changed, like the cursor moving
+    return IdleCompactor.Signature(blocks: b)
+  }
+
+  func testFindsLongUnchangedStretchesOnly() {
+    // 0-4 changing, 5-74 the same (with the "cursor" moving), 75-79 changing; 2 s apart.
+    var sigs: [IdleCompactor.Signature] = (0..<5).map { sig(UInt8($0 * 40)) }
+    sigs += (0..<70).map { sig(200, poke: $0 % 3 == 0 ? $0 % 400 : nil) }
+    sigs += (0..<5).map { sig(UInt8(10 + $0 * 30)) }
+    let times = (0..<80).map { Double($0) * 2 }
+    XCTAssertEqual(IdleCompactor.staticRuns(sigs, times: times), [5...74])
+
+    // Under two minutes: not compacted.
+    XCTAssertEqual(IdleCompactor.staticRuns(Array(sigs[0..<50]), times: Array(times[0..<50])), [])
+    // A capture gap (computer asleep) splits the stretch.
+    var gapped = times
+    for i in 10..<80 { gapped[i] += 600 }
+    XCTAssertEqual(IdleCompactor.staticRuns(sigs, times: gapped), [10...74])  // 5...9 alone is too short
+  }
+
+  func testCompactsARealSegment() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-idle-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    let url = SegmentFormat.newSegmentURL(in: folder, at: start)
+    let w = try XCTUnwrap(SegmentWriter(url: url, width: 320, height: 200))
+    func frame(_ shade: CGFloat) -> CGImage {
+      let ctx = CGContext(data: nil, width: 320, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+      ctx.setFillColor(CGColor(red: shade, green: 0.4, blue: 1 - shade, alpha: 1))
+      ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 200))
+      return ctx.makeImage()!
+    }
+    for i in 0..<100 {
+      // Changing frames alternate between clearly different colors; the middle stays put.
+      let shade: CGFloat = (10..<80).contains(i) ? 0.5 : (i % 2 == 0 ? 0.0 : 1.0)
+      var ok = false
+      for _ in 0..<100 where !ok {
+        ok = w.append(frame(shade), capturedAt: start.addingTimeInterval(Double(i) * 2))
+        if !ok { try await Task.sleep(nanoseconds: 5_000_000) }
+      }
+    }
+    w.finish()
+    let rel = RecordingEditor.relativePath(url, in: folder)
+    let t = (0..<100).map { start.timeIntervalSince1970 + Double($0) * 2 }
+    for i in 0..<100 {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: rel, segmentStart: t[0], index: i, time: t[i], context: nil))
+      let line = (10..<80).contains(i) ? "Static document text" : "Changing frame \(i)"
+      db.setText(frameID: id, boxes: [.init(text: line, rect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.05))])
+    }
+    db.addBookmark(segmentPath: rel, time: t[40], region: CGRect(x: 0, y: 0, width: 0.5, height: 0.5), kind: .bookmark)
+    XCTAssertEqual(db.nextSegmentToCompact(excluding: nil), rel)
+
+    let removed = try IdleCompactor.compact(segmentPath: rel, folder: folder, db: db)
+    XCTAssertEqual(removed, 68)                                   // frames 11...78
+    let seg = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder).first)
+    XCTAssertEqual(seg.frameTimes.count, 32)
+    XCTAssertEqual(seg.frameTimes[10], t[10])
+    XCTAssertEqual(seg.frameTimes[11], t[79])
+    XCTAssertEqual(db.stats().frames, 32)
+    XCTAssertEqual(db.idlePeriods(from: 0, to: .greatestFiniteMagnitude), [t[10]...t[79]])
+    // The unchanged text still covers the whole stretch; the bookmark moved to its first frame.
+    let hit = try XCTUnwrap(db.search("static document").first)
+    XCTAssertEqual(hit.start, t[10])
+    XCTAssertEqual(hit.time, t[79])
+    XCTAssertEqual(db.bookmarks().first?.time, t[10])
+    XCTAssertEqual(db.boxes(segmentPath: rel, frameIndex: 11).map(\.text), ["Static document text"])
+    XCTAssertNil(db.nextSegmentToCompact(excluding: nil))         // done; not checked again
+    // The rewritten video still decodes at its last frame.
+    let last = await FrameDecoder().image(segment: seg, index: 31)
+    XCTAssertNotNil(last)
+  }
+}

@@ -1,0 +1,269 @@
+import AppKit
+import Combine
+import SwiftUI
+
+@MainActor
+final class StatusBarController: NSObject, NSMenuDelegate {
+  private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+  private let controller: RecordingController
+  private let actions: AppActions
+  private var bag = Set<AnyCancellable>()
+  private var headerItem: NSMenuItem?
+  private var countdownTimer: Timer?
+
+  init(controller: RecordingController, actions: AppActions) {
+    self.controller = controller
+    self.actions = actions
+    super.init()
+    let menu = NSMenu()
+    menu.delegate = self
+    statusItem.menu = menu
+    controller.$state.sink { [weak self] s in self?.updateIcon(s) }.store(in: &bag)
+  }
+
+  private func updateIcon(_ state: RecordingController.State) {
+    let symbol: String
+    switch state {
+    case .recording: symbol = "record.circle"
+    case .pausedByUser, .pausedSystem, .pausedPlayback: symbol = "pause.circle"
+    case .pausedIncognito: symbol = "eye.slash.circle"
+    case .pausedChromePermission, .pausedChromeUnresponsive, .needsScreenPermission, .notSetUp:
+      symbol = "exclamationmark.circle"
+    }
+    let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+    let image = NSImage(systemSymbolName: symbol, accessibilityDescription: state.title)?
+      .withSymbolConfiguration(config)
+    image?.isTemplate = true
+    statusItem.button?.image = image
+    statusItem.button?.toolTip = "Opticon — \(state.title)"
+  }
+
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    menu.removeAllItems()
+    let state = controller.state
+
+    let header = NSMenuItem(title: headerTitle(state), action: nil, keyEquivalent: "")
+    header.isEnabled = false
+    header.image = dot(state == .recording ? .systemRed : .systemGray)
+    menu.addItem(header)
+    headerItem = header
+
+    switch state {
+    case .notSetUp:
+      menu.addItem(item("Finish Setup…", #selector(showOnboarding), icon: "checklist"))
+    case .needsScreenPermission:
+      menu.addItem(item("Grant Screen Recording Access…", #selector(openScreenRecordingSettings), icon: "lock.open"))
+    case .pausedChromePermission:
+      if let what = controller.incognito.missingPermission {
+        let note = NSMenuItem(title: "Needs \(what)", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        menu.addItem(note)
+      }
+      menu.addItem(item("Grant Accessibility Access…", #selector(grantAccessibility), icon: "lock.open"))
+    default:
+      break
+    }
+
+    if state != .notSetUp {
+      if controller.isUserPaused {
+        menu.addItem(item("Resume Recording", #selector(resume), key: "p", icon: "play.fill"))
+      } else {
+        // A row of pause lengths: 15m · 30m · 1h · ∞
+        menu.addItem(.sectionHeader(title: "Pause for"))
+        let strip = NSMenuItem()
+        let view = NSHostingView(rootView: PauseStrip(
+          minutes: Settings.pausePresetMinutes,
+          onSelect: { [weak self, weak menu] minutes in
+            menu?.cancelTracking()
+            self?.controller.pause(minutes: minutes)
+          }))
+        view.frame.size = NSSize(width: 220, height: view.fittingSize.height)
+        view.autoresizingMask = [.width]  // stretch to the menu's width
+        strip.view = view
+        menu.addItem(strip)
+      }
+    }
+
+    menu.addItem(.separator())
+    let playback = item("Playback", #selector(openPlayback), key: "r", icon: "clock.arrow.circlepath")
+    playback.toolTip = "Or hold ⌘⇧ and scroll anywhere"
+    menu.addItem(playback)
+    menu.addItem(item("Browse Recordings…", #selector(openLibrary), key: "b", icon: "film.stack"))
+    menu.addItem(item("Bookmarks…", #selector(openBookmarks), key: "k", icon: "bookmark"))
+    menu.addItem(item("Open Recordings Folder", #selector(openFolder), icon: "folder"))
+    let deleteItem = NSMenuItem(title: "Delete Recent", action: nil, keyEquivalent: "")
+    deleteItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+    let sub = NSMenu()
+    for (title, secs) in [("Last 5 Minutes", 300.0), ("Last 15 Minutes", 900.0), ("Last Hour", 3600.0)] {
+      let i = NSMenuItem(title: title, action: #selector(deleteRecent(_:)), keyEquivalent: "")
+      i.target = self
+      i.representedObject = secs
+      sub.addItem(i)
+    }
+    let today = NSMenuItem(title: "Today", action: #selector(deleteRecent(_:)), keyEquivalent: "")
+    today.target = self
+    sub.addItem(today)
+    sub.addItem(.separator())
+    let custom = NSMenuItem(title: "Choose a Range in Playback…", action: #selector(openPlayback), keyEquivalent: "")
+    custom.target = self
+    sub.addItem(custom)
+    deleteItem.submenu = sub
+    menu.addItem(deleteItem)
+
+    menu.addItem(.separator())
+    menu.addItem(item("Settings…", #selector(openSettings), key: ",", icon: "gearshape"))
+    menu.addItem(item("Quit Opticon", #selector(quit), key: "q", icon: "power"))
+  }
+
+  /// Every item gets an icon so titles share one text column (macOS adds some icons on its own).
+  private func item(_ title: String, _ action: Selector, key: String = "", icon: String) -> NSMenuItem {
+    let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+    i.target = self
+    i.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+    return i
+  }
+
+  private func dot(_ color: NSColor) -> NSImage {
+    NSImage(size: NSSize(width: 8, height: 8), flipped: false) { r in
+      color.setFill()
+      NSBezierPath(ovalIn: r).fill()
+      return true
+    }
+  }
+
+  @objc private func resume() { controller.resume() }
+  @objc private func deleteRecent(_ sender: NSMenuItem) {
+    let secs = sender.representedObject as? TimeInterval
+    actions.confirmDelete(last: secs, label: secs == nil ? "today" : "the " + sender.title.lowercased())
+  }
+
+  /// Header text, with a live countdown during a timed pause.
+  private func headerTitle(_ state: RecordingController.State) -> String {
+    if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
+      return "Paused — Private window open in \(b)"
+    }
+    guard state == .pausedByUser, let until = Settings.shared.pauseUntil else { return state.title }
+    let left = max(0, Int(ceil(until.timeIntervalSinceNow)))
+    let time = left >= 3600
+      ? String(format: "%d:%02d:%02d", left / 3600, left / 60 % 60, left % 60)
+      : String(format: "%d:%02d", left / 60, left % 60)
+    return "Paused — resumes in \(time)"
+  }
+
+  func menuWillOpen(_ menu: NSMenu) {
+    let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.headerItem?.title = self.headerTitle(self.controller.state)
+      }
+    }
+    RunLoop.main.add(t, forMode: .common)
+    countdownTimer = t
+  }
+
+  func menuDidClose(_ menu: NSMenu) {
+    countdownTimer?.invalidate()
+    countdownTimer = nil
+  }
+  @objc private func openPlayback() { actions.showPlayback() }
+  @objc private func openLibrary() { actions.showLibrary() }
+  @objc private func openBookmarks() { actions.showBookmarks() }
+  @objc private func openSettings() { actions.showSettings() }
+  @objc private func showOnboarding() { actions.showOnboarding() }
+  @objc private func openFolder() {
+    let folder = Settings.shared.storageFolder
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    NSWorkspace.shared.open(folder)
+  }
+  @objc private func openScreenRecordingSettings() { guidedRequest(.screenRecording) }
+  @objc private func grantAccessibility() { guidedRequest(.accessibility) }
+
+  /// The guided System Settings flow, with the card flying out of the menu bar icon.
+  private func guidedRequest(_ kind: PermissionKind) {
+    let rect = statusItem.button?.window?.frame ?? .zero
+    Task { @MainActor in
+      let result = await AskForPermission.request(kind, sourceRectInScreen: rect)
+      if case .unavailable = result {
+        kind == .screenRecording ? Permissions.openScreenRecordingSettings() : Permissions.openAccessibilitySettings()
+      }
+    }
+  }
+
+  @objc private func requestChromeAccess() {
+    Task {
+      let ok = await controller.incognito.requestPermission()
+      if !ok { Permissions.openAutomationSettings() }
+    }
+  }
+  @objc private func quit() { NSApp.terminate(nil) }
+}
+
+/// Row of equal-width pause buttons: [15m] [30m] [1h] [∞]
+struct PauseStrip: View {
+  let minutes: [Int]
+  let onSelect: (Int?) -> Void
+
+  var body: some View {
+    HStack(spacing: 6) {
+      ForEach(minutes, id: \.self) { m in
+        Segment(label: m >= 60 && m % 60 == 0 ? "\(m / 60)h" : "\(m)m",
+                help: "Pause for \(m) minutes") { onSelect(m) }
+      }
+      Segment(label: "∞", help: "Pause until you resume") { onSelect(nil) }
+    }
+    .padding(.horizontal, 12)
+    .padding(.top, 2)
+    .padding(.bottom, 6)
+    .frame(maxWidth: .infinity)
+  }
+
+  private struct Segment: View {
+    let label: String
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+      Button(action: action) {
+        Text(label)
+          .font(.system(size: 13, weight: .medium).monospacedDigit())
+          .lineLimit(1)
+          .frame(maxWidth: .infinity, minHeight: 26)
+          .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(hover ? Color.accentColor : Color.primary.opacity(0.08)))
+          .foregroundStyle(hover ? Color.white : Color.primary)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .onHover { hover = $0 }
+      .help(help)
+    }
+  }
+}
+
+/// Window-opening entry points shared by the menu, hotkey and onboarding.
+@MainActor
+protocol AppActions: AnyObject {
+  func showPlayback()
+  func showLibrary()
+  func showBookmarks()
+  func showSettings()
+  func showOnboarding()
+  /// nil = since midnight.
+  func confirmDelete(last seconds: TimeInterval?, label: String)
+}
+
+enum Permissions {
+  static func openScreenRecordingSettings() {
+    open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+  }
+  static func openAccessibilitySettings() {
+    open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+  }
+  static func openAutomationSettings() {
+    open("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+  }
+  private static func open(_ s: String) {
+    if let url = URL(string: s) { NSWorkspace.shared.open(url) }
+  }
+}

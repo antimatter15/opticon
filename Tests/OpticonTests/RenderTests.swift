@@ -1,0 +1,207 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Opticon
+
+/// Renders the setup screens to PNGs in build/shots for visual review. Opt in with OPTICON_RENDER=1.
+@MainActor
+final class RenderTests: XCTestCase {
+  func testRenderOnboarding() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    let incognito = IncognitoMonitor()
+    let perms = PermissionState(incognito: incognito)
+    let savedExcluded = Settings.shared.excludedApps
+    defer { Settings.shared.excludedApps = savedExcluded }
+    Settings.shared.excludedApps = ["com.apple.MobileSMS"]
+    let savedSites = Settings.shared.excludedSites
+    defer { Settings.shared.excludedSites = savedSites }
+    Settings.shared.excludedSites = ["chase.com"]
+    for step in SetupStep.allCases {
+      let view = OnboardingView(settings: Settings.shared, perms: perms, incognito: incognito, finish: { _ in }, step: step, restoresProgress: false)
+      try snapshot(view, size: NSSize(width: 760, height: 520), to: out.appendingPathComponent("onboarding-\(step.rawValue).png"))
+    }
+    let ctl = RecordingController()
+    try snapshot(SettingsView(settings: Settings.shared, perms: perms, controller: ctl, status: IndexStatus(), runSetup: {}, height: 1500),
+                 size: NSSize(width: 520, height: 1500), to: out.appendingPathComponent("settings.png"))
+    try snapshot(Form { Section("Acknowledgements") { AcknowledgementsList() } }.formStyle(.grouped),
+                 size: NSSize(width: 520, height: 420), to: out.appendingPathComponent("settings-acknowledgements.png"))
+  }
+
+  func testRenderPlayback() async throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-render-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let today = Calendar.current.startOfDay(for: Date())
+    for (h, m) in [(9, 0), (11, 30), (14, 10)] {
+      let start = today.addingTimeInterval(Double(h * 3600 + m * 60))
+      let w = try XCTUnwrap(SegmentWriter(url: SegmentFormat.newSegmentURL(in: folder, at: start), width: 1280, height: 800))
+      for i in 0..<30 {
+        let ctx = CGContext(data: nil, width: 1280, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.3 + Double(h) / 30, blue: 0.6, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 1280, height: 800))
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9))
+        ctx.fill(CGRect(x: 100 + i * 20, y: 300, width: 300, height: 200))
+        var ok = false
+        for _ in 0..<50 where !ok {
+          ok = w.append(ctx.makeImage()!, capturedAt: start.addingTimeInterval(Double(i) * 60))
+          if !ok { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+      }
+      w.finish()
+    }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let ctx = AppContext(app: "Google Chrome", bundleID: "com.google.Chrome", window: "Q4 Planning — Google Docs",
+                         url: "https://docs.google.com/document/d/abc123/edit")
+    for seg in RecordingsLibrary.loadSegments(in: folder) {
+      let rel = RecordingEditor.relativePath(seg.url, in: folder)
+      for (i, t) in seg.frameTimes.enumerated() {
+        let variants = [ctx,
+                        AppContext(app: "iTerm2", bundleID: "com.googlecode.iterm2", window: "zsh"),
+                        AppContext(app: "Google Chrome", bundleID: "com.google.Chrome", window: "Home / X", url: "https://x.com/home"),
+                        AppContext(app: "Messages", bundleID: "com.apple.MobileSMS", window: "Messages")]
+        let c = variants[(i / 6 + Int(seg.start.timeIntervalSince1970 / 3600)) % variants.count]
+        let id = db.insertFrame(segmentPath: rel, segmentStart: seg.start.timeIntervalSince1970, index: i, time: t, context: c)!
+        db.setText(frameID: id, boxes: [
+          .init(text: "Quarterly planning draft \(i % 3)", rect: CGRect(x: 0.1, y: 0.12, width: 0.3, height: 0.04)),
+          .init(text: "Budget review with the planning team", rect: CGRect(x: 0.1, y: 0.2, width: 0.4, height: 0.04)),
+        ])
+      }
+    }
+    for i in 0..<60 {  // not yet OCR'd, so the indexing indicator shows
+      db.insertFrame(segmentPath: "pending.mp4", segmentStart: 0, index: i, time: 1000 + Double(i), context: nil)
+    }
+    // A few bookmarks across the day.
+    let regions = [CGRect(x: 0.05, y: 0.3, width: 0.45, height: 0.35), CGRect(x: 0.4, y: 0.4, width: 0.18, height: 0.12),
+                   CGRect(x: 0.1, y: 0.2, width: 0.22, height: 0.5), CGRect(x: 0.3, y: 0.35, width: 0.3, height: 0.1),
+                   CGRect(x: 0.5, y: 0.3, width: 0.12, height: 0.25), CGRect(x: 0.2, y: 0.5, width: 0.25, height: 0.18)]
+    var k = 0
+    for seg in RecordingsLibrary.loadSegments(in: folder) {
+      let rel = RecordingEditor.relativePath(seg.url, in: folder)
+      for t in [seg.frameTimes[5], seg.frameTimes[20]] {
+        let id = db.addBookmark(segmentPath: rel, time: t, region: regions[k % regions.count], kind: .bookmark)!
+        db.setBookmarkText(id: id, text: "Quarterly planning draft\nBudget review with the planning team")
+        k += 1
+      }
+    }
+    // One inactive stretch in the middle segment.
+    if let mid = RecordingsLibrary.loadSegments(in: folder).dropFirst().first {
+      db.collapseIdle(segmentPath: RecordingEditor.relativePath(mid.url, in: folder),
+                      stretches: [(mid.frameTimes[0], mid.frameTimes[29])])
+    }
+    let model = PlaybackModel()
+    model.database = db
+    model.startIndexPolling()
+    await model.load(folder: folder)
+    model.seek(to: 45)
+    model.query = "planning"
+    for _ in 0..<100 where model.hits.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    model.selectHit(1)
+    for _ in 0..<50 where model.highlights.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    try await Task.sleep(nanoseconds: 300_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-search.png"))
+    model.query = ""
+    try await Task.sleep(nanoseconds: 300_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-idle.png"))
+    model.selection = CGRect(x: 0.42, y: 0.35, width: 0.3, height: 0.25)
+    model.selectionCorner = .bottomRight
+    try await Task.sleep(nanoseconds: 200_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-selection.png"))
+    model.selectionCorner = .topLeft
+    try await Task.sleep(nanoseconds: 200_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-selection-topleft.png"))
+    // A selection reaching down under the search bar and timeline: they collapse into a nub.
+    model.selection = CGRect(x: 0.3, y: 0.55, width: 0.4, height: 0.42)
+    model.selectionCorner = .bottomRight
+    model.setChromeCollapsed(true)
+    try await Task.sleep(nanoseconds: 600_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-selection-collapsed.png"))
+    model.selection = nil
+    XCTAssertFalse(model.chromeCollapsed, "clearing the selection restores the search bar and timeline")
+
+    // The Bookmarks window.
+    let bm = BookmarksModel(db: db, folder: folder)
+    bm.reload()
+    for _ in 0..<50 where bm.bookmarks.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    for b in bm.bookmarks { _ = await bm.image(for: b) }
+    if let first = bm.bookmarks.first { bm.click(first, modifiers: []) }
+    try snapshot(BookmarksView(model: bm), size: NSSize(width: 1200, height: 900), to: out.appendingPathComponent("bookmarks.png"), light: true)
+
+    // Bookmarks mode inside Playback.
+    model.toggleBookmarks()
+    let inPlayback = try XCTUnwrap(model.bookmarks)
+    inPlayback.reload()
+    for _ in 0..<50 where inPlayback.bookmarks.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    for b in inPlayback.bookmarks { _ = await inPlayback.image(for: b) }
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-bookmarks.png"))
+    model.toggleBookmarks()
+    XCTAssertNil(model.bookmarks)
+    model.selection = nil
+    model.pendingDeleteRange = model.currentTime.map { $0.addingTimeInterval(-600)...$0.addingTimeInterval(600) }
+    model.deleting = true
+    try await Task.sleep(nanoseconds: 300_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback.png"))
+  }
+
+  func testRenderPauseStrip() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try snapshot(PauseStrip(minutes: Settings.pausePresetMinutes, onSelect: { _ in }).background(Color(white: 0.92)),
+                 size: NSSize(width: 250, height: 36), to: out.appendingPathComponent("pause-strip.png"))
+  }
+
+  func testWizardResumesAtSavedStep() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    let saved = Settings.shared.onboardingStep
+    defer { Settings.shared.onboardingStep = saved }
+    Settings.shared.onboardingStep = SetupStep.screen.rawValue   // quit while on Permissions
+    let incognito = IncognitoMonitor()
+    let view = OnboardingView(settings: Settings.shared, perms: PermissionState(incognito: incognito), incognito: incognito,
+                              finish: { _ in })                    // restoresProgress defaults to true
+    try snapshot(view, size: NSSize(width: 760, height: 520), to: out.appendingPathComponent("wizard-resumed.png"))
+  }
+
+  func testRenderPermissionGuideLightAndDark() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    let appURL = URL(fileURLWithPath: "/Applications/Opticon.app")
+    for dark in [false, true] {
+      for staticRender in [true, false] {
+        let view = GuidePanelContentView(kind: .accessibility, appName: "Opticon", bundleURL: appURL,
+                                         appIcon: NSWorkspace.shared.icon(forFile: appURL.path), arrowRecoil: ArrowRecoilModel(),
+                                         onDraggableCreated: { _ in }, onBack: {}, isStaticRender: staticRender)
+        try snapshot(view.padding(20).background(Color(nsColor: .windowBackgroundColor)), size: NSSize(width: 600, height: 200),
+                     to: out.appendingPathComponent("guide-\(dark ? "dark" : "light")-\(staticRender ? "static" : "live").png"), light: !dark)
+      }
+    }
+  }
+
+  private func snapshot<V: View>(_ view: V, size: NSSize, to url: URL, light: Bool = true) throws {
+    let host = NSHostingView(rootView: view)
+    let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+    win.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+    win.contentView = host
+    host.frame = NSRect(origin: .zero, size: size)
+    host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+    let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
+  }
+}

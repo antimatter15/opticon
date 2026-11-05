@@ -1,0 +1,98 @@
+# Opticon
+
+A minimal menu-bar screen recorder for macOS 14+: periodic ScreenCaptureKit screenshots saved as HEVC segments,
+with local text search and a full-screen Playback.
+
+- Captures the display under your mouse every 1–30 s into `<folder>/<yyyy-MM-dd>/<HH-mm-ss>.mp4`
+  (a timelapse at 15 fps), with a `.frames` sidecar holding each frame's capture time.
+- **Pauses automatically while a private browsing window is open**: Chrome Incognito, Safari Private Browsing,
+  Firefox Private Browsing (and Brave/Edge/Arc/Zen). Browsers mark private windows in their titles ("— Private
+  Browsing", ", Private Browsing", "(Incognito)"); Opticon reads them via the window list (Firefox) or Accessibility
+  (Safari, Chrome), driven by window-created/focus notifications rather than polling. Each frame compares the
+  browsers' window IDs and is skipped if a new window hasn't been checked yet. Without Accessibility, Chrome falls back
+  to Apple Events and Safari counts as private while it's open.
+- **Never record these apps and websites**: password managers (built-in list), apps you pick, and website domains
+  (subdomains included). Browser windows showing an excluded site are left out of the frame individually (each
+  window's page URL is read via Accessibility and matched to its window ID); their titles, URLs and text aren't saved.
+- **Photos' Hidden and Recently Deleted albums and Finder's Trash** are left out: while Photos' selected sidebar item
+  (read via Accessibility) is one of them, Photos' windows are excluded from the capture, and Finder windows titled
+  "Trash" are excluded individually; everything else keeps recording. Private browsing, these albums and the Trash
+  share one "Private Windows" entry in the never-record list.
+- **Redaction (beta, both off by default)**: *API keys and tokens* (sk-…, AKIA…, ghp_…, xox…, Stripe, Google, JWTs,
+  `api_key = …`) and *personal information* (Luhn-checked card numbers, US SSNs written with dashes or spaces,
+  mod-97-checked IBANs). Matches are painted black in the saved frame and replaced with `[REDACTED]` in searchable text.
+- **Agents**: setup (and Settings › Agents) installs an `opticon` skill for Claude Code (`~/.claude/skills/opticon`)
+  and Codex (`~/.agents/skills/opticon`). It documents the folder layout, `.frames` sidecars, the SQLite/FTS5 schema,
+  tested query recipes (search, what was on screen at a time, daily timeline, time per app, bookmarks) and how to pull
+  frames with ffmpeg. Installed copies are refreshed when Opticon updates or the storage folder moves.
+- **⌘⇧ + scroll** anywhere opens full-screen Playback. Scroll, arrow keys, or drag on the timeline; Esc closes it.
+- **Text search**: every frame is OCR'd
+  on-device with Apple Vision. Frames are split into 64 px tiles and compared with the previous frame; only changed
+  regions are re-read (merged into one pass, or a full read when most of the screen changed).
+- **Accessibility text**: at each capture, the frontmost app's visible text is also read through Accessibility
+  (static text, labels, visible part of text fields; never password fields; ~0.2 s budget). Each OCR line is matched
+  to the element containing it (whole-string similarity for single lines, fuzzy alignment inside paragraphs) and
+  replaced by the app's exact text, keeping OCR's line geometry. Live numbers that changed between the two reads keep
+  the on-screen value; text OCR missed is added only where OCR found nothing (labels of icon buttons never are).
+- **Line-span index** (`<folder>/opticon.sqlite`, SQLite + FTS5): each distinct line of text is stored once, and
+  `line_spans` records each continuous stretch it was on screen at a given position. Editing a document only adds
+  the lines that changed. Search intersects the spans of each word in time (so all words were on screen together),
+  and returns one result per stretch. Skipped frames are saved to `.ocr-pending/` and read as soon as there's room.
+- **Battery-aware OCR**: on battery or in Low Power Mode, new frames are read with Vision's `.fast` recognition
+  (5-7x cheaper) and the backlog waits. Back on power, fast-read segments are re-read at `.accurate` quality one at a
+  time (fast text is kept in separate spans, so it's replaced cleanly).
+- **Context per frame**: frontmost app + bundle id, focused window title, browser URL (via the Accessibility
+  `AXWebArea`/`AXURL`, with Apple Events as a fallback for Chrome), and every visible window. This is searchable too.
+- **Playback search**: the field above the timeline is focused when Playback opens. Results open upward, matches are boxed
+  on the frame and ticked on the timeline, and the top-left chip shows the app, title and URL. Recording pauses while Playback is open.
+- **Inactive stretches**: once a recording is finished and indexed (on power), it's decoded at low resolution and
+  any stretch of 2+ minutes where ≤1% of the screen changed (cursor, clock) is collapsed to its first and last frame.
+  The text that stayed on screen still covers the whole stretch, and the timeline shows it as "Inactive".
+- **Bookmarks**: drag a region in Playback and press Bookmark (⌘B); anything copied with Copy Text / Copy Image is
+  bookmarked too (Settings). Bookmarks show as flags on the timeline and in tray › Bookmarks…, a list you can step
+  through with the cropped region, its text and app, and "Show in Playback".
+- **Deleting**: the trash button in Playback deletes any time range, or use tray › Delete Recent. Segments fully inside
+  the range are removed; partially covered ones are re-encoded without those frames. The index is updated to match.
+- Browse Recordings window with a player, setup wizard, launch at login, and retention (auto-delete after N days).
+
+## Acknowledgements
+
+Also in the app, under Settings › Acknowledgements, with full license texts.
+
+- The screen recorder is adapted from [Dayflow](https://github.com/JerryZLiu/Dayflow) (MIT).
+- The text search approach (tile change detection, region OCR caching) is ported from
+  [Retrace](https://github.com/haseab/retrace) (MIT).
+- Ideas for privacy features came from [screenpipe](https://github.com/screenpipe/screenpipe); no screenpipe code is included.
+- The guided permission flow (System Settings opens with a card you drag Opticon's icon from) is vendored from
+  [AskForPermission](https://github.com/riko2chen/AskForPermission) (MIT) in `Sources/Opticon/Vendor/AskForPermission`,
+  minus its private-TCC-SPI file, which Opticon doesn't need.
+
+## Build
+
+```sh
+./scripts/build.sh            # → build/Opticon.app
+./scripts/build.sh --install  # copy to /Applications and launch
+./scripts/build.sh --release  # notarized build for other Macs → build/Opticon-<version>.zip
+swift test                    # writer, OCR, search, delete, privacy tests
+OPTICON_RENDER=1 swift test --filter RenderTests   # renders UI screenshots to build/shots
+```
+
+Bundle ID `com.eponymous.opticon`, signed for **Eponymous Labs, Inc** (team `VV9VCS7UWW`) with the hardened
+runtime. The script uses the team's "Developer ID Application" certificate if one is in the keychain, otherwise the
+team's "Apple Development" certificate (which only runs on this Mac). Certificates are picked by fingerprint and
+checked against the team. Override with `OPTICON_SIGN_IDENTITY` / `OPTICON_TEAM_ID`. Every build gets a timestamp
+build number (`CFBundleVersion`), so copies can be told apart.
+
+## Distributing
+
+Other Macs only open Opticon if it's signed with a Developer ID certificate and notarized by Apple. One-time setup:
+
+1. **Developer ID certificate** (needs the team's Account Holder or an Admin): Xcode › Settings › Accounts ›
+   Eponymous Labs › Manage Certificates… › + › *Developer ID Application*.
+2. **Notarization credentials**: make an app-specific password at account.apple.com (Sign-In and Security ›
+   App-Specific Passwords), then
+   `xcrun notarytool store-credentials opticon-notary --apple-id <apple id> --team-id VV9VCS7UWW`.
+
+Then `./scripts/build.sh --release` signs, notarizes, staples the ticket, checks that Gatekeeper accepts it as
+"Notarized Developer ID", and writes `build/Opticon-<version>.zip` to send. If Apple rejects it, the script prints
+Apple's log.

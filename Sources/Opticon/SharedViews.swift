@@ -1,0 +1,187 @@
+import AppKit
+import SwiftUI
+
+/// Polls permission state once a second while a setup/settings window is open.
+@MainActor
+final class PermissionState: ObservableObject {
+  @Published var screenRecording = CGPreflightScreenCaptureAccess()
+  @Published var accessibility = ScrollHotkey.hasAccessibility
+  @Published var chromeInstalled = IncognitoMonitor.isChromeInstalled
+  @Published var chromeRunning = false
+  @Published var chromeAccess: Bool?   // nil = Chrome not running, can't tell
+  @Published var launchAtLogin = LaunchAtLogin.isEnabled
+
+  private var timer: Timer?
+  private weak var incognito: IncognitoMonitor?
+
+  init(incognito: IncognitoMonitor) {
+    self.incognito = incognito
+    refresh()
+  }
+
+  func startPolling() {
+    guard timer == nil else { return }
+    let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.refresh() }
+    }
+    RunLoop.main.add(t, forMode: .common)
+    timer = t
+  }
+
+  func stopPolling() {
+    timer?.invalidate()
+    timer = nil
+  }
+
+  func refresh() {
+    set(\.screenRecording, CGPreflightScreenCaptureAccess())
+    set(\.accessibility, ScrollHotkey.hasAccessibility)
+    set(\.chromeInstalled, IncognitoMonitor.isChromeInstalled)
+    set(\.chromeRunning, incognito?.isChromeRunning ?? false)
+    // Asked off the main thread: the system call can hang.
+    if let incognito {
+      Task { [weak self] in
+        let granted = await incognito.permissionGranted()
+        self?.set(\.chromeAccess, granted)
+      }
+    } else {
+      set(\.chromeAccess, nil)
+    }
+    set(\.launchAtLogin, LaunchAtLogin.isEnabled)
+  }
+
+  private func set<T: Equatable>(_ kp: ReferenceWritableKeyPath<PermissionState, T>, _ v: T) {
+    if self[keyPath: kp] != v { self[keyPath: kp] = v }
+  }
+}
+
+struct StatusPill: View {
+  let ok: Bool
+  var okText = "Granted"
+  var notOkText = "Not granted"
+
+  var body: some View {
+    HStack(spacing: 5) {
+      Circle().fill(ok ? Color.green : Color.orange).frame(width: 7, height: 7)
+      Text(ok ? okText : notOkText).font(.caption.weight(.medium))
+    }
+    .padding(.horizontal, 8).padding(.vertical, 3)
+    .background(Capsule().fill(Color.primary.opacity(0.06)))
+  }
+}
+
+struct FolderPicker: View {
+  @Binding var folder: URL
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
+      Text(abbreviated(folder.path))
+        .lineLimit(1).truncationMode(.middle)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Button("Choose…") { choose() }
+    }
+  }
+
+  private func choose() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.canCreateDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.prompt = "Use Folder"
+    panel.directoryURL = folder.deletingLastPathComponent()
+    NSApp.activate(ignoringOtherApps: true)
+    if panel.runModal() == .OK, let url = panel.url { folder = url }
+  }
+
+  private func abbreviated(_ p: String) -> String {
+    (p as NSString).abbreviatingWithTildeInPath
+  }
+}
+
+/// Rough disk estimate for the selected interval and quality (HEVC screenshots).
+func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, hours: Double = 8) -> Double {
+  // Measured-ish: ~50 KB per 1080p frame of typical desktop content, scaling with pixels.
+  let perFrameKB: Double
+  switch quality {
+  case .standard: perFrameKB = 45
+  case .high: perFrameKB = 75
+  case .native: perFrameKB = 120
+  }
+  let frames = hours * 3600 / interval
+  return frames * perFrameKB / 1_000_000
+}
+
+func formatBytes(_ b: Int64) -> String {
+  ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
+}
+
+/// "Grant…" that runs the guided System Settings flow (vendored AskForPermission): System
+/// Settings opens at the right pane and a card docks beside it with Opticon's icon to drag into
+/// the list. It's a styled label rather than a Button because the flow needs this view's
+/// on-screen frame as the card's starting point.
+struct GrantPermissionButton: View {
+  let kind: PermissionKind
+  var title = "Grant…"
+  var prominent = false
+  var onResult: (PermissionRequestResult) -> Void = { _ in }
+  @State private var hover = false
+
+  var body: some View {
+    Text(title)
+      .font(.system(size: 13, weight: prominent ? .semibold : .regular))
+      .foregroundStyle(prominent ? Color.white : Color.primary)
+      .padding(.horizontal, prominent ? 14 : 10)
+      .frame(height: prominent ? 28 : 22)
+      .background(
+        RoundedRectangle(cornerRadius: 6)
+          .fill(prominent ? Color.accentColor.opacity(hover ? 0.85 : 1) : Color.primary.opacity(hover ? 0.14 : 0.08))
+      )
+      .onHover { hover = $0 }
+      .requestsPermission(kind) { result in
+        if case .unavailable = result {
+          // Not running as an app bundle, or System Settings wouldn't open: plain fallback.
+          switch kind {
+          case .screenRecording: Permissions.openScreenRecordingSettings()
+          default: Permissions.openAccessibilitySettings()
+          }
+        }
+        onResult(result)
+      }
+      .help("Opens System Settings with a guide: drag Opticon into the list")
+  }
+}
+
+/// A small "Beta" tag for features that are still being tuned.
+struct BetaBadge: View {
+  var body: some View {
+    Text("BETA")
+      .font(.system(size: 9, weight: .bold))
+      .tracking(0.5)
+      .foregroundStyle(.orange)
+      .padding(.horizontal, 5).padding(.vertical, 1.5)
+      .background(Capsule().fill(Color.orange.opacity(0.15)))
+  }
+}
+
+/// The two redaction checkboxes, shared by setup and Settings. Each caption sits right under its title.
+struct RedactionToggles: View {
+  @ObservedObject var settings: Settings
+
+  var body: some View {
+    toggle("API keys and tokens", "Keys like sk-…, AKIA…, ghp_… and passwords in config files.", $settings.redactSecrets)
+    toggle("Personal information", "Credit card numbers, Social Security numbers and bank account numbers (IBAN).",
+           $settings.redactPII)
+  }
+
+  private func toggle(_ title: String, _ caption: String, _ isOn: Binding<Bool>) -> some View {
+    Toggle(isOn: isOn) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+        Text(caption).font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+}

@@ -1,0 +1,275 @@
+import AppKit
+import CoreGraphics
+import Foundation
+@preconcurrency import ScreenCaptureKit
+
+/// Takes a screenshot of the display under the mouse every `captureInterval` seconds and
+/// appends it to the current HEVC segment.
+@MainActor
+final class ScreenRecorder {
+  /// Called right before each capture and again before the frame is written.
+  /// Returning false drops the frame (used for the incognito check).
+  var gate: () -> Bool = { true }
+  var onError: (String?) -> Void = { _ in }
+
+  private(set) var isRunning = false
+  private var timer: Timer?
+  private var captureInFlight = false
+
+  private var cachedContent: SCShareableContent?
+  private var contentFetchedAt: Date = .distantPast
+  private let ownPID = ProcessInfo.processInfo.processIdentifier
+  private let contextReader = ContextReader()
+  private let photosGuard = PhotosGuard()
+  private let websiteGuard = WebsiteGuard()
+
+  let sink = SegmentSink()
+
+  private let settings = Settings.shared
+
+  init() {
+    NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.contentFetchedAt = .distantPast }
+    }
+  }
+
+  func start() {
+    guard !isRunning else { return }
+    isRunning = true
+    scheduleTimer()
+    tick()
+  }
+
+  func stop() {
+    guard isRunning else { return }
+    isRunning = false
+    timer?.invalidate()
+    timer = nil
+    finishSegment()
+  }
+
+  /// Re-arm the timer after the interval setting changes.
+  func intervalChanged() {
+    guard isRunning else { return }
+    scheduleTimer()
+  }
+
+  /// Closes the in-progress segment so it is fully readable. Returns once it's on disk.
+  func finishSegment() async { await sink.finishAsync() }
+
+  private func finishSegment() { sink.finish() }
+
+  var activeSegmentURL: URL? { sink.activeSegmentURL }
+
+  /// Blocks until the current segment is written. Used at app termination.
+  func finishSegmentSync() { sink.finishSync() }
+
+  private func scheduleTimer() {
+    timer?.invalidate()
+    let t = Timer(timeInterval: settings.captureInterval, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.tick() }
+    }
+    t.tolerance = min(0.2, settings.captureInterval * 0.1)
+    RunLoop.main.add(t, forMode: .common)
+    timer = t
+  }
+
+  private func tick() {
+    guard isRunning, !captureInFlight else { return }
+    guard CGPreflightScreenCaptureAccess() else {
+      onError("Screen Recording permission is missing")
+      return
+    }
+    guard gate() else { return }
+    captureInFlight = true
+    Task { [weak self] in
+      await self?.capture()
+      self?.captureInFlight = false
+    }
+  }
+
+  private func capture() async {
+    let capturedAt = Date()
+    do {
+      let content = try await shareableContent()
+      guard let display = displayUnderMouse(in: content) else {
+        contentFetchedAt = .distantPast
+        return
+      }
+      // Never captured: Opticon itself and apps on the exclusion list (e.g. 1Password).
+      let excludedIDs = settings.excludedApps, passwordManagers = settings.excludePasswordManagers
+      // Part of the "Private" exclusion: Photos showing Hidden / Recently Deleted, and Finder's Trash.
+      let privateOn = settings.pauseForIncognito
+      let hidePhotos = privateOn ? await photosGuard.shouldHidePhotos() : false
+      let trashWindows = privateOn ? TrashGuard.windows() : []
+      let hidden = content.applications.filter {
+        $0.processID == ownPID
+          || Settings.isExcluded($0.bundleIdentifier, name: $0.applicationName, in: excludedIDs, passwordManagers: passwordManagers)
+          || (hidePhotos && $0.bundleIdentifier == PhotosSensitiveDetector.bundleID)
+      }
+      var filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
+
+      // Browser windows showing an excluded website are left out individually.
+      let sites = settings.excludedSites
+      guard let siteWindows = await websiteGuard.blockedWindows(sites: sites) else { return }  // couldn't check: skip frame
+      let blockedWindows = siteWindows.union(trashWindows)
+      if !blockedWindows.isEmpty {
+        // A window list is needed for per-window exclusion; use a fresh one so it's complete.
+        let fresh = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let hiddenPIDs = Set(hidden.map(\.processID))
+        let windows = fresh.windows.filter {
+          blockedWindows.contains($0.windowID) || hiddenPIDs.contains($0.owningApplication?.processID ?? -1)
+        }
+        if let freshDisplay = fresh.displays.first(where: { $0.displayID == display.displayID }) {
+          filter = SCContentFilter(display: freshDisplay, excludingWindows: windows)
+        }
+      }
+
+      let size = outputSize(for: display)
+      let config = SCStreamConfiguration()
+      config.width = size.width
+      config.height = size.height
+      config.scalesToFit = true
+      config.showsCursor = true
+
+      // Read app/window/URL while the screenshot is taken.
+      let reader = contextReader
+      // Bounded: AX and Apple Events can hang if an app is stuck; capture goes on without context.
+      // The frontmost app's text via Accessibility is read at the same moment, to correct OCR.
+      let textDisplay: CGRect? = settings.useAccessibilityText ? CGDisplayBounds(display.displayID) : nil
+      async let snap = reader.snapshot(timeout: 1, excluding: settings.excludedApps,
+                                       passwordManagers: settings.excludePasswordManagers,
+                                       textDisplay: textDisplay,
+                                       skipText: Set((hidePhotos ? [PhotosSensitiveDetector.bundleID] : [])
+                                         + (trashWindows.isEmpty ? [] : [TrashGuard.finderBundleID])),
+                                       hiddenWindows: blockedWindows)
+      let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+      var snapshot = await snap
+      // The front browser is on an excluded site: if its window wasn't left out (the page changed
+      // during capture), drop the frame; either way, don't keep its URL, title or text.
+      if ExcludedSites.matches(snapshot?.context.url, sites: sites) {
+        if siteWindows.isEmpty { return }
+        snapshot?.context.url = nil
+        snapshot?.context.window = nil
+        snapshot?.text = []
+      }
+      let context = snapshot?.context
+
+      // State may have changed while we were capturing (paused, incognito window opened).
+      guard isRunning, gate() else { return }
+      let folder = settings.storageFolder
+      sink.append(image, capturedAt: capturedAt, folder: folder, context: context, axText: snapshot?.text ?? [])
+      onError(nil)
+    } catch {
+      NSLog("Opticon: capture failed: \(error.localizedDescription)")
+      contentFetchedAt = .distantPast
+      onError("Capture failed: \(error.localizedDescription)")
+    }
+  }
+
+  private func shareableContent() async throws -> SCShareableContent {
+    if let c = cachedContent, Date().timeIntervalSince(contentFetchedAt) < 60 { return c }
+    let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    cachedContent = c
+    contentFetchedAt = Date()
+    return c
+  }
+
+  private func displayUnderMouse(in content: SCShareableContent) -> SCDisplay? {
+    let mouse = NSEvent.mouseLocation
+    let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+    let id = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    return content.displays.first { $0.displayID == id } ?? content.displays.first
+  }
+
+  private func outputSize(for display: SCDisplay) -> (width: Int, height: Int) {
+    let mode = CGDisplayCopyDisplayMode(display.displayID)
+    var w = mode?.pixelWidth ?? display.width * 2
+    var h = mode?.pixelHeight ?? display.height * 2
+    if let maxH = settings.quality.maxHeight, h > maxH {
+      w = Int((Double(w) * Double(maxH) / Double(h)).rounded())
+      h = maxH
+    }
+    // HEVC wants even dimensions.
+    return (w & ~1, h & ~1)
+  }
+}
+
+/// Owns the current SegmentWriter; every access happens on its serial queue.
+final class SegmentSink: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "opticon.encode", qos: .utility)
+  private var writer: SegmentWriter?
+
+  /// Called on the encode queue after each frame is written: image, segment URL, segment start,
+  /// frame index, capture time, app name, window title.
+  var onFrame: ((CGImage, URL, Date, Int, Date, AppContext?, [AXTextItem]) -> Void)?
+
+  /// Result of the optional pre-save step (API key redaction): the image to save, its text if it
+  /// was already read, and scrubbed context / Accessibility text.
+  struct Prepared {
+    var image: CGImage
+    var ocr: [TextDatabase.TextBox]?
+    var context: AppContext?
+    var axText: [AXTextItem]
+  }
+
+  /// Runs on the encode queue before a frame is written (set while redaction is on).
+  var prepare: ((CGImage, AppContext?, [AXTextItem]) -> Prepared)?
+  /// Called after each frame is written with the text read during `prepare`, if any.
+  var onFramePrepared: ((CGImage, URL, Date, Int, Date, AppContext?, [AXTextItem], [TextDatabase.TextBox]?) -> Void)?
+
+  func append(_ image: CGImage, capturedAt: Date, folder: URL, context: AppContext? = nil, axText: [AXTextItem] = []) {
+    queue.async { [self] in
+      var p = Prepared(image: image, ocr: nil, context: context, axText: axText)
+      if let prepare { p = prepare(image, context, axText) }
+      let image = p.image, context = p.context, axText = p.axText
+      if let w = writer, w.needsRotation(width: image.width, height: image.height) || w.hasFailed {
+        finishLocked()
+      }
+      if writer == nil {
+        let url = SegmentFormat.newSegmentURL(in: folder, at: capturedAt)
+        writer = SegmentWriter(url: url, width: image.width, height: image.height)
+        if writer == nil { NSLog("Opticon: could not create segment at \(url.path)") }
+      }
+      if let w = writer, w.append(image, capturedAt: capturedAt) {
+        if let onFramePrepared {
+          onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, context, axText, p.ocr)
+        } else {
+          onFrame?(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, context, axText)
+        }
+      }
+    }
+  }
+
+  func finish() {
+    queue.async { [self] in finishLocked() }
+  }
+
+  func finishSync() {
+    queue.sync { finishLocked() }
+  }
+
+  func finishAsync() async {
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+      queue.async { [self] in
+        finishLocked()
+        c.resume()
+      }
+    }
+  }
+
+  /// Path of the segment being written, so retention never deletes it.
+  var activeSegmentURL: URL? { queue.sync { writer?.url } }
+
+  /// Called (on the encode queue) after a segment is closed and readable.
+  var onSegmentFinished: (() -> Void)?
+
+  private func finishLocked() {
+    guard let w = writer else { return }
+    w.finish()
+    writer = nil
+    onSegmentFinished?()
+  }
+}

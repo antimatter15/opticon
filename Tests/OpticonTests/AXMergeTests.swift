@@ -1,0 +1,102 @@
+import XCTest
+@testable import Opticon
+
+final class AXMergeTests: XCTestCase {
+  typealias Box = TextDatabase.TextBox
+  func box(_ t: String, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat = 0.3, _ h: CGFloat = 0.02) -> Box {
+    Box(text: t, rect: CGRect(x: x, y: y, width: w, height: h))
+  }
+
+  func testSingleLineAXTextReplacesOCRMisread() {
+    let ocr = [box("Quarterlv revenue rnodel", 0.1, 0.1)]
+    let ax = [AXTextItem(text: "Quarterly revenue model", rect: CGRect(x: 0.09, y: 0.095, width: 0.32, height: 0.03))]
+    let r = TextMerger.merge(ocr: ocr, ax: ax)
+    XCTAssertEqual(r.boxes.map(\.text), ["Quarterly revenue model"])
+    XCTAssertEqual(r.boxes[0].rect, ocr[0].rect)   // OCR's line geometry is kept
+    XCTAssertEqual(r.replaced, 1)
+  }
+
+  func testParagraphIsSplitAcrossOCRLines() {
+    // One AX paragraph covering three OCR lines; each line gets its exact part of the paragraph.
+    let para = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. How vexingly quick daft zebras jump!"
+    let ax = [AXTextItem(text: para, rect: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.08))]
+    let ocr = [box("The quick brovvn fox jumps over the", 0.1, 0.205, 0.45),
+               box("lazy dog. Pack my box with five dozen", 0.1, 0.23, 0.45),
+               box("liquor jugs. How vexinglv quick daft zebras jump!", 0.1, 0.255, 0.45)]
+    let r = TextMerger.merge(ocr: ocr, ax: ax)
+    XCTAssertEqual(r.boxes.map(\.text), ["The quick brown fox jumps over the",
+                                         "lazy dog. Pack my box with five dozen",
+                                         "liquor jugs. How vexingly quick daft zebras jump!"])
+    XCTAssertEqual(r.replaced, 2)
+    XCTAssertEqual(r.added, 0)  // the paragraph itself isn't added again
+  }
+
+  func testDifferentButSimilarStringIsNotTakenForTheLine() {
+    // An element holding a shortened version of a command must not replace the command itself.
+    let ocr = [box("date +sT; until [ $(wc -l < /tmp/log) -gt 3 ]; do sleep 1; done", 0.1, 0.4, 0.6)]
+    let ax = [AXTextItem(text: "date +sT; until $(wc /tmp/log)", rect: CGRect(x: 0.095, y: 0.395, width: 0.61, height: 0.03))]
+    XCTAssertEqual(TextMerger.merge(ocr: ocr, ax: ax).boxes.map(\.text), [ocr[0].text])
+  }
+
+  func testUnrelatedAXTextDoesntReplace() {
+    let ocr = [box("Invoice #4521", 0.1, 0.1)]
+    let ax = [AXTextItem(text: "Settings", rect: CGRect(x: 0.09, y: 0.095, width: 0.32, height: 0.03))]
+    let r = TextMerger.merge(ocr: ocr, ax: ax)
+    XCTAssertEqual(r.boxes.first?.text, "Invoice #4521")
+    XCTAssertEqual(r.replaced, 0)
+  }
+
+  func testMissedTextIsAddedButRedundantTextIsNot() {
+    let ocr = [box("File Edit View", 0.0, 0.0, 0.2, 0.02)]
+    let ax = [AXTextItem(text: "Edit", rect: CGRect(x: 0.05, y: 0.0, width: 0.03, height: 0.02)),        // inside OCR's line
+              AXTextItem(text: "Low contrast label", rect: CGRect(x: 0.5, y: 0.5, width: 0.2, height: 0.02))]  // OCR missed it
+    let r = TextMerger.merge(ocr: ocr, ax: ax)
+    XCTAssertEqual(r.boxes.map(\.text), ["File Edit View", "Low contrast label"])
+    XCTAssertEqual(r.added, 1)
+  }
+
+  func testLabelsCorrectButAreNeverAdded() {
+    // "Back" is an icon-only button's label: not on screen as text, so not added.
+    let ax = [AXTextItem(text: "Back", rect: CGRect(x: 0.0, y: 0.07, width: 0.02, height: 0.03), isLabel: true)]
+    XCTAssertTrue(TextMerger.merge(ocr: [], ax: ax).boxes.isEmpty)
+    // …but a label matching what OCR read still corrects it.
+    let ocr = [box("Instal1 and Relaunch", 0.88, 0.34, 0.08, 0.02)]
+    let fix = [AXTextItem(text: "Install and Relaunch", rect: CGRect(x: 0.87, y: 0.335, width: 0.09, height: 0.025), isLabel: true)]
+    XCTAssertEqual(TextMerger.merge(ocr: ocr, ax: fix).boxes.map(\.text), ["Install and Relaunch"])
+  }
+
+  func testLiveNumbersKeepWhatWasOnScreen() {
+    let ocr = [box("6m 41.6s", 0.5, 0.5, 0.05, 0.02)]
+    let ax = [AXTextItem(text: "6m 43.7s", rect: CGRect(x: 0.495, y: 0.495, width: 0.06, height: 0.03))]
+    XCTAssertEqual(TextMerger.merge(ocr: ocr, ax: ax).boxes.map(\.text), ["6m 41.6s"])
+    // A real misread that also has digits is still fixed.
+    let ocr2 = [box("Snow 126 more..", 0.5, 0.5, 0.1, 0.02)]
+    let ax2 = [AXTextItem(text: "Show 126 more…", rect: CGRect(x: 0.495, y: 0.495, width: 0.11, height: 0.03))]
+    XCTAssertEqual(TextMerger.merge(ocr: ocr2, ax: ax2).boxes.map(\.text), ["Show 126 more…"])
+  }
+
+  func testTruncatedLineGetsTheFullTextOnceAndNothingIsAddedAgain() {
+    let full = "You're the assistant behind Tinkertreat, an audio app someone listens to through AirPods."
+    let ocr = [box("You're the assistant behind Tinkertrea...", 0.1, 0.3, 0.3, 0.02)]
+    let ax = [AXTextItem(text: full, rect: CGRect(x: 0.1, y: 0.295, width: 0.3, height: 0.03))]
+    let r = TextMerger.merge(ocr: ocr, ax: ax)
+    XCTAssertEqual(r.boxes.map(\.text), [full])
+    XCTAssertEqual(r.added, 0)
+  }
+
+  func testKeepsWordsTheElementLeavesOutButDropsGlyphs() {
+    XCTAssertEqual(TextMerger.keepingSurroundingWords(ocr: "@sol what does this do", replacement: "what does this do"),
+                   "@sol what does this do")
+    XCTAssertEqual(TextMerger.keepingSurroundingWords(ocr: "• Paprika", replacement: "Paprika"), "Paprika")
+    XCTAssertEqual(TextMerger.keepingSurroundingWords(ocr: "~ pupper • ~/thermal-printer/qu...", replacement: "pupper · ~/thermal-printer/queue"),
+                   "pupper · ~/thermal-printer/queue")
+    XCTAssertEqual(TextMerger.keepingSurroundingWords(ocr: "Snow 126 more", replacement: "Show 126 more"), "Show 126 more")
+    XCTAssertEqual(TextMerger.keepingSurroundingWords(ocr: "1° (29) Ses", replacement: "(29) Sessions"), "(29) Sessions")
+  }
+
+  func testAlignmentHandlesWordBoundaries() {
+    XCTAssertEqual(TextMerger.alignedSubstring(of: "over the lazy", in: "jumps over the lazy dog"), "over the lazy")
+    XCTAssertEqual(TextMerger.alignedSubstring(of: "ver the laz", in: "jumps over the lazy dog"), "over the lazy")
+    XCTAssertNil(TextMerger.alignedSubstring(of: "completely different", in: "jumps over the lazy dog"))
+  }
+}

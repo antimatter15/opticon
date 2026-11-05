@@ -1,0 +1,196 @@
+#!/bin/bash
+# Builds Opticon.app into build/, signed for Eponymous Labs.
+#
+#   ./scripts/build.sh             build (Developer ID if available, else Apple Development)
+#   ./scripts/build.sh --install   build, copy to /Applications and launch
+#   ./scripts/build.sh --dmg       build, then make build/Opticon-<version>.dmg (drag to Applications)
+#   ./scripts/build.sh --release   build for other Macs: Developer ID signed, notarized and stapled,
+#                                  checked with Gatekeeper, in a notarized build/Opticon-<version>.dmg
+#
+# Signing: a "Developer ID Application" certificate for the Eponymous Labs team (distributable,
+# notarizable) if one is in the keychain, otherwise the team's "Apple Development" certificate
+# (runs on this Mac only). The identity is chosen by SHA-1, so an expired certificate with the
+# same name can't be picked. Override with OPTICON_SIGN_IDENTITY=<sha1 or name>; OPTICON_TEAM_ID
+# to use another team. Notarization uses the notarytool keychain profile named by
+# OPTICON_NOTARY_PROFILE (default "opticon-notary"); see README › Distributing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+TEAM_ID="${OPTICON_TEAM_ID:-VV9VCS7UWW}"   # Eponymous Labs, Inc
+NOTARY_PROFILE="${OPTICON_NOTARY_PROFILE:-opticon-notary}"
+APP=build/Opticon.app
+MODE="${1:-}"
+
+swift build -c release --arch arm64 --arch x86_64 2>/dev/null || swift build -c release
+BIN=$(swift build -c release --show-bin-path 2>/dev/null)
+[ -f .build/apple/Products/Release/Opticon ] && BIN=.build/apple/Products/Release
+
+[ -f Resources/AppIcon.icns ] || swift scripts/make-icon.swift .
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN/Opticon" "$APP/Contents/MacOS/Opticon"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# A unique build number per build, so copies sent out can be told apart.
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date +%Y%m%d%H%M)" "$APP/Contents/Info.plist"
+VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
+
+# Valid identities whose certificate belongs to $TEAM_ID, as "sha1<TAB>name".
+team_identities() {
+  security find-identity -v -p codesigning | awk -F'"' '/^ *[0-9]+\)/ { split($1, a, " "); print a[2] "\t" $2 }' |
+  while IFS=$'\t' read -r sha name; do
+    ou=$(security find-certificate -a -Z -c "$name" -p 2>/dev/null |
+      awk -v want="$sha" '/SHA-1 hash:/ { keep = ($3 == want) } keep' |
+      openssl x509 -noout -subject 2>/dev/null | sed -n 's/.*OU=\([A-Z0-9]*\).*/\1/p' | head -1)
+    [ "$ou" = "$TEAM_ID" ] && printf '%s\t%s\n' "$sha" "$name"
+  done
+}
+
+if [ -n "${OPTICON_SIGN_IDENTITY:-}" ]; then
+  IDENTITY="$OPTICON_SIGN_IDENTITY"; LABEL="$OPTICON_SIGN_IDENTITY"
+else
+  IDS=$(team_identities)
+  PICK=$(printf '%s\n' "$IDS" | grep "Developer ID Application" | head -1 || true)
+  if [ -z "$PICK" ] && [ "$MODE" == "--release" ]; then
+    cat >&2 <<MSG
+--release needs a "Developer ID Application" certificate for team $TEAM_ID, and there isn't one
+in the keychain. Other Macs refuse apps signed with "Apple Development".
+
+Create one (needs the Account Holder or an Admin of the team):
+  Xcode › Settings › Accounts › (team) › Manage Certificates… › + › Developer ID Application
+Then run this again.
+MSG
+    exit 1
+  fi
+  [ -z "$PICK" ] && PICK=$(printf '%s\n' "$IDS" | grep "Apple Development" | head -1 || true)
+  if [ -z "$PICK" ]; then
+    echo "No valid signing certificate for team $TEAM_ID in the keychain." >&2
+    exit 1
+  fi
+  IDENTITY=$(printf '%s' "$PICK" | cut -f1); LABEL=$(printf '%s' "$PICK" | cut -f2)
+fi
+
+SIGN_ARGS=(--force --options runtime --entitlements Resources/Opticon.entitlements --sign "$IDENTITY")
+[[ "$LABEL" == Developer\ ID* ]] && SIGN_ARGS+=(--timestamp)
+codesign "${SIGN_ARGS[@]}" "$APP"
+codesign --verify --strict "$APP"
+echo "Built $APP — $(defaults read "$PWD/$APP/Contents/Info" CFBundleIdentifier), signed by: $LABEL (team $TEAM_ID)"
+
+notarize() {
+  if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    cat >&2 <<MSG
+No working notarytool credentials named "$NOTARY_PROFILE". Store them once (an app-specific
+password from account.apple.com › Sign-In and Security › App-Specific Passwords):
+  xcrun notarytool store-credentials "$NOTARY_PROFILE" --apple-id <you@example.com> --team-id $TEAM_ID
+MSG
+    exit 1
+  fi
+  local zip=build/Opticon-notarize.zip
+  ditto -c -k --keepParent "$APP" "$zip"
+  echo "Submitting to Apple for notarization (usually a few minutes)…"
+  local out id status
+  out=$(xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
+  rm -f "$zip"
+  id=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
+  status=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
+  if [ "$status" != "Accepted" ]; then
+    echo "Notarization failed (status: ${status:-unknown}). Apple's log:" >&2
+    [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+  # What a friend's Mac will decide: must say "accepted" and "Notarized Developer ID".
+  spctl --assess --type execute -vv "$APP" 2>&1 | tee /dev/stderr | grep -q "Notarized Developer ID" ||
+    { echo "Gatekeeper doesn't accept the app as notarized." >&2; exit 1; }
+  echo "Notarized and stapled."
+}
+
+# A disk image with Opticon, an Applications shortcut and a "drag here" background.
+make_dmg() {
+  local out="$1" stage=build/dmg-stage rw=build/Opticon-rw.dmg vol="Opticon"
+  [ -f Resources/dmg-background.tiff ] || swift scripts/make-dmg-background.swift .
+  rm -rf "$stage" "$rw" "$out"
+  mkdir -p "$stage/.background"
+  ditto "$APP" "$stage/Opticon.app"
+  ln -s /Applications "$stage/Applications"
+  cp Resources/dmg-background.tiff "$stage/.background/background.tiff"
+  hdiutil create -quiet -volname "$vol" -srcfolder "$stage" -fs HFS+ -format UDRW -ov "$rw"
+  local dev mnt
+  dev=$(hdiutil attach -readwrite -noverify -noautoopen "$rw" | awk '/Apple_HFS/ { print $1 }')
+  mnt=$(hdiutil info | awk -v d="$dev" '$1 == d && /\/Volumes\// { sub(/^.*\/Volumes\//, "/Volumes/"); print }' | head -1)
+  # Window layout (icon positions match the background). Needs Finder; skipped with a warning if it can't.
+  if ! osascript >/dev/null 2>&1 <<OSA
+tell application "Finder"
+  tell disk "$(basename "$mnt")"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {200, 120, 800, 548}
+    set opts to the icon view options of container window
+    set arrangement of opts to not arranged
+    set icon size of opts to 112
+    set text size of opts to 13
+    set background picture of opts to file ".background:background.tiff"
+    set position of item "Opticon.app" of container window to {150, 185}
+    set position of item "Applications" of container window to {450, 185}
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+OSA
+  then
+    echo "warning: couldn't lay out the disk image window (Finder automation not allowed?); it still works." >&2
+  fi
+  rm -rf "$mnt/.fseventsd" "$mnt/.Trashes"
+  chmod -Rf go-w "$mnt" 2>/dev/null || true
+  sync
+  hdiutil detach -quiet "$dev" || { sleep 2; hdiutil detach -force -quiet "$dev"; }
+  hdiutil convert -quiet "$rw" -format UDZO -imagekey zlib-level=9 -o "$out"
+  rm -rf "$stage" "$rw"
+  codesign --force --sign "$IDENTITY" $([[ "$LABEL" == Developer\ ID* ]] && echo --timestamp) "$out"
+}
+
+notarize_dmg() {
+  local dmg="$1" out status id
+  echo "Notarizing the disk image…"
+  out=$(xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
+  id=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
+  status=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
+  if [ "$status" != "Accepted" ]; then
+    echo "Disk image notarization failed (status: ${status:-unknown}). Apple's log:" >&2
+    [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  xcrun stapler staple "$dmg"
+  spctl --assess --type open --context context:primary-signature -vv "$dmg" 2>&1 | tee /dev/stderr | grep -q "Notarized Developer ID" ||
+    { echo "Gatekeeper doesn't accept the disk image as notarized." >&2; exit 1; }
+}
+
+DMG="build/Opticon-$VERSION.dmg"
+if [[ "$MODE" == "--release" ]]; then
+  notarize          # the app itself, stapled, so it's approved even after it's copied out of the image
+  make_dmg "$DMG"
+  notarize_dmg "$DMG"
+  echo "Ready to send: $DMG ($(du -h "$DMG" | cut -f1)), build $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")"
+elif [[ "$MODE" == "--dmg" ]]; then
+  make_dmg "$DMG"
+  echo "Made $DMG ($(du -h "$DMG" | cut -f1)), signed by $LABEL — not notarized, so other Macs will block it (use --release)."
+elif [[ "$LABEL" == Developer\ ID* && -n "${OPTICON_NOTARY_PROFILE:-}" ]]; then
+  notarize
+fi
+
+if [[ "$MODE" == "--install" ]]; then
+  pkill -x Opticon 2>/dev/null || true
+  # A hung instance can't handle a normal quit; force it after 3 s.
+  for _ in 1 2 3 4 5 6; do pgrep -x Opticon >/dev/null || break; sleep 0.5; done
+  pkill -9 -x Opticon 2>/dev/null && sleep 0.5 || true
+  rm -rf /Applications/Opticon.app
+  cp -R "$APP" /Applications/
+  sleep 0.5
+  open /Applications/Opticon.app || (sleep 1 && open /Applications/Opticon.app)
+  echo "Installed to /Applications/Opticon.app"
+fi
