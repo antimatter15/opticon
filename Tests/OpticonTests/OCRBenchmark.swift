@@ -7,7 +7,7 @@ final class OCRBenchmark: XCTestCase {
   func testBenchmark() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_BENCH"] == "1" else { throw XCTSkip("set OPTICON_BENCH=1") }
     let folder = URL(fileURLWithPath: NSHomeDirectory() + "/Movies/Opticon")
-    let segs = RecordingsLibrary.loadSegments(in: folder)
+    let segs = RecordingsLibrary.loadSegments(in: folder, db: TextDatabase(folder: folder))
     // A few segments spread across the recordings.
     let picks = [segs[segs.count / 4], segs[segs.count / 2], segs[segs.count - 3]]
     for seg in picks {

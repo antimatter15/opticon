@@ -16,7 +16,13 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var loadingIsSlow = false
 
   // Search
-  @Published var query = "" { didSet { if query != oldValue { scheduleSearch() } } }
+  @Published var query = "" {
+    didSet {
+      guard query != oldValue else { return }
+      bookmarks?.filter = query  // in bookmarks mode the search bar filters the grid
+      scheduleSearch()
+    }
+  }
   @Published private(set) var hits: [TextDatabase.SearchHit] = []
   /// When the query was on screen, for the timeline.
   @Published private(set) var matchRanges: [ClosedRange<TimeInterval>] = []
@@ -40,6 +46,38 @@ final class PlaybackModel: ObservableObject {
   /// Height at the bottom of the screen covered by the search bar and timeline.
   static let bottomChromeHeight: CGFloat = 250
 
+  /// The timeline panel is tucked away because a search match on the frame is under it (the
+  /// search bar stays, so typing goes on). It comes back when no match is under it.
+  @Published private(set) var timelineHidden = false
+
+  /// Height at the bottom of the screen covered by the timeline panel alone.
+  static let timelineHeight: CGFloat = 190
+
+  func setTimelineHidden(_ hidden: Bool) {
+    guard hidden != timelineHidden else { return }
+    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { timelineHidden = hidden }
+  }
+
+  /// Hides the timeline while any of `matches` (rects in screen points) is under it, and brings it
+  /// back otherwise. The search bar stays where it is.
+  func makeRoom(forMatches matches: [CGRect], in size: CGSize) {
+    // Brought back by hand for these very matches: leave it up.
+    if let kept = timelineKeptFor, kept == matches { return }
+    timelineKeptFor = nil
+    lastMatches = matches
+    setTimelineHidden(matches.contains { $0.maxY > size.height - Self.timelineHeight })
+  }
+
+  private var lastMatches: [CGRect] = []
+  /// The matches the timeline was shown over by hand (clicking the nub); others hide it again.
+  private var timelineKeptFor: [CGRect]?
+
+  /// The nub was clicked: show the timeline over the current matches.
+  func showTimelineAnyway() {
+    timelineKeptFor = lastMatches
+    setTimelineHidden(false)
+  }
+
   func setChromeCollapsed(_ collapsed: Bool) {
     guard collapsed != chromeCollapsed else { return }
     withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { chromeCollapsed = collapsed }
@@ -50,7 +88,9 @@ final class PlaybackModel: ObservableObject {
   private var feedbackTask: Task<Void, Never>?
 
   // Deletion
-  @Published var deleting = false
+  @Published var deleting = false {
+    didSet { if deleting != oldValue { deleteMessage = nil } }  // an old error doesn't carry over
+  }
   @Published var pendingDeleteRange: ClosedRange<Date>?
   @Published private(set) var deleteMessage: String?
 
@@ -71,6 +111,7 @@ final class PlaybackModel: ObservableObject {
       self?.show(bookmarkAt: b.time, region: b.region)
     }
     m.onEscape = { [weak self] in self?.bookmarks = nil }
+    m.filter = query
     selection = nil
     bookmarks = m
   }
@@ -131,6 +172,39 @@ final class PlaybackModel: ObservableObject {
   private var searchTask: Task<Void, Never>?
   private var overlayTask: Task<Void, Never>?
 
+  /// Regions bookmarked on the frame shown (outlined on it).
+  var bookmarkRegionsOnFrame: [CGRect] {
+    guard frames.indices.contains(position) else { return [] }
+    let ref = frames[position]
+    let path = relativePaths.indices.contains(ref.segment) ? relativePaths[ref.segment] : ""
+    return dayBookmarks.filter { $0.segmentPath == path && abs($0.time - ref.time) < 0.05 }.map(\.region)
+  }
+
+  /// Recorded time per local day (keyed by the day's midnight), for the calendar's shading.
+  @Published private(set) var dayActivity: [Date: TimeInterval] = [:]
+
+  /// Time covered by each day's frames: the gap to the next frame, capped so breaks and
+  /// unrecorded stretches don't count.
+  nonisolated static func dailyActivity(_ frames: [FrameRef], cap: TimeInterval = 10) -> [Date: TimeInterval] {
+    let cal = Calendar.current
+    var out: [Date: TimeInterval] = [:]
+    for (i, f) in frames.enumerated() {
+      let gap = i + 1 < frames.count ? min(cap, max(0, frames[i + 1].time - f.time)) : 2
+      out[cal.startOfDay(for: Date(timeIntervalSince1970: f.time)), default: 0] += gap
+    }
+    return out
+  }
+
+  /// Goes to `day`, at the same time of day as the frame shown if that day has a frame near it
+  /// (otherwise the nearest frame that day). Does nothing for a day with no recordings.
+  func jump(toDay day: Date) {
+    let cal = Calendar.current
+    let start = cal.startOfDay(for: day)
+    guard let end = cal.date(byAdding: .day, value: 1, to: start), dayActivity[start] != nil else { return }
+    let timeOfDay = currentTime.map { $0.timeIntervalSince(cal.startOfDay(for: $0)) } ?? 12 * 3600
+    seek(toTime: start.timeIntervalSince1970 + timeOfDay, within: start.timeIntervalSince1970...end.timeIntervalSince1970)
+  }
+
   var currentTime: Date? {
     frames.indices.contains(position) ? Date(timeIntervalSince1970: frames[position].time) : nil
   }
@@ -143,12 +217,17 @@ final class PlaybackModel: ObservableObject {
       if !Task.isCancelled, self?.loading == true, self?.image == nil { self?.loadingIsSlow = true }
     }
     defer { slowTimer.cancel() }
-    let (segs, frs) = await Task.detached(priority: .userInitiated) {
-      let s = RecordingsLibrary.loadSegments(in: folder)
-      return (s, RecordingsLibrary.frames(for: s))
+    let db = database
+    let (segs, frs, activity, sizes) = await Task.detached(priority: .userInitiated) {
+      let s = RecordingsLibrary.loadSegments(in: folder, db: db)
+      let f = RecordingsLibrary.frames(for: s)
+      let sizes = s.map { Int64((try? $0.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+      return (s, f, Self.dailyActivity(f), sizes)
     }.value
     segments = segs
     frames = frs
+    dayActivity = activity
+    segmentSizes = sizes
     relativePaths = segs.map { RecordingEditor.relativePath($0.url, in: folder) }
     segmentByPath = Dictionary(relativePaths.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
     loading = false
@@ -168,6 +247,16 @@ final class PlaybackModel: ObservableObject {
   func seek(toTime t: TimeInterval) {
     guard !frames.isEmpty else { return }
     seek(to: index(nearest: t))
+  }
+
+  /// Seeks to the frame nearest `t` among those inside `range` (the day shown on the timeline);
+  /// does nothing if that day has no frames, rather than jumping to another day.
+  func seek(toTime t: TimeInterval, within range: ClosedRange<TimeInterval>) {
+    guard !frames.isEmpty else { return }
+    let lo = index(nearest: range.lowerBound), hi = index(nearest: range.upperBound)
+    let inDay = (lo...hi).filter { range.contains(frames[$0].time) }
+    guard let first = inDay.first, let last = inDay.last else { return }
+    seek(to: min(max(index(nearest: t), first), last))
   }
 
   func index(nearest t: TimeInterval) -> Int {
@@ -216,6 +305,7 @@ final class PlaybackModel: ObservableObject {
             } else {
               image = img
             }
+            imagePosition = t
             refreshOverlay()
             refreshRuns()
           }
@@ -231,9 +321,11 @@ final class PlaybackModel: ObservableObject {
   private func scheduleSearch() {
     searchTask?.cancel()
     let q = query.trimmingCharacters(in: .whitespaces)
-    guard !q.isEmpty, let db = database else {
+    // Single letters match nearly everything: wait for something more specific.
+    guard !q.isEmpty, TextDatabase.isSearchable(q), let db = database else {
       hits = []
       matchRanges = []
+      makeRoom(forMatches: [], in: .zero)
       selectedHit = nil
       searching = false
       refreshOverlay()
@@ -243,9 +335,7 @@ final class PlaybackModel: ObservableObject {
     searchTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 220_000_000)
       if Task.isCancelled { return }
-      let (h, t) = await Task.detached(priority: .userInitiated) {
-        (db.search(q), db.matchingRanges(q))
-      }.value
+      let (h, t) = await Task.detached(priority: .userInitiated) { db.searchAll(q) }.value
       guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q else { return }
       let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
       self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
@@ -260,7 +350,7 @@ final class PlaybackModel: ObservableObject {
   func selectHit(_ i: Int) {
     guard hits.indices.contains(i) else { return }
     selectedHit = i
-    seek(toTime: hits[i].time)
+    seek(toTime: hits[i].bookmarkTime ?? hits[i].time)
   }
 
   /// Older match on Return, newer with Shift-Return.
@@ -270,7 +360,15 @@ final class PlaybackModel: ObservableObject {
     selectHit(backwards ? max(0, cur - 1) : min(hits.count - 1, cur + 1))
   }
 
-  func focusSearch() { focusSearchToken += 1 }
+  func focusSearch() {
+    // The search bar isn't on screen while it's tucked into the nub: bring it back first
+    // (its field takes focus when it appears).
+    if chromeCollapsed {
+      selection = nil
+      setChromeCollapsed(false)
+    }
+    focusSearchToken += 1
+  }
 
   /// Loads the current frame's app/window/URL and the boxes of words matching the query.
   private func refreshOverlay() {
@@ -282,7 +380,7 @@ final class PlaybackModel: ObservableObject {
     }
     let ref = frames[position]
     let path = relativePaths[ref.segment]
-    let terms = TextDatabase.searchTerms(query)
+    let terms = TextDatabase.queryTerms(query)
     let pos = position
     let frameImage = image
     overlayTask = Task { [weak self] in
@@ -337,9 +435,19 @@ final class PlaybackModel: ObservableObject {
 
   // MARK: Copy from a selection
 
+  /// Which frame `image` shows. It lags `position` while the next frame decodes (or if decoding
+  /// it failed); copying and bookmarking only use it when they match.
+  private var imagePosition: Int?
+  private var currentImage: CGImage? { imagePosition == position ? image : nil }
+
   /// The selected part of the current frame at full recorded resolution.
   func selectedImage() -> CGImage? {
-    guard let img = image, let sel = selection else { return nil }
+    selection.flatMap { croppedImage($0) }
+  }
+
+  /// A region (normalized) of the current frame at full recorded resolution.
+  private func croppedImage(_ sel: CGRect) -> CGImage? {
+    guard let img = currentImage else { return nil }
     let w = CGFloat(img.width), h = CGFloat(img.height)
     let px = CGRect(x: sel.minX * w, y: sel.minY * h, width: sel.width * w, height: sel.height * h).integral
       .intersection(CGRect(x: 0, y: 0, width: w, height: h))
@@ -364,7 +472,10 @@ final class PlaybackModel: ObservableObject {
   /// takes a moment, and a paste made before it's ready waits for it instead of getting stale
   /// clipboard contents. Beeps if the selection turns out to contain no text.
   func copySelectionAsText() {
-    guard let img = image, let sel = selection else { return }
+    guard let img = currentImage, let sel = selection else {
+      NSSound.beep()  // the frame shown isn't decoded yet
+      return
+    }
     let bookmarkID = bookmarkCopies ? addBookmark(kind: .text, readText: false) : nil
     let db = database
     dismiss?()
@@ -373,6 +484,40 @@ final class PlaybackModel: ObservableObject {
       if let bookmarkID, !text.isEmpty { db?.setBookmarkText(id: bookmarkID, text: text) }
       return text
     }
+  }
+
+  /// Copies a bookmarked region of this frame as an image. It's a bookmark already, so no new
+  /// one is made; Playback closes like any other copy.
+  func copyBookmarkedRegionAsImage(_ region: CGRect) {
+    guard let cropped = croppedImage(region) else {
+      NSSound.beep()
+      return
+    }
+    dismiss?()
+    let rep = NSBitmapImageRep(cgImage: cropped)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setData(png, forType: .png)
+    pb.setData(rep.tiffRepresentation, forType: .tiff)
+  }
+
+  /// Copies the text in a bookmarked region of this frame.
+  func copyBookmarkedRegionAsText(_ region: CGRect) {
+    guard let img = currentImage else {
+      NSSound.beep()
+      return
+    }
+    dismiss?()
+    TextClipboardPromise.copy { SelectionText.read(img, region: region) }
+  }
+
+  /// The one bookmarked region ⌘C / ⇧⌘C act on: only when nothing is selected and the frame has
+  /// exactly one bookmark (with several it would be a guess).
+  var shortcutBookmarkRegion: CGRect? {
+    guard selection == nil else { return nil }
+    let regions = bookmarkRegionsOnFrame
+    return regions.count == 1 ? regions[0] : nil
   }
 
   /// Bookmarks the selected region of this frame; Playback stays open.
@@ -388,7 +533,7 @@ final class PlaybackModel: ObservableObject {
     guard let db = database, let sel = selection, frames.indices.contains(position) else { return nil }
     let ref = frames[position]
     guard let id = db.addBookmark(segmentPath: relativePaths[ref.segment], time: ref.time, region: sel, kind: kind) else { return nil }
-    if readText, let img = image {
+    if readText, let img = currentImage {
       // On the UI Vision queue (never the shared pool); a unique key so it's never skipped.
       Task {
         let text = await VisionWorker.shared.run(key: "bookmark-\(id)", timeout: 30) { SelectionText.read(img, region: sel) } ?? ""
@@ -417,6 +562,22 @@ final class PlaybackModel: ObservableObject {
   }
 
   // MARK: Deletion
+
+  /// Video file size of each segment, for estimating what a delete frees.
+  private var segmentSizes: [Int64] = []
+
+  /// Roughly how much disk space deleting `range` frees: each segment's file size times the
+  /// share of its frames in the range (frames differ in size, so this is an estimate).
+  func bytesIn(_ range: ClosedRange<Date>) -> Int64 {
+    let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
+    var total: Double = 0
+    for (i, seg) in segments.enumerated() where i < segmentSizes.count {
+      guard seg.end.timeIntervalSince1970 >= lo, seg.start.timeIntervalSince1970 <= hi, !seg.frameTimes.isEmpty else { continue }
+      let inRange = seg.frameTimes.lazy.filter { $0 >= lo && $0 <= hi }.count
+      total += Double(segmentSizes[i]) * Double(inRange) / Double(seg.frameTimes.count)
+    }
+    return Int64(total)
+  }
 
   func framesIn(_ range: ClosedRange<Date>) -> Int {
     let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
@@ -527,6 +688,8 @@ final class PlaybackModel: ObservableObject {
     deleting = false
     pendingDeleteRange = nil
     image = nil
+    imagePosition = nil
+    decoder.reset()  // edited videos were replaced on disk
     loadedRunsDay = nil
     let q = query
     await load(folder: folder)
@@ -579,12 +742,27 @@ final class PlaybackPanel: NSPanel {
   /// When true, scrolling goes to the views (e.g. the bookmarks grid) instead of moving through time.
   var scrollsContent: () -> Bool = { false }
 
+  /// True when the pointer is over a list that can scroll (search results, bookmarks): the
+  /// scroll is for it, not for moving through time.
+  private func isOverScrollableList(_ event: NSEvent) -> Bool {
+    var v = contentView?.hitTest(event.locationInWindow)
+    while let view = v {
+      if let sv = view as? NSScrollView, let doc = sv.documentView,
+        doc.frame.height > sv.contentView.bounds.height + 1
+      {
+        return true
+      }
+      v = view.superview
+    }
+    return false
+  }
+
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
   // Catch scrolls before SwiftUI sees them, wherever the cursor is in the panel.
   override func sendEvent(_ event: NSEvent) {
-    if event.type == .scrollWheel, !scrollsContent() {
+    if event.type == .scrollWheel, !scrollsContent(), !isOverScrollableList(event) {
       onScroll?(event)
       return
     }
@@ -644,6 +822,21 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
   private var pendingBookmark: TextDatabase.Bookmark?
 
+  /// Opens Playback with the delete card up, set to the last 5 minutes of the frame shown.
+  func showForDeleting() {
+    show()
+    pendingDeleting = true
+    if let model, !model.frames.isEmpty { startDeleting(model) }
+  }
+
+  private var pendingDeleting = false
+
+  private func startDeleting(_ model: PlaybackModel) {
+    pendingDeleting = false
+    model.pendingDeleteRange = model.currentTime.map { $0.addingTimeInterval(-300)...$0 }
+    model.deleting = true
+  }
+
   func show(initialScroll: CGFloat = 0) {
     if isVisible {
       if initialScroll != 0 { model?.scroll(delta: initialScroll, precise: true) }
@@ -684,7 +877,19 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       // The bookmarks grid handles its own keys; Esc that reaches here leaves it.
       if model.bookmarks != nil {
         if e.keyCode == 53 { model.toggleBookmarks(); return true }
+        if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "f" {
+          model.focusSearch()
+          return true
+        }
         return false
+      }
+      // The delete card is up: Esc cancels it, and other keys mustn't move the frame behind it.
+      if model.deleting {
+        if e.keyCode == 53 {
+          model.deleting = false
+          model.pendingDeleteRange = nil
+        }
+        return true
       }
       if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "f" {
         model.focusSearch()
@@ -696,6 +901,12 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       }
       if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "c", model.selection != nil {
         e.modifierFlags.contains(.shift) ? model.copySelectionAsImage() : model.copySelectionAsText()
+        return true
+      }
+      if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "c",
+        let region = model.shortcutBookmarkRegion
+      {
+        e.modifierFlags.contains(.shift) ? model.copyBookmarkedRegionAsImage(region) : model.copyBookmarkedRegionAsText(region)
         return true
       }
       switch e.keyCode {
@@ -712,10 +923,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         }
         return true
       case 36: model.nextHit(backwards: e.modifierFlags.contains(.shift)); return true  // return
-      case 123: model.step(e.modifierFlags.contains(.shift) ? -30 : -1); return true  // left
-      case 124: model.step(e.modifierFlags.contains(.shift) ? 30 : 1); return true    // right
-      case 126: model.step(-300); return true                    // up
-      case 125: model.step(300); return true                     // down
+      // Arrow keys belong to the search field (cursor, results); time moves only by scrolling
+      // or the timeline. Swallow them here so they never step frames.
+      case 123, 124, 125, 126: return true
       default:
         if e.charactersIgnoringModifiers == "/" { model.focusSearch(); return true }
         return false
@@ -738,6 +948,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         model.show(bookmarkAt: b.time, region: b.region)
         pendingBookmark = nil
       }
+      if pendingDeleting, !model.frames.isEmpty { startDeleting(model) }
     }
   }
 
@@ -771,6 +982,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 struct PlaybackView: View {
   @ObservedObject var model: PlaybackModel
   let close: () -> Void
+  /// Start with the date's calendar open (for screenshots).
+  var showCalendar = false
+  @State private var hudHeight: CGFloat = 150
 
   var body: some View {
     ZStack {
@@ -778,7 +992,7 @@ struct PlaybackView: View {
       Color.black.ignoresSafeArea()
         .opacity(model.hasShownFrame ? 1 : (!model.loading && model.frames.isEmpty ? 0.85 : 0))
       if let img = model.image {
-        FrameWithHighlights(image: img, highlights: model.highlights, model: model)
+        FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model)
           .transition(.opacity)
       } else if model.loading && model.loadingIsSlow {
         ProgressView().controlSize(.large).tint(.white)
@@ -814,20 +1028,35 @@ struct PlaybackView: View {
           BookmarksView(model: bm, fullScreen: true)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .padding(.horizontal, 40)
-            .padding(.bottom, 40)
+            .padding(.bottom, 12)
             .transition(.opacity)
         }
         Spacer(minLength: 0)
-        if !model.frames.isEmpty && model.bookmarks == nil {
+        if !model.frames.isEmpty {
           if model.chromeCollapsed {
             ChromeNub(model: model)
               .padding(.bottom, 10)
               .transition(.move(edge: .bottom).combined(with: .opacity))
           } else {
-            VStack(spacing: 12) {
+            // The search bar stays put; the timeline under it hides while a match is behind it.
+            ZStack(alignment: .bottom) {
               SearchPanel(model: model, close: close)
                 .frame(width: 600)
-              PlaybackHUD(model: model)
+                .padding(.bottom, model.bookmarks == nil ? hudHeight + 12 : 0)
+              if !model.timelineHidden && model.bookmarks == nil {
+                PlaybackHUD(model: model, showCalendar: showCalendar)
+                  .background(GeometryReader { g in
+                    Color.clear
+                      .onAppear { hudHeight = g.size.height }
+                      .onChange(of: g.size.height) { _, h in hudHeight = h }
+                  })
+                  .transition(.move(edge: .bottom).combined(with: .opacity))
+              } else if model.timelineHidden && model.bookmarks == nil {
+                // Tucked away for a search match: a nub at the bottom brings it back.
+                ChromeNub(model: model, help: "Show the timeline") { model.showTimelineAnyway() }
+                  .offset(y: 18)  // as low as the nub for a selection (10 pt from the bottom)
+                  .transition(.move(edge: .bottom).combined(with: .opacity))
+              }
             }
             .padding(.horizontal, 40)
             .padding(.bottom, 28)
@@ -872,6 +1101,8 @@ private struct CircleButton: View {
 struct FrameWithHighlights: View {
   let image: CGImage
   let highlights: [CGRect]
+  /// Bookmarked regions on this frame, outlined.
+  var bookmarks: [CGRect] = []
   var model: PlaybackModel? = nil
 
   var body: some View {
@@ -892,6 +1123,21 @@ struct FrameWithHighlights: View {
           .offset(x: ox, y: oy)
           // A plain click on the frame clears the selection (the toolbar isn't inside this view).
           .onTapGesture { model?.selection = nil }
+        ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, r in
+          RoundedRectangle(cornerRadius: 4)
+            .strokeBorder(Color.orange, lineWidth: 2.5)
+            .frame(width: r.width * fw + 8, height: r.height * fh + 8)
+            .overlay(alignment: .topLeading) {
+              Image(systemName: "bookmark.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.white)
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.orange))
+                .offset(x: -2, y: -18)
+            }
+            .offset(x: ox + r.minX * fw - 4, y: oy + r.minY * fh - 4)
+            .allowsHitTesting(false)
+        }
         ForEach(Array(highlights.enumerated()), id: \.offset) { _, r in
           RoundedRectangle(cornerRadius: 3)
             .fill(Color.yellow.opacity(0.35))
@@ -900,12 +1146,28 @@ struct FrameWithHighlights: View {
             .offset(x: ox + r.minX * fw - 3, y: oy + r.minY * fh - 2)
             .allowsHitTesting(false)
         }
+        if let model, model.selection == nil {
+          ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, r in
+            BookmarkRegionToolbar(model: model, region: r,
+                                  rect: CGRect(x: ox + r.minX * fw - 4, y: oy + r.minY * fh - 4,
+                                               width: r.width * fw + 8, height: r.height * fh + 8),
+                                  containerSize: geo.size, shortcuts: bookmarks.count == 1)
+          }
+        }
         if let model {
           SelectionOverlay(model: model, frameRect: CGRect(x: ox, y: oy, width: fw, height: fh),
                            containerSize: geo.size)
         }
       }
       .contentShape(Rectangle())
+      // A search match drawn where the timeline sits: move the timeline out of its way.
+      .onAppear { model?.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size) }
+      .onChange(of: highlights) { _, _ in
+        model?.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size)
+      }
+      .onChange(of: geo.size) { _, size in
+        model?.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: size)
+      }
       .gesture(
         DragGesture(minimumDistance: 4)
           .onChanged { v in
@@ -931,9 +1193,18 @@ struct FrameWithHighlights: View {
   }
 }
 
+extension FrameWithHighlights {
+  /// Search matches (with their outlines) in screen points.
+  func matchRects(ox: CGFloat, oy: CGFloat, fw: CGFloat, fh: CGFloat) -> [CGRect] {
+    highlights.map { CGRect(x: ox + $0.minX * fw - 3, y: oy + $0.minY * fh - 2, width: $0.width * fw + 6, height: $0.height * fh + 4) }
+  }
+}
+
 /// What's left of the search bar and timeline while a selection needs the space: click to restore.
 private struct ChromeNub: View {
   @ObservedObject var model: PlaybackModel
+  var help = "Show search and timeline"
+  var action: (() -> Void)? = nil
   @State private var hover = false
   private static let fmt: DateFormatter = {
     let f = DateFormatter()
@@ -942,7 +1213,7 @@ private struct ChromeNub: View {
   }()
 
   var body: some View {
-    Button { model.setChromeCollapsed(false) } label: {
+    Button { action.map { $0() } ?? model.setChromeCollapsed(false) } label: {
       HStack(spacing: 6) {
         Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
         if let t = model.currentTime {
@@ -956,7 +1227,7 @@ private struct ChromeNub: View {
     }
     .buttonStyle(.plain)
     .onHover { hover = $0 }
-    .help("Show search and timeline")
+    .help(help)
   }
 }
 
@@ -1060,9 +1331,11 @@ private struct ToolbarButton: View {
       HStack(spacing: 5) {
         Image(systemName: symbol)
         Text(title)
-        Text(shortcut)
-          .font(.system(size: 11).monospaced())
-          .foregroundStyle(hover ? Color.white.opacity(0.75) : Color.secondary)
+        if !shortcut.isEmpty {
+          Text(shortcut)
+            .font(.system(size: 11).monospaced())
+            .foregroundStyle(hover ? Color.white.opacity(0.75) : Color.secondary)
+        }
       }
       .font(.system(size: 12, weight: .medium))
       .padding(.horizontal, 9).frame(height: 26)
@@ -1070,7 +1343,48 @@ private struct ToolbarButton: View {
     }
     .buttonStyle(.plain)
     .onHover { hover = $0 }
-    .help("\(title) (\(shortcut))")
+    .help(shortcut.isEmpty ? title : "\(title) (\(shortcut))")
+  }
+}
+
+/// Copy Text / Copy Image under a bookmarked region (above it if there's no room below).
+private struct BookmarkRegionToolbar: View {
+  @ObservedObject var model: PlaybackModel
+  let region: CGRect       // normalized
+  let rect: CGRect         // on screen
+  let containerSize: CGSize
+  /// Show ⌘C / ⇧⌘C (they act on this region only when it's the frame's only bookmark).
+  let shortcuts: Bool
+  private let gap: CGFloat = 8
+
+  var body: some View {
+    HStack(spacing: 6) {
+      ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: shortcuts ? "⌘C" : "") {
+        model.copyBookmarkedRegionAsText(region)
+      }
+      ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: shortcuts ? "⇧⌘C" : "") {
+        model.copyBookmarkedRegionAsImage(region)
+      }
+    }
+    .padding(5)
+    .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.13)))
+    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.orange.opacity(0.5)))
+    .fixedSize()
+    .alignmentGuide(.leading) { d in -origin(CGSize(width: d.width, height: d.height)).x }
+    .alignmentGuide(.top) { d in -origin(CGSize(width: d.width, height: d.height)).y }
+    .environment(\.colorScheme, .dark)
+  }
+
+  /// Below the region's bottom-right corner, or above its top-right if that would run into the
+  /// search bar and timeline.
+  private func origin(_ size: CGSize) -> CGPoint {
+    let chrome = model.chromeCollapsed || model.timelineHidden ? 120 : PlaybackModel.bottomChromeHeight
+    var x = rect.maxX - size.width
+    var y = rect.maxY + gap
+    if y + size.height > containerSize.height - chrome { y = rect.minY - size.height - gap - 20 }  // clear of the tag
+    x = min(max(x, gap), containerSize.width - size.width - gap)
+    y = min(max(y, gap), containerSize.height - size.height - gap)
+    return CGPoint(x: x, y: y)
   }
 }
 
@@ -1087,9 +1401,9 @@ private struct SearchPanel: View {
     return f
   }()
 
-  var body: some View {
-    VStack(spacing: 0) {
-      if !model.hits.isEmpty && !model.query.isEmpty {
+  /// Matching moments, above the field; the newest is next to it.
+  @ViewBuilder private var results: some View {
+    if !model.hits.isEmpty && !model.query.isEmpty && model.bookmarks == nil {
         ScrollViewReader { proxy in
           ScrollView {
             LazyVStack(spacing: 0) {
@@ -1121,34 +1435,34 @@ private struct SearchPanel: View {
         Divider()
       }
 
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      results
+
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("Search everything you've seen", text: $model.query)
+        TextField(model.bookmarks == nil ? "Search everything you've seen" : "Search bookmarks", text: $model.query)
+          .disabled(model.deleting)
           .textFieldStyle(.plain)
           .font(.system(size: 15))
           .focused($focused)
           .onSubmit { model.nextHit() }
+          // ↑/↓ are for moving through search results only, never through frames.
+          // ↑/↓ are for moving through search results only, never through frames.
           .onKeyPress(.upArrow) {
-            if model.hits.isEmpty { model.step(-300) } else { model.nextHit() }
+            if !model.hits.isEmpty { model.nextHit() }
             return .handled
           }
           .onKeyPress(.downArrow) {
-            if model.hits.isEmpty { model.step(300) } else { model.nextHit(backwards: true) }
-            return .handled
-          }
-          // With nothing typed, ←/→ step through frames instead of moving the cursor.
-          .onKeyPress(.leftArrow, phases: .down) { press in
-            guard model.query.isEmpty else { return .ignored }
-            model.step(press.modifiers.contains(.shift) ? -30 : -1)
-            return .handled
-          }
-          .onKeyPress(.rightArrow, phases: .down) { press in
-            guard model.query.isEmpty else { return .ignored }
-            model.step(press.modifiers.contains(.shift) ? 30 : 1)
+            if !model.hits.isEmpty { model.nextHit(backwards: true) }
             return .handled
           }
           .onExitCommand {
-            if model.selection != nil {
+            if model.bookmarks != nil {
+              if model.query.isEmpty { model.toggleBookmarks() } else { model.query = "" }
+            } else if model.selection != nil {
               model.selection = nil
             } else if model.deleting {
               model.deleting = false
@@ -1162,7 +1476,9 @@ private struct SearchPanel: View {
         if model.searching {
           ProgressView().controlSize(.small)
         } else if !model.query.isEmpty {
-          Text(model.hits.isEmpty ? "No matches" : "\(model.hits.count)\(model.hits.count >= 300 ? "+" : "") results")
+          Text(model.bookmarks.map { $0.bookmarks.count == 1 ? "1 bookmark" : "\($0.bookmarks.count) bookmarks" }
+               ?? (!TextDatabase.isSearchable(model.query) ? "Keep typing…"
+                   : model.hits.isEmpty ? "No matches" : "\(model.hits.count)\(model.hits.count >= 300 ? "+" : "") results"))
             .font(.system(size: 12)).foregroundStyle(.secondary)
           Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
             .buttonStyle(.plain)
@@ -1180,7 +1496,8 @@ private struct SearchPanel: View {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
     }
     .onChange(of: model.focusSearchToken) { _, _ in focused = true }
-    .onChange(of: model.deleting) { _, d in if !d { focused = true } }
+    // While the delete card is up, typing and arrows go to it, not to this hidden field.
+    .onChange(of: model.deleting) { _, d in focused = !d }
   }
 }
 
@@ -1252,6 +1569,11 @@ private struct HitRow: View {
           Text("· \(app)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer()
+        if hit.bookmarkTime != nil {
+          Image(systemName: "bookmark.fill")
+            .font(.system(size: 10)).foregroundStyle(.orange)
+            .help("In a region you bookmarked")
+        }
         if hit.matchedContext {
           Image(systemName: hit.url != nil ? "link" : "macwindow")
             .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -1301,6 +1623,7 @@ private struct DeleteRangeCard: View {
 
   var body: some View {
     let count = model.framesIn(min(from, to)...max(from, to))
+    let bytes = model.bytesIn(min(from, to)...max(from, to))
     VStack(alignment: .leading, spacing: 16) {
       HStack {
         Image(systemName: "trash").foregroundStyle(.red)
@@ -1334,7 +1657,9 @@ private struct DeleteRangeCard: View {
       }
 
       HStack {
-        Text(count == 1 ? "1 frame" : "\(count) frames").foregroundStyle(.secondary).monospacedDigit()
+        Text((count == 1 ? "1 frame" : "\(count) frames") + (count > 0 ? " · about \(formatBytes(bytes))" : ""))
+          .foregroundStyle(.secondary).monospacedDigit()
+          .help("Estimated video size; the actual space freed can differ a little")
         Spacer()
         Button("Cancel") {
           model.deleting = false
@@ -1420,22 +1745,32 @@ private struct PlaybackHUD: View {
     return f
   }()
 
+  /// Height of the strip above the timeline where the tooltip and the date/time row sit.
+  static let labelLane: CGFloat = 36
+
+  /// The calendar under the date is open (it draws over the timeline, so the row is raised then).
+  @State private var showCalendar: Bool
+
+  init(model: PlaybackModel, showCalendar: Bool = false) {
+    self.model = model
+    _showCalendar = State(initialValue: showCalendar)
+  }
+
   var body: some View {
     VStack(spacing: 10) {
-      if let t = model.currentTime {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-          Text(Self.timeFormat.string(from: t)).font(.system(size: 22, weight: .semibold).monospacedDigit())
-          Text(Self.dayFormat.string(from: t)).font(.system(size: 14)).foregroundStyle(.secondary)
-          if let note = idleNote(t) {
-            Label(note, systemImage: "moon.zzz").font(.system(size: 12)).foregroundStyle(.secondary)
-          }
-          Spacer()
-          Text(relative(t)).font(.system(size: 13)).foregroundStyle(.secondary)
+      // The date/time row shares the strip above the timeline with the tooltip, which is drawn
+      // over it (the timeline comes later in the stack).
+      ZStack(alignment: .topLeading) {
+        if let t = model.currentTime {
+          timeRow(t)
+            .frame(height: 24)
+            .offset(y: -6)  // level with the tooltip
+            .zIndex(showCalendar ? 1 : 0)
         }
+        DayTimeline(model: model)
+          .frame(height: 34)
+          .padding(.top, Self.labelLane)
       }
-      DayTimeline(model: model)
-        .frame(height: 34)
-        .padding(.top, 36)  // room for the label over the playhead
       HourLabels(day: model.currentTime ?? Date())
         .frame(height: 12)
       HStack(alignment: .firstTextBaseline, spacing: 14) {
@@ -1449,6 +1784,18 @@ private struct PlaybackHUD: View {
     }
     .padding(16)
     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+  }
+
+  private func timeRow(_ t: Date) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text(Self.timeFormat.string(from: t)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+      DateWithCalendar(model: model, date: t, label: Self.dayFormat.string(from: t), showCalendar: $showCalendar)
+      if let note = idleNote(t) {
+        Label(note, systemImage: "moon.zzz").font(.system(size: 11)).foregroundStyle(.secondary)
+      }
+      Spacer()
+      Text(relative(t)).font(.system(size: 12)).foregroundStyle(.secondary)
+    }
   }
 
   /// "Inactive for 2h 10m after this" on the first frame of an inactive stretch, and the
@@ -1467,6 +1814,161 @@ private struct PlaybackHUD: View {
     let f = RelativeDateTimeFormatter()
     f.unitsStyle = .full
     return f.localizedString(for: d, relativeTo: Date())
+  }
+}
+
+/// The date in the time row. Hovering it opens a month calendar above it, shaded by how much was
+/// recorded each day; clicking a day goes there.
+private struct DateWithCalendar: View {
+  @ObservedObject var model: PlaybackModel
+  let date: Date
+  let label: String
+  @Binding var showCalendar: Bool
+  @State private var overLabel = false
+  @State private var overCard = false
+  @State private var closeTask: Task<Void, Never>?
+
+  var body: some View {
+    Text(label)
+      .font(.system(size: 12))
+      .foregroundStyle(showCalendar ? .primary : .secondary)
+      .underline(showCalendar, pattern: .dot)
+      .contentShape(Rectangle())
+      .onHover { overLabel = $0; update() }
+      .overlay(alignment: .bottomLeading) {
+        if showCalendar {
+          ActivityCalendar(model: model, shownDay: date) { day in
+            model.jump(toDay: day)
+          }
+          .onHover { overCard = $0; update() }
+          .fixedSize()
+          .offset(x: -12, y: -24)
+          .transition(.opacity.combined(with: .offset(y: 4)))
+        }
+      }
+  }
+
+  /// Opens right away; closes a moment after the pointer has left both the date and the card,
+  /// so crossing the gap between them doesn't close it.
+  private func update() {
+    closeTask?.cancel()
+    if overLabel || overCard {
+      if !showCalendar { withAnimation(.easeOut(duration: 0.12)) { showCalendar = true } }
+    } else {
+      closeTask = Task { @MainActor in
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        if !Task.isCancelled, !overLabel, !overCard {
+          withAnimation(.easeIn(duration: 0.1)) { showCalendar = false }
+        }
+      }
+    }
+  }
+}
+
+/// A month of days shaded by recorded time; days with recordings can be clicked.
+private struct ActivityCalendar: View {
+  @ObservedObject var model: PlaybackModel
+  let shownDay: Date
+  let pick: (Date) -> Void
+  @State private var month: Date
+
+  private static let cal = Calendar.current
+  private static let monthFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "MMMM yyyy"
+    return f
+  }()
+
+  init(model: PlaybackModel, shownDay: Date, pick: @escaping (Date) -> Void) {
+    self.model = model
+    self.shownDay = shownDay
+    self.pick = pick
+    _month = State(initialValue: Self.monthStart(shownDay))
+  }
+
+  private static func monthStart(_ d: Date) -> Date {
+    cal.date(from: cal.dateComponents([.year, .month], from: d)) ?? d
+  }
+
+  /// The months that have recordings, oldest and newest.
+  private var bounds: (first: Date, last: Date)? {
+    guard let first = model.dayActivity.keys.min(), let last = model.dayActivity.keys.max() else { return nil }
+    return (Self.monthStart(first), Self.monthStart(last))
+  }
+
+  /// Leading blanks then each day of the month.
+  private var cells: [Date?] {
+    guard let range = Self.cal.range(of: .day, in: .month, for: month) else { return [] }
+    let weekday = Self.cal.component(.weekday, from: month)
+    let lead = (weekday - Self.cal.firstWeekday + 7) % 7
+    return Array(repeating: nil, count: lead)
+      + range.compactMap { Self.cal.date(byAdding: .day, value: $0 - 1, to: month) }
+  }
+
+  var body: some View {
+    let maxActivity = max(1, model.dayActivity.values.max() ?? 1)
+    VStack(spacing: 8) {
+      HStack {
+        Button { step(-1) } label: { Image(systemName: "chevron.left") }
+          .disabled(bounds.map { month <= $0.first } ?? true)
+        Spacer()
+        Text(Self.monthFormat.string(from: month)).font(.system(size: 12, weight: .semibold))
+        Spacer()
+        Button { step(1) } label: { Image(systemName: "chevron.right") }
+          .disabled(bounds.map { month >= $0.last } ?? true)
+      }
+      .buttonStyle(.plain)
+
+      let symbols = Self.cal.veryShortStandaloneWeekdaySymbols
+      let ordered = Array(symbols[(Self.cal.firstWeekday - 1)...] + symbols[..<(Self.cal.firstWeekday - 1)])
+      LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 3), count: 7), spacing: 3) {
+        ForEach(Array(ordered.enumerated()), id: \.offset) { _, s in
+          Text(s).font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary)
+        }
+        ForEach(Array(cells.enumerated()), id: \.offset) { _, day in
+          if let day {
+            dayCell(day, maxActivity: maxActivity)
+          } else {
+            Color.clear.frame(width: 26, height: 24)
+          }
+        }
+      }
+      HStack(spacing: 4) {
+        Text("Less").font(.system(size: 9)).foregroundStyle(.tertiary)
+        ForEach([0.15, 0.4, 0.65, 0.9], id: \.self) { o in
+          RoundedRectangle(cornerRadius: 2).fill(Color.accentColor.opacity(o)).frame(width: 9, height: 9)
+        }
+        Text("More").font(.system(size: 9)).foregroundStyle(.tertiary)
+      }
+    }
+    .padding(10)
+    .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.12)))
+    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.08)))
+    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+  }
+
+  private func dayCell(_ day: Date, maxActivity: TimeInterval) -> some View {
+    let seconds = model.dayActivity[day] ?? 0
+    let recorded = seconds > 0
+    let isShown = Self.cal.isDate(day, inSameDayAs: shownDay)
+    let isToday = Self.cal.isDateInToday(day)
+    // Square-root scale, so a light day still reads as "something" next to a very busy one.
+    let level = recorded ? 0.15 + 0.75 * sqrt(seconds / maxActivity) : 0
+    return Button { pick(day) } label: {
+      Text("\(Self.cal.component(.day, from: day))")
+        .font(.system(size: 11, weight: isToday ? .bold : .regular).monospacedDigit())
+        .foregroundStyle(recorded ? Color.primary : Color.secondary.opacity(0.5))
+        .frame(width: 26, height: 24)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(level)))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(isShown ? Color.white : .clear, lineWidth: 1.5))
+    }
+    .buttonStyle(.plain)
+    .disabled(!recorded)
+    .help(recorded ? "\(AppLegend.duration(seconds)) recorded" : "Nothing recorded")
+  }
+
+  private func step(_ months: Int) {
+    if let m = Self.cal.date(byAdding: .month, value: months, to: month) { month = m }
   }
 }
 
@@ -1583,14 +2085,18 @@ private struct DayTimeline: View {
         // The label sits over the hovered point, or else over the playhead (following it while scrubbing).
         let hoverX = hoverX ?? model.currentTime.map { x($0.timeIntervalSince1970) }
         if let hx = hoverX, let idle = model.dayIdle.first(where: { $0.contains(range.lowerBound + Double(hx / geo.size.width) * span) }) {
+          let lx = min(max(hx - 80, 0), geo.size.width - 200)
           IdleHoverLabel(range: idle)
             .fixedSize()
-            .offset(x: min(max(hx - 80, 0), geo.size.width - 200), y: -42)
+            .overlay(alignment: .bottomLeading) { TooltipPointer().offset(x: hx - lx - TooltipPointer.size.width / 2, y: TooltipPointer.size.height) }
+            .offset(x: lx, y: -42)
             .allowsHitTesting(false)
         } else if let hx = hoverX, let run = run(at: range.lowerBound + Double(hx / geo.size.width) * span) {
+          let lx = min(max(hx - 80, 0), geo.size.width - 160)
           HoverLabel(run: run, color: AppPalette.color(for: run.key, in: model.dayColors))
             .fixedSize()
-            .offset(x: min(max(hx - 80, 0), geo.size.width - 160), y: -42)
+            .overlay(alignment: .bottomLeading) { TooltipPointer().offset(x: hx - lx - TooltipPointer.size.width / 2, y: TooltipPointer.size.height) }
+            .offset(x: lx, y: -42)
             .allowsHitTesting(false)
         }
       }
@@ -1603,7 +2109,7 @@ private struct DayTimeline: View {
       .contentShape(Rectangle())
       .gesture(DragGesture(minimumDistance: 0).onChanged { v in
         let frac = min(max(0, v.location.x / geo.size.width), 1)
-        model.seek(toTime: range.lowerBound + Double(frac) * span)
+        model.seek(toTime: range.lowerBound + Double(frac) * span, within: range)
       })
     }
   }
@@ -1625,8 +2131,13 @@ private struct DayTimeline: View {
     return "Bookmark, \(f.string(from: Date(timeIntervalSince1970: b.time)))\(what)"
   }
 
+  /// Each local wall-clock hour in the day (correct in half-hour time zones and on DST days).
   private func hourMarks(_ r: ClosedRange<TimeInterval>) -> [TimeInterval] {
-    stride(from: ceil(r.lowerBound / 3600) * 3600, through: r.upperBound, by: 3600).map { $0 }
+    let cal = Calendar.current
+    let start = Date(timeIntervalSince1970: r.lowerBound)
+    return (1..<24).compactMap { h in
+      cal.date(bySettingHour: h, minute: 0, second: 0, of: start).map(\.timeIntervalSince1970)
+    }.filter { r.contains($0) }
   }
 }
 
@@ -1719,7 +2230,24 @@ private struct IdleHoverLabel: View {
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
     }
     .padding(.horizontal, 9).padding(.vertical, 5)
-    .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+    .background(RoundedRectangle(cornerRadius: 7).fill(TooltipPointer.color))
+  }
+}
+
+/// The little triangle under a timeline tooltip, pointing at the spot it describes.
+private struct TooltipPointer: View {
+  static let size = CGSize(width: 12, height: 6)
+  static let color = Color(white: 0.12)
+
+  var body: some View {
+    Path { p in
+      p.move(to: .zero)
+      p.addLine(to: CGPoint(x: Self.size.width, y: 0))
+      p.addLine(to: CGPoint(x: Self.size.width / 2, y: Self.size.height))
+      p.closeSubpath()
+    }
+    .fill(Self.color)
+    .frame(width: Self.size.width, height: Self.size.height)
   }
 }
 
@@ -1741,7 +2269,7 @@ private struct HoverLabel: View {
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
     }
     .padding(.horizontal, 9).padding(.vertical, 5)
-    .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+    .background(RoundedRectangle(cornerRadius: 7).fill(TooltipPointer.color))
   }
 }
 
@@ -1756,7 +2284,8 @@ private struct HourLabels: View {
       let end = cal.date(byAdding: .day, value: 1, to: start)!
       let span = end.timeIntervalSince(start)
       ForEach(Array(stride(from: 0, through: 24, by: 3)), id: \.self) { h in
-        if let t = cal.date(byAdding: .hour, value: h, to: start), t <= end {
+        // Wall-clock hours, so labels stay put on DST days; 24 is the next midnight.
+        if let t = h == 24 ? end : cal.date(bySettingHour: h, minute: 0, second: 0, of: start), t <= end {
           let x = CGFloat(t.timeIntervalSince(start) / span) * geo.size.width
           Text(label(h))
             .font(.system(size: 10).monospacedDigit())

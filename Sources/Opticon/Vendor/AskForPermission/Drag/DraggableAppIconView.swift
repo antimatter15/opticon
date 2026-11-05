@@ -60,6 +60,15 @@ final class DraggableAppIconView: NSView, NSDraggingSource {
         addCursorRect(bounds, cursor: .openHand)
     }
 
+    // Opticon: the whole row is the drag handle. Without this the name label (an NSTextField)
+    // takes the mouse itself, so only drags that start on the icon or the padding work.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        frame.contains(point) ? self : nil  // `point` is in the superview's coordinates
+    }
+
+    // Opticon: start the drag on the first click even when the guide panel isn't key.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override var isFlipped: Bool { false }
 
     private func setupSubviews() {

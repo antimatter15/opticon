@@ -107,6 +107,8 @@ final class IncognitoMonitor: ObservableObject {
     if let started = checkStartedAt {
       if Date().timeIntervalSince(started) > Self.answerTimeout { set(.unresponsive, browser: nil) }
       if force || fingerprint != checkedFingerprint { recheckRequested = true }
+      // Windows changed while the check was running: the new ones aren't covered by it.
+      if fingerprint != checkedFingerprint, status == .clear { set(.checking, browser: nil) }
       return status
     }
     guard force || fingerprint != checkedFingerprint else { return status }
@@ -137,7 +139,23 @@ final class IncognitoMonitor: ObservableObject {
             self.missingPermission = what
             self.set(.needsPermission, browser: nil)
             self.checkedFingerprint = nil
+          case .unreadable, .untitled:
+            // Couldn't read every window's title (busy browser, or a window too new to have one):
+            // don't record until it can be read. A browser that stays unreadable shows as
+            // unresponsive; windows that stay untitled can't be private ones and are accepted.
+            self.unreadableStreak += 1
+            if result == .untitled, self.unreadableStreak > Self.maxUntitledRetries {
+              self.set(.clear, browser: nil)
+              self.checkedFingerprint = fingerprint
+            } else {
+              self.set(self.unreadableStreak > Self.maxUnreadableRetries ? .unresponsive : .checking, browser: nil)
+              self.checkedFingerprint = nil
+              DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                MainActor.assumeIsolated { _ = self?.refresh(force: true) }
+              }
+            }
           }
+          if result != .unreadable, result != .untitled { self.unreadableStreak = 0 }
           if self.recheckRequested {
             self.recheckRequested = false
             self.refresh(force: true)
@@ -146,6 +164,10 @@ final class IncognitoMonitor: ObservableObject {
       }
     }
   }
+
+  private var unreadableStreak = 0
+  private static let maxUntitledRetries = 4
+  private static let maxUnreadableRetries = 6
 
   private func set(_ s: Status, browser: String?) {
     if status != s { status = s }
@@ -284,6 +306,8 @@ enum PrivateWindowDetector {
     case clear
     case privateWindow(String)   // browser name
     case cannotCheck(String)     // what's missing, e.g. "Accessibility access to check Safari"
+    case unreadable              // a browser's windows or titles couldn't be read right now
+    case untitled                // a window has no title yet (it may be opening)
   }
 
   static func kind(of bundleID: String) -> Kind? {
@@ -317,6 +341,7 @@ enum PrivateWindowDetector {
   static func evaluate(_ browsers: [IncognitoMonitor.RunningBrowser], axTrusted: Bool, chromeQuery: ChromeQuery) -> Result {
     let cgTitles = windowTitlesByPID()
     var missing: String?
+    var unreadable = false, untitled = false
     for b in browsers {
       guard let kind = kind(of: b.bundleID) else { continue }
       // System window list titles (Firefox puts the marker there; needs only Screen Recording).
@@ -324,7 +349,10 @@ enum PrivateWindowDetector {
       if kind == .firefox { continue }
 
       if axTrusted {
-        if axWindowTitles(pid: b.pid).contains(where: { isPrivateTitle($0, kind: kind) }) { return .privateWindow(b.name) }
+        // A failed read is not "no private window": fail closed.
+        guard let titles = axWindowTitles(pid: b.pid) else { unreadable = true; continue }
+        if titles.contains(where: { $0.map { isPrivateTitle($0, kind: kind) } ?? false }) { return .privateWindow(b.name) }
+        if titles.contains(where: { ($0 ?? "").isEmpty }) { untitled = true }
       } else if IncognitoMonitor.chromeBundleIDs.contains(b.bundleID) {
         // No Accessibility: ask Chrome over Apple Events (the older way).
         switch chromeQuery.checkSync(bundleID: b.bundleID) {
@@ -337,6 +365,8 @@ enum PrivateWindowDetector {
       }
     }
     if let missing { return .cannotCheck(missing) }
+    if unreadable { return .unreadable }
+    if untitled { return .untitled }
     return .clear
   }
 
@@ -352,18 +382,25 @@ enum PrivateWindowDetector {
     return out
   }
 
-  /// Titles of an app's windows, including minimized ones. Bounded by a messaging timeout.
-  private static func axWindowTitles(pid: pid_t) -> [String] {
+  /// Titles of an app's windows, including minimized ones (nil for a window whose title is
+  /// missing). nil when the window list itself can't be read. Bounded by a messaging timeout.
+  private static func axWindowTitles(pid: pid_t) -> [String?]? {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var value: AnyObject?
-    guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
-      let windows = value as? [AXUIElement]
-    else { return [] }
-    return windows.compactMap { w in
+    let err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
+    if err == .noValue { return [] }  // no windows
+    guard err == .success, let windows = value as? [AXUIElement] else { return nil }
+    var out: [String?] = []
+    for w in windows {
       var t: AnyObject?
-      return AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t) == .success ? t as? String : nil
+      switch AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t) {
+      case .success: out.append(t as? String)
+      case .noValue, .attributeUnsupported: out.append(nil)
+      default: return nil  // timed out / cannot complete
+      }
     }
+    return out
   }
 }
 

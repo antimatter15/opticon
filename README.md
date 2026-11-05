@@ -4,7 +4,8 @@ A minimal menu-bar screen recorder for macOS 14+: periodic ScreenCaptureKit scre
 with local text search and a full-screen Playback.
 
 - Captures the display under your mouse every 1–30 s into `<folder>/<yyyy-MM-dd>/<HH-mm-ss>.mp4`
-  (a timelapse at 15 fps), with a `.frames` sidecar holding each frame's capture time.
+  (a timelapse at 15 fps). Each frame's capture time is recorded in `<folder>/opticon.sqlite` (`frames` table)
+  as it's captured; that's the only record of when frames were taken.
 - **Pauses automatically while a private browsing window is open**: Chrome Incognito, Safari Private Browsing,
   Firefox Private Browsing (and Brave/Edge/Arc/Zen). Browsers mark private windows in their titles ("— Private
   Browsing", ", Private Browsing", "(Incognito)"); Opticon reads them via the window list (Firefox) or Accessibility
@@ -14,6 +15,8 @@ with local text search and a full-screen Playback.
 - **Never record these apps and websites**: password managers (built-in list), apps you pick, and website domains
   (subdomains included). Browser windows showing an excluded site are left out of the frame individually (each
   window's page URL is read via Accessibility and matched to its window ID); their titles, URLs and text aren't saved.
+  Without Accessibility, pages can't be told apart, so every browser window is left out. Privacy checks fail
+  closed: if a private-window or website check can't complete, that frame isn't saved.
 - **Photos' Hidden and Recently Deleted albums and Finder's Trash** are left out: while Photos' selected sidebar item
   (read via Accessibility) is one of them, Photos' windows are excluded from the capture, and Finder windows titled
   "Trash" are excluded individually; everything else keeps recording. Private browsing, these albums and the Trash
@@ -22,10 +25,10 @@ with local text search and a full-screen Playback.
   `api_key = …`) and *personal information* (Luhn-checked card numbers, US SSNs written with dashes or spaces,
   mod-97-checked IBANs). Matches are painted black in the saved frame and replaced with `[REDACTED]` in searchable text.
 - **Agents**: setup (and Settings › Agents) installs an `opticon` skill for Claude Code (`~/.claude/skills/opticon`)
-  and Codex (`~/.agents/skills/opticon`). It documents the folder layout, `.frames` sidecars, the SQLite/FTS5 schema,
+  and Codex (`~/.agents/skills/opticon`). It documents the folder layout, the SQLite/FTS5 schema,
   tested query recipes (search, what was on screen at a time, daily timeline, time per app, bookmarks) and how to pull
   frames with ffmpeg. Installed copies are refreshed when Opticon updates or the storage folder moves.
-- **⌘⇧ + scroll** anywhere opens full-screen Playback. Scroll, arrow keys, or drag on the timeline; Esc closes it.
+- **⌘⇧ + scroll** anywhere opens full-screen Playback. Scroll or drag on the timeline to move through time; ↑ ↓ move between search results; Esc closes it.
 - **Text search**: every frame is OCR'd
   on-device with Apple Vision. Frames are split into 64 px tiles and compared with the previous frame; only changed
   regions are re-read (merged into one pass, or a full read when most of the screen changed).
@@ -53,7 +56,9 @@ with local text search and a full-screen Playback.
   through with the cropped region, its text and app, and "Show in Playback".
 - **Deleting**: the trash button in Playback deletes any time range, or use tray › Delete Recent. Segments fully inside
   the range are removed; partially covered ones are re-encoded without those frames. The index is updated to match.
-- Browse Recordings window with a player, setup wizard, launch at login, and retention (auto-delete after N days).
+  Edits are journaled in `.rewrites/` so a crash mid-edit is finished or rolled back at the next launch; deleted
+  text is overwritten in the database (`secure_delete`), and Delete All also vacuums it.
+- Setup wizard, launch at login, and retention (auto-delete after N days).
 
 ## Acknowledgements
 

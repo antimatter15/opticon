@@ -1,5 +1,4 @@
 import AppKit
-import SQLite3
 import XCTest
 @testable import Opticon
 
@@ -68,8 +67,10 @@ final class IndexTests: XCTestCase {
   @MainActor
   func testSelectionImageCropsAtFullResolution() async throws {
     let folder = tempFolder()
-    _ = try await writeSegment(in: folder, start: Date(timeIntervalSince1970: 1_700_000_000), count: 2)
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    _ = try await writeSegment(in: folder, db: db, start: Date(timeIntervalSince1970: 1_700_000_000), count: 2)
     let model = PlaybackModel()
+    model.database = db
     await model.load(folder: folder)
     for _ in 0..<100 where model.image == nil { try await Task.sleep(nanoseconds: 20_000_000) }
     model.selection = CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.25)
@@ -332,64 +333,161 @@ final class IndexTests: XCTestCase {
     XCTAssertGreaterThan(rects[0].minX, 0.1)
   }
 
-  func testMigratesPerFrameTextToSpans() throws {
-    let folder = tempFolder()
-    // An index in the old format: one texts row per distinct screen, boxes per text.
-    var raw: OpaquePointer?
-    sqlite3_open(folder.appendingPathComponent("opticon.sqlite").path, &raw)
-    sqlite3_exec(raw, """
-      CREATE TABLE segments(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, start REAL NOT NULL);
-      CREATE TABLE contexts(id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, app TEXT, bundle_id TEXT, window TEXT, url TEXT, windows_json TEXT);
-      CREATE TABLE texts(id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
-      CREATE TABLE frames(id INTEGER PRIMARY KEY, segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
-        frame_index INTEGER NOT NULL, time REAL NOT NULL, context_id INTEGER REFERENCES contexts(id),
-        ocr_state INTEGER NOT NULL DEFAULT 0, text_id INTEGER REFERENCES texts(id), UNIQUE(segment_id, frame_index));
-      CREATE INDEX frames_text ON frames(text_id, time);
-      CREATE TABLE boxes(text_id INTEGER NOT NULL REFERENCES texts(id) ON DELETE CASCADE, text TEXT NOT NULL, x REAL, y REAL, w REAL, h REAL);
-      CREATE VIRTUAL TABLE texts_fts USING fts5(body, content='texts', content_rowid='id');
-      INSERT INTO segments VALUES (1, '2026-11-02/09-00-00.mp4', 5000);
-      INSERT INTO texts VALUES (1, 'a', 'Draft one'), (2, 'b', 'Draft two');
-      INSERT INTO boxes VALUES (1, 'Quarterly memo', 0.1, 0.1, 0.3, 0.03), (1, 'Draft one', 0.1, 0.2, 0.3, 0.03),
-                               (2, 'Quarterly memo', 0.1, 0.1, 0.3, 0.03), (2, 'Draft two', 0.1, 0.2, 0.3, 0.03);
-      INSERT INTO frames(segment_id, frame_index, time, ocr_state, text_id) VALUES
-        (1, 0, 5000, 1, 1), (1, 1, 5002, 1, 1), (1, 2, 5004, 1, 2), (1, 3, 5006, 1, 2), (1, 4, 5008, 0, NULL);
-      """, nil, nil, nil)
-    sqlite3_close(raw)
+  func testSingleLettersAreNotSearched() throws {
+    XCTAssertFalse(TextDatabase.isSearchable("a"))
+    XCTAssertFalse(TextDatabase.isSearchable("a 1"))
+    XCTAssertTrue(TextDatabase.isSearchable("ab"))
+    XCTAssertTrue(TextDatabase.isSearchable("中"))
+    XCTAssertEqual(TextDatabase.queryTerms("plan a"), ["plan"])
 
-    let db = try XCTUnwrap(TextDatabase(folder: folder))
-    XCTAssertTrue(db.needsSpanMigration)
-    db.migrateToSpans()
-    XCTAssertFalse(db.needsSpanMigration)
-
-    // "Quarterly memo" stayed put across both versions of the draft: one span.
-    XCTAssertEqual(db.spanCount(), 3)
-    let memo = db.search("quarterly")
-    XCTAssertEqual(memo.count, 1)
-    XCTAssertEqual(memo[0].start, 5000)
-    XCTAssertEqual(memo[0].time, 5006)
-    XCTAssertEqual(db.search("draft two").first?.start, 5004)
-    XCTAssertEqual(Set(db.boxes(segmentPath: "2026-11-02/09-00-00.mp4", frameIndex: 1).map(\.text)), ["Quarterly memo", "Draft one"])
-    XCTAssertEqual(db.stats().pending, 1)
-
-    // The migrated index keeps working for new frames.
-    let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-02/09-00-00.mp4", segmentStart: 5000, index: 4, time: 5008, context: nil))
-    db.setText(frameID: id, boxes: [.init(text: "Quarterly memo", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))])
-    XCTAssertEqual(db.search("quarterly").first?.time, 5008)
-    XCTAssertEqual(db.spanCount(), 3)
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-05/10-00-00.mp4"
+    let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 100, index: 0, time: 100, context: nil))
+    db.setText(frameID: id, boxes: [.init(text: "Plan A for launch", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))])
+    XCTAssertTrue(db.search("a").isEmpty)
+    XCTAssertEqual(db.search("plan a").count, 1, "a single letter next to a real word is ignored, not required")
   }
 
-  private func writeSegment(in folder: URL, start: Date, count: Int, step: TimeInterval = 2) async throws -> URL {
+  /// A common term can match more spans than the cap; the newest are the ones kept.
+  func testSearchKeepsNewestMatchesPastTheCap() throws {
+    let saved = TextDatabase.spanLimit
+    TextDatabase.spanLimit = 3
+    defer { TextDatabase.spanLimit = saved }
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-05/11-00-00.mp4"
+    // The same word at a new place each time, far apart in time: one span (and one result) each.
+    for i in 0..<6 {
+      let t = 1000 + Double(i) * 1000
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 1000, index: i, time: t, context: nil))
+      db.setText(frameID: id, boxes: [.init(text: "deadline", rect: CGRect(x: 0.1, y: 0.1 + Double(i) * 0.1, width: 0.2, height: 0.03))])
+    }
+    let hits = db.search("deadline")
+    XCTAssertEqual(hits.map(\.time), [6000, 5000, 4000])
+    XCTAssertEqual(db.matchingRanges("deadline").map(\.lowerBound), [4000, 5000, 6000])
+  }
+
+  /// Deleting a segment removes text and contexts only it used, and keeps shared ones.
+  func testDeletingASegmentRemovesOnlyItsOrphans() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let ctxA = AppContext(app: "Notes", bundleID: "com.apple.Notes", window: "Groceries", url: nil)
+    let ctxB = AppContext(app: "Mail", bundleID: "com.apple.mail", window: "Inbox", url: nil)
+    let a = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-04/09-00-00.mp4", segmentStart: 100, index: 0, time: 100, context: ctxA))
+    db.setText(frameID: a, boxes: [.init(text: "shared heading", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03)),
+                                   .init(text: "only in the old one", rect: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.03))])
+    let b = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-05/09-00-00.mp4", segmentStart: 90000, index: 0, time: 90000, context: ctxB))
+    db.setText(frameID: b, boxes: [.init(text: "shared heading", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))])
+    XCTAssertEqual(db.stats().lines, 2)
+
+    db.deleteSegments(pathPrefix: "2026-11-04/")
+    XCTAssertEqual(db.stats().lines, 1)
+    XCTAssertTrue(db.search("only").isEmpty)
+    XCTAssertEqual(db.search("shared").count, 1)
+    XCTAssertTrue(db.search("groceries").isEmpty, "the deleted segment's context is gone")
+    XCTAssertEqual(db.search("inbox").count, 1)
+  }
+
+  /// Text that was on screen into an idle stretch ends at the stretch's first kept frame, so the
+  /// search still finds a frame for it.
+  func testCompactionTrimsSpansThatStraddleAStretch() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-05/12-00-00.mp4"
+    for i in 0..<10 {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 100, index: i, time: 100 + Double(i) * 2, context: nil))
+      var boxes: [TextDatabase.TextBox] = [.init(text: "steady heading", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))]
+      if i <= 5 { boxes.append(.init(text: "toast notification", rect: CGRect(x: 0.6, y: 0.1, width: 0.3, height: 0.03))) }
+      db.setText(frameID: id, boxes: boxes)
+    }
+    // Frames 2...8 (t 104...116) were static: keep 2 and 8, drop 3...7. The toast ended at frame 5.
+    db.collapseIdle(segmentPath: seg, stretches: [(104, 116)])
+    let toast = try XCTUnwrap(db.search("toast").first)
+    XCTAssertEqual(toast.time, 104, "ends on the stretch's first kept frame, not the removed frame 5")
+    XCTAssertEqual(db.search("steady").first?.time, 118)
+    // Applying it again (crash recovery) changes nothing.
+    db.collapseIdle(segmentPath: seg, stretches: [(104, 116)])
+    XCTAssertEqual(db.idlePeriods(from: 0, to: 1000).count, 1)
+    XCTAssertEqual(db.stats().frames, 5)
+  }
+
+  /// A spilled screenshot only fills in the frame it was taken for, even if that frame's ID is reused.
+  func testPendingCheckMatchesCaptureTime() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-05/13-00-00.mp4", segmentStart: 500, index: 0, time: 500.25, context: nil))
+    XCTAssertTrue(db.isPending(frameID: id, time: 500.25))
+    XCTAssertFalse(db.isPending(frameID: id, time: 400.0), "same ID, different frame")
+  }
+
+  /// An edit interrupted after the video was swapped is finished at launch; one interrupted before is rolled back.
+  func testInterruptedRewritesAreRecovered() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let a = try await writeSegment(in: folder, db: db, start: base, count: 6)
+    let b = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(100), count: 4)
+    let relA = RecordingEditor.relativePath(a, in: folder), relB = RecordingEditor.relativePath(b, in: folder)
+    let journal = RecordingEditor.journalFolder(folder)
+    try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: true)
+
+    // A: video already swapped (no replacement file left), index not updated yet.
+    let doneSwap = RecordingEditor.Rewrite(segment: relA, replacement: relA + ".rewrite.mp4",
+                                           change: .deleteFrames(from: base.timeIntervalSince1970 + 4, to: base.timeIntervalSince1970 + 6))
+    try JSONEncoder().encode(doneSwap).write(to: journal.appendingPathComponent("a.json"))
+    // B: crashed before the swap: the new video is still next to the original.
+    let tmpB = b.deletingPathExtension().appendingPathExtension("rewrite.mp4")
+    try FileManager.default.copyItem(at: b, to: tmpB)
+    let notSwapped = RecordingEditor.Rewrite(segment: relB, replacement: RecordingEditor.relativePath(tmpB, in: folder),
+                                             change: .removeSegment)
+    try JSONEncoder().encode(notSwapped).write(to: journal.appendingPathComponent("b.json"))
+
+    RecordingEditor.recoverInterruptedRewrites(folder: folder, db: db)
+    XCTAssertEqual(db.frameTimes(segmentPath: relA).count, 4, "A's index catches up with its video")
+    XCTAssertEqual(db.frameTimes(segmentPath: relB).count, 4, "B is untouched")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: b.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: tmpB.path))
+    XCTAssertTrue((try FileManager.default.contentsOfDirectory(atPath: journal.path)).isEmpty)
+  }
+
+  /// A result whose text is inside a region bookmarked during that stretch carries the bookmark's
+  /// time; a result for text outside it doesn't.
+  func testSearchHitsKnowAboutBookmarkedRegions() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-05/14-00-00.mp4"
+    for i in 0..<5 {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 100, index: i, time: 100 + Double(i) * 2, context: nil))
+      db.setText(frameID: id, boxes: [.init(text: "Quarterly revenue table", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03)),
+                                      .init(text: "Sidebar navigation", rect: CGRect(x: 0.7, y: 0.1, width: 0.2, height: 0.03))])
+    }
+    let bm = try XCTUnwrap(db.addBookmark(segmentPath: seg, time: 104, region: CGRect(x: 0.05, y: 0.05, width: 0.4, height: 0.1), kind: .bookmark))
+    db.setBookmarkText(id: bm, text: "Quarterly revenue table")
+    XCTAssertEqual(db.search("revenue").first?.bookmarkTime, 104)
+    XCTAssertNil(db.search("sidebar").first?.bookmarkTime)
+
+    // Later, the same text shows up again unbookmarked: the bookmarked (older) match still comes first.
+    for i in 0..<3 {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-05/16-00-00.mp4", segmentStart: 9000, index: i,
+                                            time: 9000 + Double(i) * 2, context: nil))
+      db.setText(frameID: id, boxes: [.init(text: "Quarterly revenue table", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))])
+    }
+    let hits = db.search("revenue")
+    XCTAssertEqual(hits.count, 2)
+    XCTAssertEqual(hits.first?.bookmarkTime, 104)
+    XCTAssertEqual(hits.last?.time, 9004)
+  }
+
+  /// Writes a segment and records its frames' capture times in `db`, as live capture does.
+  private func writeSegment(in folder: URL, db: TextDatabase, start: Date, count: Int, step: TimeInterval = 2) async throws -> URL {
     let url = SegmentFormat.newSegmentURL(in: folder, at: start)
     let w = try XCTUnwrap(SegmentWriter(url: url, width: 640, height: 360))
     for i in 0..<count {
       var ok = false
       for _ in 0..<100 where !ok {
-        ok = w.append(screen(["Frame number \(i)"], shade: CGFloat(i) / CGFloat(count)), capturedAt: start.addingTimeInterval(Double(i) * step))
+        ok = w.append(screen(["Frame number \(i)"], shade: CGFloat(i) / CGFloat(count)))
         if !ok { try await Task.sleep(nanoseconds: 5_000_000) }
       }
       XCTAssertTrue(ok)
     }
     w.finish()
+    db.addSegment(path: RecordingEditor.relativePath(url, in: folder), start: start.timeIntervalSince1970,
+                  times: (0..<count).map { start.timeIntervalSince1970 + Double($0) * step })
     return url
   }
 
@@ -397,16 +495,12 @@ final class IndexTests: XCTestCase {
     let folder = tempFolder()
     let db = try XCTUnwrap(TextDatabase(folder: folder))
     let base = Date(timeIntervalSince1970: 1_700_000_000)
-    let a = try await writeSegment(in: folder, start: base, count: 10)
-    let b = try await writeSegment(in: folder, start: base.addingTimeInterval(100), count: 5)
-    for seg in RecordingsLibrary.loadSegments(in: folder) {
-      db.insertSegmentIfMissing(path: RecordingEditor.relativePath(seg.url, in: folder),
-                                start: seg.start.timeIntervalSince1970, times: seg.frameTimes)
-    }
+    let a = try await writeSegment(in: folder, db: db, start: base, count: 10)
+    let b = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(100), count: 5)
     XCTAssertEqual(db.stats().frames, 15)
     // Brightness of every original frame of A, decoded before editing.
     let before = await FrameDecoder()
-    let segA = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder).first { $0.url.lastPathComponent == a.lastPathComponent })
+    let segA = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder, db: db).first { $0.url.lastPathComponent == a.lastPathComponent })
     var original: [CGFloat] = []
     for i in 0..<10 {
       let im = await before.image(segment: segA, index: i)
@@ -421,7 +515,7 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(r2.segmentsDeleted, 1)
     XCTAssertFalse(FileManager.default.fileExists(atPath: b.path))
 
-    let segs = RecordingsLibrary.loadSegments(in: folder)
+    let segs = RecordingsLibrary.loadSegments(in: folder, db: db)
     XCTAssertEqual(segs.count, 1)
     XCTAssertEqual(segs[0].url.lastPathComponent, a.lastPathComponent)
     XCTAssertEqual(segs[0].frameTimes, [0, 2, 4, 12, 14, 16, 18].map { base.timeIntervalSince1970 + $0 })
@@ -453,7 +547,7 @@ final class IndexTests: XCTestCase {
     // Three separate sessions (far apart in time) mentioning "budget".
     for k in 0..<3 {
       let start = base.addingTimeInterval(Double(k) * 1000)
-      let url = try await writeSegment(in: folder, start: start, count: 3)
+      let url = try await writeSegment(in: folder, db: db, start: start, count: 3)
       let rel = RecordingEditor.relativePath(url, in: folder)
       for i in 0..<3 {
         let id = try XCTUnwrap(db.insertFrame(segmentPath: rel, segmentStart: start.timeIntervalSince1970, index: i,
@@ -509,9 +603,22 @@ final class BookmarkSelectionTests: XCTestCase {
     m.selectAll()
     XCTAssertEqual(m.selection.count, 5)
 
+    // Filtering (Playback's search bar in bookmarks mode) matches the bookmark's text and app.
+    db.setBookmarkText(id: b[1].id, text: "Invoice total 4,210")
+    m.reload()
+    for _ in 0..<50 where m.allBookmarks.first(where: { $0.id == b[1].id })?.text == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+    m.filter = "invoice"
+    XCTAssertEqual(m.bookmarks.map(\.id), [b[1].id])
+    m.filter = "nothing like this"
+    XCTAssertTrue(m.bookmarks.isEmpty)
+    m.filter = ""
+    XCTAssertEqual(m.bookmarks.count, 5)
+
     m.selection = [b[0].id, b[2].id]
     m.deleteSelected()
     XCTAssertEqual(m.bookmarks.map(\.id), [b[1].id, b[3].id, b[4].id])
+    // The index is updated in the background.
+    for _ in 0..<100 where db.bookmarks().count != 3 { try await Task.sleep(nanoseconds: 10_000_000) }
     XCTAssertEqual(db.bookmarks().count, 3)
     XCTAssertTrue(m.selection.isEmpty)
   }
@@ -586,7 +693,7 @@ final class IdleCompactionTests: XCTestCase {
       let shade: CGFloat = (10..<80).contains(i) ? 0.5 : (i % 2 == 0 ? 0.0 : 1.0)
       var ok = false
       for _ in 0..<100 where !ok {
-        ok = w.append(frame(shade), capturedAt: start.addingTimeInterval(Double(i) * 2))
+        ok = w.append(frame(shade))
         if !ok { try await Task.sleep(nanoseconds: 5_000_000) }
       }
     }
@@ -603,7 +710,7 @@ final class IdleCompactionTests: XCTestCase {
 
     let removed = try IdleCompactor.compact(segmentPath: rel, folder: folder, db: db)
     XCTAssertEqual(removed, 68)                                   // frames 11...78
-    let seg = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder).first)
+    let seg = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder, db: db).first)
     XCTAssertEqual(seg.frameTimes.count, 32)
     XCTAssertEqual(seg.frameTimes[10], t[10])
     XCTAssertEqual(seg.frameTimes[11], t[79])

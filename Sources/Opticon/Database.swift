@@ -15,7 +15,12 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 final class TextDatabase: @unchecked Sendable {
   let url: URL
   private var db: OpaquePointer?
-  private let queue = DispatchQueue(label: "opticon.db", qos: .utility)
+  private let queue: DispatchQueue
+  /// A second, read-only connection for searches and Playback's reads, so they don't wait
+  /// behind indexing (WAL lets one writer and readers work at the same time). nil on the reader itself.
+  private var reader: TextDatabase?
+  /// Most matching text spans looked at per search term, newest first. (Settable for tests.)
+  nonisolated(unsafe) static var spanLimit = 50_000
 
   /// `doneFast`: read with fast recognition on battery; redone at full quality on power.
   enum OCRState: Int { case pending = 0, done = 1, failed = 2, doneFast = 3 }
@@ -44,6 +49,9 @@ final class TextDatabase: @unchecked Sendable {
     let snippet: String
     /// True when the match came from the app name, window title or URL rather than screen text.
     let matchedContext: Bool
+    /// When the match is inside a region bookmarked during this stretch: that bookmark's time
+    /// (Playback goes to that frame, where the bookmark is outlined).
+    var bookmarkTime: TimeInterval? = nil
     var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)" }
   }
 
@@ -55,6 +63,7 @@ final class TextDatabase: @unchecked Sendable {
 
   init?(folder: URL) {
     url = folder.appendingPathComponent("opticon.sqlite")
+    queue = DispatchQueue(label: "opticon.db", qos: .utility)
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK
     else {
@@ -64,6 +73,52 @@ final class TextDatabase: @unchecked Sendable {
     sqlite3_busy_timeout(db, 3000)
     let ok = queue.sync { createSchema() }
     if !ok { return nil }
+    queue.sync {
+      // Keep the WAL file from staying large after a big write, and refresh planner statistics
+      // that are missing or stale (cheap; the recommended call when opening a long-lived connection).
+      exec("PRAGMA journal_size_limit = 67108864")
+      // Deleted recordings' text is overwritten in the file, not just marked free.
+      exec("PRAGMA secure_delete = ON")
+      exec("PRAGMA optimize = 0x10002")
+    }
+    reader = TextDatabase(readerFor: url)
+  }
+
+  /// The read-only companion connection.
+  private init?(readerFor url: URL) {
+    self.url = url
+    queue = DispatchQueue(label: "opticon.db.read", qos: .userInitiated)
+    guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+      sqlite3_close_v2(db)
+      return nil
+    }
+    sqlite3_busy_timeout(db, 3000)
+  }
+
+  /// After deleting recordings: merge the search indexes so deleted words don't linger in them,
+  /// and with `vacuum`, rebuild the file (after Delete All) so nothing deleted remains anywhere.
+  func purgeDeleted(vacuum: Bool = false) {
+    queue.sync {
+      exec("INSERT INTO lines_fts(lines_fts) VALUES('optimize')")
+      exec("INSERT INTO contexts_fts(contexts_fts) VALUES('optimize')")
+      if vacuum {
+        statements.values.forEach { sqlite3_finalize($0) }
+        statements.removeAll()
+        exec("VACUUM")
+      }
+    }
+  }
+
+  /// Planner statistics refresh, at most every few hours (called from the indexer's timer).
+  private var lastOptimize = Date()
+  func maintainIfDue(every interval: TimeInterval = 6 * 3600) {
+    queue.sync {
+      guard Date().timeIntervalSince(lastOptimize) >= interval else { return }
+      lastOptimize = Date()
+      exec("PRAGMA analysis_limit = 400")
+      exec("PRAGMA optimize")
+      exec("PRAGMA wal_checkpoint(PASSIVE)")
+    }
   }
 
   deinit {
@@ -74,19 +129,6 @@ final class TextDatabase: @unchecked Sendable {
   // MARK: Schema
 
   private func createSchema() -> Bool {
-    let ok = createTables()
-    // Older databases: line_spans without the `fast` column.
-    if ok, query("SELECT 1 FROM pragma_table_info('line_spans') WHERE name='fast'", [], { _ in true }).isEmpty {
-      exec("ALTER TABLE line_spans ADD COLUMN fast INTEGER NOT NULL DEFAULT 0")
-    }
-    exec("CREATE INDEX IF NOT EXISTS frames_fast ON frames(segment_id) WHERE ocr_state = 3")
-    if ok, query("SELECT 1 FROM pragma_table_info('segments') WHERE name='compacted'", [], { _ in true }).isEmpty {
-      exec("ALTER TABLE segments ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0")
-    }
-    return ok
-  }
-
-  private func createTables() -> Bool {
     exec("PRAGMA journal_mode=WAL")
     exec("PRAGMA synchronous=NORMAL")
     exec("PRAGMA foreign_keys=ON")
@@ -94,7 +136,8 @@ final class TextDatabase: @unchecked Sendable {
       CREATE TABLE IF NOT EXISTS segments(
         id INTEGER PRIMARY KEY,
         path TEXT NOT NULL UNIQUE,        -- relative to the storage folder
-        start REAL NOT NULL
+        start REAL NOT NULL,
+        compacted INTEGER NOT NULL DEFAULT 0  -- idle stretches already collapsed
       );
       CREATE TABLE IF NOT EXISTS contexts(
         id INTEGER PRIMARY KEY,
@@ -126,7 +169,10 @@ final class TextDatabase: @unchecked Sendable {
       CREATE INDEX IF NOT EXISTS frames_context ON frames(context_id, time);
       CREATE INDEX IF NOT EXISTS frames_time ON frames(time);
       CREATE INDEX IF NOT EXISTS frames_seg_time ON frames(segment_id, time);
-      CREATE INDEX IF NOT EXISTS frames_pending ON frames(ocr_state) WHERE ocr_state = 0;
+      -- Waiting for OCR / read with fast OCR, by time: the backlog takes the newest first.
+      CREATE INDEX IF NOT EXISTS frames_pending_time ON frames(time) WHERE ocr_state = 0;
+      CREATE INDEX IF NOT EXISTS frames_fast_time ON frames(time) WHERE ocr_state = 3;
+      CREATE INDEX IF NOT EXISTS segments_start ON segments(start);
 
       CREATE TABLE IF NOT EXISTS lines(
         id INTEGER PRIMARY KEY,
@@ -192,8 +238,10 @@ final class TextDatabase: @unchecked Sendable {
     let key = [c.app, c.bundleID, c.window, c.url].map { $0 ?? "" }.joined(separator: "\u{1}") + "\u{1}" + windowsJSON
     let hash = Self.hash(key)
     if let id = queryOne("SELECT id FROM contexts WHERE hash=?", [hash], { int64($0, 0) }) { return id }
-    run("INSERT INTO contexts(hash, app, bundle_id, window, url, windows_json) VALUES (?,?,?,?,?,?)",
-        [hash, c.app, c.bundleID, c.window, c.url, windowsJSON])
+    // On failure there's no new row: don't hand back the ID of whatever was inserted last.
+    guard run("INSERT INTO contexts(hash, app, bundle_id, window, url, windows_json) VALUES (?,?,?,?,?,?)",
+              [hash, c.app, c.bundleID, c.window, c.url, windowsJSON])
+    else { return nil }
     return sqlite3_last_insert_rowid(db)
   }
 
@@ -225,9 +273,46 @@ final class TextDatabase: @unchecked Sendable {
     let url: String?
   }
 
+  /// Every segment with its frames' capture times in video order, oldest segment first. This is
+  /// the only record of when each video frame was captured.
+  func segmentFrameTimes() -> [(path: String, times: [TimeInterval])] {
+    if let reader { return reader.segmentFrameTimes() }
+    return queue.sync {
+      var out: [(path: String, times: [TimeInterval])] = []
+      var currentID: Int64 = -1
+      for (id, path, t) in query("""
+        SELECT s.id, s.path, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
+        ORDER BY s.start, s.id, f.frame_index
+        """, [], { (int64($0, 0), string($0, 1) ?? "", double($0, 2)) }) {
+        if id != currentID {
+          out.append((path, []))
+          currentID = id
+        }
+        out[out.count - 1].times.append(t)
+      }
+      return out
+    }
+  }
+
+  /// When the oldest frame was captured.
+  func firstFrameTime() -> TimeInterval? {
+    if let reader { return reader.firstFrameTime() }
+    return queue.sync { queryOne("SELECT min(time) FROM frames", []) { sqlite3_column_type($0, 0) == SQLITE_NULL ? nil : double($0, 0) } ?? nil }
+  }
+
+  /// Capture times of one segment's frames, in video order.
+  func frameTimes(segmentPath: String) -> [TimeInterval] {
+    queue.sync {
+      query("""
+        SELECT f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE s.path = ? ORDER BY f.frame_index
+        """, [segmentPath]) { double($0, 0) }
+    }
+  }
+
   /// The frontmost app/URL at every frame in a time range, oldest first.
   func appSamples(from: TimeInterval, to: TimeInterval) -> [AppSample] {
-    queue.sync {
+    if let reader { return reader.appSamples(from: from, to: to) }
+    return queue.sync {
       query("""
         SELECT f.time, c.app, c.bundle_id, c.url FROM frames f LEFT JOIN contexts c ON c.id = f.context_id
         WHERE f.time BETWEEN ? AND ? ORDER BY f.time
@@ -235,8 +320,9 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
-  /// Registers frames of an existing segment (e.g. recorded before indexing existed).
-  func insertSegmentIfMissing(path: String, start: TimeInterval, times: [TimeInterval]) {
+  /// Registers a finished segment's frames in one go, if it isn't known yet. (Live capture adds
+  /// frames one at a time with `insertFrame`; this is for tools and tests.)
+  func addSegment(path: String, start: TimeInterval, times: [TimeInterval]) {
     queue.sync {
       if queryOne("SELECT 1 FROM segments WHERE path=?", [path], { _ in true }) == true { return }
       exec("BEGIN")
@@ -260,9 +346,10 @@ final class TextDatabase: @unchecked Sendable {
       else { return false }
       openSpans[segID] = nil
       exec("BEGIN")
+      let lines = Set(query("SELECT DISTINCT line_id FROM line_spans WHERE segment_id=? AND fast=1", [segID]) { int64($0, 0) })
       run("DELETE FROM line_spans WHERE segment_id=? AND fast=1", [segID])
       run("UPDATE frames SET ocr_state=0 WHERE segment_id=? AND ocr_state=3", [segID])
-      cleanupOrphans()
+      cleanupOrphans(lines: lines, contexts: [])
       exec("COMMIT")
       return true
     }
@@ -276,8 +363,26 @@ final class TextDatabase: @unchecked Sendable {
     _ = queue.sync { exec("UPDATE frames SET ocr_state=0 WHERE ocr_state=2") }
   }
 
-  func isPending(frameID: Int64) -> Bool {
-    queue.sync { queryOne("SELECT 1 FROM frames WHERE id=? AND ocr_state=0", [frameID]) { _ in true } ?? false }
+  /// True if that frame (matched by ID and capture time, since IDs can be reused) still waits for OCR.
+  func isPending(frameID: Int64, time: TimeInterval) -> Bool {
+    queue.sync {
+      queryOne("SELECT 1 FROM frames WHERE id=? AND ocr_state=0 AND abs(time - ?) < 0.002", [frameID, time]) { _ in true } ?? false
+    }
+  }
+
+  /// Where a frame waiting for OCR is now (its number changes when its segment is edited).
+  func pendingFrame(id: Int64) -> PendingFrame? {
+    queue.sync {
+      queryOne("""
+        SELECT f.id, s.path, f.frame_index FROM frames f JOIN segments s ON s.id = f.segment_id
+        WHERE f.id = ? AND f.ocr_state = 0
+        """, [id]) { PendingFrame(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2))) }
+    }
+  }
+
+  /// Every segment's relative path.
+  func segmentPaths() -> [String] {
+    queue.sync { query("SELECT path FROM segments", []) { string($0, 0) ?? "" } }
   }
 
   func markFailed(frameID: Int64) {
@@ -410,7 +515,7 @@ final class TextDatabase: @unchecked Sendable {
       lineIDs[text] = id
       return id
     }
-    run("INSERT INTO lines(hash, text) VALUES (?,?)", [h, text])
+    guard run("INSERT INTO lines(hash, text) VALUES (?,?)", [h, text]) else { return nil }
     let id = sqlite3_last_insert_rowid(db)
     lineIDs[text] = id
     return id
@@ -425,6 +530,7 @@ final class TextDatabase: @unchecked Sendable {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
       openSpans[segID] = nil
       exec("BEGIN")
+      let ctxs = contextIDs(segmentID: segID, from: from, to: to)
       run("DELETE FROM frames WHERE segment_id=? AND time BETWEEN ? AND ?", [segID, from, to])
       run("DELETE FROM bookmarks WHERE segment_id=? AND time BETWEEN ? AND ?", [segID, from, to])
       run("DELETE FROM idle_periods WHERE segment_id=? AND end >= ? AND start <= ?", [segID, from, to])
@@ -455,27 +561,54 @@ final class TextDatabase: @unchecked Sendable {
               [s.line, segID, r, s.end, s.x, s.y, s.w, s.h, s.fast])
         }
       }
-      cleanupOrphans()
+      cleanupOrphans(lines: Set(affected.map(\.line)), contexts: ctxs)
       exec("COMMIT")
     }
   }
 
   /// Drops rows for segments under a deleted folder or file (relative path prefix).
+  /// One segment per transaction, so indexing and searches can run in between on a big delete.
   func deleteSegments(pathPrefix: String) {
-    queue.sync {
-      openSpans.removeAll()
-      exec("BEGIN")
-      run("DELETE FROM frames WHERE segment_id IN (SELECT id FROM segments WHERE path LIKE ? || '%')", [pathPrefix])
-      run("DELETE FROM segments WHERE path LIKE ? || '%'", [pathPrefix])  // spans cascade
-      cleanupOrphans()
-      exec("COMMIT")
+    let ids = queue.sync {
+      query("SELECT id FROM segments WHERE substr(path, 1, length(?)) = ?", [pathPrefix, pathPrefix]) { int64($0, 0) }
+    }
+    for segID in ids {
+      queue.sync {
+        openSpans[segID] = nil
+        exec("BEGIN")
+        let lines = Set(query("SELECT DISTINCT line_id FROM line_spans WHERE segment_id=?", [segID]) { int64($0, 0) })
+        let ctxs = contextIDs(segmentID: segID)
+        run("DELETE FROM frames WHERE segment_id=?", [segID])
+        run("DELETE FROM segments WHERE id=?", [segID])  // spans, bookmarks and idle periods cascade
+        cleanupOrphans(lines: lines, contexts: ctxs)
+        exec("COMMIT")
+      }
     }
   }
 
-  private func cleanupOrphans() {
-    exec("DELETE FROM lines WHERE NOT EXISTS (SELECT 1 FROM line_spans WHERE line_id = lines.id)")
-    exec("DELETE FROM contexts WHERE id NOT IN (SELECT context_id FROM frames WHERE context_id IS NOT NULL)")
-    lineIDs.removeAll()
+  /// Deletes the given lines and contexts if nothing refers to them anymore. Only the candidates
+  /// are checked (rows touched by a delete), so this stays cheap however large the index gets.
+  private func cleanupOrphans(lines: Set<Int64>, contexts: Set<Int64>) {
+    exec("CREATE TEMP TABLE IF NOT EXISTS orphan_lines(id INTEGER PRIMARY KEY)")
+    exec("CREATE TEMP TABLE IF NOT EXISTS orphan_contexts(id INTEGER PRIMARY KEY)")
+    for id in lines { run("INSERT OR IGNORE INTO orphan_lines(id) VALUES (?)", [id]) }
+    for id in contexts { run("INSERT OR IGNORE INTO orphan_contexts(id) VALUES (?)", [id]) }
+    exec("""
+      DELETE FROM lines WHERE id IN (SELECT id FROM orphan_lines)
+        AND NOT EXISTS (SELECT 1 FROM line_spans WHERE line_id = lines.id)
+      """)
+    exec("""
+      DELETE FROM contexts WHERE id IN (SELECT id FROM orphan_contexts)
+        AND NOT EXISTS (SELECT 1 FROM frames WHERE context_id = contexts.id)
+      """)
+    exec("DELETE FROM orphan_lines")
+    exec("DELETE FROM orphan_contexts")
+    if !lines.isEmpty { lineIDs.removeAll() }
+  }
+
+  private func contextIDs(segmentID: Int64, from: Double = -.infinity, to: Double = .infinity) -> Set<Int64> {
+    Set(query("SELECT DISTINCT context_id FROM frames WHERE segment_id=? AND time BETWEEN ? AND ? AND context_id IS NOT NULL",
+              [segmentID, max(from, -1e12), min(to, 1e12)]) { int64($0, 0) })
   }
 
   // MARK: Reads
@@ -508,11 +641,13 @@ final class TextDatabase: @unchecked Sendable {
     var result: [MatchInterval]?
     for term in terms {
       let match = "\"\(term.replacingOccurrences(of: "\"", with: "\"\""))\"*"
-      let spans = query("""
+      // The newest matches (a common prefix can match much of the history), oldest first.
+      let spans: [MatchInterval] = query("""
         SELECT start, end, segment_id, line_id FROM line_spans
         WHERE line_id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)
-        ORDER BY start LIMIT 200000
-        """, [match]) { MatchInterval(start: double($0, 0), end: double($0, 1), segmentID: int64($0, 2), lineIDs: [int64($0, 3)]) }
+        ORDER BY start DESC LIMIT ?
+        """, [match, Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 1), segmentID: int64($0, 2), lineIDs: [int64($0, 3)]) }
+        .reversed()
       if spans.isEmpty { return [] }
       guard let current = result else {
         result = spans
@@ -559,26 +694,42 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Full-text search over screen text and app/window/URL, newest first: one result per stretch
   /// of time the match was on screen.
-  func search(_ raw: String, limit: Int = 300) -> [SearchHit] {
-    let terms = Self.searchTerms(raw)
-    guard let match = Self.ftsQuery(raw) else { return [] }
+  func search(_ raw: String, limit: Int = 300) -> [SearchHit] { searchAll(raw, limit: limit).hits }
+
+  /// When the query was on screen (screen text or app/window/URL), for the timeline.
+  func matchingRanges(_ raw: String) -> [ClosedRange<TimeInterval>] { searchAll(raw).ranges }
+
+  /// Results and timeline ranges from one pass over the index.
+  func searchAll(_ raw: String, limit: Int = 300) -> (hits: [SearchHit], ranges: [ClosedRange<TimeInterval>]) {
+    if let reader { return reader.searchAll(raw, limit: limit) }
+    let terms = Self.queryTerms(raw)
+    guard let match = Self.ftsQuery(raw) else { return ([], []) }
     return queue.sync {
+      let textIntervals = textIntervals(terms)
+      let ctxFrames: [MatchInterval] = query("""
+        SELECT f.time, f.segment_id FROM frames f
+        WHERE f.context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?)
+        ORDER BY f.time DESC LIMIT ?
+        """, [match, Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 0), segmentID: int64($0, 1), lineIDs: []) }
+        .reversed()
+
       var hits: [SearchHit] = []
-      let textGroups = group(textIntervals(terms), gap: Self.resultGap)
+      let textGroups = group(textIntervals, gap: Self.resultGap)
       for g in textGroups.reversed().prefix(limit) {
         guard let frame = frameAt(segmentID: g.segmentID, time: g.end) else { continue }
         let lines = g.lineIDs.prefix(3).compactMap { id in queryOne("SELECT text FROM lines WHERE id=?", [id]) { string($0, 0) } ?? nil }
-        hits.append(SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
-                              app: frame.app, window: frame.window, url: frame.url,
-                              snippet: Self.mark(lines.joined(separator: " … "), terms: terms), matchedContext: false))
+        var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
+                            app: frame.app, window: frame.window, url: frame.url,
+                            snippet: Self.mark(lines.joined(separator: " … "), terms: terms), matchedContext: false)
+        // A bookmark made during this stretch whose region's text contains the query.
+        hit.bookmarkTime = query("""
+          SELECT time, text FROM bookmarks WHERE segment_id = ? AND time BETWEEN ? AND ? ORDER BY time DESC
+          """, [g.segmentID, g.start - 0.5, g.end + 0.5]) { (double($0, 0), string($0, 1)?.lowercased() ?? "") }
+          .first { b in terms.allSatisfy { b.1.contains($0) } }?.0
+        hits.append(hit)
       }
 
       // App name, window title or URL.
-      let ctxFrames = query("""
-        SELECT f.time, f.segment_id FROM frames f
-        WHERE f.context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?)
-        ORDER BY f.time LIMIT 200000
-        """, [match]) { MatchInterval(start: double($0, 0), end: double($0, 0), segmentID: int64($0, 1), lineIDs: []) }
       let textRanges = textGroups.map { ($0.start - 1)...($0.end + 1) }
       for g in group(ctxFrames, gap: Self.resultGap).reversed().prefix(limit) {
         // Already covered by a screen-text result.
@@ -591,7 +742,14 @@ final class TextDatabase: @unchecked Sendable {
                               snippet: Self.mark(label, terms: terms), matchedContext: true))
       }
       var seen = Set<String>()
-      return Array(hits.sorted { $0.time > $1.time }.filter { seen.insert($0.id).inserted }.prefix(limit))
+      // Matches in bookmarked regions first (they sit next to the search bar), then the rest,
+      // each newest first.
+      let deduped = Array(hits.sorted { a, b in
+        let am = a.bookmarkTime != nil, bm = b.bookmarkTime != nil
+        return am != bm ? am : a.time > b.time
+      }.filter { seen.insert($0.id).inserted }.prefix(limit))
+      let ranges = group(textIntervals + ctxFrames, gap: 5).map { $0.start...$0.end }
+      return (deduped, ranges)
     }
   }
 
@@ -628,22 +786,10 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   /// When the query was on screen (text or context), for timeline markers.
-  func matchingRanges(_ raw: String) -> [ClosedRange<TimeInterval>] {
-    let terms = Self.searchTerms(raw)
-    guard let match = Self.ftsQuery(raw) else { return [] }
-    return queue.sync {
-      var ivs = textIntervals(terms)
-      ivs += query("""
-        SELECT time, segment_id FROM frames WHERE context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?)
-        ORDER BY time LIMIT 200000
-        """, [match]) { MatchInterval(start: double($0, 0), end: double($0, 0), segmentID: int64($0, 1), lineIDs: []) }
-      return group(ivs, gap: 5).map { $0.start...$0.end }
-    }
-  }
-
   /// Every line on screen at a frame, for highlighting and inference.
   func boxes(segmentPath: String, frameIndex: Int) -> [TextBox] {
-    queue.sync {
+    if let reader { return reader.boxes(segmentPath: segmentPath, frameIndex: frameIndex) }
+    return queue.sync {
       guard let (segID, t) = queryOne("""
         SELECT f.segment_id, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE s.path = ? AND f.frame_index = ?
@@ -653,7 +799,8 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func boxes(segmentID: Int64, time: TimeInterval) -> [TextBox] {
-    queue.sync { boxesLocked(segmentID: segmentID, time: time) }
+    if let reader { return reader.boxes(segmentID: segmentID, time: time) }
+    return queue.sync { boxesLocked(segmentID: segmentID, time: time) }
   }
 
   private func boxesLocked(segmentID: Int64, time t: Double) -> [TextBox] {
@@ -667,7 +814,8 @@ final class TextDatabase: @unchecked Sendable {
 
   /// App, window title and URL recorded for a frame.
   func context(segmentPath: String, frameIndex: Int) -> AppContext? {
-    queue.sync {
+    if let reader { return reader.context(segmentPath: segmentPath, frameIndex: frameIndex) }
+    return queue.sync {
       queryOne("""
         SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json FROM frames f
         JOIN segments s ON s.id = f.segment_id JOIN contexts c ON c.id = f.context_id
@@ -686,6 +834,7 @@ final class TextDatabase: @unchecked Sendable {
   /// handles them within a second or two, and counting them would make progress flicker at 99%.
   /// `pending`: not read yet. `fast`: read with fast recognition, waiting for a full-quality read.
   func stats() -> (frames: Int, pending: Int, fast: Int, lines: Int) {
+    if let reader { return reader.stats() }
     let settled = Date().timeIntervalSince1970 - 60
     return queue.sync {
       queryOne("""
@@ -728,24 +877,36 @@ final class TextDatabase: @unchecked Sendable {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
       openSpans[segID] = nil
       exec("BEGIN")
+      var lines = Set<Int64>(), ctxs = Set<Int64>()
       for s in stretches {
         let lo = s.first + 0.0005, hi = s.last - 0.0005
+        ctxs.formUnion(contextIDs(segmentID: segID, from: lo, to: hi))
+        lines.formUnion(query("SELECT line_id FROM line_spans WHERE segment_id=? AND start > ? AND end < ?", [segID, lo, hi]) { int64($0, 0) })
         run("DELETE FROM frames WHERE segment_id=? AND time > ? AND time < ?", [segID, lo, hi])
         // Lines that appeared and vanished entirely inside (a clock tick) have no frame left.
         run("DELETE FROM line_spans WHERE segment_id=? AND start > ? AND end < ?", [segID, lo, hi])
+        // Lines that started or ended inside the stretch now start at its last kept frame or end
+        // at its first, so every span starts and ends on a frame that exists.
+        run("UPDATE line_spans SET start=? WHERE segment_id=? AND start > ? AND start < ?", [s.last, segID, lo, hi])
+        run("UPDATE line_spans SET end=? WHERE segment_id=? AND end > ? AND end < ?", [s.first, segID, lo, hi])
         run("UPDATE bookmarks SET time=? WHERE segment_id=? AND time > ? AND time < ?", [s.first, segID, lo, hi])
-        run("INSERT INTO idle_periods(segment_id, start, end) VALUES (?,?,?)", [segID, s.first, s.last])
+        // Safe to repeat (crash recovery re-applies interrupted edits).
+        run("""
+          INSERT INTO idle_periods(segment_id, start, end) SELECT ?, ?, ?
+          WHERE NOT EXISTS (SELECT 1 FROM idle_periods WHERE segment_id=? AND start=? AND end=?)
+          """, [segID, s.first, s.last, segID, s.first, s.last])
       }
       let ids = query("SELECT id FROM frames WHERE segment_id=? ORDER BY frame_index", [segID]) { int64($0, 0) }
       for (i, id) in ids.enumerated() { run("UPDATE frames SET frame_index=? WHERE id=?", [i, id]) }
       run("UPDATE segments SET compacted=1 WHERE id=?", [segID])
-      cleanupOrphans()
+      cleanupOrphans(lines: lines, contexts: ctxs)
       exec("COMMIT")
     }
   }
 
   func idlePeriods(from: TimeInterval, to: TimeInterval) -> [ClosedRange<TimeInterval>] {
-    queue.sync {
+    if let reader { return reader.idlePeriods(from: from, to: to) }
+    return queue.sync {
       query("SELECT start, end FROM idle_periods WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
         double($0, 0)...double($0, 1)
       }
@@ -789,13 +950,21 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Bookmarks in a time range (or all), newest first.
   func bookmarks(from: TimeInterval = 0, to: TimeInterval = .greatestFiniteMagnitude, limit: Int = 5000) -> [Bookmark] {
-    queue.sync {
+    if let reader { return reader.bookmarks(from: from, to: to, limit: limit) }
+    return queue.sync {
       query("""
+        WITH b AS (
+          -- Each bookmark's frame: matched with a little tolerance, since stored times can
+          -- differ from the frame's by a fraction of a millisecond.
+          SELECT *, (SELECT f.id FROM frames f WHERE f.segment_id = bookmarks.segment_id
+                     AND f.time BETWEEN bookmarks.time - 0.05 AND bookmarks.time + 0.05 LIMIT 1) AS frame_id
+          FROM bookmarks WHERE time BETWEEN ? AND ?
+        )
         SELECT b.id, s.path, coalesce(f.frame_index, 0), b.time, b.x, b.y, b.w, b.h, b.kind, b.text, c.app, c.window, c.url
-        FROM bookmarks b JOIN segments s ON s.id = b.segment_id
-        LEFT JOIN frames f ON f.segment_id = b.segment_id AND f.time = b.time
+        FROM b JOIN segments s ON s.id = b.segment_id
+        LEFT JOIN frames f ON f.id = b.frame_id
         LEFT JOIN contexts c ON c.id = f.context_id
-        WHERE b.time BETWEEN ? AND ? ORDER BY b.time DESC LIMIT ?
+        ORDER BY b.time DESC LIMIT ?
         """, [from, to, limit]) {
         Bookmark(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2)), time: double($0, 3),
                  region: CGRect(x: double($0, 4), y: double($0, 5), width: double($0, 6), height: double($0, 7)),
@@ -807,66 +976,24 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Turns user input into an FTS5 query: every word must appear, each as a prefix match.
   static func ftsQuery(_ raw: String) -> String? {
-    let words = searchTerms(raw)
+    let words = queryTerms(raw)
     guard !words.isEmpty else { return nil }
     return words.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }.joined(separator: " ")
   }
+
+  /// The words actually searched: single letters and digits are skipped (they match nearly
+  /// everything); a single non-Latin character (e.g. 中) is kept.
+  static func queryTerms(_ raw: String) -> [String] {
+    searchTerms(raw).filter { $0.count >= 2 || $0.unicodeScalars.contains { !$0.isASCII } }
+  }
+
+  /// False when nothing in the query is long enough to search for.
+  static func isSearchable(_ raw: String) -> Bool { !queryTerms(raw).isEmpty }
 
   static func searchTerms(_ raw: String) -> [String] {
     raw.lowercased()
       .components(separatedBy: CharacterSet.alphanumerics.inverted)
       .filter { !$0.isEmpty }
-  }
-
-  // MARK: Migration from per-frame text (texts/boxes) to line spans
-
-  var needsSpanMigration: Bool {
-    queue.sync { queryOne("SELECT 1 FROM sqlite_master WHERE name='boxes'", []) { _ in true } ?? false }
-  }
-
-  /// Rebuilds line spans from the old per-frame `texts`/`boxes` tables, one segment at a time so
-  /// live indexing keeps going, then drops the old tables and compacts the file.
-  func migrateToSpans(progress: ((Int, Int) -> Void)? = nil) {
-    guard needsSpanMigration else { return }
-    let segments = queue.sync { query("SELECT id FROM segments ORDER BY start", []) { int64($0, 0) } }
-    for (i, segID) in segments.enumerated() {
-      queue.sync {
-        let frames = query("""
-          SELECT time, text_id FROM frames WHERE segment_id=? AND text_id IS NOT NULL ORDER BY time
-          """, [segID]) { (double($0, 0), int64($0, 1)) }
-        guard !frames.isEmpty else { return }
-        exec("BEGIN")
-        var cache: [Int64: [TextBox]] = [:]
-        for (t, textID) in frames {
-          let boxes = cache[textID] ?? query("SELECT text, x, y, w, h FROM boxes WHERE text_id=?", [textID]) {
-            TextBox(text: string($0, 0) ?? "", rect: CGRect(x: double($0, 1), y: double($0, 2), width: double($0, 3), height: double($0, 4)))
-          }
-          if cache.count > 64 { cache.removeAll() }
-          cache[textID] = boxes
-          addLines(segmentID: segID, time: t, boxes: boxes)
-          pruneOpenSpans(keeping: segID, now: t)
-        }
-        flushSpans(segmentID: segID)
-        openSpans[segID] = nil
-        exec("COMMIT")
-      }
-      progress?(i + 1, segments.count)
-    }
-    queue.sync {
-      exec("BEGIN")
-      exec("UPDATE frames SET text_id = NULL")
-      exec("DROP TRIGGER IF EXISTS texts_ai")
-      exec("DROP TRIGGER IF EXISTS texts_ad")
-      exec("DROP TABLE IF EXISTS texts_fts")
-      exec("DROP TABLE IF EXISTS boxes")
-      exec("DROP INDEX IF EXISTS frames_text")
-      // `frames.text_id` still references `texts`; keep it as an empty table so that stays valid.
-      exec("DELETE FROM texts")
-      exec("COMMIT")
-      exec("VACUUM")
-      statements.values.forEach { sqlite3_finalize($0) }
-      statements.removeAll()
-    }
   }
 
   // MARK: Helpers (call on queue)
@@ -924,12 +1051,15 @@ final class TextDatabase: @unchecked Sendable {
     sqlite3_clear_bindings(stmt)
   }
 
-  private func run(_ sql: String, _ args: [Any?]) {
-    guard let stmt = prepare(sql, args) else { return }
+  @discardableResult
+  private func run(_ sql: String, _ args: [Any?]) -> Bool {
+    guard let stmt = prepare(sql, args) else { return false }
     defer { finish(stmt) }
     if sqlite3_step(stmt) != SQLITE_DONE {
       NSLog("Opticon SQL step error: \(String(cString: sqlite3_errmsg(db))) in \(sql.prefix(80))")
+      return false
     }
+    return true
   }
 
   private func query<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> [T] {

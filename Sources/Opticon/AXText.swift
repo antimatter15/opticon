@@ -26,12 +26,18 @@ enum AXTextReader {
   ]
 
   /// `display` is the captured display's bounds in global (top-left origin) coordinates.
-  static func read(pid: pid_t, display: CGRect, budget: TimeInterval = 0.2) -> [AXTextItem] {
+  /// `skipWindows`: windows left out of the screenshot (e.g. an excluded website); their text isn't read.
+  static func read(pid: pid_t, display: CGRect, skipWindows: Set<CGWindowID> = [], budget: TimeInterval = 0.2) -> [AXTextItem] {
     let deadline = Date().addingTimeInterval(budget)
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
     var out: [AXTextItem] = []
-    var queue: [(AXUIElement, Int, CGRect?)] = elements(app, kAXWindowsAttribute).map { ($0, 0, nil) }
+    var windows = elements(app, kAXWindowsAttribute)
+    if !skipWindows.isEmpty {
+      // A window whose ID can't be read might be a hidden one: skip it too.
+      windows = windows.filter { w in WebsiteGuard.windowID(of: w).map { !skipWindows.contains($0) } ?? false }
+    }
+    var queue: [(AXUIElement, Int, CGRect?)] = windows.map { ($0, 0, nil) }
     var visited = 0
     while !queue.isEmpty, visited < maxElements, Date() < deadline {
       let (el, depth, clip) = queue.removeFirst()

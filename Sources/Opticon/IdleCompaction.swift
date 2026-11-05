@@ -105,14 +105,13 @@ enum IdleCompactor {
   /// Checks one finished segment and compacts its inactive stretches. Returns frames removed.
   @discardableResult
   static func compact(segmentPath: String, folder: URL, db: TextDatabase, config: Config = Config()) throws -> Int {
+    try SegmentRewrites.withLock { try compactLocked(segmentPath: segmentPath, folder: folder, db: db, config: config) }
+  }
+
+  private static func compactLocked(segmentPath: String, folder: URL, db: TextDatabase, config: Config) throws -> Int {
     let url = folder.appendingPathComponent(segmentPath)
-    let framesURL = url.deletingPathExtension().appendingPathExtension(SegmentFormat.framesExtension)
-    guard let text = try? String(contentsOf: framesURL, encoding: .utf8) else {
-      db.markCompacted(segmentPath: segmentPath)
-      return 0
-    }
-    let times = text.split(separator: "\n").compactMap { TimeInterval($0) }
-    guard let sigs = signatures(of: url) else {
+    let times = db.frameTimes(segmentPath: segmentPath)
+    guard !times.isEmpty, let sigs = signatures(of: url) else {
       db.markCompacted(segmentPath: segmentPath)
       return 0
     }
@@ -128,12 +127,11 @@ enum IdleCompactor {
     // Rewrite the video with only the kept frames, then swap it in.
     let fm = FileManager.default
     let tmp = url.deletingPathExtension().appendingPathExtension("compact.mp4")
-    let tmpFrames = tmp.deletingPathExtension().appendingPathExtension(SegmentFormat.framesExtension)
-    defer { try? fm.removeItem(at: tmp); try? fm.removeItem(at: tmpFrames) }
-    try RecordingEditor.reencode(source: url, keep: keep, times: times, to: tmp)
-    _ = try fm.replaceItemAt(url, withItemAt: tmp)
-    _ = try fm.replaceItemAt(framesURL, withItemAt: tmpFrames)
-    db.collapseIdle(segmentPath: segmentPath, stretches: runs.map { (times[$0.lowerBound], times[$0.upperBound]) })
+    defer { try? fm.removeItem(at: tmp) }
+    try RecordingEditor.reencode(source: url, keep: keep, to: tmp)
+    try RecordingEditor.apply(.init(segment: segmentPath, replacement: RecordingEditor.relativePath(tmp, in: folder),
+                                    change: .collapseIdle(stretches: runs.map { [times[$0.lowerBound], times[$0.upperBound]] })),
+                              folder: folder, db: db)
     return drop.count
   }
 }

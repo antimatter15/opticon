@@ -6,7 +6,7 @@ final class IdleCalibration: XCTestCase {
   func testCalibrate() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_BENCH"] == "1" else { throw XCTSkip("set OPTICON_BENCH=1") }
     let folder = URL(fileURLWithPath: NSHomeDirectory() + "/Movies/Opticon")
-    let segs = RecordingsLibrary.loadSegments(in: folder)
+    let segs = RecordingsLibrary.loadSegments(in: folder, db: TextDatabase(folder: folder))
     var totalFrames = 0, removable = 0, totalTime = 0.0, idleTime = 0.0
     var hist = [Int](repeating: 0, count: 8)  // consecutive-frame changed fraction buckets
     let t0 = Date()

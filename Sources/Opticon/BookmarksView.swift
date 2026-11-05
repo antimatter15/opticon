@@ -4,7 +4,20 @@ import SwiftUI
 /// Bookmarked regions, newest first.
 @MainActor
 final class BookmarksModel: ObservableObject {
-  @Published private(set) var bookmarks: [TextDatabase.Bookmark] = []
+  /// Every bookmark, newest first.
+  @Published private(set) var allBookmarks: [TextDatabase.Bookmark] = []
+  /// Words to look for (Playback's search bar in bookmarks mode); empty shows everything.
+  @Published var filter = ""
+
+  /// The bookmarks shown: those whose text, app, window title or URL contain every word of the filter.
+  var bookmarks: [TextDatabase.Bookmark] {
+    let terms = TextDatabase.searchTerms(filter)
+    guard !terms.isEmpty else { return allBookmarks }
+    return allBookmarks.filter { b in
+      let haystack = [b.text, b.app, b.window, b.url].compactMap { $0 }.joined(separator: " ").lowercased()
+      return terms.allSatisfy { haystack.contains($0) }
+    }
+  }
   @Published var selection: Set<Int64> = []
   @Published private(set) var images: [Int64: CGImage] = [:]
   /// Anchor for ⇧-click range selection.
@@ -27,7 +40,7 @@ final class BookmarksModel: ObservableObject {
   func reload() {
     Task {
       let list = await onBackgroundThread { [db] in db.bookmarks() }
-      bookmarks = list
+      allBookmarks = list
       selection = selection.filter { id in list.contains { $0.id == id } }
     }
   }
@@ -76,8 +89,10 @@ final class BookmarksModel: ObservableObject {
   func deleteSelected() {
     let ids = selection
     guard !ids.isEmpty else { return }
-    for id in ids { db.deleteBookmark(id: id) }
-    bookmarks.removeAll { ids.contains($0.id) }
+    let db = db
+    // Off the main thread: the index may be busy with a long write.
+    DispatchQueue.global(qos: .userInitiated).async { for id in ids { db.deleteBookmark(id: id) } }
+    allBookmarks.removeAll { ids.contains($0.id) }
     selection = []
   }
 
@@ -140,7 +155,10 @@ struct BookmarksView: View {
       .contentShape(Rectangle())
       .onTapGesture { model.selection = [] }
       .overlay {
-        if model.bookmarks.isEmpty {
+        if model.bookmarks.isEmpty && !model.allBookmarks.isEmpty {
+          ContentUnavailableView("No matching bookmarks", systemImage: "magnifyingglass",
+                                 description: Text("No bookmark's text, app or page contains “\(model.filter)”."))
+        } else if model.bookmarks.isEmpty {
           ContentUnavailableView("No bookmarks yet", systemImage: "bookmark",
                                  description: Text("In Playback, drag over something and press Bookmark (⌘B). Anything you copy from Playback is bookmarked too."))
         }
@@ -148,7 +166,9 @@ struct BookmarksView: View {
 
       Divider()
       HStack(spacing: 8) {
-        Text(model.selection.isEmpty ? "\(model.bookmarks.count) bookmarks" : "\(model.selection.count) selected")
+        Text(!model.selection.isEmpty ? "\(model.selection.count) selected"
+             : model.filter.isEmpty ? "\(model.bookmarks.count) bookmarks"
+             : "\(model.bookmarks.count) of \(model.allBookmarks.count) bookmarks")
           .font(.callout).foregroundStyle(.secondary)
         Spacer()
         Button { model.copyText() } label: { ShortcutLabel(title: "Copy Text", symbol: "doc.on.doc", shortcut: "⌘C") }
@@ -198,11 +218,16 @@ private struct BookmarkTile: View {
   let selected: Bool
   @State private var image: CGImage?
 
-  /// The region's size as it was on screen, in points (the display's size × the normalized region).
+  /// The region's size as it was on screen, in points: the display's width × the region's width,
+  /// with the height from the cropped image itself (the bookmark may come from another display,
+  /// so the main screen's proportions can't be assumed).
   private var size: CGSize {
     let screen = NSScreen.main?.frame.size ?? CGSize(width: 1512, height: 982)
-    return CGSize(width: max(24, (bookmark.region.width * screen.width).rounded()),
-                  height: max(24, (bookmark.region.height * screen.height).rounded()))
+    let width = max(24, (bookmark.region.width * screen.width).rounded())
+    if let image, image.width > 0 {
+      return CGSize(width: width, height: max(24, (width * CGFloat(image.height) / CGFloat(image.width)).rounded()))
+    }
+    return CGSize(width: width, height: max(24, (bookmark.region.height * screen.height).rounded()))
   }
 
   var body: some View {

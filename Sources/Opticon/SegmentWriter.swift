@@ -4,15 +4,16 @@ import Foundation
 
 /// On-disk layout:
 ///   <storage>/<yyyy-MM-dd>/<HH-mm-ss>.mp4     HEVC timelapse, frame N at N / playbackFPS
-///   <storage>/<yyyy-MM-dd>/<HH-mm-ss>.frames  one capture timestamp (unix seconds) per line
-///
-/// The .frames sidecar lets the playback view map each video frame back to wall-clock time.
+///   <storage>/opticon.sqlite                  index; `frames` holds each video frame's capture time
 enum SegmentFormat {
   static let playbackFPS: Int32 = 15
-  static let keyframeInterval = 10
+  /// A full frame every 60 frames (~2 min of screen at a 2 s interval). Measured on a real
+  /// 30-minute segment: about a quarter smaller than every 10 frames, with identical OCR results,
+  /// for a few more milliseconds per jump while scrubbing (~20 ms median). Lowering quality saved
+  /// more but made small text measurably less readable, so quality stays at 0.6.
+  static let keyframeInterval = 60
   static let maxSegmentDuration: TimeInterval = 30 * 60
   static let videoExtension = "mp4"
-  static let framesExtension = "frames"
 
   static let dayFormatter: DateFormatter = {
     let f = DateFormatter()
@@ -54,27 +55,18 @@ final class SegmentWriter {
   private let writer: AVAssetWriter
   private let input: AVAssetWriterInput
   private let adaptor: AVAssetWriterInputPixelBufferAdaptor
-  private let framesHandle: FileHandle
   private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-  var framesURL: URL { url.deletingPathExtension().appendingPathExtension(SegmentFormat.framesExtension) }
-
-  init?(url: URL, width: Int, height: Int) {
+  init?(url: URL, width: Int, height: Int, quality: Double = 0.6, keyframeInterval: Int = SegmentFormat.keyframeInterval) {
     // Apple Silicon encoders accept a quality target; Intel ones only a bitrate.
-    let qualityMode: [String: Any] = [AVVideoQualityKey: 0.6]
+    let qualityMode: [String: Any] = [AVVideoQualityKey: quality, AVVideoMaxKeyFrameIntervalKey: keyframeInterval]
     let bitrateMode: [String: Any] = [
-      AVVideoAverageBitRateKey: max(800_000, Int(3_000_000.0 * Double(width * height) / (1920.0 * 1080.0)))
+      AVVideoAverageBitRateKey: max(800_000, Int(3_000_000.0 * Double(width * height) / (1920.0 * 1080.0))),
+      AVVideoMaxKeyFrameIntervalKey: keyframeInterval,
     ]
     guard let started = Self.start(url: url, width: width, height: height, rate: qualityMode)
       ?? Self.start(url: url, width: width, height: height, rate: bitrateMode)
     else { return nil }
-
-    let framesURL = url.deletingPathExtension().appendingPathExtension(SegmentFormat.framesExtension)
-    FileManager.default.createFile(atPath: framesURL.path, contents: nil)
-    guard let handle = try? FileHandle(forWritingTo: framesURL) else {
-      started.writer.cancelWriting()
-      return nil
-    }
 
     self.url = url
     self.width = width
@@ -82,7 +74,6 @@ final class SegmentWriter {
     self.writer = started.writer
     self.input = started.input
     self.adaptor = started.adaptor
-    self.framesHandle = handle
   }
 
   var hasFailed: Bool { writer.status == .failed }
@@ -97,7 +88,6 @@ final class SegmentWriter {
     writer.movieFragmentInterval = CMTime(seconds: 1, preferredTimescale: 600)
 
     var compression = rate
-    compression[AVVideoMaxKeyFrameIntervalKey] = SegmentFormat.keyframeInterval
     compression[AVVideoAllowFrameReorderingKey] = false
     compression[AVVideoExpectedSourceFrameRateKey] = SegmentFormat.playbackFPS
 
@@ -130,42 +120,43 @@ final class SegmentWriter {
   }
 
   @discardableResult
-  func append(_ image: CGImage, capturedAt: Date) -> Bool {
+  func append(_ image: CGImage) -> Bool {
     guard writer.status == .writing, input.isReadyForMoreMediaData,
       let buffer = makePixelBuffer(from: image)
     else { return false }
     let time = CMTime(value: CMTimeValue(frameCount), timescale: SegmentFormat.playbackFPS)
     guard adaptor.append(buffer, withPresentationTime: time) else { return false }
     frameCount += 1
-    let line = String(format: "%.3f\n", capturedAt.timeIntervalSince1970)
-    framesHandle.write(Data(line.utf8))
     return true
   }
 
   /// Appends an already-decoded frame without converting it, so re-encoding doesn't shift colors.
   @discardableResult
-  func append(pixelBuffer: CVPixelBuffer, capturedAt: Date) -> Bool {
+  func append(pixelBuffer: CVPixelBuffer) -> Bool {
     guard writer.status == .writing, input.isReadyForMoreMediaData else { return false }
     let time = CMTime(value: CMTimeValue(frameCount), timescale: SegmentFormat.playbackFPS)
     guard adaptor.append(pixelBuffer, withPresentationTime: time) else { return false }
     frameCount += 1
-    framesHandle.write(Data(String(format: "%.3f\n", capturedAt.timeIntervalSince1970).utf8))
     return true
   }
 
-  /// Blocks until the file is finalized. Empty segments are deleted.
-  func finish() {
-    defer { try? framesHandle.close() }
-    guard writer.status == .writing, frameCount > 0 else {
+  /// Blocks until the file is finalized. Returns false if it couldn't be.
+  /// Empty segments are deleted. A segment whose writer failed after frames were written is kept:
+  /// it's fragmented, so everything up to the last fragment still plays (the index is trimmed to
+  /// match by the crash repair).
+  @discardableResult
+  func finish() -> Bool {
+    guard frameCount > 0 else {
       writer.cancelWriting()
       try? FileManager.default.removeItem(at: url)
-      try? FileManager.default.removeItem(at: framesURL)
-      return
+      return false
     }
+    guard writer.status == .writing else { return false }
     input.markAsFinished()
     let done = DispatchSemaphore(value: 0)
     writer.finishWriting { done.signal() }
     done.wait()
+    return writer.status == .completed
   }
 
   private func makePixelBuffer(from image: CGImage) -> CVPixelBuffer? {

@@ -2,19 +2,11 @@ import AVFoundation
 import AppKit
 import Foundation
 
-struct Segment: Identifiable, Hashable {
+struct Segment {
   let url: URL
   let start: Date
   let end: Date
   let frameTimes: [TimeInterval]
-  let byteSize: Int64
-
-  var id: URL { url }
-  var framesURL: URL { url.deletingPathExtension().appendingPathExtension(SegmentFormat.framesExtension) }
-  var day: Date { Calendar.current.startOfDay(for: start) }
-
-  static func == (a: Segment, b: Segment) -> Bool { a.url == b.url && a.frameTimes.count == b.frameTimes.count }
-  func hash(into h: inout Hasher) { h.combine(url) }
 }
 
 /// A single captured frame, addressed by segment + index inside the video.
@@ -25,25 +17,17 @@ struct FrameRef {
 }
 
 enum RecordingsLibrary {
-  /// All segments under `folder`, oldest first. Segments with no frames are skipped.
-  static func loadSegments(in folder: URL, excluding active: URL? = nil) -> [Segment] {
-    let fm = FileManager.default
-    guard let days = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
+  /// All recorded segments under `folder`, oldest first: the frames in the index whose video file
+  /// is on disk. Segments with no frames are skipped.
+  static func loadSegments(in folder: URL, db: TextDatabase?) -> [Segment] {
+    guard let db else { return [] }
     var result: [Segment] = []
-    for day in days where SegmentFormat.dayFormatter.date(from: day.lastPathComponent) != nil {
-      guard let files = try? fm.contentsOfDirectory(
-        at: day, includingPropertiesForKeys: [.fileSizeKey]) else { continue }
-      for file in files where file.pathExtension == SegmentFormat.videoExtension {
-        if let active, file.standardizedFileURL == active.standardizedFileURL { continue }
-        let framesURL = file.deletingPathExtension().appendingPathExtension(SegmentFormat.framesExtension)
-        guard let text = try? String(contentsOf: framesURL, encoding: .utf8) else { continue }
-        let times = text.split(separator: "\n").compactMap { TimeInterval($0) }
-        guard let first = times.first, let last = times.last else { continue }
-        let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0)
-        result.append(Segment(
-          url: file, start: Date(timeIntervalSince1970: first),
-          end: Date(timeIntervalSince1970: last), frameTimes: times, byteSize: size))
-      }
+    for (path, times) in db.segmentFrameTimes() {
+      guard let first = times.first, let last = times.last else { continue }
+      let file = folder.appendingPathComponent(path)
+      guard FileManager.default.fileExists(atPath: file.path) else { continue }  // file gone
+      result.append(Segment(url: file, start: Date(timeIntervalSince1970: first), end: Date(timeIntervalSince1970: last),
+                            frameTimes: times))
     }
     return result.sorted { $0.start < $1.start }
   }
@@ -80,6 +64,19 @@ enum RecordingsLibrary {
     return removed
   }
 
+  /// Deletes every video in the day folders (and folders left empty), except the one being written.
+  static func removeAllVideos(in folder: URL, except active: URL?) {
+    let fm = FileManager.default
+    for day in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    where SegmentFormat.dayFormatter.date(from: day.lastPathComponent) != nil {
+      for f in (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)) ?? []
+      where f.standardizedFileURL != active?.standardizedFileURL {
+        try? fm.removeItem(at: f)
+      }
+      if (try? fm.contentsOfDirectory(atPath: day.path))?.isEmpty == true { try? fm.removeItem(at: day) }
+    }
+  }
+
   static func totalSize(of folder: URL) -> Int64 {
     guard let e = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
     var total: Int64 = 0
@@ -95,6 +92,12 @@ enum RecordingsLibrary {
 final class FrameDecoder {
   private var generators: [URL: AVAssetImageGenerator] = [:]
   private var order: [URL] = []
+
+  /// Forgets cached generators: their files may have been replaced by an edit.
+  func reset() {
+    generators.removeAll()
+    order.removeAll()
+  }
 
   func image(segment: Segment, index: Int, exact: Bool = true) async -> CGImage? {
     await image(url: segment.url, index: index)
@@ -119,14 +122,5 @@ final class FrameDecoder {
       generators[evict] = nil
     }
     return g
-  }
-
-  /// A small poster frame for list rows.
-  static func thumbnail(for url: URL, maxWidth: CGFloat = 320) async -> NSImage? {
-    let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-    g.maximumSize = CGSize(width: maxWidth, height: maxWidth)
-    g.appliesPreferredTrackTransform = true
-    guard let cg = try? await g.image(at: .zero).image else { return nil }
-    return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
   }
 }

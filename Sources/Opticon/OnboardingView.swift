@@ -278,6 +278,10 @@ struct OnboardingView: View {
           Text("Without Accessibility, Opticon stays paused whenever Safari is open, to be safe.")
             .font(.caption).foregroundStyle(.orange)
         }
+        if !settings.excludedSites.isEmpty && !perms.accessibility {
+          Text("Without Accessibility, browser windows aren't recorded at all, since websites can't be told apart.")
+            .font(.caption).foregroundStyle(.orange)
+        }
       }
       card {
         HStack(spacing: 6) {

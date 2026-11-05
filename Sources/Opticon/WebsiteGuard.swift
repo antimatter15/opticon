@@ -33,7 +33,7 @@ final class WebsiteGuard: @unchecked Sendable {
 
   /// Window IDs to leave out. nil means "couldn't check in time": the caller should skip the frame.
   func blockedWindows(sites: [String], timeout: TimeInterval = 0.4) async -> Set<CGWindowID>? {
-    guard !sites.isEmpty, AXIsProcessTrusted() else { return [] }
+    guard !sites.isEmpty else { return [] }
     let browsers = NSWorkspace.shared.runningApplications.filter {
       guard let id = $0.bundleIdentifier else { return false }
       return ContextReader.browsers.contains(id) && !$0.isTerminated
@@ -41,6 +41,9 @@ final class WebsiteGuard: @unchecked Sendable {
     guard !browsers.isEmpty else { return [] }
     let visible = Self.onScreenWindows(pids: Set(browsers.map(\.processIdentifier)))
     guard !visible.isEmpty else { return [] }
+    // Without Accessibility the page URLs can't be read: leave out every browser window rather
+    // than risk recording an excluded site.
+    guard AXIsProcessTrusted() else { return Set(visible.keys) }
     let start = lock.withLock { () -> Bool in
       guard !busy else { return false }
       busy = true

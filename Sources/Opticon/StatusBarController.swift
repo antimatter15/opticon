@@ -88,7 +88,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     let playback = item("Playback", #selector(openPlayback), key: "r", icon: "clock.arrow.circlepath")
     playback.toolTip = "Or hold ⌘⇧ and scroll anywhere"
     menu.addItem(playback)
-    menu.addItem(item("Browse Recordings…", #selector(openLibrary), key: "b", icon: "film.stack"))
     menu.addItem(item("Bookmarks…", #selector(openBookmarks), key: "k", icon: "bookmark"))
     menu.addItem(item("Open Recordings Folder", #selector(openFolder), icon: "folder"))
     let deleteItem = NSMenuItem(title: "Delete Recent", action: nil, keyEquivalent: "")
@@ -104,7 +103,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     today.target = self
     sub.addItem(today)
     sub.addItem(.separator())
-    let custom = NSMenuItem(title: "Choose a Range in Playback…", action: #selector(openPlayback), keyEquivalent: "")
+    let custom = NSMenuItem(title: "Choose a Range in Playback…", action: #selector(openPlaybackToDelete), keyEquivalent: "")
     custom.target = self
     sub.addItem(custom)
     deleteItem.submenu = sub
@@ -166,7 +165,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     countdownTimer = nil
   }
   @objc private func openPlayback() { actions.showPlayback() }
-  @objc private func openLibrary() { actions.showLibrary() }
+  @objc private func openPlaybackToDelete() { actions.showPlaybackToDelete() }
   @objc private func openBookmarks() { actions.showBookmarks() }
   @objc private func openSettings() { actions.showSettings() }
   @objc private func showOnboarding() { actions.showOnboarding() }
@@ -245,7 +244,8 @@ struct PauseStrip: View {
 @MainActor
 protocol AppActions: AnyObject {
   func showPlayback()
-  func showLibrary()
+  /// Playback with the range-delete card open.
+  func showPlaybackToDelete()
   func showBookmarks()
   func showSettings()
   func showOnboarding()

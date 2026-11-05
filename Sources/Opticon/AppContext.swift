@@ -54,6 +54,8 @@ final class ContextReader: @unchecked Sendable {
   struct Snapshot: Sendable {
     var context: AppContext
     var text: [AXTextItem] = []
+    /// The front app's frontmost window (window server ID), if known.
+    var frontWindowID: CGWindowID?
   }
 
   /// Reads app/window/URL and, when `textDisplay` is given, the frontmost app's visible text on
@@ -70,11 +72,13 @@ final class ContextReader: @unchecked Sendable {
       let once = OnceFlag()
       queue.async { [self] in
         var snap = Snapshot(context: current(excluding: excluded, passwordManagers: passwordManagers, hiddenWindows: hiddenWindows))
+        snap.frontWindowID = NSWorkspace.shared.frontmostApplication.flatMap { Self.frontWindowID(pid: $0.processIdentifier) }
         if let display = textDisplay, AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication,
+          front.processIdentifier != ProcessInfo.processInfo.processIdentifier,  // never index Opticon's own UI
           !Settings.isExcluded(front.bundleIdentifier, name: front.localizedName, in: excluded, passwordManagers: passwordManagers),
           !skipText.contains(front.bundleIdentifier ?? "")
         {
-          snap.text = AXTextReader.read(pid: front.processIdentifier, display: display)
+          snap.text = AXTextReader.read(pid: front.processIdentifier, display: display, skipWindows: hiddenWindows)
         }
         lock.withLock { busy = false }
         if once.claim() { c.resume(returning: snap) }
@@ -103,6 +107,14 @@ final class ContextReader: @unchecked Sendable {
         if once.claim() { c.resume(returning: nil) }
       }
     }
+  }
+
+  /// The app's frontmost normal window on screen (the window list is ordered front to back).
+  static func frontWindowID(pid: pid_t) -> CGWindowID? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.first {
+      ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+    }?[kCGWindowNumber as String] as? CGWindowID
   }
 
   /// Synchronous read; AX calls are bounded by a messaging timeout, Apple Events by `with timeout`.
@@ -139,14 +151,20 @@ final class ContextReader: @unchecked Sendable {
 
     guard let front else { return ctx }
     let pid = front.processIdentifier
-    // An excluded app in front: keep only its name.
-    if isExcluded(pid) { return ctx }
+    // An excluded app in front, or Opticon itself (its windows show indexed text): keep only its name.
+    if isExcluded(pid) || pid == ownPID { return ctx }
+    // The front window is left out of the image (e.g. an excluded website): keep nothing about it.
+    let frontCG = cgWindows.first {
+      ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+    }
+    if let id = frontCG?[kCGWindowNumber as String] as? CGWindowID, hiddenWindows.contains(id) { return ctx }
 
     if AXIsProcessTrusted() {
       let appEl = AXUIElementCreateApplication(pid)
       AXUIElementSetMessagingTimeout(appEl, 0.25)
       if let w = Self.attr(appEl, kAXFocusedWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() {
         let win = w as! AXUIElement
+        if let id = WebsiteGuard.windowID(of: win), hiddenWindows.contains(id) { return ctx }
         ctx.window = (Self.attr(win, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
         if let id = front.bundleIdentifier, Self.browsers.contains(id) {
           ctx.url = browserURL(pid: pid, bundleID: id, app: appEl, window: win, title: ctx.window)
@@ -154,9 +172,7 @@ final class ContextReader: @unchecked Sendable {
       }
     }
     if ctx.window == nil {
-      ctx.window = cgWindows.first {
-        ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
-      }.flatMap { ($0[kCGWindowName as String] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+      ctx.window = frontCG.flatMap { ($0[kCGWindowName as String] as? String).flatMap { $0.isEmpty ? nil : $0 } }
     }
     if ctx.url == nil, let id = front.bundleIdentifier, IncognitoMonitor.chromeBundleIDs.contains(id) {
       ctx.url = Self.chromeURLViaAppleEvents(bundleID: id)

@@ -51,7 +51,6 @@ struct SettingsView: View {
           Spacer()
           Button("Delete All Recordings…", role: .destructive) {
             deleteAll()
-            computeUsage()
           }
         }
       }
@@ -86,6 +85,14 @@ struct SettingsView: View {
       Section("Never record these apps and websites") {
         ExcludedAppsEditor(apps: $settings.excludedApps, privateContent: $settings.pauseForIncognito,
                            passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites)
+        if !settings.excludedSites.isEmpty && !perms.accessibility {
+          HStack {
+            Text("Without Accessibility, browser windows aren't recorded at all (websites can't be told apart)")
+              .foregroundStyle(.orange)
+            Spacer()
+            GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() }
+          }
+        }
         if settings.pauseForIncognito && !perms.accessibility {
           HStack {
             Text("Accessibility is needed to check Safari and Chrome").foregroundStyle(.orange)
@@ -168,6 +175,8 @@ struct SettingsView: View {
       computeUsage()
     }
     .onChange(of: settings.storageFolder) { _, _ in computeUsage() }
+    // Deleting finishes after the confirmation alerts close; measure again once it has.
+    .onReceive(NotificationCenter.default.publisher(for: .opticonRecordingsDeleted)) { _ in computeUsage() }
   }
 
   private func computeUsage() {
@@ -297,4 +306,9 @@ struct ExcludedAppsEditor: View {
       if let id = Bundle(url: url)?.bundleIdentifier, !apps.contains(id) { apps.append(id) }
     }
   }
+}
+
+extension Notification.Name {
+  /// Posted after Delete All Recordings finishes.
+  static let opticonRecordingsDeleted = Notification.Name("opticonRecordingsDeleted")
 }

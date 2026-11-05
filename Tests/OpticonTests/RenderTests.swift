@@ -37,9 +37,12 @@ final class RenderTests: XCTestCase {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-render-\(UUID())")
     defer { try? FileManager.default.removeItem(at: folder) }
     let today = Calendar.current.startOfDay(for: Date())
+    var written: [(url: URL, start: Date, times: [TimeInterval])] = []
     for (h, m) in [(9, 0), (11, 30), (14, 10)] {
       let start = today.addingTimeInterval(Double(h * 3600 + m * 60))
-      let w = try XCTUnwrap(SegmentWriter(url: SegmentFormat.newSegmentURL(in: folder, at: start), width: 1280, height: 800))
+      let segURL = SegmentFormat.newSegmentURL(in: folder, at: start)
+      let w = try XCTUnwrap(SegmentWriter(url: segURL, width: 1280, height: 800))
+      written.append((segURL, start, (0..<30).map { start.timeIntervalSince1970 + Double($0) * 60 }))
       for i in 0..<30 {
         let ctx = CGContext(data: nil, width: 1280, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
@@ -49,7 +52,7 @@ final class RenderTests: XCTestCase {
         ctx.fill(CGRect(x: 100 + i * 20, y: 300, width: 300, height: 200))
         var ok = false
         for _ in 0..<50 where !ok {
-          ok = w.append(ctx.makeImage()!, capturedAt: start.addingTimeInterval(Double(i) * 60))
+          ok = w.append(ctx.makeImage()!)
           if !ok { try await Task.sleep(nanoseconds: 10_000_000) }
         }
       }
@@ -58,9 +61,9 @@ final class RenderTests: XCTestCase {
     let db = try XCTUnwrap(TextDatabase(folder: folder))
     let ctx = AppContext(app: "Google Chrome", bundleID: "com.google.Chrome", window: "Q4 Planning — Google Docs",
                          url: "https://docs.google.com/document/d/abc123/edit")
-    for seg in RecordingsLibrary.loadSegments(in: folder) {
+    for seg in written {
       let rel = RecordingEditor.relativePath(seg.url, in: folder)
-      for (i, t) in seg.frameTimes.enumerated() {
+      for (i, t) in seg.times.enumerated() {
         let variants = [ctx,
                         AppContext(app: "iTerm2", bundleID: "com.googlecode.iterm2", window: "zsh"),
                         AppContext(app: "Google Chrome", bundleID: "com.google.Chrome", window: "Home / X", url: "https://x.com/home"),
@@ -70,6 +73,7 @@ final class RenderTests: XCTestCase {
         db.setText(frameID: id, boxes: [
           .init(text: "Quarterly planning draft \(i % 3)", rect: CGRect(x: 0.1, y: 0.12, width: 0.3, height: 0.04)),
           .init(text: "Budget review with the planning team", rect: CGRect(x: 0.1, y: 0.2, width: 0.4, height: 0.04)),
+          .init(text: "Footnote: figures are preliminary", rect: CGRect(x: 0.35, y: 0.9, width: 0.3, height: 0.04)),
         ])
       }
     }
@@ -81,7 +85,7 @@ final class RenderTests: XCTestCase {
                    CGRect(x: 0.1, y: 0.2, width: 0.22, height: 0.5), CGRect(x: 0.3, y: 0.35, width: 0.3, height: 0.1),
                    CGRect(x: 0.5, y: 0.3, width: 0.12, height: 0.25), CGRect(x: 0.2, y: 0.5, width: 0.25, height: 0.18)]
     var k = 0
-    for seg in RecordingsLibrary.loadSegments(in: folder) {
+    for seg in RecordingsLibrary.loadSegments(in: folder, db: db) {
       let rel = RecordingEditor.relativePath(seg.url, in: folder)
       for t in [seg.frameTimes[5], seg.frameTimes[20]] {
         let id = db.addBookmark(segmentPath: rel, time: t, region: regions[k % regions.count], kind: .bookmark)!
@@ -90,7 +94,7 @@ final class RenderTests: XCTestCase {
       }
     }
     // One inactive stretch in the middle segment.
-    if let mid = RecordingsLibrary.loadSegments(in: folder).dropFirst().first {
+    if let mid = RecordingsLibrary.loadSegments(in: folder, db: db).dropFirst().first {
       db.collapseIdle(segmentPath: RecordingEditor.relativePath(mid.url, in: folder),
                       stretches: [(mid.frameTimes[0], mid.frameTimes[29])])
     }
@@ -110,6 +114,18 @@ final class RenderTests: XCTestCase {
     try await Task.sleep(nanoseconds: 300_000_000)
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-idle.png"))
+    try snapshot(PlaybackView(model: model, close: {}, showCalendar: true), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-calendar.png"))
+    // A match low on the screen: the timeline gets out of its way, the search bar stays.
+    model.query = "footnote"
+    for _ in 0..<100 where model.hits.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    if !model.hits.isEmpty { model.selectHit(0) }
+    try await Task.sleep(nanoseconds: 600_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-match-low.png"))
+    XCTAssertTrue(model.timelineHidden)
+    model.query = ""
+    try await Task.sleep(nanoseconds: 300_000_000)
     model.selection = CGRect(x: 0.42, y: 0.35, width: 0.3, height: 0.25)
     model.selectionCorner = .bottomRight
     try await Task.sleep(nanoseconds: 200_000_000)
@@ -145,8 +161,28 @@ final class RenderTests: XCTestCase {
     for b in inPlayback.bookmarks { _ = await inPlayback.image(for: b) }
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-bookmarks.png"))
+    // Searching among bookmarks from the bar that stays at the bottom.
+    model.query = "budget"
+    try await Task.sleep(nanoseconds: 300_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-bookmarks-search.png"))
+    model.query = ""
     model.toggleBookmarks()
     XCTAssertNil(model.bookmarks)
+    // A bookmarked frame shows its region outlined.
+    if let b = model.dayBookmarks.first {
+      model.seek(toTime: b.time)
+      for _ in 0..<100 where model.bookmarkRegionsOnFrame.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+      try await Task.sleep(nanoseconds: 400_000_000)
+      try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                   to: out.appendingPathComponent("playback-bookmark-outline.png"))
+      XCTAssertFalse(model.bookmarkRegionsOnFrame.isEmpty)
+      // One bookmark on the frame and nothing selected: ⌘C / ⇧⌘C act on it; a selection takes over.
+      XCTAssertEqual(model.shortcutBookmarkRegion, model.bookmarkRegionsOnFrame.first)
+      model.selection = CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)
+      XCTAssertNil(model.shortcutBookmarkRegion)
+      model.selection = nil
+    }
     model.selection = nil
     model.pendingDeleteRange = model.currentTime.map { $0.addingTimeInterval(-600)...$0.addingTimeInterval(600) }
     model.deleting = true

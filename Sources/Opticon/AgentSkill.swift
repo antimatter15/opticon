@@ -33,11 +33,6 @@ enum AgentSkill {
       }
     }
 
-    /// Where earlier versions of Opticon put the skill.
-    var legacySkillFolder: URL? {
-      self == .codex ? home.appendingPathComponent("skills/\(AgentSkill.name)", isDirectory: true) : nil
-    }
-
     var isInstalledOnMac: Bool { FileManager.default.fileExists(atPath: home.path) }
   }
 
@@ -62,12 +57,6 @@ enum AgentSkill {
 
   /// Rewrites installed skills whose storage path (or text) is out of date. Doesn't install new ones.
   static func refreshInstalled(storage: URL) {
-    // Move skills from old locations.
-    for agent in Agent.allCases {
-      guard let old = agent.legacySkillFolder, FileManager.default.fileExists(atPath: old.path) else { continue }
-      if status(for: agent, storage: storage) == .notInstalled { try? install(for: agent, storage: storage) }
-      try? FileManager.default.removeItem(at: old)
-    }
     for agent in Agent.allCases where status(for: agent, storage: storage) == .outdated {
       try? install(for: agent, storage: storage)
     }
@@ -110,13 +99,14 @@ enum AgentSkill {
       opticon.sqlite (+ -wal, -shm)   the index (below)
       2026-11-04/                     one folder per local day
         09-30-12.mp4                  a segment: HEVC timelapse started at 09:30:12 local time
-        09-30-12.frames               one capture time per line (Unix seconds, 3 decimals): line N = frame N
       .ocr-pending/                   internal queue; ignore
     ```
 
     - Frame N of a segment is shown at media time **N / {{FPS}} s** (the video plays at {{FPS}} fps; each frame is
       one capture, ~2 s of real time). The newest segment is still being written but is readable.
-    - `frames.frame_index` in the database matches the video frame number and the `.frames` line number.
+    - When each frame was captured is stored only in the database: `frames.frame_index` is the video frame number
+      and `frames.time` its capture time. Captures aren't evenly spaced (pauses, locked screen, private windows),
+      so always look times up there rather than computing them from the file name.
     - Long stretches where the screen didn't change are compacted: only the first and last frames are kept and
       the stretch is listed in `idle_periods`. Don't read a gap there as "no activity recorded"; the screen was static.
 

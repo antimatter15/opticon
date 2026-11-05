@@ -330,14 +330,10 @@ final class TextIndexer: @unchecked Sendable {
     timer = t
     backfillQueue.async { [weak self] in
       guard let self else { return }
-      if self.db.needsSpanMigration {
-        let t0 = Date()
-        self.db.migrateToSpans { done, total in
-          if done % 25 == 0 || done == total { NSLog("Opticon: migrating text index \(done)/\(total)") }
-        }
-        NSLog("Opticon: text index migrated to line spans in \(Int(Date().timeIntervalSince(t0))) s")
-      }
-      self.registerExistingSegments()
+      RecordingEditor.recoverInterruptedRewrites(folder: self.folder, db: self.db)
+      self.forgetMissingSegments()
+      self.repairRecentSegments()
+      self.discardStaleSpills()
       self.db.retryFailed()
     }
   }
@@ -376,7 +372,7 @@ final class TextIndexer: @unchecked Sendable {
     guard accept else {
       // Busy: save the screenshot and OCR it as soon as there's room, rather than waiting
       // (up to 30 min) for this segment to close so the backfill can decode it.
-      spill(image, frameID: frameID, axText: axText)
+      spill(image, frameID: frameID, time: time.timeIntervalSince1970, axText: axText)
       return
     }
     let m = mode()
@@ -399,7 +395,12 @@ final class TextIndexer: @unchecked Sendable {
   }
 
   /// Kinds of sensitive text (API keys, personal information) scrubbed from everything stored.
-  nonisolated(unsafe) static var scrubKinds: SecretPatterns.Kinds = []
+  static var scrubKinds: SecretPatterns.Kinds {
+    get { scrubLock.withLock { _scrubKinds } }
+    set { scrubLock.withLock { _scrubKinds = newValue } }
+  }
+  private static let scrubLock = NSLock()
+  nonisolated(unsafe) private static var _scrubKinds: SecretPatterns.Kinds = []
 
   /// Reads a frame right away (used before saving it, for redaction). Runs on the live OCR
   /// queue so it shares the tile cache with normal indexing.
@@ -424,18 +425,31 @@ final class TextIndexer: @unchecked Sendable {
 
   // MARK: Spilled frames
 
-  /// `<storage>/.ocr-pending/<frameID>.heic`: screenshots waiting for OCR. Deleted once read.
+  /// `<storage>/.ocr-pending/<frameID>-<capture ms>.heic`: screenshots waiting for OCR, deleted once
+  /// read. The capture time is part of the name because frame IDs can be reused after a delete.
   var spillFolder: URL { folder.appendingPathComponent(".ocr-pending", isDirectory: true) }
   private let spillQueue = DispatchQueue(label: "opticon.ocr.spill", qos: .utility)
   private let spillEngine = TileOCREngine()
 
-  private func spill(_ image: CGImage, frameID: Int64, axText: [AXTextItem] = []) {
+  private static func spillName(frameID: Int64, time: TimeInterval) -> String {
+    "\(frameID)-\(Int64((time * 1000).rounded()))"
+  }
+
+  /// (frame ID, capture time) from a spill file name; nil for anything else.
+  private static func parseSpillName(_ name: String) -> (id: Int64, time: TimeInterval)? {
+    let parts = name.split(separator: "-")
+    guard parts.count == 2, let id = Int64(parts[0]), let ms = Int64(parts[1]) else { return nil }
+    return (id, Double(ms) / 1000)
+  }
+
+  private func spill(_ image: CGImage, frameID: Int64, time: TimeInterval, axText: [AXTextItem] = []) {
+    let name = Self.spillName(frameID: frameID, time: time)
     spillQueue.async { [self] in
       try? FileManager.default.createDirectory(at: spillFolder, withIntermediateDirectories: true)
       if !axText.isEmpty, let data = try? JSONEncoder().encode(axText) {
-        try? data.write(to: spillFolder.appendingPathComponent("\(frameID).axtext.json"))
+        try? data.write(to: spillFolder.appendingPathComponent("\(name).axtext.json"))
       }
-      let url = spillFolder.appendingPathComponent("\(frameID).heic")
+      let url = spillFolder.appendingPathComponent("\(name).heic")
       guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil) else { return }
       // High quality: small UI text has to survive for OCR.
       CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
@@ -450,7 +464,8 @@ final class TextIndexer: @unchecked Sendable {
       !files.isEmpty
     else { return }
     let sorted = files.filter { $0.pathExtension == "heic" }.sorted {
-      (Int64($0.deletingPathExtension().lastPathComponent) ?? 0) < (Int64($1.deletingPathExtension().lastPathComponent) ?? 0)
+      (Self.parseSpillName($0.deletingPathExtension().lastPathComponent)?.id ?? 0)
+        < (Self.parseSpillName($1.deletingPathExtension().lastPathComponent)?.id ?? 0)
     }
     for url in sorted.prefix(limit) {
       guard isEnabled() else { return }
@@ -461,8 +476,8 @@ final class TextIndexer: @unchecked Sendable {
           try? fm.removeItem(at: axURL)
         }
         let axText = (try? Data(contentsOf: axURL)).flatMap { try? JSONDecoder().decode([AXTextItem].self, from: $0) } ?? []
-        guard let frameID = Int64(url.deletingPathExtension().lastPathComponent),
-          db.isPending(frameID: frameID),  // deleted or already indexed: just drop the file
+        guard let (frameID, time) = Self.parseSpillName(url.deletingPathExtension().lastPathComponent),
+          db.isPending(frameID: frameID, time: time),  // deleted, reused or already indexed: just drop the file
           let src = CGImageSourceCreateWithURL(url as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
         else { return }
@@ -477,23 +492,31 @@ final class TextIndexer: @unchecked Sendable {
     }
   }
 
+  /// Deletes waiting screenshots whose frame is gone (deleted) or already read. Call after deleting
+  /// recordings, so deleted screens don't linger on disk.
+  func discardStaleSpills() {
+    spillQueue.sync {
+      let fm = FileManager.default
+      for f in (try? fm.contentsOfDirectory(at: spillFolder, includingPropertiesForKeys: nil)) ?? [] {
+        let base = f.lastPathComponent.components(separatedBy: ".").first ?? ""
+        if let (id, time) = Self.parseSpillName(base), db.isPending(frameID: id, time: time) { continue }
+        try? fm.removeItem(at: f)
+      }
+    }
+  }
+
   /// Number of spilled screenshots waiting for OCR.
   var spilledCount: Int {
     (try? FileManager.default.contentsOfDirectory(atPath: spillFolder.path).filter { $0.hasSuffix(".heic") }.count) ?? 0
   }
 
   /// Adds rows for segments on disk that the database hasn't seen.
-  private func registerExistingSegments() {
+  /// Only the last segments written can have been cut off by a crash or force-quit: make the
+  /// index match what their video files actually hold.
+  private func repairRecentSegments() {
     let active = activeSegmentPath()
-    let segments = RecordingsLibrary.loadSegments(in: folder)
-    // Only the last segments written can have been cut off by a crash or force-quit.
-    for seg in segments.suffix(3) where relativePath(seg.url) != active {
+    for seg in RecordingsLibrary.loadSegments(in: folder, db: db).suffix(3) where relativePath(seg.url) != active {
       RecordingEditor.repair(segment: seg, folder: folder, db: db)
-    }
-    for seg in RecordingsLibrary.loadSegments(in: folder) {
-      let path = relativePath(seg.url)
-      if path == active { continue }
-      db.insertSegmentIfMissing(path: path, start: seg.start.timeIntervalSince1970, times: seg.frameTimes)
     }
   }
 
@@ -503,7 +526,22 @@ final class TextIndexer: @unchecked Sendable {
 
   /// A segment just closed: its skipped frames can be decoded now.
   func segmentFinished() {
+    // A segment whose encoder failed is kept up to its last playable fragment; trim the index to it.
+    backfillQueue.async { [weak self] in self?.repairRecentSegments() }
     runBackfillSoon()
+  }
+
+  /// Drops index rows for segments whose video is gone (deleted outside Opticon, or a crash
+  /// between removing a file and updating the index). Skipped if the storage folder itself is
+  /// missing, e.g. an external drive that isn't connected.
+  private func forgetMissingSegments() {
+    guard FileManager.default.fileExists(atPath: folder.path) else { return }
+    let active = activeSegmentPath()
+    for path in db.segmentPaths() where path != active {
+      if !FileManager.default.fileExists(atPath: folder.appendingPathComponent(path).path) {
+        db.deleteSegments(pathPrefix: path)
+      }
+    }
   }
 
   /// Decodes pending frames from finished segments and OCRs them, newest first.
@@ -511,8 +549,10 @@ final class TextIndexer: @unchecked Sendable {
     guard !backfillRunning else { return }
     backfillRunning = true
     defer { backfillRunning = false }
+    db.maintainIfDue()
     let engine = TileOCREngine()
     var generators: [String: AVAssetImageGenerator] = [:]
+    var generatorsGeneration = SegmentRewrites.generation
 
     // The backlog (and redoing fast-read text) waits for full power.
     while backlogAllowed() {
@@ -546,7 +586,15 @@ final class TextIndexer: @unchecked Sendable {
       }
       for f in batch {
         guard backlogAllowed() else { return }
-        autoreleasepool {
+        // Hold the rewrite lock: a delete or compaction mustn't renumber or replace this segment
+        // between looking up the frame and decoding it.
+        SegmentRewrites.withLock { autoreleasepool {
+          if SegmentRewrites.generation != generatorsGeneration {
+            generators.removeAll()  // files may have been replaced
+            generatorsGeneration = SegmentRewrites.generation
+          }
+          // Re-read where the frame is now (and whether it's still waiting).
+          guard let f = db.pendingFrame(id: f.id) else { return }
           let url = folder.appendingPathComponent(f.segmentPath)
           guard FileManager.default.fileExists(atPath: url.path) else {
             db.markFailed(frameID: f.id)
@@ -570,7 +618,7 @@ final class TextIndexer: @unchecked Sendable {
           } catch {
             db.markFailed(frameID: f.id)
           }
-        }
+        } }
       }
     }
   }

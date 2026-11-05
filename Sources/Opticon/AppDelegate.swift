@@ -9,11 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   private var playback: PlaybackController!
   private var hotkey = ScrollHotkey()
   private var perms: PermissionState!
-  private var library: LibraryModel?
 
   private var onboardingWindow: NSWindow?
   private var settingsWindow: NSWindow?
-  private var libraryWindow: NSWindow?
   private var bookmarksWindow: NSWindow?
   private var bookmarks: BookmarksModel?
 
@@ -74,6 +72,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       guard let self, self.settings.playbackGestureEnabled else { return }
       DispatchQueue.main.async { self.hotkey.start() }
     }.store(in: &bag)
+    // Settings/Setup poll permissions only while open; Accessibility is often granted from the
+    // tray menu or System Settings with neither open, so watch for it (cheap) until it's there.
+    let axWatch = Timer(timeInterval: 3, repeats: true) { [weak self] t in
+      MainActor.assumeIsolated {
+        guard let self else { return t.invalidate() }
+        if AXIsProcessTrusted() {
+          if !self.perms.accessibility { self.perms.refresh() }
+          t.invalidate()
+        }
+      }
+    }
+    RunLoop.main.add(axWatch, forMode: .common)
 
     // Keep installed agent skills current: new app versions and a moved storage folder change their text.
     settings.$storageFolder.sink { folder in AgentSkill.refreshInstalled(storage: folder) }.store(in: &bag)
@@ -115,37 +125,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    // Launching the app again from Finder opens the library.
-    if !flag { settings.onboardingComplete ? showLibrary() : showOnboarding() }
+    // Launching the app again from Finder opens Settings (or setup, if it isn't finished).
+    if !flag { settings.onboardingComplete ? showSettings() : showOnboarding() }
     return true
   }
 
   // MARK: AppActions
 
   func showPlayback() { playback.show() }
-
-  func showLibrary() {
-    if libraryWindow == nil {
-      let model = LibraryModel(recorder: controller.recorder)
-      model.onDeleted = { [weak self] url in
-        guard let self, let idx = self.indexBox.indexer else { return }
-        idx.db.deleteSegments(pathPrefix: idx.relativePath(url))
-      }
-      library = model
-      libraryWindow = makeWindow(
-        title: "Opticon Recordings",
-        view: LibraryView(model: model, openPlayback: { [weak self] in self?.showPlayback() }),
-        resizable: true)
-      libraryWindow?.setContentSize(NSSize(width: 1100, height: 700))
-      libraryWindow?.center()
-    } else {
-      library?.reload()
-    }
-    present(libraryWindow)
-  }
+  func showPlaybackToDelete() { playback.showForDeleting() }
 
   func showBookmarks() {
-    guard let db = indexBox.indexer?.db else { return }
+    guard let db = indexBox.indexer?.db else {
+      let a = NSAlert()
+      a.messageText = "Bookmarks aren't available"
+      a.informativeText = "Opticon couldn't open its index in \(settings.storageFolder.path). Check that the folder exists and is writable (Settings › Storage)."
+      NSApp.activate(ignoringOtherApps: true)
+      a.runModal()
+      return
+    }
     if bookmarksWindow == nil {
       let model = BookmarksModel(db: db, folder: settings.storageFolder)
       model.openInPlayback = { [weak self] b in self?.playback.show(bookmark: b) }
@@ -214,11 +212,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
   func windowWillClose(_ notification: Notification) {
     guard let w = notification.object as? NSWindow else { return }
-    if w === libraryWindow {
-      library?.player.pause()
-      libraryWindow = nil
-      library = nil
-    }
     if w === settingsWindow { settingsWindow = nil }
     if w === bookmarksWindow {
       bookmarksWindow = nil
@@ -227,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     if w === onboardingWindow { onboardingWindow = nil }
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      let open = [self.libraryWindow, self.settingsWindow, self.onboardingWindow, self.bookmarksWindow].contains { $0?.isVisible == true }
+      let open = [self.settingsWindow, self.onboardingWindow, self.bookmarksWindow].contains { $0?.isVisible == true }
       if !open {
         NSApp.setActivationPolicy(.accessory)
         self.perms.stopPolling()
@@ -243,11 +236,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     TextIndexer.scrubKinds = kinds
     let sink = controller.recorder.sink
     guard !kinds.isEmpty else {
-      sink.prepare = nil
-      sink.onFramePrepared = nil
+      sink.setPrepare(nil, onFramePrepared: nil)
       return
     }
-    sink.prepare = { [indexBox] image, context, axText in
+    let prepare: SegmentSink.Prepare = { [indexBox] image, context, axText in
       let lines = indexBox.indexer?.recognizeNow(image, app: context?.bundleID ?? context?.app)
         ?? ((try? TileOCREngine().recognize(image, context: nil)) ?? [])
       let rects = Redactor.secretRects(in: image, lines: lines, ax: axText, kinds: kinds)
@@ -255,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       if var c = ctx {
         c.url = c.url.map { SecretPatterns.scrub($0, kinds: kinds) }
         c.window = c.window.map { SecretPatterns.scrub($0, kinds: kinds) }
+        c.windows = c.windows.map { .init(app: $0.app, title: $0.title.map { SecretPatterns.scrub($0, kinds: kinds) }) }
         ctx = c
       }
       return SegmentSink.Prepared(
@@ -263,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         context: ctx,
         axText: axText.map { AXTextItem(text: SecretPatterns.scrub($0.text, kinds: kinds), rect: $0.rect, isLabel: $0.isLabel) })
     }
-    sink.onFramePrepared = { [indexBox] image, url, start, index, time, context, axText, ocr in
+    sink.setPrepare(prepare) { [indexBox] image, url, start, index, time, context, axText, ocr in
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
                                       context: context, axText: axText, precomputedOCR: ocr)
     }
@@ -294,9 +287,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // The segment being written may overlap; close it so it can be edited.
     await controller.recorder.finishSegment()
     let folder = settings.storageFolder
-    let db = indexBox.indexer?.db
+    let indexer = indexBox.indexer
+    let db = indexer?.db
     // On a plain thread: re-encoding can take a while and would tie up Swift's shared pool.
     return await onBackgroundThread { () -> String? in
+      defer {
+        // Screenshots of deleted frames still waiting for OCR, and deleted words in the search index.
+        indexer?.discardStaleSpills()
+        db?.purgeDeleted()
+      }
       do {
         let r = try RecordingEditor.deleteRange(range, folder: folder, db: db)
         NSLog("Opticon: deleted \(r.framesDeleted) frames (\(r.segmentsDeleted) segments removed, \(r.segmentsTrimmed) trimmed)")
@@ -312,8 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   func confirmDeleteAll() {
     let folder = settings.storageFolder
     let size = formatBytes(RecordingsLibrary.totalSize(of: folder))
-    let segments = RecordingsLibrary.loadSegments(in: folder)
-    guard let first = segments.first?.start else {
+    // The oldest frame, from the read-only connection (quick, and never waits on indexing).
+    guard let first = indexBox.indexer?.db.firstFrameTime().map(Date.init(timeIntervalSince1970:)) else {
       let a = NSAlert()
       a.messageText = "There are no recordings to delete."
       a.runModal()
@@ -358,7 +357,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     Task {
       let err = await deleteRecordings(Date.distantPast...Date())
       if let spill = indexBox.indexer?.spillFolder { try? FileManager.default.removeItem(at: spill) }
-      library?.reload()
+      // Videos the index never knew about (e.g. recorded while it couldn't be opened).
+      let active = controller.recorder.activeSegmentURL
+      let db = indexBox.indexer?.db
+      await onBackgroundThread {
+        RecordingsLibrary.removeAllVideos(in: folder, except: active)
+        db?.purgeDeleted(vacuum: true)
+      }
+      NotificationCenter.default.post(name: .opticonRecordingsDeleted, object: nil)
       let done = NSAlert()
       done.messageText = err == nil ? "All recordings were deleted." : "Some recordings couldn't be deleted."
       if let err { done.informativeText = err }
@@ -391,7 +397,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         a.informativeText = err
         a.runModal()
       }
-      library?.reload()
     }
   }
 
@@ -403,10 +408,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       let folder = self.settings.storageFolder
       let days = self.settings.retentionDays
       let active = self.controller.recorder.activeSegmentURL
-      let db = self.indexBox.indexer?.db
+      let indexer = self.indexBox.indexer
+      let db = indexer?.db
       DispatchQueue.global(qos: .utility).async {
-        for day in RecordingsLibrary.applyRetention(folder: folder, days: days, active: active) {
-          db?.deleteSegments(pathPrefix: day + "/")
+        let removed = RecordingsLibrary.applyRetention(folder: folder, days: days, active: active)
+        for day in removed { db?.deleteSegments(pathPrefix: day + "/") }
+        if !removed.isEmpty {
+          indexer?.discardStaleSpills()
+          db?.purgeDeleted()
         }
       }
     }

@@ -93,21 +93,32 @@ final class ScreenRecorder {
   private func capture() async {
     let capturedAt = Date()
     do {
-      let content = try await shareableContent()
+      var content = try await shareableContent()
+      let excludedIDs = settings.excludedApps, passwordManagers = settings.excludePasswordManagers
+      // Part of the "Private" exclusion: Photos showing Hidden / Recently Deleted, and Finder's Trash.
+      let privateOn = settings.pauseForIncognito
+      let hidePhotos = privateOn ? await photosGuard.shouldHidePhotos() : false
+      func mustHide(_ bundleID: String?, _ name: String?) -> Bool {
+        Settings.isExcluded(bundleID, name: name, in: excludedIDs, passwordManagers: passwordManagers)
+          || (hidePhotos && bundleID == PhotosSensitiveDetector.bundleID)
+      }
+      // The app list is cached; an app to hide that has a window on screen but isn't in it
+      // (launched or relaunched since) would be captured, so fetch a fresh list.
+      let listed = Set(content.applications.map(\.processID))
+      if Self.onScreenPIDs().contains(where: { pid in
+        !listed.contains(pid) && NSRunningApplication(processIdentifier: pid).map { mustHide($0.bundleIdentifier, $0.localizedName) } == true
+      }) {
+        contentFetchedAt = .distantPast
+        content = try await shareableContent()
+      }
       guard let display = displayUnderMouse(in: content) else {
         contentFetchedAt = .distantPast
         return
       }
       // Never captured: Opticon itself and apps on the exclusion list (e.g. 1Password).
-      let excludedIDs = settings.excludedApps, passwordManagers = settings.excludePasswordManagers
-      // Part of the "Private" exclusion: Photos showing Hidden / Recently Deleted, and Finder's Trash.
-      let privateOn = settings.pauseForIncognito
-      let hidePhotos = privateOn ? await photosGuard.shouldHidePhotos() : false
       let trashWindows = privateOn ? TrashGuard.windows() : []
       let hidden = content.applications.filter {
-        $0.processID == ownPID
-          || Settings.isExcluded($0.bundleIdentifier, name: $0.applicationName, in: excludedIDs, passwordManagers: passwordManagers)
-          || (hidePhotos && $0.bundleIdentifier == PhotosSensitiveDetector.bundleID)
+        $0.processID == ownPID || mustHide($0.bundleIdentifier, $0.applicationName)
       }
       var filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
 
@@ -122,9 +133,9 @@ final class ScreenRecorder {
         let windows = fresh.windows.filter {
           blockedWindows.contains($0.windowID) || hiddenPIDs.contains($0.owningApplication?.processID ?? -1)
         }
-        if let freshDisplay = fresh.displays.first(where: { $0.displayID == display.displayID }) {
-          filter = SCContentFilter(display: freshDisplay, excludingWindows: windows)
-        }
+        // Without the display in the fresh list the windows can't be left out: skip this frame.
+        guard let freshDisplay = fresh.displays.first(where: { $0.displayID == display.displayID }) else { return }
+        filter = SCContentFilter(display: freshDisplay, excludingWindows: windows)
       }
 
       let size = outputSize(for: display)
@@ -147,10 +158,10 @@ final class ScreenRecorder {
                                        hiddenWindows: blockedWindows)
       let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
       var snapshot = await snap
-      // The front browser is on an excluded site: if its window wasn't left out (the page changed
-      // during capture), drop the frame; either way, don't keep its URL, title or text.
+      // The front browser is on an excluded site: if its own window wasn't left out (the page
+      // changed during capture), drop the frame; either way, don't keep its URL, title or text.
       if ExcludedSites.matches(snapshot?.context.url, sites: sites) {
-        if siteWindows.isEmpty { return }
+        guard let front = snapshot?.frontWindowID, siteWindows.contains(front) else { return }
         snapshot?.context.url = nil
         snapshot?.context.window = nil
         snapshot?.text = []
@@ -167,6 +178,14 @@ final class ScreenRecorder {
       contentFetchedAt = .distantPast
       onError("Capture failed: \(error.localizedDescription)")
     }
+  }
+
+  /// Processes with a normal window on screen.
+  private static func onScreenPIDs() -> Set<pid_t> {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return Set(list.compactMap { w in
+      (w[kCGWindowLayer as String] as? Int) == 0 ? w[kCGWindowOwnerPID as String] as? pid_t : nil
+    })
   }
 
   private func shareableContent() async throws -> SCShareableContent {
@@ -215,13 +234,38 @@ final class SegmentSink: @unchecked Sendable {
     var axText: [AXTextItem]
   }
 
+  typealias Prepare = (CGImage, AppContext?, [AXTextItem]) -> Prepared
+  typealias FramePrepared = (CGImage, URL, Date, Int, Date, AppContext?, [AXTextItem], [TextDatabase.TextBox]?) -> Void
+
   /// Runs on the encode queue before a frame is written (set while redaction is on).
-  var prepare: ((CGImage, AppContext?, [AXTextItem]) -> Prepared)?
+  private var prepare: Prepare?
   /// Called after each frame is written with the text read during `prepare`, if any.
-  var onFramePrepared: ((CGImage, URL, Date, Int, Date, AppContext?, [AXTextItem], [TextDatabase.TextBox]?) -> Void)?
+  private var onFramePrepared: FramePrepared?
+
+  /// Sets (or clears) the pre-save step. Applied on the encode queue, between frames.
+  func setPrepare(_ prepare: Prepare?, onFramePrepared: FramePrepared?) {
+    queue.async { [self] in
+      self.prepare = prepare
+      self.onFramePrepared = onFramePrepared
+    }
+  }
+
+  /// Frames handed over but not yet written. Capturing faster than frames can be prepared (slow
+  /// OCR for redaction on a big display) would otherwise pile up full-size screenshots in memory
+  /// and make anything waiting on this queue (closing a segment, quitting) wait for all of them.
+  private let backlogLock = NSLock()
+  private var backlog = 0
+  static let maxBacklog = 3
 
   func append(_ image: CGImage, capturedAt: Date, folder: URL, context: AppContext? = nil, axText: [AXTextItem] = []) {
+    let accepted = backlogLock.withLock { () -> Bool in
+      guard backlog < Self.maxBacklog else { return false }
+      backlog += 1
+      return true
+    }
+    guard accepted else { return }  // drop this frame; the next one comes in a moment
     queue.async { [self] in
+      defer { backlogLock.withLock { backlog -= 1 } }
       var p = Prepared(image: image, ocr: nil, context: context, axText: axText)
       if let prepare { p = prepare(image, context, axText) }
       let image = p.image, context = p.context, axText = p.axText
@@ -233,7 +277,7 @@ final class SegmentSink: @unchecked Sendable {
         writer = SegmentWriter(url: url, width: image.width, height: image.height)
         if writer == nil { NSLog("Opticon: could not create segment at \(url.path)") }
       }
-      if let w = writer, w.append(image, capturedAt: capturedAt) {
+      if let w = writer, w.append(image) {
         if let onFramePrepared {
           onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, context, axText, p.ocr)
         } else {
