@@ -58,6 +58,12 @@ final class Settings: ObservableObject {
     didSet { defaults.set(pauseUntilCharging, forKey: "pauseUntilCharging") }
   }
 
+  /// Paused until the Mac next sleeps (lid closed, Sleep, displays asleep); chosen from the menu while
+  /// on power. Recording carries on as usual after it wakes.
+  @Published var pauseUntilSleep: Bool {
+    didSet { defaults.set(pauseUntilSleep, forKey: "pauseUntilSleep") }
+  }
+
   /// Apps whose windows are never captured (bundle IDs). Their helpers are covered too.
   @Published var excludedApps: [String] {
     didSet { defaults.set(excludedApps, forKey: "excludedApps") }
@@ -199,6 +205,7 @@ final class Settings: ObservableObject {
     retentionDays = defaults.object(forKey: "retentionDays") as? Int ?? 30
     userPaused = defaults.bool(forKey: "userPaused")
     pauseUntilCharging = defaults.bool(forKey: "pauseUntilCharging")
+    pauseUntilSleep = defaults.bool(forKey: "pauseUntilSleep")
     let until = defaults.object(forKey: "pauseUntil") as? Date
     pauseUntil = (until.map { $0 > Date() } ?? false) ? until : nil
     excludedApps = defaults.stringArray(forKey: "excludedApps") ?? []

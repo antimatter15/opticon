@@ -73,7 +73,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let strip = NSMenuItem()
         let view = NSHostingView(rootView: PauseStrip(
           minutes: Settings.pausePresetMinutes,
-          showCharging: PowerSource.isOnBattery(),
+          onBattery: PowerSource.isOnBattery(),
           onSelect: { [weak self, weak menu] minutes in
             menu?.cancelTracking()
             self?.controller.pause(minutes: minutes)
@@ -81,6 +81,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
           onCharging: { [weak self, weak menu] in
             menu?.cancelTracking()
             self?.controller.pauseUntilCharging()
+          },
+          onSleep: { [weak self, weak menu] in
+            menu?.cancelTracking()
+            self?.controller.pauseUntilSleep()
           }))
         view.frame.size = NSSize(width: 220, height: view.fittingSize.height)
         view.autoresizingMask = [.width]  // stretch to the menu's width
@@ -147,6 +151,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
       return "Paused — Private window open in \(b)"
     }
     if state == .pausedByUser, Settings.shared.pauseUntilCharging { return "Paused — until plugged in" }
+    if state == .pausedByUser, Settings.shared.pauseUntilSleep { return "Paused — until sleep" }
     guard state == .pausedByUser, let until = Settings.shared.pauseUntil else { return state.title }
     let left = max(0, Int(ceil(until.timeIntervalSinceNow)))
     let time = left >= 3600
@@ -203,12 +208,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   @objc private func quit() { NSApp.terminate(nil) }
 }
 
-/// Row of equal-width pause buttons: [30m] [1h] [∞] [plug] (the plug only on battery power)
+/// Row of equal-width pause buttons: [30m] [1h] [∞] and, on battery, [plug] (until plugged in) or,
+/// on power, [moon] (until the Mac sleeps).
 struct PauseStrip: View {
   let minutes: [Int]
-  var showCharging = false
+  var onBattery = false
   let onSelect: (Int?) -> Void
   var onCharging: () -> Void = {}
+  var onSleep: () -> Void = {}
 
   var body: some View {
     HStack(spacing: 6) {
@@ -217,8 +224,10 @@ struct PauseStrip: View {
                 help: "Pause for \(m) minutes") { onSelect(m) }
       }
       Segment(label: "∞", help: "Pause until you resume") { onSelect(nil) }
-      if showCharging {
+      if onBattery {
         Segment(label: "", icon: "powerplug", help: "Pause until your Mac is plugged in") { onCharging() }
+      } else {
+        Segment(label: "", icon: "moon", help: "Pause until your Mac sleeps (closing the lid, for example)") { onSleep() }
       }
     }
     .padding(.horizontal, 12)

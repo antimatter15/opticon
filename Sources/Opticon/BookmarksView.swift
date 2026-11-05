@@ -167,10 +167,6 @@ struct BookmarksView: View {
 
       Divider()
       HStack(spacing: 8) {
-        Text(!model.selection.isEmpty ? "\(model.selection.count) selected"
-             : model.filter.isEmpty ? "\(model.bookmarks.count) bookmarks"
-             : "\(model.bookmarks.count) of \(model.allBookmarks.count) bookmarks")
-          .font(.callout).foregroundStyle(.secondary)
         if !fullScreen {
           // In Playback the search bar below does this; the window has its own.
           TextField("Search bookmarks", text: $model.filter)
@@ -179,6 +175,10 @@ struct BookmarksView: View {
             .focused($searchFocused)
             .onExitCommand { if model.filter.isEmpty { searchFocused = false } else { model.filter = "" } }
         }
+        Text(!model.selection.isEmpty ? "\(model.selection.count) selected"
+             : model.filter.isEmpty ? "\(model.bookmarks.count) bookmarks"
+             : "\(model.bookmarks.count) of \(model.allBookmarks.count) bookmarks")
+          .font(.callout).foregroundStyle(.secondary)
         Spacer()
         Button { model.copyText() } label: { ShortcutLabel(title: "Copy Text", symbol: "doc.on.doc", shortcut: "⌘C") }
           .keyboardShortcut("c", modifiers: .command)
@@ -186,7 +186,7 @@ struct BookmarksView: View {
         Button { model.copyImages() } label: { ShortcutLabel(title: "Copy Image", symbol: "photo", shortcut: "⇧⌘C") }
           .keyboardShortcut("c", modifiers: [.command, .shift])
           .disabled(model.selection.isEmpty)
-        Button { model.showSelectedInPlayback() } label: { Label("Show in Playback", systemImage: "clock.arrow.circlepath") }
+        Button { model.showSelectedInPlayback() } label: { Label("Show", systemImage: "clock.arrow.circlepath") }
           .disabled(model.selection.count != 1)
         Button(role: .destructive) { model.deleteSelected() } label: { Label("Delete", systemImage: "trash") }
           .disabled(model.selection.isEmpty)

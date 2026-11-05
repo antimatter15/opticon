@@ -272,10 +272,11 @@ enum AgentSkill {
     ## Captions (speech in the Mac's audio)
 
     Two optional sources, both off by default and transcribed on device into `captions` (one row per line of
-    speech with its start and end time); the audio itself is never kept:
+    speech with its start and end time); the audio itself isn't kept (unless "Keep raw audio" is on, see Files):
     - `system`: "Caption your Mac's system audio", speech in what the Mac plays (videos, the other side of calls).
     - `microphone`: "Caption meeting audio", the user's microphone, only while another app (a call) is recording
-      from it, so it's the user's side of meetings.
+      from it, so it's the user's side of meetings. What the speakers play is removed from it first (echo
+      cancellation), so the other side of a call isn't repeated here; a stray short line can still slip through.
     Nothing is transcribed while recording is paused or from excluded apps. Captions aren't tied to frames; match
     them by time. Filter with `source = 'microphone'` for what the user said.
 
@@ -295,6 +296,41 @@ enum AgentSkill {
     ORDER BY c.start DESC LIMIT 30;
     ```
     Playback's search covers captions too (results with a waveform icon).
+
+    A meeting as one transcript, both sides in order (`microphone` = the user, `system` = everyone else):
+    ```sql
+    SELECT time(start,'unixepoch','localtime') AS at,
+           CASE source WHEN 'microphone' THEN 'Me' ELSE 'Them' END AS who, text
+    FROM captions
+    WHERE start >= strftime('%s','2026-11-05 13:00','utc') AND start < strftime('%s','2026-11-05 14:00','utc')
+    ORDER BY start;
+    ```
+    Lines are split at pauses and sentence ends and are at most ~10 s long, so one sentence can span two rows.
+
+    ### Who spoke: speaker embeddings
+
+    `captions.embedding` is a voice fingerprint for the line (WeSpeaker ResNet34-LM): 256 little-endian float32,
+    unit length, so the dot product of two is their cosine similarity. NULL for lines under 0.5 s. Same voice is
+    typically > 0.5, different voices < 0.3; short or noisy lines are less reliable. Use it to tell apart the
+    several people on the `system` side of a call, or to find where a known voice spoke:
+    ```python
+    import sqlite3, numpy as np
+    db = sqlite3.connect("file:{{STORAGE}}/opticon.sqlite?mode=ro", uri=True)
+    rows = db.execute("SELECT id, start, source, text, embedding FROM captions "
+                      "WHERE embedding IS NOT NULL AND start BETWEEN ? AND ? ORDER BY start", (t0, t1)).fetchall()
+    E = np.stack([np.frombuffer(r[4], dtype="<f4") for r in rows])
+    # Greedy grouping: a line joins the first speaker whose average voice it matches.
+    speakers, labels = [], []
+    for e in E:
+        sims = [float(e @ (c / np.linalg.norm(c))) for c in speakers]
+        k = int(np.argmax(sims)) if sims and max(sims) > 0.5 else len(speakers)
+        if k == len(speakers): speakers.append(e.copy())
+        else: speakers[k] += e
+        labels.append(k)
+    for r, k in zip(rows, labels): print(f"Speaker {k + 1}: {r[3]}")
+    ```
+    Embeddings only say which lines sound alike, not who someone is; name speakers from context (what's on
+    screen at the time, e.g. the call window's participant names).
 
     ## Bookmarks
 

@@ -109,6 +109,7 @@ final class RecordingController: ObservableObject {
   /// Pause for a number of minutes, or indefinitely when `minutes` is nil.
   func pause(minutes: Int?) {
     settings.pauseUntilCharging = false
+    settings.pauseUntilSleep = false
     if let minutes {
       settings.userPaused = false
       settings.pauseUntil = Date().addingTimeInterval(TimeInterval(minutes * 60))
@@ -122,12 +123,23 @@ final class RecordingController: ObservableObject {
   func pauseUntilCharging() {
     settings.userPaused = false
     settings.pauseUntil = nil
+    settings.pauseUntilSleep = false
     settings.pauseUntilCharging = true
+    update()
+  }
+
+  /// Pause until the Mac next goes to sleep (offered while on power).
+  func pauseUntilSleep() {
+    settings.userPaused = false
+    settings.pauseUntil = nil
+    settings.pauseUntilCharging = false
+    settings.pauseUntilSleep = true
     update()
   }
 
   func resume() {
     settings.pauseUntilCharging = false
+    settings.pauseUntilSleep = false
     settings.pauseUntil = nil
     settings.userPaused = false
   }
@@ -153,7 +165,9 @@ final class RecordingController: ObservableObject {
     isUserPaused ? resume() : pause(minutes: nil)
   }
 
-  var isUserPaused: Bool { settings.userPaused || timedPauseActive || settings.pauseUntilCharging }
+  var isUserPaused: Bool {
+    settings.userPaused || timedPauseActive || settings.pauseUntilCharging || settings.pauseUntilSleep
+  }
 
   private var timedPauseActive: Bool {
     guard let until = settings.pauseUntil else { return false }
@@ -220,6 +234,10 @@ final class RecordingController: ObservableObject {
         MainActor.assumeIsolated {
           guard let self else { return }
           if paused { self.systemPauseReasons.insert(reason) } else { self.systemPauseReasons.remove(reason) }
+          // "Pause until sleep" ends when the Mac (or its displays) goes to sleep.
+          if paused, reason == "sleep" || reason == "display", self.settings.pauseUntilSleep {
+            self.settings.pauseUntilSleep = false
+          }
           self.update()
         }
       }

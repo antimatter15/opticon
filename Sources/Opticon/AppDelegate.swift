@@ -160,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       let model = BookmarksModel(db: db, folder: settings.storageFolder)
       model.openInPlayback = { [weak self] b in self?.playback.show(bookmark: b) }
       bookmarks = model
-      bookmarksWindow = makeWindow(title: "Opticon Bookmarks", view: BookmarksView(model: model), resizable: true)
+      bookmarksWindow = makeWindow(title: "Bookmarks", view: BookmarksView(model: model), resizable: true)
       bookmarksWindow?.setContentSize(NSSize(width: 900, height: 600))
       bookmarksWindow?.center()
     } else {

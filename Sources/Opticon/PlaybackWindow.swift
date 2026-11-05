@@ -177,6 +177,9 @@ final class PlaybackModel: ObservableObject {
 
   /// The transcript card is open around this moment (a caption was clicked).
   @Published var transcriptTime: TimeInterval?
+  /// Where the user dragged the search bar, from its usual place. The model is made fresh each time
+  /// Playback opens, so the bar always starts back in its usual place.
+  @Published var searchOffset: CGSize = .zero
 
   /// The stretch of speech around `time`: lines with no gap longer than `maxGap` between them.
   func transcript(around time: TimeInterval, maxGap: TimeInterval = 120) -> [Caption] {
@@ -1791,6 +1794,22 @@ private struct BookmarkRegionToolbar: View {
 /// Search field above the timeline; results open upward. Focused as soon as Playback opens,
 /// so it also handles the frame-stepping keys while empty.
 private struct SearchPanel: View {
+  @GestureState private var dragging: CGSize = .zero
+
+  /// Moves the whole search panel; kept on screen.
+  private var move: some Gesture {
+    DragGesture(minimumDistance: 2, coordinateSpace: .global)
+      .updating($dragging) { v, state, _ in state = v.translation }
+      .onEnded { v in
+        let screen = NSScreen.main?.frame.size ?? CGSize(width: 1440, height: 900)
+        let x = model.searchOffset.width + v.translation.width
+        let y = model.searchOffset.height + v.translation.height
+        let maxX = max(0, screen.width / 2 - 320)
+        model.searchOffset = CGSize(width: min(max(x, -maxX), maxX),
+                                    height: min(max(y, -(screen.height - 260)), 120))
+      }
+  }
+
   @ObservedObject var model: PlaybackModel
   let close: () -> Void
   @FocusState private var focused: Bool
@@ -1843,6 +1862,8 @@ private struct SearchPanel: View {
 
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+          .contentShape(Rectangle())
+          .gesture(move)
         TextField(model.bookmarks == nil ? "Search everything you've seen" : "Search bookmarks", text: $model.query)
           .disabled(model.deleting)
           .textFieldStyle(.plain)
@@ -1892,7 +1913,18 @@ private struct SearchPanel: View {
       }
       .padding(.horizontal, 14).padding(.vertical, 10)
     }
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    // Drag the bar by its edges (or the magnifying glass) to move it; double-click puts it back.
+    .background {
+      RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial)
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .gesture(move)
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+          withAnimation(.easeOut(duration: 0.2)) { model.searchOffset = .zero }
+        })
+        .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
+        .help("Drag to move · double-click to put back")
+    }
+    .offset(x: model.searchOffset.width + dragging.width, y: model.searchOffset.height + dragging.height)
     .onAppear {
       // The panel becomes key just after it's shown.
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }

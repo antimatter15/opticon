@@ -243,7 +243,7 @@ final class RenderTests: XCTestCase {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
-    try snapshot(PauseStrip(minutes: Settings.pausePresetMinutes, showCharging: true, onSelect: { _ in }).background(Color(white: 0.92)),
+    try snapshot(PauseStrip(minutes: Settings.pausePresetMinutes, onBattery: false, onSelect: { _ in }).background(Color(white: 0.92)),
                  size: NSSize(width: 250, height: 36), to: out.appendingPathComponent("pause-strip.png"))
   }
 
