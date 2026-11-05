@@ -28,11 +28,33 @@ struct SettingsView: View {
         Picker("Quality", selection: $settings.quality) {
           ForEach(CaptureQuality.allCases) { Text($0.label).tag($0) }
         }
+        Toggle(isOn: $settings.recordInput) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Record mouse clicks, movement and scrolling")
+            Text("Stored with each frame. Nothing is kept for windows that aren't recorded, and the keyboard is never watched.")
+              .font(.caption).foregroundStyle(.secondary)
+          }
+        }
         if !perms.screenRecording {
           HStack {
             Text("Screen Recording access is off").foregroundStyle(.orange)
             Spacer()
             GrantPermissionButton(kind: .screenRecording) { _ in perms.refresh() }
+          }
+        }
+      }
+
+      Section("Audio") {
+        if #available(macOS 14.2, *) { CaptionsToggle(settings: settings) }
+        MeetingCaptionsToggle(settings: settings)
+        if settings.captureAudio || settings.captureMeetingAudio || settings.keepRawAudio {
+          Toggle(isOn: $settings.keepRawAudio) {
+            VStack(alignment: .leading, spacing: 2) {
+              HStack(spacing: 6) { Text("Keep raw audio"); BetaBadge() }
+              Text("For testing: also saves the captioned audio, lossless, in the Audio folder of your recordings. Uses about 100 MB per hour for each of system audio and the microphone.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
           }
         }
       }

@@ -1,0 +1,236 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+/// One mouse event, in global screen points (top-left origin) with its time.
+struct InputEvent: Sendable, Equatable {
+  enum Kind: String, Sendable { case move, drag, down, up, scroll }
+  var kind: Kind
+  var time: TimeInterval        // Unix seconds
+  var x: CGFloat
+  var y: CGFloat
+  var button: Int = 0           // 0 left, 1 right, 2+ other (clicks and drags)
+  var clicks: Int = 0           // click count for `down` (2 = double-click)
+  var dx: CGFloat = 0           // scroll amount (points for trackpads, lines for wheels)
+  var dy: CGFloat = 0
+  var precise = false           // scroll from a trackpad / Magic Mouse
+  /// What was clicked, from Accessibility: role and title, e.g. "AXButton Send". Filled in shortly after.
+  var target: String?
+}
+
+/// Watches the mouse system-wide (movement, drags, clicks, scrolling) between screenshots, so each
+/// frame can store what the pointer did since the previous one. Never watches the keyboard.
+/// Movement that can be reproduced by straight-line interpolation is thinned out (see `simplify`).
+final class InputRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var events: [InputEvent] = []
+  private var monitor: Any?
+  private let targetQueue = DispatchQueue(label: "opticon.input.targets", qos: .utility)
+  /// Never keep more than this many raw events (a long stretch with no frame being taken).
+  private static let maxBuffered = 20_000
+  /// Scroll events this close together are added up into one.
+  private static let scrollMerge: TimeInterval = 0.05
+
+  var isRunning: Bool { monitor != nil }
+
+  func start() {
+    guard monitor == nil else { return }
+    let mask: NSEvent.EventTypeMask = [
+      .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+      .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+      .scrollWheel,
+    ]
+    monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] e in self?.record(e) }
+  }
+
+  func stop() {
+    if let monitor { NSEvent.removeMonitor(monitor) }
+    monitor = nil
+    lock.withLock { events.removeAll() }
+  }
+
+  /// Drops everything buffered (e.g. recording was paused, so none of it belongs to a frame).
+  func discard() { lock.withLock { events.removeAll() } }
+
+  private func record(_ e: NSEvent) {
+    // Global events carry screen coordinates (bottom-left origin); flip to the window server's
+    // top-left origin, which is what window bounds and display bounds use.
+    let p = e.window == nil ? e.locationInWindow : NSEvent.mouseLocation
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+    let x = p.x, y = primaryHeight - p.y
+    // The event's own time (seconds since boot) as wall-clock time.
+    let now = Date().timeIntervalSince1970 - max(0, ProcessInfo.processInfo.systemUptime - e.timestamp)
+    var ev: InputEvent
+    switch e.type {
+    case .mouseMoved: ev = InputEvent(kind: .move, time: now, x: x, y: y)
+    case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+      ev = InputEvent(kind: .drag, time: now, x: x, y: y, button: e.buttonNumber)
+    case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+      ev = InputEvent(kind: .down, time: now, x: x, y: y, button: e.buttonNumber, clicks: e.clickCount)
+    case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+      ev = InputEvent(kind: .up, time: now, x: x, y: y, button: e.buttonNumber)
+    case .scrollWheel:
+      ev = InputEvent(kind: .scroll, time: now, x: x, y: y, dx: e.scrollingDeltaX, dy: e.scrollingDeltaY,
+                      precise: e.hasPreciseScrollingDeltas)
+    default: return
+    }
+    lock.withLock {
+      // A burst of scroll events at one spot becomes one, with the amounts added up.
+      if ev.kind == .scroll, var last = events.last, last.kind == .scroll, ev.time - last.time < Self.scrollMerge,
+        last.precise == ev.precise
+      {
+        last.dx += ev.dx
+        last.dy += ev.dy
+        last.time = ev.time
+        events[events.count - 1] = last
+        return
+      }
+      events.append(ev)
+      if events.count > Self.maxBuffered { events.removeFirst(events.count - Self.maxBuffered) }
+    }
+    if ev.kind == .down { lookUpTarget(of: ev) }
+  }
+
+  /// Fills in what was clicked (off the event thread; Accessibility calls can be slow).
+  private func lookUpTarget(of ev: InputEvent) {
+    guard AXIsProcessTrusted() else { return }
+    targetQueue.async { [weak self] in
+      guard let target = Self.element(atX: Float(ev.x), y: Float(ev.y)) else { return }
+      self?.lock.withLock {
+        guard let self, let i = self.events.lastIndex(where: { $0.kind == .down && $0.time == ev.time }) else { return }
+        self.events[i].target = target
+      }
+    }
+  }
+
+  /// "AXButton Send" for the element at a point; nil for password fields (never describe those).
+  static func element(atX x: Float, y: Float) -> String? {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.1)
+    var el: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(system, x, y, &el) == .success, let el else { return nil }
+    func attr(_ name: String) -> String? {
+      var v: AnyObject?
+      return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v as? String : nil
+    }
+    let role = attr(kAXRoleAttribute) ?? ""
+    if role == "AXSecureTextField" || attr(kAXSubroleAttribute) == "AXSecureTextField" { return nil }
+    let label = [attr(kAXTitleAttribute), attr(kAXDescriptionAttribute), attr(kAXHelpAttribute)]
+      .compactMap { $0 }.first { !$0.isEmpty }
+    // Text field contents aren't a label; don't store what's typed in them.
+    let isTextInput = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
+    let text = isTextInput ? nil : label.map { String($0.prefix(80)) }
+    return [role, text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ").nilIfEmpty
+  }
+
+  /// Takes the events up to `time` (removing them), keeping only those after `since`.
+  func take(upTo time: TimeInterval, since: TimeInterval) -> [InputEvent] {
+    lock.withLock {
+      let n = events.firstIndex { $0.time > time } ?? events.count
+      let taken = events[..<n].filter { $0.time > since }
+      events.removeFirst(n)
+      return Array(taken)
+    }
+  }
+
+  // MARK: Thinning movement
+
+  /// Removes movement points that straight-line interpolation (in time) reproduces within
+  /// `tolerance` points: a steady sweep keeps its ends, a curve or a change of speed keeps the
+  /// points that shape it. Clicks, scrolls and the ends of each movement run are always kept.
+  static func simplify(_ events: [InputEvent], tolerance: CGFloat = 2) -> [InputEvent] {
+    var out: [InputEvent] = []
+    var run: [InputEvent] = []
+    func flush() {
+      out += thin(run, tolerance: tolerance)
+      run.removeAll()
+    }
+    for e in events {
+      if e.kind == .move || e.kind == .drag, run.isEmpty || run[0].kind == e.kind {
+        run.append(e)
+      } else {
+        flush()
+        if e.kind == .move || e.kind == .drag { run.append(e) } else { out.append(e) }
+      }
+    }
+    flush()
+    return out
+  }
+
+  /// Douglas–Peucker, where a point's error is its distance from where linear interpolation between
+  /// the kept neighbors puts the pointer *at that point's time*.
+  private static func thin(_ pts: [InputEvent], tolerance: CGFloat) -> [InputEvent] {
+    guard pts.count > 2 else { return pts }
+    var keep = [Bool](repeating: false, count: pts.count)
+    keep[0] = true
+    keep[pts.count - 1] = true
+    var stack = [(0, pts.count - 1)]
+    while let (a, b) = stack.popLast() {
+      guard b > a + 1 else { continue }
+      let pa = pts[a], pb = pts[b]
+      let span = pb.time - pa.time
+      var worst = -1, worstErr: CGFloat = 0
+      for i in (a + 1)..<b {
+        let f = span > 0 ? CGFloat((pts[i].time - pa.time) / span) : 0.5
+        let ex = pa.x + (pb.x - pa.x) * f - pts[i].x, ey = pa.y + (pb.y - pa.y) * f - pts[i].y
+        let err = (ex * ex + ey * ey).squareRoot()
+        if err > worstErr { worstErr = err; worst = i }
+      }
+      if worstErr > tolerance, worst > 0 {
+        keep[worst] = true
+        stack.append((a, worst))
+        stack.append((worst, b))
+      }
+    }
+    return pts.indices.filter { keep[$0] }.map { pts[$0] }
+  }
+
+  // MARK: Storing
+
+  /// Event codes in the stored arrays.
+  static func code(_ k: InputEvent.Kind) -> Int {
+    switch k {
+    case .move: return 0
+    case .drag: return 1
+    case .down: return 2
+    case .up: return 3
+    case .scroll: return 4
+    }
+  }
+
+  /// What's stored with a frame: a JSON list of compact integer arrays, one per event,
+  ///   [E, T, X, Y, ...]
+  /// E: event code (0 move, 1 drag, 2 down, 3 up, 4 scroll); T: milliseconds relative to the frame's
+  /// capture (negative = before it); X, Y: position in the saved frame's pixels (outside the image =
+  /// the pointer was on another display). Then by kind:
+  ///   drag, up: [.., button]           down: [.., button, clicks, "target"?]
+  ///   scroll:   [.., dx, dy, trackpad]  (amount in points on a trackpad (trackpad = 1), else lines)
+  /// button: 0 left, 1 right, 2+ other. "target" (what was clicked, from Accessibility) is the only
+  /// non-integer and only appears on clicks.
+  static func json(_ events: [InputEvent], frameTime: TimeInterval, display: CGRect, frameSize: CGSize) -> String? {
+    guard !events.isEmpty, display.width > 0, display.height > 0 else { return nil }
+    let sx = frameSize.width / display.width, sy = frameSize.height / display.height
+    func i(_ v: Double) -> String { String(Int(v.rounded())) }
+    func str(_ v: String) -> String {
+      (try? JSONSerialization.data(withJSONObject: v, options: .fragmentsAllowed)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+    }
+    let items: [String] = events.map { e in
+      var f = [String(code(e.kind)), i((e.time - frameTime) * 1000),
+               i(Double((e.x - display.minX) * sx)), i(Double((e.y - display.minY) * sy))]
+      switch e.kind {
+      case .drag, .up: f.append(String(e.button))
+      case .down:
+        f += [String(e.button), String(max(1, e.clicks))]
+        if let t = e.target { f.append(str(t)) }
+      case .scroll: f += [i(Double(e.dx)), i(Double(e.dy)), e.precise ? "1" : "0"]
+      case .move: break
+      }
+      return "[" + f.joined(separator: ",") + "]"
+    }
+    return "[" + items.joined(separator: ",") + "]"
+  }
+}
+
+private extension String {
+  var nilIfEmpty: String? { isEmpty ? nil : self }
+}

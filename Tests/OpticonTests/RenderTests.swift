@@ -77,6 +77,17 @@ final class RenderTests: XCTestCase {
         ])
       }
     }
+    // Speech from the Mac's audio around the first frame of each segment.
+    db.addCaptions(written.map { Caption(start: $0.times[0] - 1.5, end: $0.times[0] + 1,
+                                         text: "Bill Ackman on opportunities in the market.") })
+    // A short conversation after it in the last segment, for the transcript card.
+    let convo = ["Thanks for having me on the show.", "So where do you see the biggest opportunities right now?",
+                 "Honestly, I think it's in companies with real pricing power.", "And what about interest rates this year?",
+                 "They'll probably stay higher than people expect, at least for a while."]
+    db.addCaptions(convo.enumerated().map { i, t in
+      Caption(start: written[2].times[0] + 3 + Double(i) * 5, end: written[2].times[0] + 7 + Double(i) * 5, text: t,
+              source: i == 1 || i == 3 ? .microphone : .system)
+    })
     for i in 0..<60 {  // not yet OCR'd, so the indexing indicator shows
       db.insertFrame(segmentPath: "pending.mp4", segmentStart: 0, index: i, time: 1000 + Double(i), context: nil)
     }
@@ -116,6 +127,29 @@ final class RenderTests: XCTestCase {
                  to: out.appendingPathComponent("playback-idle.png"))
     try snapshot(PlaybackView(model: model, close: {}, showCalendar: true), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-calendar.png"))
+    // A moment with speech: captions above the search bar.
+    model.seek(toTime: written[2].times[0])
+    for _ in 0..<100 where model.captionsNow.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    try await Task.sleep(nanoseconds: 300_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-captions.png"))
+    XCTAssertFalse(model.captionsNow.isEmpty)
+    // Clicking a caption opens the transcript of that stretch.
+    model.transcriptTime = model.captionsNow.first?.start
+    XCTAssertEqual(model.transcript(around: model.transcriptTime ?? 0).count, 6)
+    try await Task.sleep(nanoseconds: 300_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-transcript.png"))
+    model.transcriptTime = nil
+    // Searching words that were only said, not shown: caption results, highlighted in the caption.
+    model.query = "opportunities"
+    for _ in 0..<100 where model.hits.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    XCTAssertTrue(model.hits.allSatisfy(\.fromCaption))
+    model.selectHit(0)
+    try await Task.sleep(nanoseconds: 500_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-caption-search.png"))
+    model.query = ""
     // A match low on the screen: the timeline gets out of its way, the search bar stays.
     model.query = "footnote"
     for _ in 0..<100 where model.hits.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
@@ -143,6 +177,20 @@ final class RenderTests: XCTestCase {
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-selection-collapsed.png"))
     model.selection = nil
+    // A time range picked on the timeline: Save/Copy Video centered (whole screen)…
+    if let t = model.currentTime?.timeIntervalSince1970 {
+      model.clipRange = (t - 1800)...t
+      try await Task.sleep(nanoseconds: 800_000_000)  // the range's end frames
+      try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                   to: out.appendingPathComponent("playback-clip.png"))
+      // …or on the region's toolbar when a region is selected too.
+      model.selection = CGRect(x: 0.42, y: 0.25, width: 0.3, height: 0.25)
+      model.selectionCorner = .bottomRight
+      try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                   to: out.appendingPathComponent("playback-clip-region.png"))
+      model.selection = nil
+      model.clipRange = nil
+    }
     XCTAssertFalse(model.chromeCollapsed, "clearing the selection restores the search bar and timeline")
 
     // The Bookmarks window.
@@ -195,7 +243,7 @@ final class RenderTests: XCTestCase {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
-    try snapshot(PauseStrip(minutes: Settings.pausePresetMinutes, onSelect: { _ in }).background(Color(white: 0.92)),
+    try snapshot(PauseStrip(minutes: Settings.pausePresetMinutes, showCharging: true, onSelect: { _ in }).background(Color(white: 0.92)),
                  size: NSSize(width: 250, height: 36), to: out.appendingPathComponent("pause-strip.png"))
   }
 

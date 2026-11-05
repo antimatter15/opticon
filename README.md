@@ -3,6 +3,16 @@
 A minimal menu-bar screen recorder for macOS 14+: periodic ScreenCaptureKit screenshots saved as HEVC segments,
 with local text search and a full-screen Playback.
 
+- **System audio captions** (beta, off by default, Settings › Recording): speech in what the Mac plays (not microphones) is captured through a Core
+  Audio process tap (macOS 14.2+, "System Audio Recording" permission) and transcribed on device with Apple's speech
+  recognizer into a `captions` table; Playback shows them subtitle-style. The audio isn't kept. Capture only runs
+  while recording and something (not excluded) is playing, so macOS's purple audio dot isn't up all day.
+- **Meeting captions** (beta, off by default): the microphone is transcribed the same way, but only while another app
+  (a call) is recording from it; these lines are stored with `source = 'microphone'` and shown with a mic icon.
+- **Mouse input** (on by default, Settings › Recording): each frame stores the pointer's movement, drags, clicks
+  (with what was clicked, via Accessibility) and scrolling since the previous frame in `frames.input`: a JSONB list
+  of compact integer arrays `[event, ms, x, y, ...]` in frame pixels. Straight, steady movement is thinned to its ends. Nothing is kept over windows left out of the
+  image or while paused, and the keyboard is never watched.
 - Captures the display under your mouse every 1–30 s into `<folder>/<yyyy-MM-dd>/<HH-mm-ss>.mp4`
   (a timelapse at 15 fps). Each frame's capture time is recorded in `<folder>/opticon.sqlite` (`frames` table)
   as it's captured; that's the only record of when frames were taken.
@@ -75,12 +85,17 @@ Also in the app, under Settings › Acknowledgements, with full license texts.
 ## Build
 
 ```sh
+./scripts/build-webrtc-apm.sh # once, before `swift build`/`swift test` (build.sh runs it if needed)
 ./scripts/build.sh            # → build/Opticon.app
 ./scripts/build.sh --install  # copy to /Applications and launch
 ./scripts/build.sh --release  # notarized build for other Macs → build/Opticon-<version>.zip
 swift test                    # writer, OCR, search, delete, privacy tests
 OPTICON_RENDER=1 swift test --filter RenderTests   # renders UI screenshots to build/shots
 ```
+
+Echo cancellation for meeting captions uses WebRTC's audio processing module (freedesktop.org's
+`webrtc-audio-processing`, BSD), built from pinned sources into `Vendor/WebRTCAPM.xcframework` (not checked
+in) by `scripts/build-webrtc-apm.sh`. It needs git and python3 and takes about a minute.
 
 Bundle ID `com.eponymous.opticon`, signed for **Eponymous Labs, Inc** (team `VV9VCS7UWW`) with the hardened
 runtime. The script uses the team's "Developer ID Application" certificate if one is in the keychain, otherwise the

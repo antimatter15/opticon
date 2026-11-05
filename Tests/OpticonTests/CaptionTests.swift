@@ -1,0 +1,282 @@
+import AVFoundation
+import XCTest
+@testable import Opticon
+
+final class CaptionTests: XCTestCase {
+  /// Words become lines: a new line after a pause, after a sentence once the line has some length,
+  /// or when it gets long.
+  /// Off unless turned on by hand: a fresh install never captures audio.
+  func testCaptionsAreOffByDefault() {
+    let d = UserDefaults(suiteName: "opticon-test-\(UUID())")!
+    XCTAssertFalse(d.bool(forKey: "captureAudio"))
+    XCTAssertFalse(d.bool(forKey: "captureMeetingAudio"))
+  }
+
+  func testWordsGroupIntoLines() {
+    let words: [(text: String, start: TimeInterval, duration: TimeInterval)] = [
+      ("Welcome", 0.0, 0.4), ("back", 0.45, 0.3), ("to", 0.8, 0.1), ("the", 0.95, 0.1), ("show", 1.1, 0.3),
+      ("and", 1.45, 0.2), ("today", 1.7, 0.4), ("we", 2.15, 0.1), ("talk", 2.3, 0.3), ("markets.", 2.65, 0.5),
+      ("First", 3.2, 0.3), ("question.", 3.55, 0.4),
+      ("After", 5.5, 0.3), ("a", 5.85, 0.1), ("pause.", 6.0, 0.4),  // 1.55 s gap
+    ]
+    let lines = CaptionTranscriber.lines(from: words, startingAt: 1000)
+    XCTAssertEqual(lines.map(\.text), ["Welcome back to the show and today we talk markets.", "First question.", "After a pause."])
+    XCTAssertEqual(lines[0].start, 1000)
+    XCTAssertEqual(lines[0].end, 1003.15, accuracy: 0.001)
+    XCTAssertEqual(lines[2].start, 1005.5)
+  }
+
+  /// Continuous narration (no pauses) that runs past the line limit is split at a comma, not
+  /// mid-phrase; a sentence end closes a line.
+  func testLongLinesSplitAtNaturalPlaces() {
+    // ~0.4 s per word, no pauses: "the earliest versions used calcium or magnesium metal as one electrode, and either
+    // tungsten trioxide or vanadium pentoxide as the other electrode which already is objectively weird."
+    let text = "the earliest versions used calcium or magnesium metal as one electrode, and either tungsten trioxide or vanadium pentoxide as the other electrode which already is objectively weird."
+    var t = 0.0
+    let words: [CaptionTranscriber.Word] = text.split(separator: " ").map { w in
+      defer { t += 0.4 }
+      return (String(w), t, 0.38)
+    }
+    let lines = CaptionTranscriber.lines(from: words, startingAt: 0)
+    XCTAssertEqual(lines.map(\.text), [
+      "the earliest versions used calcium or magnesium metal as one electrode,",
+      "and either tungsten trioxide or vanadium pentoxide as the other electrode which already is objectively weird.",
+    ])
+    XCTAssertTrue(lines.allSatisfy { $0.end - $0.start <= 10.5 })
+  }
+
+  /// With room noise on the microphone (above the fixed silence level), pauses still end a chunk.
+  func testNoisyMicrophoneStillFindsPauses() throws {
+    let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false))
+    func buffer(level: Float) -> AVAudioPCMBuffer {
+      let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800)!
+      b.frameLength = 4800  // 0.1 s
+      let p = b.floatChannelData![0]
+      for i in 0..<4800 { p[i] = level * (i % 2 == 0 ? 1 : -1) }  // RMS = level
+      return b
+    }
+    let t = CaptionTranscriber(source: .microphone)
+    let start = Date()
+    var time = 0.0
+    func feed(_ level: Float, seconds: Double) {
+      for _ in 0..<Int(seconds * 10) {
+        t.append(buffer(level: level), at: start.addingTimeInterval(time))
+        time += 0.1
+      }
+    }
+    feed(0.01, seconds: 3)     // room noise, well above the fixed 0.004
+    feed(0.15, seconds: 2)     // speech
+    feed(0.01, seconds: 2)     // back to room noise: a pause
+    // The chunk ended at the pause (sent to recognition), rather than running on to the 50 s limit.
+    let ended = expectation(description: "chunk")
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { ended.fulfill() }
+    wait(for: [ended], timeout: 2)
+    XCTAssertEqual(t.readStats().chunks, 1)
+  }
+
+  func testCaptionsAreStoredAndDeletedWithTheirTime() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-captions-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    db.addCaptions([Caption(start: 100, end: 103, text: "first line"),
+                    Caption(start: 200, end: 204, text: "second line", source: .microphone)])
+    XCTAssertEqual(db.captions(from: 0, to: 1000).map(\.text), ["first line", "second line"])
+    XCTAssertEqual(db.captions(from: 0, to: 1000).map(\.source), [.system, .microphone])
+    XCTAssertEqual(db.captions(from: 102, to: 150).map(\.text), ["first line"], "overlap counts")
+    _ = try RecordingEditor.deleteRange(Date(timeIntervalSince1970: 150)...Date(timeIntervalSince1970: 250), folder: folder, db: db)
+    XCTAssertEqual(db.captions(from: 0, to: 1000).map(\.text), ["first line"])
+  }
+
+  /// Search finds words that were said, pointing at the frame on screen at the time.
+  func testSearchFindsCaptions() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-capsearch-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let seg = "2026-11-05/15-00-00.mp4"
+    for i in 0..<5 {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 1000, index: i, time: 1000 + Double(i) * 2,
+                                            context: AppContext(app: "Google Chrome", window: "Podcast")))
+      db.setText(frameID: id, boxes: [.init(text: "Episode 42", rect: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.03))])
+    }
+    db.addCaptions([Caption(start: 1003, end: 1006, text: "Interest rates will probably stay high this year.")])
+    let hits = db.search("interest rates")
+    XCTAssertEqual(hits.count, 1)
+    XCTAssertTrue(hits[0].fromCaption)
+    XCTAssertEqual(hits[0].app, "Google Chrome")
+    XCTAssertEqual(hits[0].frameIndex, 2, "the frame on screen when it was said (t = 1004, nearest to 1003)")
+    XCTAssertTrue(hits[0].snippet.contains("[Interest] [rates]"))
+    XCTAssertFalse(db.matchingRanges("interest rates").isEmpty)
+    // Deleting captions takes them out of search too.
+    db.deleteCaptions(from: 0, to: 2000)
+    XCTAssertTrue(db.search("interest rates").isEmpty)
+  }
+
+  /// Real on-device speech recognition on spoken audio made with `say`. Opt in (it needs Speech
+  /// Recognition access for the test runner): OPTICON_STT=1 swift test --filter CaptionTests
+  func testTranscribesSpeech() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_STT"] == "1" else { throw XCTSkip("set OPTICON_STT=1") }
+    let auth = expectation(description: "auth")
+    var authorized = false
+    CaptionTranscriber.requestAuthorization { ok in
+      authorized = ok
+      auth.fulfill()
+    }
+    wait(for: [auth], timeout: 30)
+    try XCTSkipUnless(authorized, "Speech Recognition access isn't granted to the test runner")
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-say-\(UUID()).aiff")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let say = Process()
+    say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    say.arguments = ["-o", url.path, "Bill Ackman on opportunities in the market. The economy is doing well this year."]
+    try say.run()
+    say.waitUntilExit()
+
+    let file = try AVAudioFile(forReading: url)
+    let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: file.processingFormat.sampleRate,
+                                             channels: 1, interleaved: false))
+    let t = CaptionTranscriber()
+    let got = expectation(description: "captions")
+    var lines: [Caption] = []
+    t.onCaptions = { l in
+      lines += l
+      got.fulfill()
+    }
+    let start = Date()
+    var offset = 0.0
+    while file.framePosition < file.length {
+      let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+      try file.read(into: b)
+      t.append(b, at: start.addingTimeInterval(offset))
+      offset += Double(b.frameLength) / format.sampleRate
+    }
+    t.flush()
+    wait(for: [got], timeout: 60)
+    let text = lines.map(\.text).joined(separator: " ").lowercased()
+    print("CAPTIONS:", lines.map(\.text))
+    XCTAssertTrue(text.contains("opportunities"), text)
+    XCTAssertTrue(text.contains("market"), text)
+  }
+}
+
+/// End to end on this Mac: plays spoken audio and captures it with the system audio tap into
+/// captions. Opt in (needs audio-recording and speech access for the test runner, and plays sound):
+/// OPTICON_TAP=1 swift test --filter SystemAudioTapTests
+final class SystemAudioTapTests: XCTestCase {
+  func testTapCapturesWhatPlays() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_TAP"] == "1" else { throw XCTSkip("set OPTICON_TAP=1") }
+    guard #available(macOS 14.2, *) else { throw XCTSkip("needs macOS 14.2") }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-tap-\(UUID()).aiff")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let say = Process()
+    say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    say.arguments = ["-o", url.path, "Testing captions from the system audio tap. Quarterly results look strong."]
+    try say.run()
+    say.waitUntilExit()
+
+    let capture = SystemAudioCapture()
+    let transcriber = CaptionTranscriber()
+    var loudest: Float = 0
+    let lock = NSLock()
+    var described = false
+    capture.onBuffer = { b, t in
+      lock.withLock {
+        if !described { print("TAP format:", b.format, "frames:", b.frameLength); described = true }
+        loudest = max(loudest, CaptionTranscriber.rms(b))
+      }
+      transcriber.append(b, at: t)
+    }
+    var lines: [Caption] = []
+    let got = expectation(description: "captions")
+    got.assertForOverFulfill = false
+    transcriber.onCaptions = { l in
+      lock.withLock { lines += l }
+      got.fulfill()
+    }
+    try capture.start(excludingPIDs: [])
+    let play = Process()
+    play.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+    play.arguments = [url.path]
+    try play.run()
+    play.waitUntilExit()
+    Thread.sleep(forTimeInterval: 1.5)
+    capture.stop()
+    transcriber.flush()
+    wait(for: [got], timeout: 60)
+    print("TAP loudest RMS:", loudest, "CAPTIONS:", lines.map(\.text))
+    XCTAssertGreaterThan(loudest, CaptionTranscriber.silenceLevel)
+    XCTAssertTrue(lines.map(\.text).joined(separator: " ").lowercased().contains("caption"))
+  }
+}
+
+/// Listens to the system audio for a few seconds without playing anything and prints how loud it
+/// was (diagnostics). Opt in: OPTICON_TAP_PROBE=1 swift test --filter SystemAudioProbe
+final class SystemAudioProbe: XCTestCase {
+  func testListen() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_TAP_PROBE"] == "1" else { throw XCTSkip("set OPTICON_TAP_PROBE=1") }
+    guard #available(macOS 14.2, *) else { throw XCTSkip("needs macOS 14.2") }
+    let capture = SystemAudioCapture()
+    let lock = NSLock()
+    var loudest: Float = 0, buffers = 0, loud = 0
+    capture.onBuffer = { b, _ in
+      let r = CaptionTranscriber.rms(b)
+      lock.withLock {
+        buffers += 1
+        loudest = max(loudest, r)
+        if r >= CaptionTranscriber.silenceLevel { loud += 1 }
+      }
+    }
+    try capture.start(excludingPIDs: [])
+    Thread.sleep(forTimeInterval: 6)
+    capture.stop()
+    print("PROBE buffers:", buffers, "loud buffers:", loud, "loudest RMS:", loudest)
+  }
+}
+
+/// Two transcribers at once (system audio + microphone during a call) in one process: do both get
+/// results? Opt in: OPTICON_STT=1 swift test --filter ConcurrentTranscriberTests
+final class ConcurrentTranscriberTests: XCTestCase {
+  func testTwoAtOnce() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_STT"] == "1" else { throw XCTSkip("set OPTICON_STT=1") }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-two-\(UUID()).aiff")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let say = Process()
+    say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    say.arguments = ["-o", url.path, "This is an Opticon caption test. Everything is working."]
+    try say.run()
+    say.waitUntilExit()
+    let file = try AVAudioFile(forReading: url)
+    let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: file.processingFormat.sampleRate,
+                                             channels: 1, interleaved: false))
+    var buffers: [AVAudioPCMBuffer] = []
+    while file.framePosition < file.length {
+      let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+      try file.read(into: b)
+      buffers.append(b)
+    }
+    let a = CaptionTranscriber(source: .system), b = CaptionTranscriber(source: .microphone)
+    let lock = NSLock()
+    var got: [Caption.Source: [String]] = [:]
+    let done = expectation(description: "both")
+    done.expectedFulfillmentCount = 2
+    done.assertForOverFulfill = false
+    for t in [a, b] {
+      t.onCaptions = { lines in
+        lock.withLock { got[lines[0].source, default: []] += lines.map(\.text) }
+        done.fulfill()
+      }
+    }
+    let start = Date()
+    for (i, buf) in buffers.enumerated() {
+      let at = start.addingTimeInterval(Double(i) * 0.1)
+      a.append(buf, at: at)
+      b.append(buf, at: at)
+    }
+    a.flush()
+    b.flush()
+    wait(for: [done], timeout: 60)
+    print("TWO system:", got[.system] ?? [], "microphone:", got[.microphone] ?? [])
+    XCTAssertEqual(got[.system]?.joined(separator: " "), "This is an Opticon caption test. Everything is working.")
+    XCTAssertEqual(got[.microphone]?.joined(separator: " "), "This is an Opticon caption test. Everything is working.")
+  }
+}

@@ -1,0 +1,537 @@
+import AVFoundation
+import AppKit
+import Foundation
+import Speech
+import os
+
+/// A line of transcribed speech and when it was said.
+struct Caption: Sendable, Equatable, Identifiable {
+  /// Where the speech came from: what the Mac played, or the microphone during a meeting.
+  enum Source: String, Sendable { case system, microphone }
+
+  var start: TimeInterval   // Unix seconds
+  var end: TimeInterval
+  var text: String
+  var source: Source = .system
+  /// Who was speaking, as a unit-length WeSpeaker voice embedding (256 numbers); nil if the line was
+  /// too short or the model isn't available. See `SpeakerEmbedder`.
+  var embedding: [Float]? = nil
+  var id: String { "\(start)-\(source.rawValue)" }
+}
+
+/// Turns streamed audio into caption lines with Apple's speech recognizer, on this Mac.
+/// Audio is fed to one recognition request at a time; a request is finished after a pause in speech
+/// (or after `maxRequest` seconds), which gives final, punctuated results, and the next buffer starts a
+/// new one. Thread-safe: `append` may be called from any one thread at a time.
+final class CaptionTranscriber: @unchecked Sendable {
+  /// Called with finished caption lines (on an arbitrary thread).
+  var onCaptions: (([Caption]) -> Void)?
+
+  private let recognizer: SFSpeechRecognizer?
+  private let queue = DispatchQueue(label: "opticon.captions")
+  /// The chunk of audio being collected: from the first sound to the next pause.
+  private var chunk: [AVAudioPCMBuffer] = []
+  private var chunkStart: Date?
+  private var chunkAudio: TimeInterval = 0
+  private var heardSpeech: TimeInterval = 0
+  private var silence: TimeInterval = 0
+  /// Background level (room noise for a microphone, ~0 for system audio): falls quickly when it
+  /// gets quieter, rises only slowly, so speech doesn't drag it up.
+  private var noiseFloor: Float = 0.002
+
+  /// A chunk ends at a pause this long…
+  static let endAfterSilence: TimeInterval = 1.2
+  /// …or, once it's this long, at a shorter pause (between sentences in continuous speech)…
+  static let longChunk: TimeInterval = 8
+  static let endAfterShortSilence: TimeInterval = 0.5
+  /// …or after this much audio at the next tiny gap (between words, at least)…
+  static let maxRequest: TimeInterval = 20
+  /// …or at this length regardless. Short chunks keep captions coming during non-stop talking.
+  static let hardMaxRequest: TimeInterval = 30
+  /// RMS below this always counts as silence (float samples, −1…1).
+  static let silenceLevel: Float = 0.004
+
+  /// The level that counts as sound, given the background noise level.
+  static func speechThreshold(noiseFloor: Float) -> Float { max(silenceLevel, noiseFloor * 2.5) }
+
+  /// Recorded on each caption line.
+  let source: Caption.Source
+
+  /// For diagnostics: buffers received, loudest level since the last read, chunks sent to
+  /// recognition, and chunks that came back with text.
+  struct Stats { var buffers = 0, loudest: Float = 0, chunks = 0, recognized = 0 }
+  private let statsLock = NSLock()
+  private var _stats = Stats()
+  /// Returns the counters and resets the loudest level.
+  func readStats() -> Stats {
+    statsLock.withLock {
+      let s = _stats
+      _stats.loudest = 0
+      return s
+    }
+  }
+
+  init(source: Caption.Source = .system, locale: Locale = .current) {
+    self.source = source
+    recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
+    // Results on a queue of their own: nothing here depends on the main thread.
+    recognizer?.queue = Self.callbacks
+  }
+
+  static var isAuthorized: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
+
+  /// Asks for Speech Recognition access if it hasn't been decided.
+  static func requestAuthorization(_ done: @escaping @Sendable (Bool) -> Void) {
+    SFSpeechRecognizer.requestAuthorization { status in done(status == .authorized) }
+  }
+
+  /// Collects audio into chunks (from the first sound to the next pause). A finished chunk is
+  /// transcribed afterwards, one at a time across all transcribers: the on-device recognizer only
+  /// handles one recognition at a time per app (a second one running alongside gets nothing), and
+  /// it's much faster than real time, so captions still arrive moments after each pause.
+  func append(_ buffer: AVAudioPCMBuffer, at time: Date) {
+    queue.async { [self] in
+      let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+      let level = Self.rms(buffer)
+      noiseFloor = level < noiseFloor ? noiseFloor * 0.5 + level * 0.5 : noiseFloor * 0.995 + level * 0.005
+      // Sound means clearly above the background, not just above digital silence: a room's hum would
+      // otherwise never count as a pause, and a chunk would never end.
+      let loud = level >= Self.speechThreshold(noiseFloor: noiseFloor)
+      statsLock.withLock {
+        _stats.buffers += 1
+        _stats.loudest = max(_stats.loudest, level)
+      }
+      if chunkStart == nil {
+        guard loud else { return }  // don't start a chunk on silence
+        chunkStart = time
+      }
+      chunk.append(buffer)
+      chunkAudio += seconds
+      if loud {
+        heardSpeech += seconds
+        silence = 0
+      } else {
+        silence += seconds
+      }
+      if (silence >= Self.endAfterSilence && heardSpeech > 0.3)
+        || (chunkAudio >= Self.longChunk && silence >= Self.endAfterShortSilence)
+        || (chunkAudio >= Self.maxRequest && silence >= 0.15)
+        || chunkAudio >= Self.hardMaxRequest
+      {
+        finish()
+      }
+    }
+  }
+
+  /// Ends the current chunk and transcribes what it heard.
+  func flush() { queue.async { [self] in finish() } }
+
+  /// Ends the current chunk and throws away what it heard (e.g. a private window just opened).
+  func discard() { queue.async { [self] in reset() } }
+
+  private func finish() {
+    defer { reset() }
+    guard let start = chunkStart, heardSpeech > 0.3, let recognizer else { return }
+    let buffers = chunk, source = source
+    statsLock.withLock { _stats.chunks += 1 }
+    Self.recognitions.async { [weak self] in
+      let origin = start.timeIntervalSince1970
+      var lines = Self.recognize(buffers, recognizer: recognizer, startingAt: origin)
+        .map { c -> Caption in
+          var c = c
+          c.source = source
+          return c
+        }
+      // Who spoke each line: a voice embedding from the line's own audio.
+      if !lines.isEmpty, SpeakerEmbedder.shared.isAvailable {
+        lines = SpeakerEmbedder.shared.embed(lines: lines, audio: SpeakerEmbedder.mono16k(buffers), origin: origin)
+      }
+      if !lines.isEmpty {
+        self?.statsLock.withLock { self?._stats.recognized += 1 }
+        self?.onCaptions?(lines)
+      }
+    }
+  }
+
+  private func reset() {
+    chunk.removeAll()
+    chunkStart = nil
+    chunkAudio = 0
+    heardSpeech = 0
+    silence = 0
+  }
+
+  /// One recognition at a time, for every transcriber in the app.
+  private static let recognitions = DispatchQueue(label: "opticon.captions.recognize", qos: .utility)
+  private static let callbacks: OperationQueue = {
+    let q = OperationQueue()
+    q.name = "opticon.captions.results"
+    return q
+  }()
+
+  /// Transcribes a chunk on device and waits for the result (on the `recognitions` queue).
+  private static func recognize(_ buffers: [AVAudioPCMBuffer], recognizer: SFSpeechRecognizer,
+                                startingAt origin: TimeInterval) -> [Caption] {
+    guard recognizer.isAvailable, !buffers.isEmpty else { return [] }
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    // Never send audio off the Mac: on-device only (if this Mac can't, nothing is transcribed).
+    request.requiresOnDeviceRecognition = true
+    request.shouldReportPartialResults = false
+    request.addsPunctuation = true
+    request.taskHint = .dictation
+    let done = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var lines: [Caption] = []
+    var finished = false
+    let task = recognizer.recognitionTask(with: request) { result, error in
+      if let error, (error as NSError).code != 1110 {  // 1110: no speech detected
+        NSLog("Opticon: speech recognition failed: \(error)")
+      }
+      if let result, result.isFinal {
+        let words = result.bestTranscription.segments.map { (text: $0.substring, start: $0.timestamp, duration: $0.duration) }
+        lock.withLock { lines = Self.lines(from: words, startingAt: origin) }
+      }
+      if result?.isFinal == true || error != nil {
+        let first = lock.withLock { () -> Bool in
+          defer { finished = true }
+          return !finished
+        }
+        if first { done.signal() }
+      }
+    }
+    for b in buffers { request.append(b) }
+    request.endAudio()
+    if done.wait(timeout: .now() + 120) == .timedOut {
+      task.cancel()
+      NSLog("Opticon: speech recognition timed out")
+    }
+    return lock.withLock { lines }
+  }
+
+  typealias Word = (text: String, start: TimeInterval, duration: TimeInterval)
+
+  /// Groups recognized words into caption lines, at natural places:
+  /// - a pause in speech (over `maxPause`) always ends a line;
+  /// - the end of a sentence ends a line once it has some length;
+  /// - a line that gets too long (`maxDuration` / `maxCharacters`) is split at the best place inside
+  ///   it: a sentence end, else a comma/semicolon/colon, else the longest pause between words, never
+  ///   leaving a tiny fragment. The words after the split carry on into the next line.
+  /// Times are offsets into the request, added to `origin`.
+  static func lines(from words: [Word], startingAt origin: TimeInterval,
+                    maxDuration: TimeInterval = 10, maxPause: TimeInterval = 0.8, maxCharacters: Int = 120,
+                    sentenceLength: Int = 25, minPart: Int = 15) -> [Caption] {
+    var out: [Caption] = []
+    var current: [Word] = []
+    func text(_ ws: ArraySlice<Word>) -> String { ws.map(\.text).joined(separator: " ") }
+    func emit(_ ws: ArraySlice<Word>) {
+      let t = text(ws).trimmingCharacters(in: .whitespaces)
+      guard !t.isEmpty, let first = ws.first, let last = ws.last else { return }
+      out.append(Caption(start: origin + first.start, end: origin + last.start + last.duration, text: t))
+    }
+    func endsSentence(_ w: String) -> Bool { w.hasSuffix(".") || w.hasSuffix("?") || w.hasSuffix("!") }
+    func endsClause(_ w: String) -> Bool { w.hasSuffix(",") || w.hasSuffix(";") || w.hasSuffix(":") || w.hasSuffix("—") }
+
+    /// Where to split an overlong line: the index of the last word to keep in the first part.
+    func bestSplit(_ ws: [Word]) -> Int {
+      var best = ws.count - 2, bestScore = -1.0
+      for k in 0..<(ws.count - 1) {
+        let left = text(ws[...k]).count, right = text(ws[(k + 1)...]).count
+        guard left >= minPart, right >= minPart || k == ws.count - 2 else { continue }
+        let gap = ws[k + 1].start - (ws[k].start + ws[k].duration)
+        // Punctuation beats pauses; later splits win ties (fuller first line).
+        let score = (endsSentence(ws[k].text) ? 3 : endsClause(ws[k].text) ? 2 : 0) + min(gap, 0.8) + Double(k) * 0.001
+        if score > bestScore { bestScore = score; best = k }
+      }
+      return max(0, best)
+    }
+
+    for w in words where !w.text.isEmpty {
+      if let last = current.last, w.start - (last.start + last.duration) > maxPause {
+        emit(current[...])
+        current.removeAll()
+      }
+      current.append(w)
+      let length = text(current[...]).count
+      let duration = w.start + w.duration - current[0].start
+      if endsSentence(w.text) && length >= sentenceLength {
+        emit(current[...])
+        current.removeAll()
+      } else if (duration > maxDuration || length > maxCharacters) && current.count > 1 {
+        let k = bestSplit(current)
+        emit(current[...k])
+        current = Array(current[(k + 1)...])
+      }
+    }
+    emit(current[...])
+    return out
+  }
+
+  static func rms(_ b: AVAudioPCMBuffer) -> Float {
+    guard let data = b.floatChannelData, b.frameLength > 0 else { return 0 }
+    let n = Int(b.frameLength)
+    var sum: Float = 0
+    for ch in 0..<Int(b.format.channelCount) {
+      let p = data[ch]
+      for i in 0..<n { sum += p[i] * p[i] }
+    }
+    return (sum / Float(n * Int(max(1, b.format.channelCount)))).squareRoot()
+  }
+}
+
+/// Runs system audio capture + captions while recording is on, something (not excluded) is
+/// playing, and the setting is on. Stops a few seconds after playback goes quiet, so the macOS
+/// audio-recording indicator isn't up all day.
+@MainActor
+final class AudioCaptions {
+  private let settings = Settings.shared
+  /// Whether captions may run right now (recording rules, minus Playback being open). Set by the app.
+  var isAllowed: () -> Bool = { false }
+  private var timer: Timer?
+  private var capture: AnyObject?   // SystemAudioCapture (macOS 14.2+)
+  private let transcriber = CaptionTranscriber(source: .system)
+  /// Removes the speakers from the microphone during meetings, using the system audio as reference.
+  private let echo = EchoCanceller()
+  /// Read on the capture threads: whether system audio is being captioned, and whether it's also
+  /// the echo canceller's reference (a meeting is on).
+  private let systemCaptionsOn = OSAllocatedUnfairLock(initialState: false)
+  private let echoOn = OSAllocatedUnfairLock(initialState: false)
+  private var quietSince: Date?
+  /// Meeting audio: the microphone, only while another app is recording from it.
+  private var mic: MicrophoneCapture?
+  private let micTranscriber = CaptionTranscriber(source: .microphone)
+  private var meetingEndedSince: Date?
+  /// Where captions go (the current index), set by the app.
+  var store: (([Caption]) -> Void)?
+  /// Last problem, for Settings.
+  private(set) var lastError: String?
+  /// Raw audio kept for testing (Settings › Keep raw audio); the folder is nil while that's off.
+  private let archiveFolder = OSAllocatedUnfairLock<URL?>(initialState: nil)
+  private lazy var systemArchive = AudioArchive(source: .system) { [archiveFolder] in archiveFolder.withLock { $0 } }
+  private lazy var micArchive = AudioArchive(source: .microphone) { [archiveFolder] in archiveFolder.withLock { $0 } }
+
+  static let stopAfterQuiet: TimeInterval = 8
+
+  init() {
+    transcriber.onCaptions = { [weak self] lines in
+      DispatchQueue.main.async { self?.received(lines, from: .system) }
+    }
+    micTranscriber.onCaptions = { [weak self] lines in
+      DispatchQueue.main.async { self?.received(lines, from: .microphone) }
+    }
+  }
+
+  func start() {
+    guard timer == nil else { return }
+    let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+    RunLoop.main.add(t, forMode: .common)
+    timer = t
+    tick()
+  }
+
+  func stop() {
+    timer?.invalidate()
+    timer = nil
+    stopCapture(keep: true)
+    stopMic(keep: true)
+  }
+
+  /// Stops and waits until kept audio files are finished (quitting).
+  func stopAndFinish() {
+    stop()
+    systemArchive.waitUntilWritten()
+    micArchive.waitUntilWritten()
+  }
+
+  private func tick() {
+    let keep = settings.keepRawAudio ? AudioArchive.folder(in: settings.storageFolder) : nil
+    archiveFolder.withLock { $0 = keep }
+    tickMeeting()
+    writeStatus()
+    guard #available(macOS 14.2, *) else { return }
+    // System audio runs for its own captions, and during a meeting as the echo canceller's reference.
+    let captions = settings.captureAudio && CaptionTranscriber.isAuthorized
+    let reference = mic != nil && echoOn.withLock { $0 }
+    if !captions, systemCaptionsOn.withLock({ $0 }) { transcriber.flush() }
+    systemCaptionsOn.withLock { $0 = captions }
+    let allowed = (captions || reference) && isAllowed()
+    guard allowed else {
+      // A private window or a pause: drop whatever was being transcribed.
+      stopCapture(keep: false)
+      return
+    }
+    let excluded = excludedPIDs()
+    let playing = AudioActivity.playingPIDs().subtracting(excluded)
+      .subtracting([ProcessInfo.processInfo.processIdentifier])
+    if !playing.isEmpty {
+      quietSince = nil
+      if capture == nil { startCapture(excluding: excluded) }
+    } else if capture != nil {
+      if quietSince == nil { quietSince = Date() }
+      if let q = quietSince, Date().timeIntervalSince(q) >= Self.stopAfterQuiet { stopCapture(keep: true) }
+    }
+  }
+
+  @available(macOS 14.2, *)
+  private func startCapture(excluding excluded: Set<pid_t>) {
+    let c = SystemAudioCapture()
+    let transcriber = transcriber, archive = systemArchive, echo = echo
+    let captionsOn = systemCaptionsOn, echoOn = echoOn
+    c.onBuffer = { buffer, time in
+      if captionsOn.withLock({ $0 }) { transcriber.append(buffer, at: time) }
+      if echoOn.withLock({ $0 }) { echo?.addReference(buffer, at: time) }
+      archive.append(buffer, at: time)
+    }
+    do {
+      try c.start(excludingPIDs: excluded)
+      capture = c
+      note("system started")
+      lastError = nil
+    } catch {
+      lastError = "Couldn't capture system audio (\(error))"
+      NSLog("Opticon: \(lastError!)")
+    }
+  }
+
+  private func stopCapture(keep: Bool) {
+    guard let c = capture else { return }
+    note("system stopped (\(keep ? "quiet" : "not allowed"))")
+    if #available(macOS 14.2, *) { (c as? SystemAudioCapture)?.stop() }
+    capture = nil
+    quietSince = nil
+    keep ? transcriber.flush() : transcriber.discard()
+    keep ? systemArchive.close() : systemArchive.discard()
+  }
+
+  private func received(_ lines: [Caption], from source: Caption.Source) {
+    store?(lines)
+  }
+
+  /// Recent capture starts and stops, for diagnostics (`defaults read com.eponymous.opticon captionEvents`).
+  private func note(_ event: String) {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm:ss"
+    var events = UserDefaults.standard.stringArray(forKey: "captionEvents") ?? []
+    events.append("\(f.string(from: Date())) \(event)")
+    UserDefaults.standard.set(Array(events.suffix(40)), forKey: "captionEvents")
+  }
+
+  private static func processName(_ pid: pid_t) -> String {
+    NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid \(pid)"
+  }
+
+  /// A one-line status for diagnostics (`defaults read com.eponymous.opticon captionStatus`).
+  private func writeStatus() {
+    let s = transcriber.readStats(), m = micTranscriber.readStats()
+    let status = String(format: "%@ system: %@ buffers %d loudest %.4f chunks %d recognized %d | mic: %@ buffers %d loudest %.4f chunks %d recognized %d",
+                        ISO8601DateFormatter().string(from: Date()),
+                        capture == nil ? "off" : "on", s.buffers, s.loudest, s.chunks, s.recognized,
+                        mic == nil ? "off" : "on", m.buffers, m.loudest, m.chunks, m.recognized)
+    let echoState = echo == nil ? "unavailable"
+      : echoOn.withLock { $0 } ? "running" : "enabled (waiting for a meeting)"
+    UserDefaults.standard.set(status + " | echo cancel: \(echoState)" + (lastError.map { " | error: \($0)" } ?? ""),
+                              forKey: "captionStatus")
+  }
+
+  /// Meeting audio: the microphone is captured only while some other app is recording from it (a
+  /// call), and stops a few seconds after that app does.
+  private func tickMeeting() {
+    let allowed = settings.captureMeetingAudio && isAllowed()
+      && CaptionTranscriber.isAuthorized && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    guard allowed else {
+      stopMic(keep: false)
+      return
+    }
+    let own = ProcessInfo.processInfo.processIdentifier
+    let inMeeting = !AudioActivity.recordingPIDs().subtracting([own]).isEmpty
+    if inMeeting {
+      meetingEndedSince = nil
+      if mic == nil {
+        let m = MicrophoneCapture()
+        let t = micTranscriber, archive = micArchive, echo = echo
+        let cancel = echo != nil  // always on when the library loaded
+        echo?.reset()
+        echoOn.withLock { $0 = cancel }
+        m.onBuffer = { buffer, time in
+          archive.append(buffer, at: time)  // kept raw (testing): the echo canceller's input
+          if cancel {
+            if let (clean, start) = echo?.process(buffer, at: time) { t.append(clean, at: start) }
+          } else {
+            t.append(buffer, at: time)
+          }
+        }
+        do {
+          try m.start()
+          mic = m
+          note("mic started (recording: \(AudioActivity.recordingPIDs().subtracting([own]).sorted().map(Self.processName)))")
+        } catch {
+          lastError = "Couldn't capture the microphone (\(error))"
+          NSLog("Opticon: \(lastError!)")
+        }
+      }
+    } else if mic != nil {
+      if meetingEndedSince == nil { meetingEndedSince = Date() }
+      if let e = meetingEndedSince, Date().timeIntervalSince(e) >= 3 { stopMic(keep: true) }
+    }
+  }
+
+  private func stopMic(keep: Bool) {
+    guard let m = mic else { return }
+    note("mic stopped (\(keep ? "meeting ended" : "not allowed"))")
+    m.stop()
+    mic = nil
+    meetingEndedSince = nil
+    if echoOn.withLock({ $0 }) {
+      if keep, let (clean, start) = echo?.drain() { micTranscriber.append(clean, at: start) }
+      echoOn.withLock { $0 = false }
+    }
+    keep ? micTranscriber.flush() : micTranscriber.discard()
+    keep ? micArchive.close() : micArchive.discard()
+  }
+
+  /// Starts and stops a capture for about a second, which makes macOS show its audio-recording
+  /// permission prompt now. Nothing is transcribed or kept.
+  nonisolated static func askForAudioAccess() {
+    guard #available(macOS 14.2, *) else { return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let probe = SystemAudioCapture()
+      guard (try? probe.start(excludingPIDs: [])) != nil else { return }
+      Thread.sleep(forTimeInterval: 1)
+      probe.stop()
+    }
+  }
+
+  /// Apps on the exclusion list and password managers: their audio isn't captured either.
+  private func excludedPIDs() -> Set<pid_t> {
+    Set(NSWorkspace.shared.runningApplications.filter {
+      Settings.isExcluded($0.bundleIdentifier, name: $0.localizedName, in: settings.excludedApps,
+                          passwordManagers: settings.excludePasswordManagers)
+    }.map(\.processIdentifier))
+  }
+}
+
+/// The microphone, as audio buffers (for meeting captions). Needs Microphone access.
+final class MicrophoneCapture: @unchecked Sendable {
+  var onBuffer: ((AVAudioPCMBuffer, Date) -> Void)?
+  private let engine = AVAudioEngine()
+
+  func start() throws {
+    let input = engine.inputNode
+    let format = input.outputFormat(forBus: 0)
+    input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, when in
+      let age = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: mach_absolute_time()) - AVAudioTime.seconds(forHostTime: when.hostTime) : 0
+      self?.onBuffer?(buffer, Date().addingTimeInterval(-max(0, age)))
+    }
+    engine.prepare()
+    try engine.start()
+  }
+
+  func stop() {
+    engine.inputNode.removeTap(onBus: 0)
+    engine.stop()
+  }
+
+  /// Asks for Microphone access if it hasn't been decided.
+  static func requestAccess(_ done: @escaping @Sendable (Bool) -> Void) {
+    AVCaptureDevice.requestAccess(for: .audio, completionHandler: done)
+  }
+}

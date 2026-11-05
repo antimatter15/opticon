@@ -91,6 +91,8 @@ final class RecordingController: ObservableObject {
     let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self else { return }
+        // Paused until plugged in, and now it is.
+        if self.settings.pauseUntilCharging, !PowerSource.isOnBattery() { self.resume() }
         let granted = CGPreflightScreenCaptureAccess()
         if granted != self.screenPermission {
           self.screenPermission = granted
@@ -106,6 +108,7 @@ final class RecordingController: ObservableObject {
 
   /// Pause for a number of minutes, or indefinitely when `minutes` is nil.
   func pause(minutes: Int?) {
+    settings.pauseUntilCharging = false
     if let minutes {
       settings.userPaused = false
       settings.pauseUntil = Date().addingTimeInterval(TimeInterval(minutes * 60))
@@ -115,9 +118,30 @@ final class RecordingController: ObservableObject {
     }
   }
 
+  /// Pause until the Mac is connected to power (only offered while on battery).
+  func pauseUntilCharging() {
+    settings.userPaused = false
+    settings.pauseUntil = nil
+    settings.pauseUntilCharging = true
+    update()
+  }
+
   func resume() {
+    settings.pauseUntilCharging = false
     settings.pauseUntil = nil
     settings.userPaused = false
+  }
+
+  /// Whether audio captions may run now: the same rules as recording (set up, not paused by the
+  /// user, screen not locked or asleep, no private window or unchecked browser windows), except that
+  /// Playback being open doesn't stop them; Playback only pauses screenshots.
+  func audioAllowed() -> Bool {
+    guard settings.onboardingComplete, !isUserPaused, !systemPaused else { return false }
+    if settings.pauseForIncognito {
+      incognito.refresh()
+      return incognito.status == .clear
+    }
+    return true
   }
 
   /// Recording stops while Playback is on screen; otherwise it would only capture what's behind it.
@@ -129,7 +153,7 @@ final class RecordingController: ObservableObject {
     isUserPaused ? resume() : pause(minutes: nil)
   }
 
-  var isUserPaused: Bool { settings.userPaused || timedPauseActive }
+  var isUserPaused: Bool { settings.userPaused || timedPauseActive || settings.pauseUntilCharging }
 
   private var timedPauseActive: Bool {
     guard let until = settings.pauseUntil else { return false }

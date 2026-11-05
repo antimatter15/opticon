@@ -131,6 +131,7 @@ struct BookmarksView: View {
   /// Shown inside Playback: dark, translucent, no minimum size.
   var fullScreen = false
   @FocusState private var focused: Bool
+  @FocusState private var searchFocused: Bool
 
   static let timeFormat: DateFormatter = {
     let f = DateFormatter()
@@ -170,6 +171,14 @@ struct BookmarksView: View {
              : model.filter.isEmpty ? "\(model.bookmarks.count) bookmarks"
              : "\(model.bookmarks.count) of \(model.allBookmarks.count) bookmarks")
           .font(.callout).foregroundStyle(.secondary)
+        if !fullScreen {
+          // In Playback the search bar below does this; the window has its own.
+          TextField("Search bookmarks", text: $model.filter)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 220)
+            .focused($searchFocused)
+            .onExitCommand { if model.filter.isEmpty { searchFocused = false } else { model.filter = "" } }
+        }
         Spacer()
         Button { model.copyText() } label: { ShortcutLabel(title: "Copy Text", symbol: "doc.on.doc", shortcut: "⌘C") }
           .keyboardShortcut("c", modifiers: .command)
@@ -198,6 +207,11 @@ struct BookmarksView: View {
     .onKeyPress(.delete) { model.deleteSelected(); return .handled }
     .onKeyPress(.escape) {
       if model.selection.isEmpty, let back = model.onEscape { back() } else { model.selection = [] }
+      return .handled
+    }
+    .onKeyPress(characters: .init(charactersIn: "f"), phases: .down) { press in
+      guard press.modifiers.contains(.command), !fullScreen else { return .ignored }
+      searchFocused = true
       return .handled
     }
     .onKeyPress(characters: .init(charactersIn: "a"), phases: .down) { press in

@@ -1,0 +1,5 @@
+module WebRTCAPM {
+  header "opticon_apm.h"
+  link "c++"
+  export *
+}

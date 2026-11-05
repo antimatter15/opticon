@@ -126,6 +126,8 @@ enum RecordingEditor {
   private static func deleteRangeLocked(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?) throws -> DeleteResult {
     var result = DeleteResult()
     let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
+    db?.deleteCaptions(from: lo, to: hi)
+    AudioArchive.delete(from: lo, to: hi, in: folder)
     let fm = FileManager.default
     for seg in RecordingsLibrary.loadSegments(in: folder, db: db) {
       guard seg.end.timeIntervalSince1970 >= lo, seg.start.timeIntervalSince1970 <= hi else { continue }

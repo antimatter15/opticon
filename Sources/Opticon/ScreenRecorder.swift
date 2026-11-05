@@ -24,6 +24,10 @@ final class ScreenRecorder {
   private let websiteGuard = WebsiteGuard()
 
   let sink = SegmentSink()
+  /// Mouse movement, clicks and scrolling between frames (stored with each frame).
+  let input = InputRecorder()
+  /// Input up to this time has been handed to a frame (or dropped).
+  private var inputTakenUpTo: TimeInterval = 0
 
   private let settings = Settings.shared
 
@@ -38,13 +42,21 @@ final class ScreenRecorder {
   func start() {
     guard !isRunning else { return }
     isRunning = true
+    if settings.recordInput { input.start() }
+    inputTakenUpTo = Date().timeIntervalSince1970
     scheduleTimer()
     tick()
+  }
+
+  /// The "record mouse input" setting changed.
+  func inputSettingChanged() {
+    if isRunning, settings.recordInput { input.start() } else { input.stop() }
   }
 
   func stop() {
     guard isRunning else { return }
     isRunning = false
+    input.stop()
     timer?.invalidate()
     timer = nil
     finishSegment()
@@ -82,7 +94,12 @@ final class ScreenRecorder {
       onError("Screen Recording permission is missing")
       return
     }
-    guard gate() else { return }
+    guard gate() else {
+      // Paused (private window, locked screen…): what the mouse does now belongs to no frame.
+      input.discard()
+      inputTakenUpTo = Date().timeIntervalSince1970
+      return
+    }
     captureInFlight = true
     Task { [weak self] in
       await self?.capture()
@@ -169,14 +186,51 @@ final class ScreenRecorder {
       let context = snapshot?.context
 
       // State may have changed while we were capturing (paused, incognito window opened).
-      guard isRunning, gate() else { return }
+      guard isRunning, gate() else {
+        input.discard()
+        return
+      }
+      let inputJSON = takeInput(upTo: capturedAt.timeIntervalSince1970, display: display.displayID,
+                                frameSize: CGSize(width: size.width, height: size.height),
+                                hiddenPIDs: Set(hidden.map(\.processID)), hiddenWindows: blockedWindows)
       let folder = settings.storageFolder
-      sink.append(image, capturedAt: capturedAt, folder: folder, context: context, axText: snapshot?.text ?? [])
+      sink.append(image, capturedAt: capturedAt, folder: folder, context: context, axText: snapshot?.text ?? [],
+                  input: inputJSON)
       onError(nil)
     } catch {
       NSLog("Opticon: capture failed: \(error.localizedDescription)")
       contentFetchedAt = .distantPast
       onError("Capture failed: \(error.localizedDescription)")
+    }
+  }
+
+  /// The mouse input since the last frame, as stored with this one. Events over windows that are
+  /// left out of the image (excluded apps, password managers, excluded sites, the Trash, Opticon)
+  /// are dropped, so nothing is recorded about what happens in them.
+  private func takeInput(upTo time: TimeInterval, display: CGDirectDisplayID, frameSize: CGSize,
+                         hiddenPIDs: Set<pid_t>, hiddenWindows: Set<CGWindowID>) -> String? {
+    guard input.isRunning else { return nil }
+    let since = max(inputTakenUpTo, time - settings.captureInterval * 2 - 1)
+    inputTakenUpTo = time
+    let hiddenRects = Self.windowRects(pids: hiddenPIDs, ids: hiddenWindows)
+    let events = input.take(upTo: time, since: since).filter { e in
+      !hiddenRects.contains { $0.contains(CGPoint(x: e.x, y: e.y)) }
+    }
+    return InputRecorder.json(InputRecorder.simplify(events), frameTime: time, display: CGDisplayBounds(display),
+                              frameSize: frameSize)
+  }
+
+  /// On-screen bounds (global, top-left origin) of windows owned by `pids` or listed in `ids`.
+  private static func windowRects(pids: Set<pid_t>, ids: Set<CGWindowID>) -> [CGRect] {
+    guard !pids.isEmpty || !ids.isEmpty else { return [] }
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.compactMap { w in
+      let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? -1
+      let id = w[kCGWindowNumber as String] as? CGWindowID ?? 0
+      guard pids.contains(pid) || ids.contains(id),
+        let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b)
+      else { return nil }
+      return r
     }
   }
 
@@ -221,9 +275,17 @@ final class SegmentSink: @unchecked Sendable {
   private let queue = DispatchQueue(label: "opticon.encode", qos: .utility)
   private var writer: SegmentWriter?
 
+  /// What's stored with a frame besides the image.
+  struct FrameInfo: Sendable {
+    var context: AppContext?
+    var axText: [AXTextItem]
+    /// Mouse input since the previous frame (JSON), if recorded.
+    var input: String?
+  }
+
   /// Called on the encode queue after each frame is written: image, segment URL, segment start,
-  /// frame index, capture time, app name, window title.
-  var onFrame: ((CGImage, URL, Date, Int, Date, AppContext?, [AXTextItem]) -> Void)?
+  /// frame index, capture time, and what goes with it.
+  var onFrame: ((CGImage, URL, Date, Int, Date, FrameInfo) -> Void)?
 
   /// Result of the optional pre-save step (API key redaction): the image to save, its text if it
   /// was already read, and scrubbed context / Accessibility text.
@@ -235,7 +297,7 @@ final class SegmentSink: @unchecked Sendable {
   }
 
   typealias Prepare = (CGImage, AppContext?, [AXTextItem]) -> Prepared
-  typealias FramePrepared = (CGImage, URL, Date, Int, Date, AppContext?, [AXTextItem], [TextDatabase.TextBox]?) -> Void
+  typealias FramePrepared = (CGImage, URL, Date, Int, Date, FrameInfo, [TextDatabase.TextBox]?) -> Void
 
   /// Runs on the encode queue before a frame is written (set while redaction is on).
   private var prepare: Prepare?
@@ -257,7 +319,8 @@ final class SegmentSink: @unchecked Sendable {
   private var backlog = 0
   static let maxBacklog = 3
 
-  func append(_ image: CGImage, capturedAt: Date, folder: URL, context: AppContext? = nil, axText: [AXTextItem] = []) {
+  func append(_ image: CGImage, capturedAt: Date, folder: URL, context: AppContext? = nil, axText: [AXTextItem] = [],
+              input: String? = nil) {
     let accepted = backlogLock.withLock { () -> Bool in
       guard backlog < Self.maxBacklog else { return false }
       backlog += 1
@@ -279,9 +342,10 @@ final class SegmentSink: @unchecked Sendable {
       }
       if let w = writer, w.append(image) {
         if let onFramePrepared {
-          onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, context, axText, p.ocr)
+          onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt,
+                          FrameInfo(context: context, axText: axText, input: input), p.ocr)
         } else {
-          onFrame?(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, context, axText)
+          onFrame?(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, FrameInfo(context: context, axText: axText, input: input))
         }
       }
     }

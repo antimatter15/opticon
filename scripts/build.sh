@@ -21,6 +21,7 @@ NOTARY_PROFILE="${OPTICON_NOTARY_PROFILE:-opticon-notary}"
 APP=build/Opticon.app
 MODE="${1:-}"
 
+./scripts/build-webrtc-apm.sh   # Vendor/WebRTCAPM.xcframework, if missing
 swift build -c release --arch arm64 --arch x86_64 2>/dev/null || swift build -c release
 BIN=$(swift build -c release --show-bin-path 2>/dev/null)
 [ -f .build/apple/Products/Release/Opticon ] && BIN=.build/apple/Products/Release
@@ -32,6 +33,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Opticon" "$APP/Contents/MacOS/Opticon"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$APP/Contents/Resources/WeSpeaker.mlmodelc"
+cp -R Resources/WeSpeaker.mlmodelc "$APP/Contents/Resources/WeSpeaker.mlmodelc"
 # A unique build number per build, so copies sent out can be told apart.
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date +%Y%m%d%H%M)" "$APP/Contents/Info.plist"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")

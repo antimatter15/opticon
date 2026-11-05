@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum SetupStep: Int, CaseIterable, Identifiable {
-  case welcome, screen, storage, privacy, playback, agents, finish
+  case welcome, screen, storage, privacy, audio, playback, agents, finish
   var id: Int { rawValue }
 
   var title: String {
@@ -11,6 +11,7 @@ enum SetupStep: Int, CaseIterable, Identifiable {
     case .screen: return "Permissions"
     case .storage: return "Storage"
     case .privacy: return "Privacy"
+    case .audio: return "Captions"
     case .playback: return "Playback"
     case .agents: return "Agents"
     case .finish: return "Finish"
@@ -23,6 +24,7 @@ enum SetupStep: Int, CaseIterable, Identifiable {
     case .screen: return "rectangle.dashed.badge.record"
     case .storage: return "externaldrive"
     case .privacy: return "eye.slash"
+    case .audio: return "captions.bubble"
     case .playback: return "clock.arrow.circlepath"
     case .agents: return "terminal"
     case .finish: return "checkmark.circle"
@@ -157,6 +159,7 @@ struct OnboardingView: View {
     case .privacy: privacy
     case .playback: playback
     case .agents: agents
+    case .audio: audio
     case .finish: finishStep
     }
   }
@@ -317,6 +320,30 @@ struct OnboardingView: View {
             .font(.caption).foregroundStyle(.secondary)
         }
       }
+    }
+  }
+
+  private var audio: some View {
+    stepLayout(
+      title: "Captions (optional)",
+      subtitle: "Opticon can also keep a transcript of what was said (in videos your Mac plays, and in your meetings), so you can search it, not just what was on screen. You can skip this and turn it on later in Settings › Recording."
+    ) {
+      card {
+        CaptionsToggle(settings: settings)
+        Divider().padding(.vertical, 2)
+        MeetingCaptionsToggle(settings: settings)
+      }
+      card {
+        bullet("lock.shield", "Transcribed on this Mac with Apple's speech recognition; nothing is sent anywhere, and the audio itself isn't kept.")
+        bullet("waveform", "System audio is only captured while something is playing, and the microphone only while another app is recording from it. Both pause for private windows and excluded apps, like the video.")
+      }
+    }
+  }
+
+  private func bullet(_ symbol: String, tint: Color = .secondary, _ text: String) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+      Image(systemName: symbol).foregroundStyle(tint).font(.system(size: symbol == "circle.fill" ? 9 : 15)).frame(width: 18, height: 18)
+      Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
     }
   }
 

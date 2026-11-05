@@ -351,11 +351,12 @@ final class TextIndexer: @unchecked Sendable {
 
   /// Called on the encode queue right after a frame was written.
   func frameCaptured(_ image: CGImage, segment: URL, segmentStart: Date, index: Int, time: Date,
-                     context: AppContext?, axText: [AXTextItem] = [], precomputedOCR: [TextDatabase.TextBox]? = nil) {
+                     context: AppContext?, axText: [AXTextItem] = [], input: String? = nil,
+                     precomputedOCR: [TextDatabase.TextBox]? = nil) {
     let path = relativePath(segment)
     let app = context?.bundleID ?? context?.app
     guard let frameID = db.insertFrame(segmentPath: path, segmentStart: segmentStart.timeIntervalSince1970,
-                                       index: index, time: time.timeIntervalSince1970, context: context)
+                                       index: index, time: time.timeIntervalSince1970, context: context, input: input)
     else { return }
     guard isEnabled() else { return }
     if let ocr = precomputedOCR {

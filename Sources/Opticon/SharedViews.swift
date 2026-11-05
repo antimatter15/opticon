@@ -185,3 +185,75 @@ struct RedactionToggles: View {
     }
   }
 }
+
+/// "Caption your Mac's audio": turning it on asks for Speech Recognition access first (macOS asks
+/// for audio-recording access itself the first time something plays). Used in Settings and setup.
+struct CaptionsToggle: View {
+  @ObservedObject var settings: Settings
+  @State private var note: String?
+
+  var body: some View {
+    if #available(macOS 14.2, *) {
+      Toggle(isOn: Binding(get: { settings.captureAudio }, set: { on in
+        guard on else {
+          settings.captureAudio = false
+          return
+        }
+        CaptionTranscriber.requestAuthorization { ok in
+          DispatchQueue.main.async {
+            settings.captureAudio = ok
+            note = ok ? nil : "Speech Recognition access is off. Allow Opticon in System Settings › Privacy & Security › Speech Recognition."
+          }
+          // Capture for a moment now, so macOS asks for audio-recording access while the user is
+          // here (rather than later, out of the blue, the first time something plays).
+          if ok { AudioCaptions.askForAudioAccess() }
+        }
+      })) {
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) { Text("Caption your Mac's system audio"); BetaBadge() }
+          Text("Speech in audio your Mac plays, like videos, is transcribed on this Mac and shown as captions in Playback. Doesn't include any microphones. " + (settings.keepRawAudio ? "The audio is kept (Keep raw audio is on)." : "The audio isn't kept."))
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      if let note { Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+    } else {
+      Text("Captions need macOS 14.2 or later.").foregroundStyle(.secondary)
+    }
+  }
+}
+
+/// "Caption meeting audio": the microphone, transcribed only while another app is recording from it
+/// (a call). Turning it on asks for Microphone and Speech Recognition access.
+struct MeetingCaptionsToggle: View {
+  @ObservedObject var settings: Settings
+  @State private var note: String?
+
+  var body: some View {
+    Toggle(isOn: Binding(get: { settings.captureMeetingAudio }, set: { on in
+      guard on else {
+        settings.captureMeetingAudio = false
+        return
+      }
+      CaptionTranscriber.requestAuthorization { speech in
+        MicrophoneCapture.requestAccess { mic in
+          // Echo cancellation listens to what the Mac plays: ask for that access now too.
+          if speech && mic { AudioCaptions.askForAudioAccess() }
+          DispatchQueue.main.async {
+            settings.captureMeetingAudio = speech && mic
+            note = !speech ? "Speech Recognition access is off. Allow Opticon in System Settings › Privacy & Security › Speech Recognition."
+              : !mic ? "Microphone access is off. Allow Opticon in System Settings › Privacy & Security › Microphone." : nil
+          }
+        }
+      }
+    })) {
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) { Text("Caption meeting audio"); BetaBadge() }
+        Text("Your microphone is transcribed on this Mac only while another app, like a video call, is recording from it. Sound from your speakers is removed from it, so the other side isn't transcribed twice (this uses System Audio Recording). " + (settings.keepRawAudio ? "The audio is kept (Keep raw audio is on)." : "The audio isn't kept."))
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    if let note { Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+  }
+}

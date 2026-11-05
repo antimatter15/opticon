@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   private var playback: PlaybackController!
   private var hotkey = ScrollHotkey()
   private var perms: PermissionState!
+  /// System audio → captions (when the setting is on).
+  private var audioCaptions: AudioCaptions!
 
   private var onboardingWindow: NSWindow?
   private var settingsWindow: NSWindow?
@@ -30,6 +32,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     controller = RecordingController()
     perms = PermissionState(incognito: controller.incognito)
     playback = PlaybackController(recorder: controller.recorder)
+    audioCaptions = AudioCaptions()
+    audioCaptions.isAllowed = { [weak self] in self?.controller.audioAllowed() ?? false }
+    audioCaptions.store = { [indexBox] lines in
+      DispatchQueue.global(qos: .utility).async { indexBox.indexer?.db.addCaptions(lines) }
+    }
+    audioCaptions.start()
     playback.onVisibilityChange = { [weak self] visible in
       self?.controller.playbackActive = visible
       PlaybackOpenFlag.shared.isOpen = visible
@@ -45,10 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     }
     setUpIndexer()
     controller.recorder.sink.onSegmentFinished = { [indexBox] in indexBox.indexer?.segmentFinished() }
-    controller.recorder.sink.onFrame = { [indexBox] image, url, start, index, time, context, axText in
+    controller.recorder.sink.onFrame = { [indexBox] image, url, start, index, time, info in
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
-                                      context: context, axText: axText)
+                                      context: info.context, axText: info.axText, input: info.input)
     }
+    settings.$recordInput.dropFirst().sink { [weak self] _ in
+      DispatchQueue.main.async { self?.controller.recorder.inputSettingChanged() }
+    }.store(in: &bag)
     settings.$redactSecrets.combineLatest(settings.$redactPII)
       .sink { [weak self] _, _ in
         // @Published sends before the property is set: read the kinds on the next turn.
@@ -122,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   func applicationWillTerminate(_ notification: Notification) {
     controller.recorder.stop()
     controller.recorder.finishSegmentSync()
+    audioCaptions.stopAndFinish()
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -256,9 +268,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         context: ctx,
         axText: axText.map { AXTextItem(text: SecretPatterns.scrub($0.text, kinds: kinds), rect: $0.rect, isLabel: $0.isLabel) })
     }
-    sink.setPrepare(prepare) { [indexBox] image, url, start, index, time, context, axText, ocr in
+    sink.setPrepare(prepare) { [indexBox] image, url, start, index, time, info, ocr in
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
-                                      context: context, axText: axText, precomputedOCR: ocr)
+                                      context: info.context, axText: info.axText, input: info.input, precomputedOCR: ocr)
     }
   }
 
@@ -362,6 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       let db = indexBox.indexer?.db
       await onBackgroundThread {
         RecordingsLibrary.removeAllVideos(in: folder, except: active)
+        try? FileManager.default.removeItem(at: AudioArchive.folder(in: folder))
         db?.purgeDeleted(vacuum: true)
       }
       NotificationCenter.default.post(name: .opticonRecordingsDeleted, object: nil)
@@ -412,7 +425,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       let db = indexer?.db
       DispatchQueue.global(qos: .utility).async {
         let removed = RecordingsLibrary.applyRetention(folder: folder, days: days, active: active)
+        RecordingsLibrary.applyRetention(folder: AudioArchive.folder(in: folder), days: days, active: nil)
         for day in removed { db?.deleteSegments(pathPrefix: day + "/") }
+        // Captions older than the oldest day kept.
+        if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) {
+          db?.deleteCaptions(from: 0, to: Calendar.current.startOfDay(for: cutoff).timeIntervalSince1970)
+        }
         if !removed.isEmpty {
           indexer?.discardStaleSpills()
           db?.purgeDeleted()

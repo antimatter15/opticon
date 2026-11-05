@@ -16,6 +16,12 @@
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Opticon asks Google Chrome whether an Incognito window is open so it can pause recording. It does not read your tabs or history.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>With captions turned on, Opticon listens to what your Mac plays and transcribes speech on this Mac. The audio isn't kept.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>With meeting captions on, Opticon transcribes your microphone on this Mac, only while another app (like a call) is already recording from it. The audio isn't kept.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Opticon turns speech in your Mac's audio into captions, entirely on this Mac.</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>Opticon captures periodic screenshots of your screen and saves them to a folder on your Mac.</string>
 </dict>

@@ -68,14 +68,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
       if controller.isUserPaused {
         menu.addItem(item("Resume Recording", #selector(resume), key: "p", icon: "play.fill"))
       } else {
-        // A row of pause lengths: 15m · 30m · 1h · ∞
+        // A row of pause lengths: 30m · 1h · ∞ (· until plugged in, on battery)
         menu.addItem(.sectionHeader(title: "Pause for"))
         let strip = NSMenuItem()
         let view = NSHostingView(rootView: PauseStrip(
           minutes: Settings.pausePresetMinutes,
+          showCharging: PowerSource.isOnBattery(),
           onSelect: { [weak self, weak menu] minutes in
             menu?.cancelTracking()
             self?.controller.pause(minutes: minutes)
+          },
+          onCharging: { [weak self, weak menu] in
+            menu?.cancelTracking()
+            self?.controller.pauseUntilCharging()
           }))
         view.frame.size = NSSize(width: 220, height: view.fittingSize.height)
         view.autoresizingMask = [.width]  // stretch to the menu's width
@@ -141,6 +146,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
       return "Paused — Private window open in \(b)"
     }
+    if state == .pausedByUser, Settings.shared.pauseUntilCharging { return "Paused — until plugged in" }
     guard state == .pausedByUser, let until = Settings.shared.pauseUntil else { return state.title }
     let left = max(0, Int(ceil(until.timeIntervalSinceNow)))
     let time = left >= 3600
@@ -197,10 +203,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   @objc private func quit() { NSApp.terminate(nil) }
 }
 
-/// Row of equal-width pause buttons: [15m] [30m] [1h] [∞]
+/// Row of equal-width pause buttons: [30m] [1h] [∞] [plug] (the plug only on battery power)
 struct PauseStrip: View {
   let minutes: [Int]
+  var showCharging = false
   let onSelect: (Int?) -> Void
+  var onCharging: () -> Void = {}
 
   var body: some View {
     HStack(spacing: 6) {
@@ -209,6 +217,9 @@ struct PauseStrip: View {
                 help: "Pause for \(m) minutes") { onSelect(m) }
       }
       Segment(label: "∞", help: "Pause until you resume") { onSelect(nil) }
+      if showCharging {
+        Segment(label: "", icon: "powerplug", help: "Pause until your Mac is plugged in") { onCharging() }
+      }
     }
     .padding(.horizontal, 12)
     .padding(.top, 2)
@@ -218,13 +229,16 @@ struct PauseStrip: View {
 
   private struct Segment: View {
     let label: String
+    var icon: String?
     let help: String
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
       Button(action: action) {
-        Text(label)
+        Group {
+          if let icon { Image(systemName: icon) } else { Text(label) }
+        }
           .font(.system(size: 13, weight: .medium).monospacedDigit())
           .lineLimit(1)
           .frame(maxWidth: .infinity, minHeight: 26)

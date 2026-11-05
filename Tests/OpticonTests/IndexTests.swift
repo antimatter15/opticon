@@ -473,6 +473,26 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(hits.last?.time, 9004)
   }
 
+  /// The preview leads with the line that best matches (whole words, all of them, in order) and
+  /// continues a wrapped headline, but not into a ticker that happens to line up under it.
+  func testPreviewPrefersBestLineAndWholeHeadline() {
+    let boxes: [TextDatabase.TextBox] = [
+      .init(text: "I have a lot of confidence in Mark Zuckerberg.", rect: CGRect(x: 0.404, y: 0.282, width: 0.157, height: 0.0113)),
+      .init(text: "BILL ACKMAN ON", rect: CGRect(x: 0.388, y: 0.314, width: 0.07, height: 0.0112)),
+      .init(text: "OPPORTUNITIES IN THE MARKET", rect: CGRect(x: 0.388, y: 0.325, width: 0.128, height: 0.0139)),
+      .init(text: "21k @ 8.93 -0.124 | 1 Bmps 14k@ 8.93 -0.124", rect: CGRect(x: 0.385, y: 0.341, width: 0.222, height: 0.0139)),
+      .init(text: "Zipline Raises $1.5 Billion at $21.5 Billion", rect: CGRect(x: 0.05, y: 0.6, width: 0.3, height: 0.012)),
+    ]
+    let p = TextDatabase.preview(lines: ["Zipline Raises $1.5 Billion at $21.5 Billion", "BILL ACKMAN ON"],
+                                 terms: ["bill", "ackman"], onScreen: boxes)
+    XCTAssertEqual(p, "BILL ACKMAN ON OPPORTUNITIES IN THE MARKET")
+    // A long line starts just before its match.
+    let long = String(repeating: "lorem ipsum ", count: 20) + "the error was here"
+    XCTAssertTrue(TextDatabase.window(long, around: ["error"]).hasPrefix("…"))
+    XCTAssertTrue(TextDatabase.window(long, around: ["error"]).contains("error was here"))
+    XCTAssertEqual(TextDatabase.window("short error line", around: ["error"]), "short error line")
+  }
+
   /// Writes a segment and records its frames' capture times in `db`, as live capture does.
   private func writeSegment(in folder: URL, db: TextDatabase, start: Date, count: Int, step: TimeInterval = 2) async throws -> URL {
     let url = SegmentFormat.newSegmentURL(in: folder, at: start)

@@ -51,7 +51,12 @@ final class Settings: ObservableObject {
   }
 
   /// Pause lengths offered in the menu, in minutes.
-  static let pausePresetMinutes = [15, 30, 60]
+  static let pausePresetMinutes = [30, 60]
+
+  /// Paused until the Mac is plugged in (chosen from the menu while on battery).
+  @Published var pauseUntilCharging: Bool {
+    didSet { defaults.set(pauseUntilCharging, forKey: "pauseUntilCharging") }
+  }
 
   /// Apps whose windows are never captured (bundle IDs). Their helpers are covered too.
   @Published var excludedApps: [String] {
@@ -111,6 +116,26 @@ final class Settings: ObservableObject {
       if passwordManagerNames.contains(where: { n == $0 || n.hasPrefix($0 + " ") }) { return true }
     }
     return false
+  }
+
+  /// Capture what the Mac is playing and keep a transcript as captions (the audio itself isn't kept).
+  @Published var captureAudio: Bool {
+    didSet { defaults.set(captureAudio, forKey: "captureAudio") }
+  }
+
+  /// Caption the microphone while another app is recording from it (a meeting); the audio isn't kept.
+  @Published var captureMeetingAudio: Bool {
+    didSet { defaults.set(captureMeetingAudio, forKey: "captureMeetingAudio") }
+  }
+
+  /// Keep the raw audio captions are made from (in <storage>/Audio). For testing; off by default.
+  @Published var keepRawAudio: Bool {
+    didSet { defaults.set(keepRawAudio, forKey: "keepRawAudio") }
+  }
+
+  /// Store mouse movement, clicks and scrolling with each frame.
+  @Published var recordInput: Bool {
+    didSet { defaults.set(recordInput, forKey: "recordInput") }
   }
 
   /// Paint over API keys and tokens in recordings and keep them out of the searchable text.
@@ -173,12 +198,17 @@ final class Settings: ObservableObject {
     quality = CaptureQuality(rawValue: defaults.string(forKey: "captureQuality") ?? "") ?? .high
     retentionDays = defaults.object(forKey: "retentionDays") as? Int ?? 30
     userPaused = defaults.bool(forKey: "userPaused")
+    pauseUntilCharging = defaults.bool(forKey: "pauseUntilCharging")
     let until = defaults.object(forKey: "pauseUntil") as? Date
     pauseUntil = (until.map { $0 > Date() } ?? false) ? until : nil
     excludedApps = defaults.stringArray(forKey: "excludedApps") ?? []
     excludedSites = defaults.stringArray(forKey: "excludedSites") ?? []
     excludePasswordManagers = defaults.object(forKey: "excludePasswordManagers") as? Bool ?? true
     redactSecrets = defaults.bool(forKey: "redactSecrets")  // off by default
+    recordInput = defaults.object(forKey: "recordInput") as? Bool ?? true
+    captureAudio = defaults.bool(forKey: "captureAudio")  // off by default
+    captureMeetingAudio = defaults.bool(forKey: "captureMeetingAudio")  // off by default
+    keepRawAudio = defaults.bool(forKey: "keepRawAudio")  // off by default
     redactPII = defaults.bool(forKey: "redactPII")  // off by default
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true

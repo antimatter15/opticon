@@ -52,7 +52,9 @@ final class TextDatabase: @unchecked Sendable {
     /// When the match is inside a region bookmarked during this stretch: that bookmark's time
     /// (Playback goes to that frame, where the bookmark is outlined).
     var bookmarkTime: TimeInterval? = nil
-    var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)" }
+    /// The match was in something said in the Mac's audio (a caption), not on screen.
+    var fromCaption = false
+    var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)" }
   }
 
   struct PendingFrame: Sendable {
@@ -73,6 +75,7 @@ final class TextDatabase: @unchecked Sendable {
     sqlite3_busy_timeout(db, 3000)
     let ok = queue.sync { createSchema() }
     if !ok { return nil }
+    supportsJSONB = queue.sync { queryOne("SELECT jsonb('[]') IS NOT NULL", []) { int64($0, 0) == 1 } ?? false }
     queue.sync {
       // Keep the WAL file from staying large after a big write, and refresh planner statistics
       // that are missing or stale (cheap; the recommended call when opening a long-lived connection).
@@ -83,6 +86,9 @@ final class TextDatabase: @unchecked Sendable {
     }
     reader = TextDatabase(readerFor: url)
   }
+
+  /// SQLite 3.45+ (macOS 15+) has JSONB, a compact binary JSON; older versions store JSON text.
+  private var supportsJSONB = false
 
   /// The read-only companion connection.
   private init?(readerFor url: URL) {
@@ -164,6 +170,7 @@ final class TextDatabase: @unchecked Sendable {
         time REAL NOT NULL,
         context_id INTEGER REFERENCES contexts(id),
         ocr_state INTEGER NOT NULL DEFAULT 0,
+        input,                     -- mouse input since the previous frame: JSON(B) list, or NULL
         UNIQUE(segment_id, frame_index)
       );
       CREATE INDEX IF NOT EXISTS frames_context ON frames(context_id, time);
@@ -208,6 +215,24 @@ final class TextDatabase: @unchecked Sendable {
         created REAL NOT NULL
       );
       CREATE INDEX IF NOT EXISTS bookmarks_time ON bookmarks(time);
+      CREATE TABLE IF NOT EXISTS captions(
+        id INTEGER PRIMARY KEY,
+        start REAL NOT NULL,   -- when a line of speech in the Mac's audio started and ended
+        end REAL NOT NULL,
+        text TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'system',  -- 'system' (what the Mac played) or 'microphone' (meetings)
+        embedding BLOB         -- speaker voice embedding: 256 little-endian float32, unit length (or NULL)
+      );
+      CREATE INDEX IF NOT EXISTS captions_start ON captions(start);
+      CREATE VIRTUAL TABLE IF NOT EXISTS captions_fts USING fts5(
+        text, content='captions', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TRIGGER IF NOT EXISTS captions_ai AFTER INSERT ON captions BEGIN
+        INSERT INTO captions_fts(rowid, text) VALUES (new.id, new.text);
+      END;
+      CREATE TRIGGER IF NOT EXISTS captions_ad AFTER DELETE ON captions BEGIN
+        INSERT INTO captions_fts(captions_fts, rowid, text) VALUES ('delete', old.id, old.text);
+      END;
       CREATE TABLE IF NOT EXISTS idle_periods(
         segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
         start REAL NOT NULL,   -- first and last kept frame of a stretch where the screen didn't change
@@ -215,20 +240,29 @@ final class TextDatabase: @unchecked Sendable {
       );
       CREATE INDEX IF NOT EXISTS idle_start ON idle_periods(start);
       CREATE INDEX IF NOT EXISTS spans_seg ON line_spans(segment_id, start);
-      """)
+      """) && addColumnIfMissing("captions", "embedding", "BLOB")
+  }
+
+  /// Adds a column to a table made before it existed.
+  private func addColumnIfMissing(_ table: String, _ column: String, _ type: String) -> Bool {
+    let has = query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", [table, column]) { _ in true }.first ?? false
+    return has || exec("ALTER TABLE \(table) ADD COLUMN \(column) \(type)")
   }
 
   // MARK: Frames & context
 
   /// Records a captured frame (OCR pending). Returns the frame row id.
   @discardableResult
+  /// `input`: mouse input since the previous frame (JSON); stored as JSONB where SQLite has it.
   func insertFrame(segmentPath: String, segmentStart: TimeInterval, index: Int, time: TimeInterval,
-                   context: AppContext?) -> Int64? {
+                   context: AppContext?, input: String? = nil) -> Int64? {
     queue.sync {
       guard let segID = segmentID(path: segmentPath, start: segmentStart) else { return nil }
       let ctxID = context.flatMap { $0.isEmpty ? nil : contextID($0) }
-      run("INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id) VALUES (?,?,?,?)",
-          [segID, index, time, ctxID])
+      run(supportsJSONB
+            ? "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input) VALUES (?,?,?,?,jsonb(?))"
+            : "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input) VALUES (?,?,?,?,?)",
+          [segID, index, time, ctxID, input])
       return queryOne("SELECT id FROM frames WHERE segment_id=? AND frame_index=?", [segID, index]) { int64($0, 0) }
     }
   }
@@ -717,10 +751,11 @@ final class TextDatabase: @unchecked Sendable {
       let textGroups = group(textIntervals, gap: Self.resultGap)
       for g in textGroups.reversed().prefix(limit) {
         guard let frame = frameAt(segmentID: g.segmentID, time: g.end) else { continue }
-        let lines = g.lineIDs.prefix(3).compactMap { id in queryOne("SELECT text FROM lines WHERE id=?", [id]) { string($0, 0) } ?? nil }
+        let lines = g.lineIDs.compactMap { id in queryOne("SELECT text FROM lines WHERE id=?", [id]) { string($0, 0) } ?? nil }
+        let preview = Self.preview(lines: lines, terms: terms, onScreen: boxesLocked(segmentID: g.segmentID, time: g.end))
         var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
                             app: frame.app, window: frame.window, url: frame.url,
-                            snippet: Self.mark(lines.joined(separator: " … "), terms: terms), matchedContext: false)
+                            snippet: Self.mark(preview, terms: terms), matchedContext: false)
         // A bookmark made during this stretch whose region's text contains the query.
         hit.bookmarkTime = query("""
           SELECT time, text FROM bookmarks WHERE segment_id = ? AND time BETWEEN ? AND ? ORDER BY time DESC
@@ -741,6 +776,38 @@ final class TextDatabase: @unchecked Sendable {
                               app: frame.app, window: frame.window, url: frame.url,
                               snippet: Self.mark(label, terms: terms), matchedContext: true))
       }
+      // Something said in the Mac's audio. Lines said close together are one result.
+      let captionLines: [(start: Double, end: Double, text: String)] = query("""
+        SELECT c.start, c.end, c.text FROM captions_fts JOIN captions c ON c.id = captions_fts.rowid
+        WHERE captions_fts MATCH ? ORDER BY c.start DESC LIMIT ?
+        """, [match, Self.spanLimit]) { (double($0, 0), double($0, 1), string($0, 2) ?? "") }
+      var captionGroups: [(start: Double, end: Double, text: String)] = []
+      for c in captionLines {  // newest first
+        if var g = captionGroups.last, g.start - c.end <= Self.resultGap {
+          g.start = c.start
+          g.text = c.text      // the earliest line of the stretch
+          captionGroups[captionGroups.count - 1] = g
+        } else {
+          captionGroups.append(c)
+        }
+      }
+      var captionIntervals: [MatchInterval] = []
+      for g in captionGroups.prefix(limit) {
+        captionIntervals.append(MatchInterval(start: g.start, end: g.end, segmentID: 0, lineIDs: []))
+        // The frame on screen when it was said: the first one captured from its start on (else the
+        // nearest before it), within a minute.
+        guard let near = queryOne("""
+          SELECT segment_id, time FROM frames WHERE time BETWEEN ? AND ? ORDER BY time < ?, abs(time - ?) LIMIT 1
+          """, [g.start - 60, g.end + 60, g.start, g.start], { (int64($0, 0), double($0, 1)) }),
+          let frame = frameAt(segmentID: near.0, time: near.1)
+        else { continue }
+        var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: near.1,
+                            app: frame.app, window: frame.window, url: frame.url,
+                            snippet: Self.mark(Self.window(g.text, around: terms), terms: terms), matchedContext: false)
+        hit.fromCaption = true
+        hits.append(hit)
+      }
+
       var seen = Set<String>()
       // Matches in bookmarked regions first (they sit next to the search bar), then the rest,
       // each newest first.
@@ -748,7 +815,7 @@ final class TextDatabase: @unchecked Sendable {
         let am = a.bookmarkTime != nil, bm = b.bookmarkTime != nil
         return am != bm ? am : a.time > b.time
       }.filter { seen.insert($0.id).inserted }.prefix(limit))
-      let ranges = group(textIntervals + ctxFrames, gap: 5).map { $0.start...$0.end }
+      let ranges = group(textIntervals + ctxFrames + captionIntervals, gap: 5).map { $0.start...$0.end }
       return (deduped, ranges)
     }
   }
@@ -913,6 +980,36 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  // MARK: Captions
+
+  func addCaptions(_ lines: [Caption]) {
+    guard !lines.isEmpty else { return }
+    queue.sync {
+      exec("BEGIN")
+      for c in lines {
+        run("INSERT INTO captions(start, end, text, source, embedding) VALUES (?,?,?,?,?)",
+            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerEmbedder.data)])
+      }
+      exec("COMMIT")
+    }
+  }
+
+  /// Captions overlapping a time range, oldest first.
+  func captions(from: TimeInterval, to: TimeInterval) -> [Caption] {
+    if let reader { return reader.captions(from: from, to: to) }
+    return queue.sync {
+      query("SELECT start, end, text, source, embedding FROM captions WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
+        Caption(start: double($0, 0), end: double($0, 1), text: string($0, 2) ?? "",
+                source: Caption.Source(rawValue: string($0, 3) ?? "") ?? .system,
+                embedding: blob($0, 4).flatMap(SpeakerEmbedder.vector))
+      }
+    }
+  }
+
+  func deleteCaptions(from: TimeInterval, to: TimeInterval) {
+    queue.sync { run("DELETE FROM captions WHERE end >= ? AND start <= ?", [from, to]) }
+  }
+
   // MARK: Bookmarks
 
   struct Bookmark: Sendable, Identifiable, Hashable {
@@ -972,6 +1069,91 @@ final class TextDatabase: @unchecked Sendable {
                  app: string($0, 10), window: string($0, 11), url: string($0, 12))
       }
     }
+  }
+
+  // MARK: Result previews
+
+  /// How well a line matches: whole words count more than prefixes ("bill" in "Bill" beats
+  /// "Billion"), every query word present beats some, and the words in order beats scattered.
+  static func previewScore(_ line: String, terms: [String]) -> Int {
+    let words = searchTerms(line)
+    var score = 0, present = 0
+    for t in terms {
+      if words.contains(t) { score += 3; present += 1 } else if words.contains(where: { $0.hasPrefix(t) }) { score += 1; present += 1 }
+    }
+    if present == terms.count { score += 4 }
+    if terms.count > 1, words.joined(separator: " ").contains(terms.joined(separator: " ")) { score += 4 }
+    return score
+  }
+
+  /// A result's preview: the best-matching line, joined with the lines that continue it on screen
+  /// (a wrapped headline or sentence: same left edge, directly above/below, similar text size),
+  /// then the next best matching line if there's room.
+  static func preview(lines: [String], terms: [String], onScreen boxes: [TextBox], maxLength: Int = 160) -> String {
+    let ranked = lines.map { ($0, previewScore($0, terms: terms)) }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }
+    guard let best = ranked.first?.0 else { return lines.prefix(2).joined(separator: " … ") }
+
+    var block = [best]
+    if let anchor = boxes.first(where: { $0.text == best }) {
+      func continues(_ a: CGRect, _ b: CGRect) -> Bool {  // b is the line right below a, same block
+        abs(a.minX - b.minX) < max(0.01, a.height) && b.minY > a.minY && b.minY - a.maxY < a.height * 0.9
+          && abs(a.height - b.height) < a.height * 0.35
+      }
+      // Also the same kind of text: a ticker or a number column under a headline lines up just as
+      // well, but it's mostly digits and symbols, or differs in case (an ALL-CAPS headline vs not).
+      func uppercaseShare(_ t: String) -> Double {
+        let letters = t.filter(\.isLetter)
+        return letters.isEmpty ? 0 : Double(letters.filter(\.isUppercase).count) / Double(letters.count)
+      }
+      func mostlyWords(_ t: String) -> Bool {
+        let chars = t.filter { !$0.isWhitespace }
+        return !chars.isEmpty && Double(chars.filter(\.isLetter).count) / Double(chars.count) >= 0.7
+      }
+      func sameKind(_ t: String) -> Bool { mostlyWords(t) && abs(uppercaseShare(t) - uppercaseShare(best)) < 0.35 }
+      var top = anchor.rect, bottom = anchor.rect
+      // At most one line above (the start of a wrapped line), a few below.
+      if let above = boxes.first(where: { continues($0.rect, top) && $0.text != best && sameKind($0.text) }) {
+        block.insert(above.text, at: 0)
+        top = above.rect
+      }
+      for _ in 0..<3 {
+        guard let below = boxes.first(where: { continues(bottom, $0.rect) && !block.contains($0.text) && sameKind($0.text) }),
+          block.joined(separator: " ").count + below.text.count < maxLength
+        else { break }
+        block.append(below.text)
+        bottom = below.rect
+      }
+    }
+    var out = window(block.joined(separator: " "), around: terms)
+    // A second line only if it has every query word too (not "Billion" for "bill ackman").
+    let full = terms.count * 1 + 4
+    if let next = ranked.dropFirst().first(where: { r in !block.contains(r.0) && r.1 >= full })?.0,
+      out.count + next.count < maxLength
+    {
+      out += " … " + next
+    }
+    return out
+  }
+
+  /// A long line starts a little before its first match (with "…"), so the match is visible in a
+  /// one-line preview; short ones are left alone.
+  static func window(_ text: String, around terms: [String], lead: Int = 30, maxLength: Int = 160) -> String {
+    let lower = text.lowercased()
+    guard let first = terms.compactMap({ t -> String.Index? in
+      // The start of a word beginning with the term.
+      var from = lower.startIndex
+      while let r = lower.range(of: t, range: from..<lower.endIndex) {
+        if r.lowerBound == lower.startIndex || !lower[lower.index(before: r.lowerBound)].isLetter { return r.lowerBound }
+        from = r.upperBound
+      }
+      return nil
+    }).min() else { return text }
+    let offset = lower.distance(from: lower.startIndex, to: first)
+    guard offset > lead else { return String(text.prefix(maxLength)) }
+    // Start at a word boundary a little before the match.
+    var start = text.index(text.startIndex, offsetBy: offset - lead)
+    while start > text.startIndex, !text[text.index(before: start)].isWhitespace { start = text.index(before: start) }
+    return "…" + String(text[start...].prefix(maxLength))
   }
 
   /// Turns user input into an FTS5 query: every word must appear, each as a prefix match.
@@ -1038,6 +1220,8 @@ final class TextDatabase: @unchecked Sendable {
       case let v as Int64: sqlite3_bind_int64(stmt, idx, v)
       case let v as Double: sqlite3_bind_double(stmt, idx, v)
       case let v as String: sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT)
+      case let v as Data:
+        _ = v.withUnsafeBytes { sqlite3_bind_blob(stmt, idx, $0.baseAddress, Int32(v.count), SQLITE_TRANSIENT) }
       case let v as Int64?: if let v { sqlite3_bind_int64(stmt, idx, v) } else { sqlite3_bind_null(stmt, idx) }
       case let v as String?: if let v { sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, idx) }
       default: sqlite3_bind_null(stmt, idx)
@@ -1076,6 +1260,10 @@ final class TextDatabase: @unchecked Sendable {
 
   private func int64(_ s: OpaquePointer, _ i: Int32) -> Int64 { sqlite3_column_int64(s, i) }
   private func double(_ s: OpaquePointer, _ i: Int32) -> Double { sqlite3_column_double(s, i) }
+  private func blob(_ s: OpaquePointer, _ i: Int32) -> Data? {
+    guard let p = sqlite3_column_blob(s, i) else { return nil }
+    return Data(bytes: p, count: Int(sqlite3_column_bytes(s, i)))
+  }
   private func string(_ s: OpaquePointer, _ i: Int32) -> String? {
     sqlite3_column_text(s, i).map { String(cString: $0) }
   }

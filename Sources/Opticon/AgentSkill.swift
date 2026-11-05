@@ -100,6 +100,8 @@ enum AgentSkill {
       2026-11-04/                     one folder per local day
         09-30-12.mp4                  a segment: HEVC timelapse started at 09:30:12 local time
       .ocr-pending/                   internal queue; ignore
+      Audio/2026-11-04/               only if Settings › "Keep raw audio" is on (testing)
+        1762275012345-microphone.caf  ALAC audio; name = Unix ms of the first sample; source is system or microphone
     ```
 
     - Frame N of a segment is shown at media time **N / {{FPS}} s** (the video plays at {{FPS}} fps; each frame is
@@ -107,6 +109,8 @@ enum AgentSkill {
     - When each frame was captured is stored only in the database: `frames.frame_index` is the video frame number
       and `frames.time` its capture time. Captures aren't evenly spaced (pauses, locked screen, private windows),
       so always look times up there rather than computing them from the file name.
+    - Kept audio files (if any) are continuous from the time in their name, on the same clock as `captions`, so a
+      microphone file and a system file can be aligned sample for sample. The file being written can't be read yet.
     - Long stretches where the screen didn't change are compacted: only the first and last frames are kept and
       the stretch is listed in `idle_periods`. Don't read a gap there as "no activity recorded"; the screen was static.
 
@@ -127,7 +131,8 @@ enum AgentSkill {
              start REAL, compacted INTEGER)
     frames(id, segment_id, frame_index INTEGER, time REAL,
            context_id INTEGER,      -- what was on screen (contexts.id), may be NULL
-           ocr_state INTEGER)       -- 0 not read yet, 1 read, 2 failed, 3 read with fast (low-power) OCR
+           ocr_state INTEGER,       -- 0 not read yet, 1 read, 2 failed, 3 read with fast (low-power) OCR
+           input)                   -- mouse input since the previous frame (JSONB or JSON; read with json(input)), or NULL
     contexts(id, hash, app TEXT,    -- frontmost app name, e.g. 'Google Chrome'
              bundle_id TEXT,        -- e.g. 'com.google.Chrome'
              window TEXT,           -- frontmost window title
@@ -144,6 +149,11 @@ enum AgentSkill {
               kind TEXT,            -- 'bookmark' | 'text' | 'image' (copied as text/image from Playback)
               text TEXT, created REAL)
     idle_periods(segment_id, start REAL, end REAL)    -- screen unchanged between these times
+    captions(id, start REAL, end REAL, text TEXT,     -- speech, transcribed on device
+             source TEXT,          -- 'system' (what the Mac played) or 'microphone' (the user, during a call)
+             embedding BLOB)       -- who spoke: WeSpeaker voice embedding, 256 little-endian float32, unit
+                                   -- length; NULL for lines under 0.5 s. Same speaker ≈ cosine > 0.5
+    captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
     ```
 
     Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering
@@ -213,13 +223,150 @@ enum AgentSkill {
     ```
     For websites, group by the host: `substr(url, instr(url,'//')+2, instr(substr(url, instr(url,'//')+2),'/')-1)`.
 
-    Bookmarks (regions the user deliberately saved or copied — good signals of what mattered):
+    ## Mouse input
+
+    With "Record mouse clicks, movement and scrolling" on (the default), each frame stores what the pointer did
+    since the previous frame in `frames.input`. It's JSONB where SQLite supports it, so always read it through
+    `json(input)` / `json_each(input)`. It's a list of compact arrays, one per event:
+
+        [E, T, X, Y, ...]
+        E  event: 0 move, 1 drag (moving with a button held), 2 down, 3 up, 4 scroll
+        T  milliseconds relative to the frame's capture (negative = before it)
+        X Y  position in the saved frame image's pixels (top-left origin); outside the image = another display
+        drag, up: [E, T, X, Y, button]                   button: 0 left, 1 right, 2+ other
+        down:     [E, T, X, Y, button, clicks, "target"?]  clicks: 2 = double-click; target: what was clicked
+        scroll:   [E, T, X, Y, dx, dy, trackpad]          amount in points if trackpad = 1, else lines
+
+    `target` comes from Accessibility, e.g. `"AXButton Send"`, `"AXLink Pricing"`; it's never set for password
+    fields, and text fields don't include their contents. Scroll bursts within 50 ms are merged.
+
+    Movement is thinned: points that straight-line interpolation (in time) reproduces within 2 points are dropped,
+    so the pointer's position at any moment is the linear interpolation between neighboring events. Nothing is
+    recorded over windows left out of the image (private windows, password managers, excluded apps and sites, the
+    Trash, Opticon), or while recording is paused. The keyboard is never recorded.
+
+    Clicks, with what was clicked, newest first:
     ```sql
-    SELECT datetime(b.time,'unixepoch','localtime'), b.kind, b.text, s.path, b.x, b.y, b.w, b.h
-    FROM bookmarks b JOIN segments s ON s.id = b.segment_id ORDER BY b.time DESC;
+    SELECT datetime(f.time + e.value ->> '$[1]' / 1000.0, 'unixepoch', 'localtime') AS at,
+           e.value ->> '$[6]' AS target, e.value ->> '$[4]' AS button, e.value ->> '$[5]' AS clicks,
+           c.app, c.window
+    FROM frames f, json_each(f.input) e LEFT JOIN contexts c ON c.id = f.context_id
+    WHERE f.input IS NOT NULL AND e.value ->> '$[0]' = 2
+    ORDER BY f.time DESC LIMIT 50;
     ```
-    To crop a bookmark from its frame, find the frame with `segment_id = b.segment_id AND time = b.time`, extract
-    it, then crop `x*W, y*H, w*W, h*H` (top-left origin).
+    How busy the mouse was per hour (clicks and scroll distance), a decent "actively working" signal:
+    ```sql
+    SELECT strftime('%Y-%m-%d %H:00', f.time, 'unixepoch', 'localtime') AS hour,
+           sum(e.value ->> '$[0]' = 2) AS clicks,
+           sum(CASE WHEN e.value ->> '$[0]' = 4 THEN abs(e.value ->> '$[5]') ELSE 0 END) AS scrolled
+    FROM frames f, json_each(f.input) e WHERE f.input IS NOT NULL
+    GROUP BY hour ORDER BY hour DESC LIMIT 48;
+    ```
+    The pointer's path over a few frames (X/Y draw directly on the extracted frame images):
+    ```sql
+    SELECT f.frame_index, e.value ->> '$[0]' AS e, e.value ->> '$[1]' AS ms, e.value ->> '$[2]' AS x, e.value ->> '$[3]' AS y
+    FROM frames f JOIN segments s ON s.id = f.segment_id, json_each(f.input) e
+    WHERE s.path = '2026-11-04/21-58-38.mp4' AND f.frame_index BETWEEN 180 AND 185 ORDER BY f.time, ms;
+    ```
+
+    ## Captions (speech in the Mac's audio)
+
+    Two optional sources, both off by default and transcribed on device into `captions` (one row per line of
+    speech with its start and end time); the audio itself is never kept:
+    - `system`: "Caption your Mac's system audio", speech in what the Mac plays (videos, the other side of calls).
+    - `microphone`: "Caption meeting audio", the user's microphone, only while another app (a call) is recording
+      from it, so it's the user's side of meetings.
+    Nothing is transcribed while recording is paused or from excluded apps. Captions aren't tied to frames; match
+    them by time. Filter with `source = 'microphone'` for what the user said.
+
+    What was being said around a moment, and what was on screen then:
+    ```sql
+    SELECT datetime(start,'unixepoch','localtime') AS at, text FROM captions
+    WHERE end >= strftime('%s','2026-11-05 14:00','utc') AND start <= strftime('%s','2026-11-05 14:30','utc')
+    ORDER BY start;
+    ```
+    Find something that was said (full-text, same syntax as `lines_fts`), with what was on screen:
+    ```sql
+    SELECT datetime(c.start,'unixepoch','localtime') AS at, c.text, ctx.app, ctx.window, ctx.url
+    FROM captions_fts JOIN captions c ON c.id = captions_fts.rowid
+    LEFT JOIN frames f ON f.id = (SELECT id FROM frames WHERE time <= c.end ORDER BY time DESC LIMIT 1)
+    LEFT JOIN contexts ctx ON ctx.id = f.context_id
+    WHERE captions_fts MATCH '"interest"* "rates"*'
+    ORDER BY c.start DESC LIMIT 30;
+    ```
+    Playback's search covers captions too (results with a waveform icon).
+
+    ## Bookmarks
+
+    Bookmarks are regions of a frame the user deliberately saved: in Playback they drag a box over part of the
+    screen and press Bookmark (⌘B), and anything they copy from Playback (Copy Text / Copy Image) is bookmarked
+    too unless they turned that off. They're strong signals of what mattered to the user; prefer them when the
+    question is about something they "saved", "bookmarked", "copied" or found important.
+
+    - `kind`: `bookmark` (saved), `text` (copied as text), `image` (copied as an image).
+    - `x, y, w, h`: the region, normalized 0–1 with a top-left origin, in the frame's coordinates.
+    - `text`: the region's text, read by OCR shortly after the bookmark is made (briefly NULL for a new one).
+    - `time`: the frame's capture time. It can differ from `frames.time` by a fraction of a millisecond, so match
+      frames with a small tolerance (as below), never with `=`.
+    - In the app the user sees them under tray menu › Bookmarks…, or with the bookmark button in Playback (where the
+      search bar filters them). Bookmarked regions are outlined in Playback, and search results inside a bookmarked
+      region are listed first.
+
+    List bookmarks with where they were made (app, window title, URL) and their frame:
+    ```sql
+    SELECT b.id, datetime(b.time,'unixepoch','localtime') AS made, b.kind, b.text,
+           c.app, c.window, c.url, s.path, f.frame_index, b.x, b.y, b.w, b.h
+    FROM bookmarks b JOIN segments s ON s.id = b.segment_id
+    LEFT JOIN frames f ON f.id = (SELECT f2.id FROM frames f2 WHERE f2.segment_id = b.segment_id
+                                  AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)
+    LEFT JOIN contexts c ON c.id = f.context_id
+    ORDER BY b.time DESC LIMIT 50;
+    ```
+    Add `WHERE b.time >= strftime('%s','2026-11-04','utc') AND b.time < strftime('%s','2026-11-05','utc')` for one
+    day, or `AND b.kind = 'image'` for one kind.
+
+    Search bookmarks (there's no FTS index on them; there are few, so `LIKE` is fine). Every word must appear in the
+    text or in where it was made:
+    ```sql
+    SELECT b.id, datetime(b.time,'unixepoch','localtime'), b.text, c.app, c.url
+    FROM bookmarks b
+    LEFT JOIN frames f ON f.id = (SELECT f2.id FROM frames f2 WHERE f2.segment_id = b.segment_id
+                                  AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)
+    LEFT JOIN contexts c ON c.id = f.context_id
+    WHERE lower(coalesce(b.text,'') || ' ' || coalesce(c.app,'') || ' ' || coalesce(c.window,'') || ' ' || coalesce(c.url,''))
+          LIKE '%invoice%'            -- one LIKE per word, joined with AND
+    ORDER BY b.time DESC;
+    ```
+
+    All the text inside a bookmarked region, top to bottom (more complete than `b.text` if OCR missed something):
+    ```sql
+    WITH b AS (SELECT * FROM bookmarks WHERE id = :id)
+    SELECT l.text FROM b
+    JOIN line_spans sp ON sp.segment_id = b.segment_id AND sp.start <= b.time + 0.05 AND sp.end >= b.time - 0.05
+    JOIN lines l ON l.id = sp.line_id
+    WHERE sp.x < b.x + b.w AND sp.x + sp.w > b.x AND sp.y < b.y + b.h AND sp.y + sp.h > b.y
+    ORDER BY round(sp.y, 2), sp.x;
+    ```
+
+    A bookmark as an image: extract its frame (`frame_index / {{FPS}}` seconds) and crop with ffmpeg's crop filter,
+    which accepts the normalized region directly (`crop=iw*w:ih*h:iw*x:ih*y`):
+    ```sh
+    ffmpeg -loglevel error -ss 1.8 -i "{{STORAGE}}/2026-11-04/20-18-59.mp4" -frames:v 1 \
+      -vf "crop=iw*0.309:ih*0.0737:iw*0.328:ih*0.238" -y /tmp/bookmark-1.png
+    ```
+    Export every bookmark to PNGs (look at them when the question is visual):
+    ```sh
+    cd "{{STORAGE}}" && sqlite3 -readonly -separator ' ' opticon.sqlite "
+      SELECT b.id, s.path, f.frame_index, b.x, b.y, b.w, b.h FROM bookmarks b JOIN segments s ON s.id = b.segment_id
+      JOIN frames f ON f.id = (SELECT f2.id FROM frames f2 WHERE f2.segment_id = b.segment_id
+                               AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)" |
+    while read -r id path idx x y w h; do
+      t=$(awk -v i="$idx" 'BEGIN { printf "%.4f", i / {{FPS}} }')
+      ffmpeg -loglevel error -ss "$t" -i "$path" -frames:v 1 -vf "crop=iw*$w:ih*$h:iw*$x:ih*$y" -y "/tmp/bookmark-$id.png"
+    done
+    ```
+    Without ffmpeg, decode the frame with `AVAssetImageGenerator` (zero tolerance) and crop
+    `x*W, y*H, w*W, h*H` in pixels.
 
     ## Tips
 

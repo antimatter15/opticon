@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import XCTest
 @testable import Opticon
@@ -195,6 +196,96 @@ final class SegmentTests: XCTestCase {
     model.query = "invoice"
     model.query = ""
     XCTAssertFalse(model.timelineHidden)
+  }
+
+  /// Return picks the first result when none is picked, and then does nothing.
+  @MainActor
+  func testReturnPicksFirstResultOnlyOnce() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_800_000_000)
+    for k in 0..<2 {
+      let start = base.addingTimeInterval(Double(k) * 1000)
+      let url = SegmentFormat.newSegmentURL(in: folder, at: start)
+      let w = try XCTUnwrap(SegmentWriter(url: url, width: 320, height: 200))
+      for _ in 0..<2 {
+        var ok = false
+        for _ in 0..<50 where !ok {
+          ok = w.append(solidImage(320, 200, gray: 0.5))
+          if !ok { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+      }
+      w.finish()
+      let rel = RecordingEditor.relativePath(url, in: folder)
+      for i in 0..<2 {
+        let id = try XCTUnwrap(db.insertFrame(segmentPath: rel, segmentStart: start.timeIntervalSince1970, index: i,
+                                              time: start.timeIntervalSince1970 + Double(i) * 2, context: nil))
+        db.setText(frameID: id, boxes: [.init(text: "Budget review \(k)", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))])
+      }
+    }
+    let model = PlaybackModel()
+    model.database = db
+    await model.load(folder: folder)
+    model.query = "budget"
+    for _ in 0..<100 where model.hits.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+    XCTAssertNil(model.selectedHit)
+    model.submitSearch()
+    XCTAssertEqual(model.selectedHit, 0)
+    model.submitSearch()
+    XCTAssertEqual(model.selectedHit, 0, "Return again doesn't move on")
+    model.nextHit()
+    XCTAssertEqual(model.selectedHit, 1, "↑ still does")
+  }
+
+  /// A clip across two segments has exactly the frames in the range, in order; cropping gives the
+  /// region's size.
+  func testClipExportSpansSegmentsAndCrops() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_800_000_000)
+    for seg in 0..<2 {
+      let start = base.addingTimeInterval(Double(seg) * 100)
+      let url = SegmentFormat.newSegmentURL(in: folder, at: start)
+      let w = try XCTUnwrap(SegmentWriter(url: url, width: 640, height: 360))
+      for i in 0..<10 {
+        var ok = false
+        for _ in 0..<50 where !ok {
+          ok = w.append(solidImage(640, 360, gray: CGFloat(seg * 10 + i) / 20))
+          if !ok { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+      }
+      w.finish()
+      db.addSegment(path: RecordingEditor.relativePath(url, in: folder), start: start.timeIntervalSince1970,
+                    times: (0..<10).map { start.timeIntervalSince1970 + Double($0) * 2 })
+    }
+    let segs = RecordingsLibrary.loadSegments(in: folder, db: db)
+    let frames = RecordingsLibrary.frames(for: segs)
+    // Frames 5–9 of the first segment and 0–2 of the second.
+    let range = (base.timeIntervalSince1970 + 9)...(base.timeIntervalSince1970 + 104.5)
+    XCTAssertEqual(ClipExporter.frameCount(frames, in: range), 8)
+
+    let out = folder.appendingPathComponent("clip.mp4")
+    try await ClipExporter.export(segments: segs, frames: frames, range: range, crop: nil, to: out)
+    let asset = AVURLAsset(url: out)
+    let fps = Double(SegmentFormat.playbackFPS)
+    let duration = try await asset.load(.duration).seconds
+    XCTAssertEqual(duration, 8 / fps, accuracy: 0.5 / fps)
+    let gen = AVAssetImageGenerator(asset: asset)
+    gen.requestedTimeToleranceBefore = .zero
+    gen.requestedTimeToleranceAfter = .zero
+    for (k, expected) in [(0, 5), (4, 9), (5, 10), (7, 12)] {
+      let img = try await gen.image(at: CMTime(value: CMTimeValue(k), timescale: SegmentFormat.playbackFPS)).image
+      XCTAssertEqual(centerGray(img), CGFloat(expected) / 20, accuracy: 0.06, "clip frame \(k)")
+    }
+
+    let cropped = folder.appendingPathComponent("crop.mp4")
+    try await ClipExporter.export(segments: segs, frames: frames, range: range,
+                                  crop: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), to: cropped)
+    let tracks = try await AVURLAsset(url: cropped).loadTracks(withMediaType: .video)
+    let track = try XCTUnwrap(tracks.first)
+    let size = try await track.load(.naturalSize)
+    XCTAssertEqual(size, CGSize(width: 320, height: 180))
+    XCTAssertTrue(ClipExporter.name(for: range).hasPrefix("Opticon "))
   }
 
   private func centerGray(_ img: CGImage) -> CGFloat {
