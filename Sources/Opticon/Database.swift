@@ -92,6 +92,12 @@ final class TextDatabase: @unchecked Sendable {
   /// SQLite 3.45+ (macOS 15+) has JSONB, a compact binary JSON; older versions store JSON text.
   private var supportsJSONB = false
 
+  /// A read-only connection to the database in `folder` (for other processes, like the MCP server):
+  /// never creates, migrates or writes anything.
+  static func readOnly(folder: URL) -> TextDatabase? {
+    TextDatabase(readerFor: folder.appendingPathComponent("opticon.sqlite"))
+  }
+
   /// The read-only companion connection.
   private init?(readerFor url: URL) {
     self.url = url
@@ -1099,6 +1105,27 @@ final class TextDatabase: @unchecked Sendable {
                  kind: Bookmark.Kind(rawValue: string($0, 8) ?? "") ?? .bookmark, text: string($0, 9),
                  app: string($0, 10), window: string($0, 11), url: string($0, 12))
       }
+    }
+  }
+
+  // MARK: Frames by time
+
+  /// The captured frame nearest `t` (two indexed lookups, before and after, rather than a scan);
+  /// with `beforeOnly`, the latest one strictly before `t`.
+  func nearestFrame(to t: TimeInterval, beforeOnly: Bool = false) -> (path: String, index: Int, time: TimeInterval)? {
+    if let reader { return reader.nearestFrame(to: t, beforeOnly: beforeOnly) }
+    return queue.sync {
+      func one(_ sql: String) -> (String, Int, Double)? {
+        queryOne(sql, [t]) { (string($0, 0) ?? "", Int(int64($0, 1)), double($0, 2)) }
+      }
+      if beforeOnly {
+        return one("SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE f.time < ? ORDER BY f.time DESC LIMIT 1")
+          .map { (path: $0.0, index: $0.1, time: $0.2) }
+      }
+      let before = one("SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE f.time <= ? ORDER BY f.time DESC LIMIT 1")
+      let after = one("SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE f.time >= ? ORDER BY f.time ASC LIMIT 1")
+      let best = [before, after].compactMap { $0 }.min { abs($0.2 - t) < abs($1.2 - t) }
+      return best.map { (path: $0.0, index: $0.1, time: $0.2) }
     }
   }
 

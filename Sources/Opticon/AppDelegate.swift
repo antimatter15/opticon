@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
     // Keep installed agent skills current: new app versions and a moved storage folder change their text.
     settings.$storageFolder.sink { folder in AgentSkill.refreshInstalled(storage: folder) }.store(in: &bag)
+    ClaudeDesktopConnector.refreshIfInstalled()  // follow Opticon if it moved
     settings.$storageFolder.dropFirst().sink { [weak self] _ in
       // Start a fresh segment and a fresh index in the new folder.
       self?.controller.recorder.finishSegmentSync()
