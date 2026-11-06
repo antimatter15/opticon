@@ -3247,25 +3247,17 @@ enum AppIconCache {
   }
 }
 
-/// A suggested question above the search bar: "Transcribe recent Zoom meeting 9:08 AM".
+/// A suggested question above the search bar: "Transcribe recent Zoom meeting".
 private struct MeetingSuggestionPill: View {
   let meeting: MeetingDetector.Sighting
   let transcribe: () -> Void
   static let height: CGFloat = 28
   @State private var hovered = false
 
-  private static let time: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm a"
-    return f
-  }()
-
   var body: some View {
     Button(action: transcribe) {
       HStack(spacing: 6) {
         Text("Transcribe recent \(meeting.app) meeting").font(.system(size: 12, weight: .medium))
-        Text(Self.time.string(from: Date(timeIntervalSince1970: meeting.start)))
-          .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
       }
       .padding(.horizontal, 12)
       .frame(height: Self.height)

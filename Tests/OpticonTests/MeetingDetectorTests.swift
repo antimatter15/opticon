@@ -25,6 +25,16 @@ final class MeetingDetectorTests: XCTestCase {
     XCTAssertNil(MeetingDetector.latest([]))
   }
 
+  func testShortMeetingsAreSkipped() {
+    // A 2-minute FaceTime at 5000 after a 30-minute Zoom call ending at 3000: the Zoom call.
+    let frames: [(time: TimeInterval, app: String)] = [(5120, "FaceTime"), (5000, "FaceTime"),
+                                                       (3000, "Zoom"), (2500, "Zoom"), (2000, "Zoom"), (1600, "Zoom"),
+                                                       (1200, "Zoom")]
+    XCTAssertEqual(MeetingDetector.latest(frames), .init(app: "Zoom", start: 1200, end: 3000))
+    // Only a short one: nothing.
+    XCTAssertNil(MeetingDetector.latest([(400, "FaceTime"), (200, "FaceTime")]))
+  }
+
   func testFindsMeetingInDatabase() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-meet-\(UUID())")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

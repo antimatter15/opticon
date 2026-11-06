@@ -58,15 +58,25 @@ enum MeetingDetector {
     return nil
   }
 
-  /// The latest meeting stretch from `frames` (time, label), newest first; frames of a meeting app
-  /// less than `gap` apart are one meeting.
-  static func latest(_ frames: [(time: TimeInterval, app: String)], gap: TimeInterval = 600) -> Sighting? {
-    guard let newest = frames.first else { return nil }
-    var start = newest.time
-    for f in frames.dropFirst() where f.app == newest.app {
-      if start - f.time > gap { break }
-      start = f.time
+  /// Meetings shorter than this aren't suggested (a quick call, or a meeting app glanced at).
+  static let minDuration: TimeInterval = 5 * 60
+
+  /// The latest meeting stretch from `frames` (time, label), newest first, lasting more than
+  /// `minDuration`: frames of a meeting app less than `gap` apart are one meeting.
+  static func latest(_ frames: [(time: TimeInterval, app: String)], gap: TimeInterval = 600,
+                     minDuration: TimeInterval = minDuration) -> Sighting? {
+    var i = frames.startIndex
+    while i < frames.endIndex {
+      let newest = frames[i]
+      var start = newest.time
+      var j = i + 1
+      while j < frames.endIndex, start - frames[j].time <= gap {
+        if frames[j].app == newest.app { start = frames[j].time }
+        j += 1
+      }
+      if newest.time - start > minDuration { return Sighting(app: newest.app, start: start, end: newest.time) }
+      i = j
     }
-    return Sighting(app: newest.app, start: start, end: newest.time)
+    return nil
   }
 }
