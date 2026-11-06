@@ -376,11 +376,6 @@ enum Acknowledgements {
          See the License for the specific language governing permissions and
          limitations under the License.
       """#),
-    Entry(
-      name: "screenpipe",
-      url: URL(string: "https://github.com/screenpipe/screenpipe")!,
-      note: "Ideas for privacy features came from screenpipe. No screenpipe code is included.",
-      license: nil),
   ]
 }
 

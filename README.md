@@ -77,7 +77,6 @@ Also in the app, under Settings › Acknowledgements, with full license texts.
 - The screen recorder is adapted from [Dayflow](https://github.com/JerryZLiu/Dayflow) (MIT).
 - The text search approach (tile change detection, region OCR caching) is ported from
   [Retrace](https://github.com/haseab/retrace) (MIT).
-- Ideas for privacy features came from [screenpipe](https://github.com/screenpipe/screenpipe); no screenpipe code is included.
 - The guided permission flow (System Settings opens with a card you drag Opticon's icon from) is vendored from
   [AskForPermission](https://github.com/riko2chen/AskForPermission) (MIT) in `Sources/Opticon/Vendor/AskForPermission`,
   minus its private-TCC-SPI file, which Opticon doesn't need.
