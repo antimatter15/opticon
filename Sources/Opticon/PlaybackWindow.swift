@@ -1967,10 +1967,9 @@ private struct SearchPanel: View {
           ProgressView().controlSize(.small)
         } else if !model.query.isEmpty {
           // (No result count; "No matches" shows above, where the results go.)
-          if let label = model.bookmarks.map({ $0.bookmarks.count == 1 ? "1 bookmark" : "\($0.bookmarks.count) bookmarks" })
-            ?? (TextDatabase.isSearchable(model.query) ? nil : "Keep typing…")
-          {
-            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+          if let bookmarks = model.bookmarks {
+            Text(bookmarks.bookmarks.count == 1 ? "1 bookmark" : "\(bookmarks.bookmarks.count) bookmarks")
+              .font(.system(size: 12)).foregroundStyle(.secondary)
           }
           Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
             .buttonStyle(.plain)
