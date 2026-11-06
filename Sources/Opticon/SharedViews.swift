@@ -56,13 +56,13 @@ final class PermissionState: ObservableObject {
       set(\.finderAccess, nil)
     } else {
       Task { [weak self] in
-        let status = await Task.detached { FolderGuard.permission(askUser: false) }.value
+        let status = await Task.detached { FinderQuery.permission(askUser: false) }.value
         self?.set(\.finderAccess, Self.finderAccess(status))
       }
     }
   }
 
-  static func finderAccess(_ status: OSStatus) -> FinderAccess {
+  nonisolated static func finderAccess(_ status: OSStatus) -> FinderAccess {
     switch status {
     case noErr: return .granted
     case OSStatus(errAEEventWouldRequireUserConsent): return .notAsked
@@ -74,7 +74,7 @@ final class PermissionState: ObservableObject {
   /// System Settings › Automation.
   func requestFinderAccess() {
     Task { [weak self] in
-      let status = await Task.detached { FolderGuard.permission(askUser: true) }.value
+      let status = await Task.detached { FinderQuery.permission(askUser: true) }.value
       let access = Self.finderAccess(status)
       self?.set(\.finderAccess, access)
       if access == .denied { Permissions.openAutomationSettings() }

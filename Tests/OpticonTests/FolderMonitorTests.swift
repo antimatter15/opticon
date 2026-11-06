@@ -32,17 +32,11 @@ final class ExcludedFoldersTests: XCTestCase {
     XCTAssertTrue(ExcludedFolders.contains(decomposed + "/x", folders: [composed]))
   }
 
-  func testBlockedWindows() {
-    let folders = ["/Users/me/Taxes"]
-    let visible: [CGWindowID: String] = [1: "2025", 2: "Downloads", 3: "Recents", 4: "2025", 5: "2025"]
-    let known: [CGWindowID: (title: String, folder: String?)] = [
-      1: ("2025", "/Users/me/Taxes/2025"),
-      2: ("Downloads", "/Users/me/Downloads"),
-      3: ("Recents", nil),
-      4: ("2025", "/Users/me/Photos/2025"),  // same name, different folder: recorded
-      // 5: a window Finder didn't list (e.g. a tab) titled like an excluded one: left out
-    ]
-    XCTAssertEqual(FolderGuard.blocked(visible: visible, known: known, folders: folders), [1, 5])
-    XCTAssertEqual(FolderGuard.blocked(visible: visible, known: known, folders: []), [])
+  func testMatchNamesTheExcludedFolder() {
+    let folders = ["/Users/me/Taxes", "/Users/me/Medical"]
+    XCTAssertEqual(ExcludedFolders.match("/Users/me/Medical/2025/", folders: folders), "/Users/me/Medical")
+    XCTAssertEqual(ExcludedFolders.match("/Users/me/Taxes", folders: folders), "/Users/me/Taxes")
+    XCTAssertNil(ExcludedFolders.match("/Users/me/Photos/2025", folders: folders))  // same name elsewhere
+    XCTAssertNil(ExcludedFolders.match(nil, folders: folders))  // Recents, searches: no folder
   }
 }

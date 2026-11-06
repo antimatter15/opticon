@@ -26,8 +26,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     switch state {
     case .recording: symbol = "record.circle"
     case .pausedByUser, .pausedSystem, .pausedPlayback: symbol = "pause.circle"
-    case .pausedIncognito: symbol = "eye.slash.circle"
-    case .pausedChromePermission, .pausedChromeUnresponsive, .needsScreenPermission, .notSetUp:
+    case .pausedIncognito, .pausedFolder: symbol = "eye.slash.circle"
+    case .pausedChromePermission, .pausedChromeUnresponsive, .pausedFinderPermission, .pausedFinderUnresponsive,
+      .needsScreenPermission, .notSetUp:
       symbol = "exclamationmark.circle"
     }
     let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
@@ -60,6 +61,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(note)
       }
       menu.addItem(item("Grant Accessibility Access…", #selector(grantAccessibility), icon: "lock.open"))
+    case .pausedFinderPermission:
+      menu.addItem(item("Grant Finder Access…", #selector(requestFinderAccess), icon: "lock.open"))
     default:
       break
     }
@@ -150,6 +153,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
       return "Paused — Private window open in \(b)"
     }
+    if state == .pausedFolder, let f = controller.folders.openFolder {
+      return "Paused — \(FileManager.default.displayName(atPath: f)) is open in Finder"
+    }
     if state == .pausedByUser, Settings.shared.pauseUntilCharging { return "Paused — until plugged in" }
     if state == .pausedByUser, Settings.shared.pauseUntilSleep { return "Paused — until sleep" }
     guard state == .pausedByUser, let until = Settings.shared.pauseUntil else { return state.title }
@@ -203,6 +209,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     Task {
       let ok = await controller.incognito.requestPermission()
       if !ok { Permissions.openAutomationSettings() }
+    }
+  }
+  @objc private func requestFinderAccess() {
+    Task.detached {
+      let status = FinderQuery.permission(askUser: true)
+      if PermissionState.finderAccess(status) == .denied {
+        await MainActor.run { Permissions.openAutomationSettings() }
+      }
     }
   }
   @objc private func quit() { NSApp.terminate(nil) }

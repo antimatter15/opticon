@@ -74,7 +74,7 @@ final class Settings: ObservableObject {
     didSet { defaults.set(excludedSites, forKey: "excludedSites") }
   }
 
-  /// Folders (subfolders too) whose Finder windows are never captured, as normalized paths.
+  /// Folders (subfolders too) that pause recording while open in Finder, as normalized paths.
   @Published var excludedFolders: [String] {
     didSet { defaults.set(excludedFolders, forKey: "excludedFolders") }
   }

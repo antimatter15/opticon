@@ -288,7 +288,7 @@ struct OnboardingView: View {
         }
         if !settings.excludedFolders.isEmpty, let access = perms.finderAccess, access != .granted {
           HStack {
-            Text("Without Finder access, Finder windows aren't recorded at all, since folders can't be told apart.")
+            Text("Without Finder access, recording pauses whenever Finder has a window open, since folders can't be told apart.")
               .font(.caption).foregroundStyle(.orange)
             Spacer()
             Button(access == .notAsked ? "Allow…" : "Fix…") { perms.requestFinderAccess() }.controlSize(.small)

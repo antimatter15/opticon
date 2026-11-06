@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import Foundation
 
-/// Combines the user's pause toggle, the incognito check, sleep/lock and permissions into
+/// Combines the user's pause toggle, the incognito and excluded-folder checks, sleep/lock and permissions into
 /// one state, and starts/stops the recorder to match.
 @MainActor
 final class RecordingController: ObservableObject {
@@ -12,6 +12,9 @@ final class RecordingController: ObservableObject {
     case pausedIncognito
     case pausedChromePermission
     case pausedChromeUnresponsive
+    case pausedFolder             // an excluded folder is open in Finder
+    case pausedFinderPermission   // can't ask Finder which folders are open
+    case pausedFinderUnresponsive
     case pausedSystem           // asleep, locked, screensaver
     case pausedPlayback           // Playback is open
     case needsScreenPermission
@@ -26,6 +29,9 @@ final class RecordingController: ObservableObject {
       case .pausedIncognito: return "Paused — Private window open"
       case .pausedChromePermission: return "Paused — can't check for private windows"
       case .pausedChromeUnresponsive: return "Paused — a browser isn't responding"
+      case .pausedFolder: return "Paused — Excluded folder open"
+      case .pausedFinderPermission: return "Paused — can't check Finder for excluded folders"
+      case .pausedFinderUnresponsive: return "Paused — Finder isn't responding"
       case .pausedSystem: return "Paused — screen locked"
       case .pausedPlayback: return "Paused — Playback is open"
       case .needsScreenPermission: return "Screen Recording permission needed"
@@ -39,6 +45,7 @@ final class RecordingController: ObservableObject {
 
   let recorder = ScreenRecorder()
   let incognito = IncognitoMonitor()
+  let folders = FolderMonitor()
   private let settings = Settings.shared
   private var systemPauseReasons = Set<String>()
   private var systemPaused: Bool { !systemPauseReasons.isEmpty }
@@ -52,9 +59,12 @@ final class RecordingController: ObservableObject {
       guard let self else { return false }
       // Fresh incognito check right before every frame, so nothing slips in between polls.
       if self.settings.pauseForIncognito { self.incognito.refresh() }
+      self.folders.refresh()
       self.update()
       // A browser's windows just changed and haven't been checked for private ones: skip this frame.
       if self.settings.pauseForIncognito && self.incognito.status == .checking { return false }
+      // Same for Finder's windows and excluded folders.
+      if self.folders.status == .checking { return false }
       return self.state == .recording
     }
     recorder.onError = { [weak self] msg in
@@ -83,6 +93,13 @@ final class RecordingController: ObservableObject {
       DispatchQueue.main.async { self?.recorder.intervalChanged() }
     }.store(in: &bag)
     incognito.$status.dropFirst().sink { [weak self] _ in self?.updateSoon() }.store(in: &bag)
+    settings.$excludedFolders.sink { [weak self] list in
+      guard let self else { return }
+      list.isEmpty ? self.folders.stop() : self.folders.start()
+      DispatchQueue.main.async { _ = self.folders.refresh(force: true) }  // the new list is set after willSet
+      self.updateSoon()
+    }.store(in: &bag)
+    folders.$status.dropFirst().sink { [weak self] _ in self?.updateSoon() }.store(in: &bag)
 
     observeSystem()
     if settings.pauseForIncognito { incognito.start() }
@@ -145,15 +162,15 @@ final class RecordingController: ObservableObject {
   }
 
   /// Whether audio captions may run now: the same rules as recording (set up, not paused by the
-  /// user, screen not locked or asleep, no private window or unchecked browser windows), except that
+  /// user, screen not locked or asleep, no private window, excluded folder or unchecked windows), except that
   /// Playback being open doesn't stop them; Playback only pauses screenshots.
   func audioAllowed() -> Bool {
     guard settings.onboardingComplete, !isUserPaused, !systemPaused else { return false }
     if settings.pauseForIncognito {
       incognito.refresh()
-      return incognito.status == .clear
+      guard incognito.status == .clear else { return false }
     }
-    return true
+    return folders.refresh() == .clear
   }
 
   /// Recording stops while Playback is on screen; otherwise it would only capture what's behind it.
@@ -213,6 +230,12 @@ final class RecordingController: ObservableObject {
       newState = .pausedChromePermission
     } else if settings.pauseForIncognito && incognito.status == .unresponsive {
       newState = .pausedChromeUnresponsive
+    } else if folders.status == .folderOpen {
+      newState = .pausedFolder
+    } else if folders.status == .needsPermission {
+      newState = .pausedFinderPermission
+    } else if folders.status == .unresponsive {
+      newState = .pausedFinderUnresponsive
     } else {
       newState = .recording
     }

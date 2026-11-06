@@ -132,7 +132,7 @@ struct SettingsView: View {
                          folders: $settings.excludedFolders, onAddFolder: perms.requestFinderAccess)
       if !settings.excludedFolders.isEmpty, let access = perms.finderAccess, access != .granted {
         HStack {
-          Text("Without Finder access, Finder windows aren't recorded at all (folders can't be told apart)")
+          Text("Without Finder access, recording pauses whenever Finder has a window open (folders can't be told apart)")
             .foregroundStyle(.orange)
           Spacer()
           Button(access == .notAsked ? "Allow…" : "Fix…") { perms.requestFinderAccess() }
@@ -313,7 +313,7 @@ struct ExcludedAppsEditor: View {
   @Binding var passwordManagers: Bool
   /// Website domains (browser windows showing them are left out).
   @Binding var sites: [String]
-  /// Folders (Finder windows showing them or a subfolder are left out).
+  /// Folders (recording pauses while Finder shows one of them or a folder inside).
   @Binding var folders: [String]
   /// Called after folders are added (to ask for Finder access).
   var onAddFolder: () -> Void = {}
@@ -366,7 +366,7 @@ struct ExcludedAppsEditor: View {
           .resizable().frame(width: 20, height: 20)
         Text(ExcludedFolders.abbreviated(folder)).lineLimit(1).truncationMode(.middle)
           .help(folder)
-        Text("and its subfolders, in Finder").font(.caption).foregroundStyle(.tertiary).fixedSize()
+        Text("pauses while open in Finder").font(.caption).foregroundStyle(.tertiary).fixedSize()
         Spacer()
         Button { folders.removeAll { $0 == folder } } label: { Image(systemName: "minus.circle") }
           .buttonStyle(.borderless)
@@ -429,13 +429,13 @@ struct ExcludedAppsEditor: View {
     }
   }
 
-  /// Picks folders; Finder windows showing them (or a subfolder) are left out.
+  /// Picks folders; recording pauses while Finder shows one of them (or a folder inside).
   private func addFolder() {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = true
-    panel.message = "Finder windows showing these folders, or folders inside them, won't be recorded."
+    panel.message = "Recording pauses while one of these folders, or a folder inside it, is open in Finder."
     panel.prompt = "Exclude"
     NSApp.activate(ignoringOtherApps: true)
     guard panel.runModal() == .OK else { return }
