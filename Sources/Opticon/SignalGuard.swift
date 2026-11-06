@@ -31,16 +31,26 @@ enum SignalDisappearing {
     var children: () -> [Node]
   }
 
+  enum Verdict: Equatable {
+    case disappearing
+    case clear
+    /// The chat couldn't be read (its header or message list wasn't found: Signal is slow to answer,
+    /// mid-render, or showing something else). Treated like `disappearing` (fail closed).
+    case unknown
+  }
+
   /// Whether `window` shows a disappearing-messages chat or message. Walks at most `limit` elements.
-  static func shows(_ window: Node, limit: Int = 6000) -> Bool {
+  static func verdict(_ window: Node, limit: Int = 6000) -> Verdict {
     var seen = 0
     var timerOn = false   // inside the timeline: the latest timer notice so far turned it on
-    var found = false
+    var found = false, sawHeader = false, sawTimeline = false
     func walk(_ n: Node, inTimeline: Bool, inHeader: Bool) {
       guard !found, seen < limit else { return }
       seen += 1
       let timeline = inTimeline || n.classes.contains(timelineClass)
       let header = inHeader || n.classes.contains { $0.hasPrefix(headerPrefix) }
+      sawTimeline = sawTimeline || timeline
+      sawHeader = sawHeader || header
       if header, isDuration(n.text()) { found = true; return }
       if timeline {
         if n.classes.contains(timerOffClass) { timerOn = false }
@@ -50,8 +60,12 @@ enum SignalDisappearing {
       for child in n.children() { walk(child, inTimeline: timeline, inHeader: header) }
     }
     walk(window, inTimeline: false, inHeader: false)
-    return found
+    if found { return .disappearing }
+    // Only a fully read chat (header and messages both found, the walk not cut short) counts as clear.
+    return sawHeader && sawTimeline && seen < limit ? .clear : .unknown
   }
+
+  static func shows(_ window: Node, limit: Int = 6000) -> Bool { verdict(window, limit: limit) != .clear }
 
   /// A node backed by an Accessibility element.
   static func node(_ el: AXUIElement) -> Node {

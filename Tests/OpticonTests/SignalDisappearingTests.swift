@@ -38,9 +38,17 @@ final class SignalDisappearingTests: XCTestCase {
     XCTAssertTrue(SignalDisappearing.shows(window(header: "Alex", timeline: [timerOn, message, timerOff, message])))
   }
 
-  func testTimerNoticesOutsideTheTimelineDontCount() {
-    let w = node([], [node(["module-ConversationHeader__header--clickable"], text: "Alex"), timerOn, message])
-    XCTAssertFalse(SignalDisappearing.shows(w))
+  func testUnreadableChatCountsAsDisappearing() {
+    // No message list found (Signal slow to answer, mid-render, or another view): can't tell, so pause.
+    let noTimeline = node([], [node(["module-ConversationHeader__header--clickable"], text: "Alex"), timerOn, message])
+    XCTAssertEqual(SignalDisappearing.verdict(noTimeline), .unknown)
+    XCTAssertTrue(SignalDisappearing.shows(noTimeline))
+    // No header found either.
+    XCTAssertEqual(SignalDisappearing.verdict(node([], [node([SignalDisappearing.timelineClass], [message])])), .unknown)
+    // Empty tree (reads timed out).
+    XCTAssertTrue(SignalDisappearing.shows(node()))
+    // Fully read and nothing disappearing: clear.
+    XCTAssertEqual(SignalDisappearing.verdict(window(header: "Alex", timeline: [message])), .clear)
   }
 
   func testDurations() {
@@ -64,6 +72,18 @@ final class SignalGuardProbe: XCTestCase {
               "shows disappearing:", SignalDisappearing.shows(SignalDisappearing.node(w)))
       }
       print("SIGNAL AX windows:", windows.count)
+    }
+    if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: SignalDisappearing.bundleID).first?.processIdentifier {
+      let app = AXUIElementCreateApplication(pid)
+      AXUIElementSetMessagingTimeout(app, 0.4)
+      var tally: [String: Int] = [:]
+      for _ in 0..<30 {
+        for w in (SignalDisappearing.attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+          tally["\(SignalDisappearing.verdict(SignalDisappearing.node(w)))", default: 0] += 1
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+      }
+      print("SIGNAL verdicts over 30 checks:", tally)
     }
     let guardian = SignalGuard()
     for i in 1...3 {
