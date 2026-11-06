@@ -490,6 +490,9 @@ struct FingertipSwipeIcon: View {
   static let along = CGVector(dx: -sin(theta), dy: -cos(theta))
   static let across = CGVector(dx: cos(theta), dy: -sin(theta))
   static let shift = CGVector(dx: 61 * cos(theta) * cos(theta), dy: -61 * cos(theta) * sin(theta))
+  /// The trackpad's vertical middle (it spans 0.5…344 of 505): what lines up with neighbors centered
+  /// next to it, rather than the middle of the whole icon (the hand hangs below the pad).
+  static let trackpadCenter: CGFloat = 172.25 / 505
 
   var body: some View {
     let k = size / Self.box.height
@@ -511,6 +514,7 @@ struct FingertipSwipeIcon: View {
       .frame(width: frame.width, height: frame.height, alignment: .topLeading)
     }
     .frame(width: frame.width, height: frame.height)
+    .alignmentGuide(VerticalAlignment.center) { $0.height * Self.trackpadCenter }
     .accessibilityElement()
     .accessibilityLabel("Two fingers on the trackpad")
   }
