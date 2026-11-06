@@ -79,7 +79,6 @@ final class PIIRedactionTests: XCTestCase {
     let ok = [
       "4242 4242 4242 4241",            // fails Luhn
       "Order 1234567890123",            // not a card prefix / fails Luhn
-      "Call 555-123-4567",              // phone, not SSN
       "000-12-3456", "666-12-3456",     // invalid SSN areas
       "123456789",                      // bare 9 digits
       "Version 10.15.7, build 19H2",
@@ -89,6 +88,54 @@ final class PIIRedactionTests: XCTestCase {
       "1.5555555555554444",             // a decimal, not a card
     ]
     for s in ok { XCTAssertFalse(SecretPatterns.containsSecret(s, kinds: .pii), s) }
+  }
+
+  func testDetectsContactDetailsAndIDs() {
+    // (text, the part that must be redacted)
+    let cases: [(String, String)] = [
+      ("Email jane.doe+news@example.co.uk today", "jane.doe+news@example.co.uk"),
+      ("From: kevin@eponymous.dev", "kevin@eponymous.dev"),
+      ("Call (415) 555-0132 now", "(415) 555-0132"),
+      ("cell 415-555-0132", "415-555-0132"),
+      ("tel +1 415.555.0132", "+1 415.555.0132"),
+      ("London +44 20 7946 0958", "+44 20 7946 0958"),
+      ("Berlin: +49 (30) 1234567", "+49 (30) 1234567"),
+      ("NI number AB 12 34 56 C", "AB 12 34 56 C"),
+      ("Connected from 8.8.4.4 at noon", "8.8.4.4"),
+      ("DOB: 04/12/1987", "04/12/1987"),
+      ("Date of birth 1987-04-12", "1987-04-12"),
+      ("Born March 4, 1987 in Ohio", "March 4, 1987"),
+      ("Passport No.: X1234567", "X1234567"),
+      ("Driver's License # D123-4567-8901", "D123-4567-8901"),
+      ("Account number: 000123456789", "000123456789"),
+      ("Routing #021000021", "021000021"),
+      ("Policy number POL-88812345", "POL-88812345"),
+      ("Ship to 1600 Amphitheatre Parkway, Mountain View, CA 94043", "1600 Amphitheatre Parkway"),
+    ]
+    for (text, secret) in cases {
+      let out = SecretPatterns.scrub(text, kinds: .pii)
+      XCTAssertFalse(out.contains(secret), "\(text) → \(out)")
+      XCTAssertTrue(out.contains("[REDACTED]"), text)
+    }
+  }
+
+  func testLeavesOtherTextAlone() {
+    let ok = [
+      "Version 1.2.3 and 10.15.7",
+      "Server at 192.168.1.20 and 127.0.0.1",   // private / loopback
+      "Released 2026-11-04 at 15:30",
+      "Order #12345 shipped",
+      "Account settings",                        // a label with no number
+      "Account: kevin",                           // no digits
+      "Born in 1987",                             // a year, not a date of birth
+      "Issue 404 at line 1234",
+      "Mountain View, CA 94043",                  // a city and ZIP, no street
+      "user@localhost",                           // no domain
+      "ratio 3:2, size 1920x1080",
+      "+1",
+      "Phone: 555-0132",                          // too short
+    ]
+    for s in ok { XCTAssertFalse(SecretPatterns.containsSecret(s, kinds: .pii), "\(s) → \(SecretPatterns.scrub(s, kinds: .pii))") }
   }
 
   func testKindsAreIndependent() {

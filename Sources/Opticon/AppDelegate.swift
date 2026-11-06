@@ -266,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       if var c = ctx {
         c.url = c.url.map { SecretPatterns.scrub($0, kinds: kinds) }
         c.window = c.window.map { SecretPatterns.scrub($0, kinds: kinds) }
+        c.document = c.document.map { SecretPatterns.scrub($0, kinds: kinds) }
         c.windows = c.windows.map { .init(app: $0.app, title: $0.title.map { SecretPatterns.scrub($0, kinds: kinds) }) }
         ctx = c
       }

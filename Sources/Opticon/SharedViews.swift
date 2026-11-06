@@ -171,7 +171,8 @@ struct RedactionToggles: View {
 
   var body: some View {
     toggle("API keys and tokens", "Keys like sk-…, AKIA…, ghp_… and passwords in config files.", $settings.redactSecrets)
-    toggle("Personal information", "Credit card numbers, Social Security numbers and bank account numbers (IBAN).",
+    toggle("Personal information", "Email addresses, phone numbers, street addresses, card and bank account numbers, "
+             + "Social Security and other ID numbers, passport and license numbers, dates of birth and IP addresses.",
            $settings.redactPII)
   }
 

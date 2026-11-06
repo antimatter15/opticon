@@ -3,14 +3,16 @@ import Foundation
 import Vision
 
 /// Recognizes sensitive text with a few simple patterns: API keys and tokens, and personal
-/// information (card numbers, Social Security numbers, IBANs). Numbers are checksum-validated
-/// where the format has one, to keep ordinary numbers on screen from being blacked out.
+/// information (emails, phone numbers, street addresses, card numbers, Social Security and other
+/// national ID numbers, bank details, dates of birth, passport and license numbers, IP addresses).
+/// Numbers are checksum-validated where the format has one, and ID numbers without a fixed format
+/// only count after a label ("Passport No.:"), to keep ordinary numbers on screen from being blacked out.
 enum SecretPatterns {
   struct Kinds: OptionSet, Sendable {
     let rawValue: Int
     /// API keys, access tokens, passwords in `key = value` assignments.
     static let secrets = Kinds(rawValue: 1)
-    /// Personally identifiable information: payment cards, US SSNs, IBANs.
+    /// Personally identifiable information: contact details, government and financial ID numbers, …
     static let pii = Kinds(rawValue: 2)
     static let all: Kinds = [.secrets, .pii]
   }
@@ -44,7 +46,26 @@ enum SecretPatterns {
     p(#"(?<![\d\-])(?!000|666|9\d\d)\d{3}([\- ])(?!00)\d{2}\1(?!0000)\d{4}(?![\d\-])"#, .pii),
     // IBAN, optionally in groups of four; mod-97 checked.
     p(#"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b"#, .pii, valid: isIBAN),
+    // Email address.
+    p(#"(?<![\w.%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,24}\b"#, .pii),
+    // North American phone number, with separators: (415) 555-0132, 415-555-0132, +1 415.555.0132.
+    p(#"(?<![\w.+\-/])(?:\+?1[ .\-]?)?(?:\([2-9]\d{2}\)[ .\-]?|[2-9]\d{2}[ .\-])[2-9]\d{2}[ .\-]\d{4}(?![\w\-/]|\.\d)"#, .pii),
+    // International phone number written with a +: +44 20 7946 0958, +49 (30) 1234567; 8–15 digits.
+    p(#"(?<![\w+])\+[1-9]\d{0,2}(?:[ .\-]?\(?\d{1,5}\)?){2,6}(?![\w\-/])"#, .pii, valid: isInternationalPhone),
+    // UK National Insurance number: AB 12 34 56 C.
+    p(#"\b[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D]\b"#, .pii),
+    // Public IPv4 address (not private, loopback or link-local ranges).
+    p(#"(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\w.])"#, .pii, valid: isPublicIPv4),
+    // Date of birth, after a label: "DOB: 04/12/1987", "Date of birth 1987-04-12", "Born March 4, 1987".
+    p(#"(?i)(?<=\b(?:dob|d\.o\.b\.?|date of birth|birth ?date|birthday|born(?: on)?)[:\s]{1,3})(?:\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{2}-\d{2}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9}\.? \d{4})"#, .pii),
+    // ID numbers with no fixed format, only after a label: passport, driver's license, bank account and
+    // routing numbers, tax IDs, national IDs, medical record and insurance policy numbers.
+    p(#"(?i)(?<=\b(?:passport|driver'?s? ?licen[cs]e|licen[cs]e|dl|account|acct|routing|aba|sort code|policy|member|patient|medical record|mrn|nhs|ein|tax ?id|tin|itin|national ?id|id card|social insurance|sin|personal ?id)(?: ?(?:no\.?|number|num|#|id))?[:#\s]{1,3})(?=[A-Z0-9\-]*\d)[A-Z0-9][A-Z0-9\-]{4,19}\b"#, .pii, valid: isLabeledID),
   ].compactMap { $0 }
+
+  /// Street addresses ("1600 Amphitheatre Parkway, Mountain View, CA 94043"), found by the system's
+  /// address detector, which knows street, city and postal code layouts.
+  private static let addressDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.address.rawValue)
 
   /// Character ranges of sensitive text of the given kinds in `text`.
   static func ranges(in text: String, kinds: Kinds = .all) -> [Range<String.Index>] {
@@ -55,6 +76,12 @@ enum SecretPatterns {
         guard let r = Range(m.range, in: text), pat.isValid(String(text[r])),
           !out.contains(where: { $0.overlaps(r) })
         else { continue }
+        out.append(r)
+      }
+    }
+    if kinds.contains(.pii), let detector = addressDetector {
+      for m in detector.matches(in: text, range: ns) {
+        guard let r = Range(m.range, in: text), isStreetAddress(m), !out.contains(where: { $0.overlaps(r) }) else { continue }
         out.append(r)
       }
     }
@@ -81,6 +108,33 @@ enum SecretPatterns {
       sum += v > 9 ? v - 9 : v
     }
     return sum % 10 == 0
+  }
+
+  /// A detected address with a street (a house number and street name), not just a city or a ZIP code.
+  private static func isStreetAddress(_ m: NSTextCheckingResult) -> Bool {
+    guard let street = m.addressComponents?[.street] else { return false }
+    return street.contains(where: \.isNumber) && street.contains(where: \.isLetter)
+  }
+
+  static func isInternationalPhone(_ s: String) -> Bool {
+    (8...15).contains(s.filter(\.isNumber).count)
+  }
+
+  /// Not private (10/8, 172.16/12, 192.168/16), loopback, link-local, unspecified or broadcast.
+  static func isPublicIPv4(_ s: String) -> Bool {
+    let o = s.split(separator: ".").compactMap { Int($0) }
+    guard o.count == 4 else { return false }
+    switch (o[0], o[1]) {
+    case (0, _), (10, _), (127, _), (169, 254), (192, 168), (255, _): return false
+    case (172, 16...31): return false
+    default: return o[0] < 224  // not multicast / reserved
+    }
+  }
+
+  /// A labeled ID value: has a digit, and isn't a plain year or a short count.
+  static func isLabeledID(_ s: String) -> Bool {
+    let digits = s.filter(\.isNumber).count
+    return digits >= 4 && !(s.count == 4 && digits == 4)
   }
 
   static func isIBAN(_ s: String) -> Bool {
