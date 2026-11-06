@@ -130,7 +130,7 @@ final class AgentRunnerTests: XCTestCase {
                                    steps: ["$ sqlite3 -readonly opticon.sqlite \"SELECT … FROM lines_fts WHERE lines_fts MATCH 'error'\""],
                                    running: true))
     for _ in 0..<200 where runner.available.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
-    model.query = "terminal error"
+    model.query = ProcessInfo.processInfo.environment["OPTICON_RENDER_QUERY"] ?? "terminal error"
     try await Task.sleep(nanoseconds: 1_500_000_000)
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
     try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)

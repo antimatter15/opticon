@@ -400,6 +400,7 @@ final class PlaybackModel: ObservableObject {
     let runner = AgentRunner.shared
     guard bookmarks == nil, !q.isEmpty, runner.activeAgent != nil else { return false }
     runner.submit(q, storage: folder, viewing: currentTime)
+    query = ""  // sent: the bar is ready for the next search or question
     return true
   }
 
@@ -1912,8 +1913,14 @@ private struct SearchPanel: View {
           }
         }
         Divider()
+      } else if model.bookmarks == nil, !model.searching, TextDatabase.isSearchable(model.query) {
+        // Searched, nothing found: said where the results would be.
+        Text("No matches")
+          .font(.system(size: 13)).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 14).padding(.vertical, 10)
+        Divider()
       }
-
   }
 
   var body: some View {
@@ -1958,10 +1965,12 @@ private struct SearchPanel: View {
         if model.searching {
           ProgressView().controlSize(.small)
         } else if !model.query.isEmpty {
-          Text(model.bookmarks.map { $0.bookmarks.count == 1 ? "1 bookmark" : "\($0.bookmarks.count) bookmarks" }
-               ?? (!TextDatabase.isSearchable(model.query) ? "Keep typing…"
-                   : model.hits.isEmpty ? "No matches" : "\(model.hits.count)\(model.hits.count >= 300 ? "+" : "") results"))
-            .font(.system(size: 12)).foregroundStyle(.secondary)
+          // (No result count; "No matches" shows above, where the results go.)
+          if let label = model.bookmarks.map({ $0.bookmarks.count == 1 ? "1 bookmark" : "\($0.bookmarks.count) bookmarks" })
+            ?? (TextDatabase.isSearchable(model.query) ? nil : "Keep typing…")
+          {
+            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+          }
           Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
             .buttonStyle(.plain)
         }
