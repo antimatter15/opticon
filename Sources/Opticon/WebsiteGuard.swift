@@ -22,7 +22,7 @@ enum ExcludedSites {
 }
 
 /// Finds visible browser windows whose current page is on an excluded site, so they can be
-/// left out of the capture. Reads each window's page URL through Accessibility.
+/// paused for. Reads each window's page URL through Accessibility.
 final class WebsiteGuard: @unchecked Sendable {
   private let queue = DispatchQueue(label: "opticon.website-guard", qos: .userInitiated)
   private let lock = NSLock()

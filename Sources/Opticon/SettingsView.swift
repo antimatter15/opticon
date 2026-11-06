@@ -140,7 +140,7 @@ struct SettingsView: View {
       }
       if !settings.excludedSites.isEmpty && !perms.accessibility {
         HStack {
-          Text("Without Accessibility, browser windows aren't recorded at all (websites can't be told apart)")
+          Text("Without Accessibility, recording pauses whenever a browser window is on screen (websites can't be told apart)")
             .foregroundStyle(.orange)
           Spacer()
           GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() }
@@ -311,7 +311,7 @@ struct ExcludedAppsEditor: View {
   @Binding var privateContent: Bool
   /// The built-in "Password Managers" entry (on/off), shown as the first row of the list.
   @Binding var passwordManagers: Bool
-  /// Website domains (browser windows showing them are left out).
+  /// Website domains (recording pauses while a browser window shows one).
   @Binding var sites: [String]
   /// Folders (recording pauses while Finder shows one of them or a folder inside).
   @Binding var folders: [String]

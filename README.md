@@ -23,19 +23,19 @@ with local text search and a full-screen Playback.
   browsers' window IDs and is skipped if a new window hasn't been checked yet. Without Accessibility, Chrome falls back
   to Apple Events and Safari counts as private while it's open.
 - **Never record these apps, websites and folders**: password managers (built-in list), apps you pick, website
-  domains (subdomains included) and folders (subfolders included). Browser windows showing an excluded site are left
-  out of the frame individually (each window's page URL is read via Accessibility and matched to its window ID);
-  their titles, URLs and text aren't saved. Without Accessibility, pages can't be told apart, so every browser window
-  is left out. Finder windows showing an excluded folder are left out the same way: Finder is asked over Apple Events
-  (`id` and `URL of target` of every Finder window, about 30 ms) while it's the frontmost app, or when a visible
-  Finder window's title no longer matches the last answer; otherwise the last answer is reused. Accessibility can't
-  name an empty folder, hence Apple Events. Without Finder access (asked for when the first folder is added), every
-  Finder window is left out. Privacy checks fail closed: if a private-window, website or folder check can't complete,
-  that frame isn't saved.
-- **Photos' Hidden and Recently Deleted albums and Finder's Trash** are left out: while Photos' selected sidebar item
-  (read via Accessibility) is one of them, Photos' windows are excluded from the capture, and Finder windows titled
-  "Trash" are excluded individually; everything else keeps recording. Private browsing, these albums and the Trash
-  share one "Private Windows" entry in the never-record list.
+  domains (subdomains included) and folders (subfolders included). Recording pauses while any of them is on screen
+  (any display; minimized windows, hidden apps and other Spaces don't count), with the reason in the menu bar
+  ("Paused — Password manager on screen"); it resumes on its own when it's gone. Apps count when they have a real
+  window on screen (not a menu bar icon or a window under 50 pt); excluded apps are also always left out of the
+  image, for what that check skips. Websites: each browser window's page URL is read via Accessibility; without
+  it, pages can't be told apart, so any browser window on screen pauses. Folders: Finder is asked over Apple Events
+  (`id` and `URL of target` of every Finder window, about 30 ms) while it's the frontmost app, or when its on-screen
+  windows' IDs or titles change; Accessibility can't name an empty folder, hence Apple Events. Without Finder access
+  (asked for when the first folder is added), any Finder window on screen pauses. Privacy checks fail closed: if a
+  private-window, website or folder check can't complete, that frame isn't saved.
+- **Photos' Hidden and Recently Deleted albums and Finder's Trash** pause recording the same way: while Photos'
+  selected sidebar item (read via Accessibility) is one of them and Photos is on screen, or a Finder window titled
+  "Trash" is. Private browsing, these albums and the Trash share one "Private Windows" entry in the never-record list.
 - **Redaction (beta, both off by default)**: *API keys and tokens* (sk-…, AKIA…, ghp_…, xox…, Stripe, Google, JWTs,
   `api_key = …`) and *personal information* (Luhn-checked card numbers, US SSNs written with dashes or spaces,
   mod-97-checked IBANs). Matches are painted black in the saved frame and replaced with `[REDACTED]` in searchable text.

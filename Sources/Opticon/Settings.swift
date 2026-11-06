@@ -101,7 +101,7 @@ final class Settings: ObservableObject {
   /// The password managers covered, as shown to the user.
   /// What the "Private" exclusion covers, for display.
   nonisolated static let privateContentDescription =
-    "Pauses while a Chrome Incognito, Safari or Firefox private window is open. Leaves out Photos' Hidden and Recently Deleted albums and the Trash."
+    "Pauses while a Chrome Incognito, Safari or Firefox private window is open, and while Photos' Hidden or Recently Deleted album or the Trash is on screen."
 
   nonisolated static let passwordManagerDisplayNames = [
     "1Password", "Apple Passwords", "Keychain Access", "Bitwarden", "KeePassXC", "KeePassium", "MacPass",

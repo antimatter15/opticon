@@ -13,6 +13,7 @@ final class RecordingController: ObservableObject {
     case pausedChromePermission
     case pausedChromeUnresponsive
     case pausedFolder             // an excluded folder is open in Finder
+    case pausedExcluded           // an excluded app, website, Photos album or the Trash is on screen
     case pausedFinderPermission   // can't ask Finder which folders are open
     case pausedFinderUnresponsive
     case pausedSystem           // asleep, locked, screensaver
@@ -30,6 +31,7 @@ final class RecordingController: ObservableObject {
       case .pausedChromePermission: return "Paused — can't check for private windows"
       case .pausedChromeUnresponsive: return "Paused — a browser isn't responding"
       case .pausedFolder: return "Paused — Excluded folder open in Finder"
+      case .pausedExcluded: return "Paused — Excluded content on screen"
       case .pausedFinderPermission: return "Paused — can't check Finder for excluded folders"
       case .pausedFinderUnresponsive: return "Paused — Finder isn't responding"
       case .pausedSystem: return "Paused — screen locked"
@@ -42,6 +44,8 @@ final class RecordingController: ObservableObject {
 
   @Published private(set) var state: State = .notSetUp
   @Published private(set) var lastError: String?
+  /// What excluded thing is on screen while `state == .pausedExcluded` (the recorder keeps checking).
+  @Published private(set) var exclusion: ExclusionReason?
 
   let recorder = ScreenRecorder()
   let incognito = IncognitoMonitor()
@@ -65,7 +69,13 @@ final class RecordingController: ObservableObject {
       if self.settings.pauseForIncognito && self.incognito.status == .checking { return false }
       // Same for Finder's windows and excluded folders.
       if self.folders.status == .checking { return false }
-      return self.state == .recording
+      // While something excluded is on screen the recorder keeps ticking, to notice when it's gone.
+      return self.state == .recording || self.state == .pausedExcluded
+    }
+    recorder.onExclusion = { [weak self] reason in
+      guard let self, self.exclusion != reason else { return }
+      self.exclusion = reason
+      self.update()
     }
     recorder.onError = { [weak self] msg in
       guard let self else { return }
@@ -170,7 +180,7 @@ final class RecordingController: ObservableObject {
       incognito.refresh()
       guard incognito.status == .clear else { return false }
     }
-    return folders.refresh() == .clear
+    return exclusion == nil && folders.refresh() == .clear
   }
 
   /// Recording stops while Playback is on screen; otherwise it would only capture what's behind it.
@@ -236,15 +246,19 @@ final class RecordingController: ObservableObject {
       newState = .pausedFinderPermission
     } else if folders.status == .unresponsive {
       newState = .pausedFinderUnresponsive
+    } else if exclusion != nil {
+      newState = .pausedExcluded
     } else {
       newState = .recording
     }
 
     if newState != state { state = newState }
-    if newState == .recording {
+    if newState == .recording || newState == .pausedExcluded {
       recorder.start()
     } else {
       recorder.stop()
+      // Checked again when recording resumes.
+      if exclusion != nil { exclusion = nil }
     }
   }
 

@@ -283,7 +283,7 @@ struct OnboardingView: View {
             .font(.caption).foregroundStyle(.orange)
         }
         if !settings.excludedSites.isEmpty && !perms.accessibility {
-          Text("Without Accessibility, browser windows aren't recorded at all, since websites can't be told apart.")
+          Text("Without Accessibility, recording pauses whenever a browser window is on screen, since websites can't be told apart.")
             .font(.caption).foregroundStyle(.orange)
         }
         if !settings.excludedFolders.isEmpty, let access = perms.finderAccess, access != .granted {

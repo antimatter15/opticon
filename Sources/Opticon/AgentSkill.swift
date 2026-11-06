@@ -283,8 +283,8 @@ enum AgentSkill {
 
     Movement is thinned: points that straight-line interpolation (in time) reproduces within 2 points are dropped,
     so the pointer's position at any moment is the linear interpolation between neighboring events. Nothing is
-    recorded over windows left out of the image (private windows, password managers, excluded apps and sites, the
-    Trash, Opticon), or while recording is paused. The keyboard is never recorded.
+    recorded over Opticon's own windows, or while recording is paused (including while a private window, password
+    manager, excluded app, site or folder, or the Trash is on screen). The keyboard is never recorded.
 
     Clicks, with what was clicked, newest first:
     ```sql

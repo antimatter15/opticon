@@ -27,20 +27,20 @@ enum ExcludedFolders {
   static func abbreviated(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 }
 
-/// Watches Finder for a window showing an excluded folder (or a folder inside one); recording pauses
-/// while one is open, like it does for a private browser window.
+/// Watches Finder for a window on screen showing an excluded folder (or a folder inside one);
+/// recording pauses while there is one. Minimized windows and other Spaces don't count.
 ///
 /// Finder says what folder a window shows only over Apple Events (Accessibility exposes the items'
 /// URLs but not the folder's, so an empty folder is invisible to it). Asking costs about 30 ms, so
 /// Finder is asked only when it's the frontmost app (where folders change) or when its windows'
-/// IDs or titles changed since the last answer (opened, closed, or moved to another folder). Windows
+/// IDs or titles changed since the last answer (opened, closed, shown, hidden, or moved to another folder). Windows
 /// that changed and haven't been checked yet hold off recording (`checking`) until they are.
 @MainActor
 final class FolderMonitor: ObservableObject {
   enum Status: Equatable {
-    case clear            // no Finder window shows an excluded folder
+    case clear            // no Finder window on screen shows an excluded folder
     case folderOpen       // one does
-    case needsPermission  // Finder has windows but Opticon may not ask it (fail safe: treated as open)
+    case needsPermission  // Finder has windows on screen but Opticon may not ask it (fail safe: treated as open)
     case checking         // Finder's windows changed and haven't been checked yet (frames are skipped)
     case unresponsive     // Finder hasn't answered for a while (fail safe: treated as open)
   }
@@ -101,7 +101,7 @@ final class FolderMonitor: ObservableObject {
     }
     let fingerprint = Self.windowFingerprint(pid: app.processIdentifier)
     guard !fingerprint.isEmpty else {
-      // No Finder windows at all: nothing can be showing a folder.
+      // No Finder windows on screen: nothing visible can be showing a folder.
       checkedFingerprint = fingerprint
       set(.clear)
       return status
@@ -129,12 +129,14 @@ final class FolderMonitor: ObservableObject {
   private func check(fingerprint: [String], folders: [String]) {
     checkStartedAt = Date()
     let finder = finder
+    let onScreen = Set(fingerprint.compactMap { CGWindowID($0.prefix { $0 != ":" }) })
     worker.async {
       let result: Result
       if FinderQuery.permission(askUser: false) != noErr {
         result = .noPermission
       } else if let windows = finder.folders() {
-        result = windows.values.contains { ExcludedFolders.contains($0, folders: folders) } ? .folderOpen : .clear
+        let showing = windows.contains { id, folder in onScreen.contains(id) && ExcludedFolders.contains(folder, folders: folders) }
+        result = showing ? .folderOpen : .clear
       } else {
         result = .failed
       }
@@ -178,10 +180,10 @@ final class FolderMonitor: ObservableObject {
     if status != s { status = s }
   }
 
-  /// Every normal Finder window (on any Space, minimized too) as "ID:title", sorted. A window that
-  /// changes folder changes title, so this changes whenever what Finder shows might have.
+  /// Finder's normal windows on screen as "ID:title", sorted. A window that changes folder changes
+  /// title, so this changes whenever what Finder shows might have.
   private static func windowFingerprint(pid: pid_t) -> [String] {
-    let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     return list.compactMap { w -> String? in
       guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
         let id = w[kCGWindowNumber as String] as? CGWindowID,

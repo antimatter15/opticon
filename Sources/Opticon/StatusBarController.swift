@@ -19,6 +19,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     menu.delegate = self
     statusItem.menu = menu
     controller.$state.sink { [weak self] s in self?.updateIcon(s) }.store(in: &bag)
+    // The reason can change while the state stays .pausedExcluded (e.g. 1Password, then a website).
+    controller.$exclusion.sink { [weak self] _ in
+      DispatchQueue.main.async { if let self { self.updateIcon(self.controller.state) } }
+    }.store(in: &bag)
   }
 
   private func updateIcon(_ state: RecordingController.State) {
@@ -26,7 +30,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     switch state {
     case .recording: symbol = "record.circle"
     case .pausedByUser, .pausedSystem, .pausedPlayback: symbol = "pause.circle"
-    case .pausedIncognito, .pausedFolder: symbol = "eye.slash.circle"
+    case .pausedIncognito, .pausedFolder, .pausedExcluded: symbol = "eye.slash.circle"
     case .pausedChromePermission, .pausedChromeUnresponsive, .pausedFinderPermission, .pausedFinderUnresponsive,
       .needsScreenPermission, .notSetUp:
       symbol = "exclamationmark.circle"
@@ -36,7 +40,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
       .withSymbolConfiguration(config)
     image?.isTemplate = true
     statusItem.button?.image = image
-    statusItem.button?.toolTip = "Opticon — \(state.title)"
+    statusItem.button?.toolTip = "Opticon — \(headerTitle(state))"
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -150,6 +154,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
   /// Header text, with a live countdown during a timed pause.
   private func headerTitle(_ state: RecordingController.State) -> String {
+    if state == .pausedExcluded, let reason = controller.exclusion { return reason.title }
     if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
       return "Paused — Private window open in \(b)"
     }

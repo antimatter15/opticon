@@ -603,7 +603,7 @@ final class PhotosGuard: @unchecked Sendable {
   }
 }
 
-/// Finder windows showing the Trash, which are left out of recordings like private windows.
+/// Finder windows showing the Trash, which pause recording while on screen.
 enum TrashGuard {
   static let finderBundleID = "com.apple.finder"
 
