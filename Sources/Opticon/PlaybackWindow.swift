@@ -1950,9 +1950,13 @@ private struct SearchPanel: View {
           Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
             .buttonStyle(.plain)
         }
-        // Ask Claude Code / Codex (only when one is installed).
-        if !model.query.trimmingCharacters(in: .whitespaces).isEmpty, model.bookmarks == nil, runner.activeAgent != nil {
-          AgentAskButton(runner: runner) { model.askAgent() }
+        // Ask Claude Code / Codex (only when one is installed). With nothing typed it's dimmed and
+        // clicking it puts the cursor in the field.
+        if model.bookmarks == nil, runner.activeAgent != nil {
+          let empty = model.query.trimmingCharacters(in: .whitespaces).isEmpty
+          AgentAskButton(runner: runner, dimmed: empty) {
+            if empty { focused = true } else { model.askAgent() }
+          }
         }
         // Always last, so the ring stays pinned to the right edge.
         if model.indexPending > 0 {

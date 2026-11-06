@@ -6,6 +6,8 @@ import SwiftUI
 /// NSMenu, since menus open below Playback's screen-saver-level panel.
 struct AgentAskButton: View {
   @ObservedObject var runner: AgentRunner
+  /// Nothing typed yet: shown quieter.
+  var dimmed = false
   let ask: () -> Void
   @State private var picking = false
   @State private var hovered = false
@@ -23,7 +25,7 @@ struct AgentAskButton: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Ask \(agent.name) about your screen history (Return)")
+        .help(dimmed ? "Type a question, then Return to ask \(agent.name)" : "Ask \(agent.name) about your screen history (Return)")
         if runner.availableAgents.count > 1 {
           Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 14)
           Button { picking.toggle() } label: {
@@ -35,8 +37,9 @@ struct AgentAskButton: View {
           .help("Choose the agent")
         }
       }
-      .foregroundStyle(.primary)
-      .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(hovered ? 0.55 : 0.4)))
+      .background(RoundedRectangle(cornerRadius: 6)
+        .fill(dimmed ? Color.white.opacity(hovered ? 0.16 : 0.1) : Color.accentColor.opacity(hovered ? 0.55 : 0.4)))
+      .foregroundStyle(dimmed ? .secondary : .primary)
       .onHover { hovered = $0 }
       .overlay(alignment: .bottomTrailing) {
         if picking {
