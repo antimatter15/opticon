@@ -24,8 +24,13 @@ final class RenderTests: XCTestCase {
       try snapshot(view, size: NSSize(width: 760, height: 520), to: out.appendingPathComponent("onboarding-\(step.rawValue).png"))
     }
     let ctl = RecordingController()
-    try snapshot(SettingsView(settings: Settings.shared, perms: perms, controller: ctl, status: IndexStatus(), runSetup: {}, height: 1500),
-                 size: NSSize(width: 520, height: 1500), to: out.appendingPathComponent("settings.png"))
+    let savedTab = UserDefaults.standard.string(forKey: "settingsTab")
+    defer { UserDefaults.standard.set(savedTab, forKey: "settingsTab") }
+    for tab in SettingsTab.allCases {
+      UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab")
+      try snapshot(SettingsView(settings: Settings.shared, perms: perms, controller: ctl, status: IndexStatus(), runSetup: {}, height: 820),
+                   size: NSSize(width: 520, height: 820), to: out.appendingPathComponent("settings-\(tab.rawValue).png"))
+    }
     try snapshot(Form { Section("Acknowledgements") { AcknowledgementsList() } }.formStyle(.grouped),
                  size: NSSize(width: 520, height: 420), to: out.appendingPathComponent("settings-acknowledgements.png"))
   }

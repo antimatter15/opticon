@@ -1,6 +1,35 @@
 import UniformTypeIdentifiers
 import SwiftUI
 
+enum SettingsTab: String, CaseIterable, Identifiable {
+  case general, privacy, audio, storage, playback, agents, about
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .general: return "General"
+    case .privacy: return "Privacy"
+    case .audio: return "Audio"
+    case .storage: return "Storage"
+    case .playback: return "Playback"
+    case .agents: return "Agents"
+    case .about: return "About"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .general: return "gearshape"
+    case .privacy: return "hand.raised"
+    case .audio: return "waveform"
+    case .storage: return "internaldrive"
+    case .playback: return "play.rectangle"
+    case .agents: return "sparkles"
+    case .about: return "info.circle"
+    }
+  }
+}
+
 struct SettingsView: View {
   @ObservedObject var settings: Settings
   @ObservedObject var perms: PermissionState
@@ -10,185 +39,29 @@ struct SettingsView: View {
   var deleteAll: () -> Void = {}
   /// Window height (renders use a taller one to show everything).
   var height: CGFloat = 680
+  /// The tab shown (the last one used).
+  @AppStorage("settingsTab") var tab: SettingsTab = .general
 
   @State private var usage: Int64?
   @State private var loginError: String?
 
   var body: some View {
-    Form {
-      Section("Recording") {
-        HStack {
-          Text("Status")
-          Spacer()
-          Text(controller.state.title).foregroundStyle(.secondary)
-        }
-        Picker("Capture", selection: $settings.captureInterval) {
-          ForEach(Settings.intervalOptions, id: \.self) { Text(Settings.label(forInterval: $0)).tag($0) }
-        }
-        Picker("Quality", selection: $settings.quality) {
-          ForEach(CaptureQuality.allCases) { Text($0.label).tag($0) }
-        }
-        Toggle(isOn: $settings.recordInput) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Record mouse clicks, movement and scrolling")
-            Text("Stored with each frame. Nothing is kept for windows that aren't recorded, and the keyboard is never watched.")
-              .font(.caption).foregroundStyle(.secondary)
-          }
-        }
-        if !perms.screenRecording {
-          HStack {
-            Text("Screen Recording access is off").foregroundStyle(.orange)
-            Spacer()
-            GrantPermissionButton(kind: .screenRecording) { _ in perms.refresh() }
-          }
+    VStack(spacing: 0) {
+      tabBar
+      Divider()
+      Form {
+        switch tab {
+        case .general: general
+        case .privacy: privacy
+        case .audio: audio
+        case .storage: storage
+        case .playback: playback
+        case .agents: agents
+        case .about: about
         }
       }
-
-      Section("Audio") {
-        if #available(macOS 14.2, *) { CaptionsToggle(settings: settings) }
-        MeetingCaptionsToggle(settings: settings)
-        if settings.captureAudio || settings.captureMeetingAudio || settings.keepRawAudio {
-          Toggle(isOn: $settings.keepRawAudio) {
-            VStack(alignment: .leading, spacing: 2) {
-              HStack(spacing: 6) { Text("Keep raw audio"); BetaBadge() }
-              Text("For testing: also saves the captioned audio, lossless, in the Audio folder of your recordings. Uses about 100 MB per hour for each of system audio and the microphone.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-          }
-        }
-      }
-
-      Section("Storage") {
-        FolderPicker(folder: $settings.storageFolder)
-        Picker("Keep recordings for", selection: $settings.retentionDays) {
-          ForEach(Settings.retentionOptions, id: \.self) { Text(Settings.label(forRetention: $0)).tag($0) }
-        }
-        HStack {
-          Text("Space used")
-          Spacer()
-          Text(usage.map(formatBytes) ?? "Calculating…").foregroundStyle(.secondary)
-        }
-        HStack {
-          Spacer()
-          Button("Delete All Recordings…", role: .destructive) {
-            deleteAll()
-          }
-        }
-      }
-
-      Section("Search") {
-        Toggle("Read text on screen (OCR) so Playback can search it", isOn: $settings.ocrEnabled)
-        Toggle("Prefer apps' own text where available (Accessibility)", isOn: $settings.useAccessibilityText)
-          .disabled(!settings.ocrEnabled)
-        Text("On battery, new frames are read with faster, lighter recognition and re-read at full quality once you're plugged in; catching up on older frames waits for power.")
-          .font(.caption).foregroundStyle(.secondary)
-        HStack {
-          Text("Indexed")
-          Spacer()
-          Text(status.frames == 0 ? "No frames yet"
-               : "\(status.frames - status.pending - status.fast) of \(status.frames) frames")
-            .foregroundStyle(.secondary).monospacedDigit()
-        }
-        if status.fast > 0 && settings.ocrEnabled {
-          Text("\(status.fast) frames were read quickly on battery and will be re-read at full quality when plugged in.")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        if status.pending > 0 && settings.ocrEnabled {
-          Text(TextIndexer.onBattery
-               ? "Waiting for power to read the remaining frames."
-               : "Reading text in the background…")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        Text("Opticon also saves the app, window title and browser URL for each frame. URLs need Accessibility access.")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-
-      Section("Never record these apps and websites") {
-        ExcludedAppsEditor(apps: $settings.excludedApps, privateContent: $settings.pauseForIncognito,
-                           passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites)
-        if !settings.excludedSites.isEmpty && !perms.accessibility {
-          HStack {
-            Text("Without Accessibility, browser windows aren't recorded at all (websites can't be told apart)")
-              .foregroundStyle(.orange)
-            Spacer()
-            GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() }
-          }
-        }
-        if settings.pauseForIncognito && !perms.accessibility {
-          HStack {
-            Text("Accessibility is needed to check Safari and Chrome").foregroundStyle(.orange)
-            Spacer()
-            GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() }
-          }
-        }
-        if settings.pauseForIncognito && perms.chromeInstalled && !perms.accessibility {
-          HStack {
-            Text("Chrome access")
-            Spacer()
-            if let ok = perms.chromeAccess {
-              StatusPill(ok: ok, okText: "Allowed", notOkText: "Not allowed")
-              if !ok { Button("Fix…") { Permissions.openAutomationSettings() } }
-            } else {
-              Text("Chrome not running").foregroundStyle(.secondary)
-            }
-          }
-        }
-      }
-
-      Section {
-        RedactionToggles(settings: settings)
-      } header: {
-        HStack(spacing: 6) { Text("Redaction"); BetaBadge() }
-      } footer: {
-        Text("Matches are blacked out in recordings and left out of search. Uses a bit more CPU.")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-
-      Section("Playback") {
-        Toggle("⌘⇧ + scroll opens Playback", isOn: $settings.playbackGestureEnabled)
-        Toggle("Bookmark anything copied from Playback", isOn: $settings.bookmarkCopies)
-        HStack {
-          Text("Accessibility")
-          Spacer()
-          StatusPill(ok: perms.accessibility)
-          if !perms.accessibility { GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() } }
-        }
-      }
-
-      Section {
-        AgentIntegrationRows(settings: settings)
-      } header: {
-        Text("Agents")
-      } footer: {
-        AgentSkillsFooter(storage: settings.storageFolder)
-      }
-
-      Section("General") {
-        Toggle("Open at login", isOn: Binding(
-          get: { perms.launchAtLogin },
-          set: { on in
-            loginError = LaunchAtLogin.set(on)
-            perms.refresh()
-          }))
-        if let loginError {
-          Text(loginError).font(.caption).foregroundStyle(.orange)
-        }
-        if LaunchAtLogin.needsApproval {
-          HStack {
-            Text("Approve Opticon in Login Items").foregroundStyle(.orange)
-            Spacer()
-            Button("Open") { LaunchAtLogin.openLoginItemsSettings() }
-          }
-        }
-        Button("Run Setup Again…", action: runSetup)
-      }
-
-      Section("Acknowledgements") {
-        AcknowledgementsList()
-      }
+      .formStyle(.grouped)
     }
-    .formStyle(.grouped)
     .frame(width: 520, height: height)
     .onDisappear { status.stopPolling() }
     .onAppear {
@@ -199,6 +72,212 @@ struct SettingsView: View {
     .onChange(of: settings.storageFolder) { _, _ in computeUsage() }
     // Deleting finishes after the confirmation alerts close; measure again once it has.
     .onReceive(NotificationCenter.default.publisher(for: .opticonRecordingsDeleted)) { _ in computeUsage() }
+  }
+
+  // MARK: Tabs
+
+  @ViewBuilder private var general: some View {
+    Section("Recording") {
+      HStack {
+        Text("Status")
+        Spacer()
+        Text(controller.state.title).foregroundStyle(.secondary)
+      }
+      Picker("Capture", selection: $settings.captureInterval) {
+        ForEach(Settings.intervalOptions, id: \.self) { Text(Settings.label(forInterval: $0)).tag($0) }
+      }
+      Picker("Quality", selection: $settings.quality) {
+        ForEach(CaptureQuality.allCases) { Text($0.label).tag($0) }
+      }
+      Toggle(isOn: $settings.recordInput) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Record mouse clicks, movement and scrolling")
+          Text("Stored with each frame. Nothing is kept for windows that aren't recorded, and the keyboard is never watched.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      if !perms.screenRecording {
+        HStack {
+          Text("Screen Recording access is off").foregroundStyle(.orange)
+          Spacer()
+          GrantPermissionButton(kind: .screenRecording) { _ in perms.refresh() }
+        }
+      }
+    }
+    Section("General") {
+      Toggle("Open at login", isOn: Binding(
+        get: { perms.launchAtLogin },
+        set: { on in
+          loginError = LaunchAtLogin.set(on)
+          perms.refresh()
+        }))
+      if let loginError {
+        Text(loginError).font(.caption).foregroundStyle(.orange)
+      }
+      if LaunchAtLogin.needsApproval {
+        HStack {
+          Text("Approve Opticon in Login Items").foregroundStyle(.orange)
+          Spacer()
+          Button("Open") { LaunchAtLogin.openLoginItemsSettings() }
+        }
+      }
+      Button("Run Setup Again…", action: runSetup)
+    }
+  }
+
+  @ViewBuilder private var privacy: some View {
+    Section("Never record these apps and websites") {
+      ExcludedAppsEditor(apps: $settings.excludedApps, privateContent: $settings.pauseForIncognito,
+                         passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites)
+      if !settings.excludedSites.isEmpty && !perms.accessibility {
+        HStack {
+          Text("Without Accessibility, browser windows aren't recorded at all (websites can't be told apart)")
+            .foregroundStyle(.orange)
+          Spacer()
+          GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() }
+        }
+      }
+      if settings.pauseForIncognito && !perms.accessibility {
+        HStack {
+          Text("Accessibility is needed to check Safari and Chrome").foregroundStyle(.orange)
+          Spacer()
+          GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() }
+        }
+      }
+      if settings.pauseForIncognito && perms.chromeInstalled && !perms.accessibility {
+        HStack {
+          Text("Chrome access")
+          Spacer()
+          if let ok = perms.chromeAccess {
+            StatusPill(ok: ok, okText: "Allowed", notOkText: "Not allowed")
+            if !ok { Button("Fix…") { Permissions.openAutomationSettings() } }
+          } else {
+            Text("Chrome not running").foregroundStyle(.secondary)
+          }
+        }
+      }
+    }
+    Section {
+      RedactionToggles(settings: settings)
+    } header: {
+      HStack(spacing: 6) { Text("Redaction"); BetaBadge() }
+    } footer: {
+      Text("Matches are blacked out in recordings and left out of search. Uses a bit more CPU.")
+        .font(.caption).foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private var audio: some View {
+    Section("Audio") {
+      if #available(macOS 14.2, *) { CaptionsToggle(settings: settings) }
+      MeetingCaptionsToggle(settings: settings)
+      if settings.captureAudio || settings.captureMeetingAudio || settings.keepRawAudio {
+        Toggle(isOn: $settings.keepRawAudio) {
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) { Text("Keep raw audio"); BetaBadge() }
+            Text("For testing: also saves the captioned audio, lossless, in the Audio folder of your recordings. Uses about 100 MB per hour for each of system audio and the microphone.")
+              .font(.caption).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var storage: some View {
+    Section("Storage") {
+      FolderPicker(folder: $settings.storageFolder)
+      Picker("Keep recordings for", selection: $settings.retentionDays) {
+        ForEach(Settings.retentionOptions, id: \.self) { Text(Settings.label(forRetention: $0)).tag($0) }
+      }
+      HStack {
+        Text("Space used")
+        Spacer()
+        Text(usage.map(formatBytes) ?? "Calculating…").foregroundStyle(.secondary)
+      }
+      HStack {
+        Spacer()
+        Button("Delete All Recordings…", role: .destructive) {
+          deleteAll()
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var playback: some View {
+    Section("Search") {
+      Toggle("Read text on screen (OCR) so Playback can search it", isOn: $settings.ocrEnabled)
+      Toggle("Prefer apps' own text where available (Accessibility)", isOn: $settings.useAccessibilityText)
+        .disabled(!settings.ocrEnabled)
+      Text("On battery, new frames are read with faster, lighter recognition and re-read at full quality once you're plugged in; catching up on older frames waits for power.")
+        .font(.caption).foregroundStyle(.secondary)
+      HStack {
+        Text("Indexed")
+        Spacer()
+        Text(status.frames == 0 ? "No frames yet"
+             : "\(status.frames - status.pending - status.fast) of \(status.frames) frames")
+          .foregroundStyle(.secondary).monospacedDigit()
+      }
+      if status.fast > 0 && settings.ocrEnabled {
+        Text("\(status.fast) frames were read quickly on battery and will be re-read at full quality when plugged in.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      if status.pending > 0 && settings.ocrEnabled {
+        Text(TextIndexer.onBattery
+             ? "Waiting for power to read the remaining frames."
+             : "Reading text in the background…")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      Text("Opticon also saves the app, window title and browser URL for each frame. URLs need Accessibility access.")
+        .font(.caption).foregroundStyle(.secondary)
+    }
+    Section("Playback") {
+      Toggle("⌘⇧ + scroll opens Playback", isOn: $settings.playbackGestureEnabled)
+      Toggle("Bookmark anything copied from Playback", isOn: $settings.bookmarkCopies)
+      HStack {
+        Text("Accessibility")
+        Spacer()
+        StatusPill(ok: perms.accessibility)
+        if !perms.accessibility { GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() } }
+      }
+    }
+  }
+
+  @ViewBuilder private var agents: some View {
+    Section {
+      AgentIntegrationRows(settings: settings)
+    } header: {
+      Text("Agents")
+    } footer: {
+      AgentSkillsFooter(storage: settings.storageFolder)
+    }
+  }
+
+  @ViewBuilder private var about: some View {
+    Section("Acknowledgements") {
+      AcknowledgementsList()
+    }
+  }
+
+  /// Icons with labels across the top, like the classic macOS preferences windows.
+  private var tabBar: some View {
+    HStack(spacing: 2) {
+      ForEach(SettingsTab.allCases) { t in
+        Button { tab = t } label: {
+          VStack(spacing: 3) {
+            Image(systemName: t.symbol).font(.system(size: 17)).frame(height: 22)
+            Text(t.title).font(.system(size: 11))
+          }
+          .frame(width: 66, height: 50)
+          .contentShape(Rectangle())
+          .foregroundStyle(tab == t ? Color.accentColor : .secondary)
+          .background(RoundedRectangle(cornerRadius: 7).fill(tab == t ? Color.primary.opacity(0.08) : .clear))
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(.vertical, 6)
+    .frame(maxWidth: .infinity)
   }
 
   private func computeUsage() {
