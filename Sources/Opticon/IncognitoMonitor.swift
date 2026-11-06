@@ -21,7 +21,7 @@ import Foundation
 final class IncognitoMonitor: ObservableObject {
   enum Status: Equatable {
     case clear               // no supported browser has a private window
-    case incognitoOpen       // a private window is open (see `privateBrowser`)
+    case incognitoOpen       // a private window is open (see `privateBrowser`, `privateWindowVisible`)
     case needsPermission     // a browser is running that we can't check (fail safe: treated as private)
     case checking            // browser windows changed and haven't been checked yet (frames are skipped)
     case unresponsive        // a browser hasn't answered for a while (fail safe: treated as private)
@@ -32,6 +32,17 @@ final class IncognitoMonitor: ObservableObject {
   @Published private(set) var privateBrowser: String?
   /// What permission is missing when `status == .needsPermission`.
   @Published private(set) var missingPermission: String?
+  /// The private windows while `status == .incognitoOpen`; nil if one couldn't be located (then it
+  /// counts as visible: fail closed).
+  private(set) var privateWindowIDs: Set<CGWindowID>?
+
+  /// A private window can be seen right now: on screen and not entirely covered by other windows.
+  /// Recording pauses only then (a covered, minimized or other-Space one is left out of the frame).
+  var privateWindowVisible: Bool {
+    guard status == .incognitoOpen else { return false }
+    guard let ids = privateWindowIDs else { return true }
+    return !ScreenWindows.uncovered(ScreenWindows.list()) { ids.contains($0.id) }.isEmpty
+  }
 
   nonisolated static let chromeBundleIDs = [
     "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
@@ -132,7 +143,8 @@ final class IncognitoMonitor: ObservableObject {
           case .clear:
             self.set(.clear, browser: nil)
             self.checkedFingerprint = fingerprint
-          case .privateWindow(let name):
+          case .privateWindow(let name, let ids):
+            self.privateWindowIDs = ids
             self.set(.incognitoOpen, browser: name)
             self.checkedFingerprint = fingerprint
           case .cannotCheck(let what):
@@ -304,7 +316,7 @@ enum PrivateWindowDetector {
 
   enum Result: Equatable {
     case clear
-    case privateWindow(String)   // browser name
+    case privateWindow(String, Set<CGWindowID>?)   // browser name; the windows (nil: one couldn't be located)
     case cannotCheck(String)     // what's missing, e.g. "Accessibility access to check Safari"
     case unreadable              // a browser's windows or titles couldn't be read right now
     case untitled                // a window has no title yet (it may be opening)
@@ -338,25 +350,34 @@ enum PrivateWindowDetector {
     }
   }
 
+  /// Every browser's private windows (by window ID, so recording can pause only while one is visible).
+  /// Fails closed: a browser that can't be checked wins over private windows found elsewhere (it always
+  /// pauses), and a private window whose ID can't be found makes the IDs nil (it counts as visible).
   static func evaluate(_ browsers: [IncognitoMonitor.RunningBrowser], axTrusted: Bool, chromeQuery: ChromeQuery) -> Result {
-    let cgTitles = windowTitlesByPID()
+    let cgWindows = windowTitlesByPID()
     var missing: String?
     var unreadable = false, untitled = false
+    var privateName: String?
+    var ids: Set<CGWindowID>? = []
+    func found(_ name: String, _ id: CGWindowID?) {
+      privateName = privateName ?? name
+      if let id { ids?.insert(id) } else { ids = nil }
+    }
     for b in browsers {
       guard let kind = kind(of: b.bundleID) else { continue }
       // System window list titles (Firefox puts the marker there; needs only Screen Recording).
-      if (cgTitles[b.pid] ?? []).contains(where: { isPrivateTitle($0, kind: kind) }) { return .privateWindow(b.name) }
+      for w in cgWindows[b.pid] ?? [] where isPrivateTitle(w.title, kind: kind) { found(b.name, w.id) }
       if kind == .firefox { continue }
 
       if axTrusted {
         // A failed read is not "no private window": fail closed.
-        guard let titles = axWindowTitles(pid: b.pid) else { unreadable = true; continue }
-        if titles.contains(where: { $0.map { isPrivateTitle($0, kind: kind) } ?? false }) { return .privateWindow(b.name) }
-        if titles.contains(where: { ($0 ?? "").isEmpty }) { untitled = true }
+        guard let windows = axWindows(pid: b.pid) else { unreadable = true; continue }
+        for w in windows where w.title.map({ isPrivateTitle($0, kind: kind) }) ?? false { found(b.name, w.id) }
+        if windows.contains(where: { ($0.title ?? "").isEmpty }) { untitled = true }
       } else if IncognitoMonitor.chromeBundleIDs.contains(b.bundleID) {
-        // No Accessibility: ask Chrome over Apple Events (the older way).
+        // No Accessibility: ask Chrome over Apple Events (the older way; it can't say which windows).
         switch chromeQuery.checkSync(bundleID: b.bundleID) {
-        case .incognito: return .privateWindow(b.name)
+        case .incognito: found(b.name, nil)
         case .clear: break
         case .notPermitted, .failed: missing = missing ?? "Accessibility access (or Automation access to Chrome)"
         }
@@ -366,37 +387,38 @@ enum PrivateWindowDetector {
     }
     if let missing { return .cannotCheck(missing) }
     if unreadable { return .unreadable }
+    if let privateName { return .privateWindow(privateName, ids) }
     if untitled { return .untitled }
     return .clear
   }
 
-  private static func windowTitlesByPID() -> [pid_t: [String]] {
+  private static func windowTitlesByPID() -> [pid_t: [(title: String, id: CGWindowID)]] {
     guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [:] }
-    var out: [pid_t: [String]] = [:]
+    var out: [pid_t: [(title: String, id: CGWindowID)]] = [:]
     for w in list where (w[kCGWindowLayer as String] as? Int) == 0 {
       guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, let name = w[kCGWindowName as String] as? String,
-        !name.isEmpty
+        !name.isEmpty, let id = w[kCGWindowNumber as String] as? CGWindowID
       else { continue }
-      out[pid, default: []].append(name)
+      out[pid, default: []].append((name, id))
     }
     return out
   }
 
-  /// Titles of an app's windows, including minimized ones (nil for a window whose title is
-  /// missing). nil when the window list itself can't be read. Bounded by a messaging timeout.
-  private static func axWindowTitles(pid: pid_t) -> [String?]? {
+  /// An app's windows, including minimized ones: title (nil if missing) and window ID (nil if it
+  /// can't be found). nil when the window list itself can't be read. Bounded by a messaging timeout.
+  private static func axWindows(pid: pid_t) -> [(title: String?, id: CGWindowID?)]? {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var value: AnyObject?
     let err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
     if err == .noValue { return [] }  // no windows
     guard err == .success, let windows = value as? [AXUIElement] else { return nil }
-    var out: [String?] = []
+    var out: [(title: String?, id: CGWindowID?)] = []
     for w in windows {
       var t: AnyObject?
       switch AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t) {
-      case .success: out.append(t as? String)
-      case .noValue, .attributeUnsupported: out.append(nil)
+      case .success: out.append((t as? String, WebsiteGuard.windowID(of: w)))
+      case .noValue, .attributeUnsupported: out.append((nil, WebsiteGuard.windowID(of: w)))
       default: return nil  // timed out / cannot complete
       }
     }

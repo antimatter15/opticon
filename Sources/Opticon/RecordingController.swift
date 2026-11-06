@@ -27,7 +27,7 @@ final class RecordingController: ObservableObject {
       switch self {
       case .recording: return "Recording"
       case .pausedByUser: return "Paused"
-      case .pausedIncognito: return "Paused — Private window open"
+      case .pausedIncognito: return "Paused — Private window on screen"
       case .pausedChromePermission: return "Paused — can't check for private windows"
       case .pausedChromeUnresponsive: return "Paused — a browser isn't responding"
       case .pausedFolder: return "Paused — Excluded folder open in Finder"
@@ -72,7 +72,11 @@ final class RecordingController: ObservableObject {
       // While something excluded is on screen the recorder keeps ticking, to notice when it's gone.
       return self.state == .recording || self.state == .pausedExcluded
     }
-    recorder.excludedWindows = { [weak self] in self?.folders.excludedWindows ?? [] }
+    // Covered private windows and ones showing excluded folders are left out of the frame.
+    recorder.excludedWindows = { [weak self] in
+      guard let self else { return [] }
+      return self.folders.excludedWindows.union(self.settings.pauseForIncognito ? self.incognito.privateWindowIDs ?? [] : [])
+    }
     recorder.onExclusion = { [weak self] reason in
       guard let self, self.exclusion != reason else { return }
       self.exclusion = reason
@@ -235,7 +239,8 @@ final class RecordingController: ObservableObject {
       newState = .pausedPlayback
     } else if systemPaused {
       newState = .pausedSystem
-    } else if settings.pauseForIncognito && incognito.status == .incognitoOpen {
+    } else if settings.pauseForIncognito && incognito.privateWindowVisible {
+      // Only while one can be seen: covered, minimized or on another Space, it's left out of the frame.
       newState = .pausedIncognito
     } else if settings.pauseForIncognito && incognito.status == .needsPermission {
       newState = .pausedChromePermission
@@ -254,7 +259,9 @@ final class RecordingController: ObservableObject {
     }
 
     if newState != state { state = newState }
-    if newState == .recording || newState == .pausedExcluded {
+    // While something private or excluded is on screen the recorder keeps ticking (taking no frames),
+    // to notice when it's covered or gone.
+    if newState == .recording || newState == .pausedExcluded || newState == .pausedIncognito {
       recorder.start()
     } else {
       recorder.stop()

@@ -156,7 +156,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   private func headerTitle(_ state: RecordingController.State) -> String {
     if state == .pausedExcluded, let reason = controller.exclusion { return reason.title }
     if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
-      return "Paused — Private window open in \(b)"
+      return "Paused — Private window on screen in \(b)"
     }
     if state == .pausedByUser, Settings.shared.pauseUntilCharging { return "Paused — until plugged in" }
     if state == .pausedByUser, Settings.shared.pauseUntilSleep { return "Paused — until sleep" }
