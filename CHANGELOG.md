@@ -5,99 +5,43 @@ timestamp build number (`CFBundleVersion`).
 
 ## 0.2.0 — 2026-11-06
 
-Everything since 0.1.0 was cut the afternoon before: 46 commits. Builds made in between still said 0.1.0, so some
-of this already reached people who got those builds.
+Ask questions about your screen history: from Playback, from Claude Desktop, or with one-click suggestions.
 
-Opticon went from a screen recorder you search to one you can **ask questions about your screen history**: from
-Playback's search bar (through Claude Code or Codex), from Claude Desktop, or via one-click suggested questions. It
-also saves more **context per frame**, and **privacy** exclusions now pause recording and cover more.
+### Ask an agent
 
-### Ask an agent from Playback
-
-- **Ask Claude / Ask Codex** in the search bar (if `claude` or `codex` is installed). Return or the button sends the
-  question; the chevron picks the agent. The agent runs in its command-line JSON mode with the Opticon skill as
-  instructions, starting in `<storage>/Agents`, and its output can include text, moments, crops and charts.
-- **Task cards** to the right of the search bar show the question, live steps (thinking, commands, files read) and
-  elapsed time. Questions queue and run one at a time; × stops or dismisses.
-- **Answers** render Markdown, clickable thumbnails of moments (jump there) and crops (select that region), bar
-  charts and pie charts. Cards collapse and expand with a spring animation (click anywhere on a collapsed card), have
-  a copy button (plain text, Markdown kept), and the question is selectable once expanded.
-- Collapsed answers stay with **the day they were asked**; expanded ones show on every day.
-- Answers are **saved in `opticon.sqlite`** and come back after a restart.
-- A **notification** when an answer is ready (click to open Playback).
-- Agents run **without your terminal hooks** (Claude Code's hooks and Codex's `notify`), so Opticon never prompts to
-  control your terminal app. Claude Code may only use `sqlite3`, `ffmpeg`, `python3` and file reading; Codex's
-  sandbox only lets it write in `Agents/`, not the recordings or database.
-
-### Suggested questions
-
-- Pills centered above the empty search bar (at most two):
-  - **Transcribe recent meeting:** a meeting app used for more than 5 minutes in the last 6 hours, with captions on.
-    Covers Zoom, Webex, Teams, FaceTime, GoTo, Skype, RingCentral and Google Meet / Zoom / Webex / Teams / Whereby in a
-    browser.
-  - **Weekly time report:** Friday afternoons.
-  - **Summarize my day:** other evenings, after a day with some recording.
-- Each hides once asked (per meeting, day or week). Settings › Agents › Suggested questions turns them off.
-
-### Claude Desktop connector (MCP)
-
-- `Opticon --mcp` runs a local MCP server over stdio, read-only, with tools to **search** the screen history, **see a
-  frame** (optionally cropped) as an image, run one **read-only SQL** query, and read the **guide**.
-- Settings › Agents › Claude Desktop installs it into `claude_desktop_config.json` (other entries kept, the previous
-  file backed up), with a Restart Claude button. Available in Desktop's Chat tab.
+- **Ask Claude / Codex** from Playback's search bar. Progress shows in cards beside it; answers include text,
+  clickable thumbnails and crops, and charts. Answers can be copied, collapsed, and are saved across restarts.
+- **Suggested questions** above the search bar: transcribe a recent meeting, summarize the day (evenings) or a
+  weekly time report (Friday afternoons). Can be turned off.
+- **Claude Desktop connector:** an MCP server for search, frames and read-only SQL, installed from Settings.
+- A notification when an answer is ready. Agents run in `<storage>/Agents`, without your terminal hooks.
 
 ### Playback
 
-- **Activity overview:** pinch out for every day as a grid (a column per week, months labeled), shaded by recorded
-  time; click a day to go there.
-- **Search results** show the app's icon instead of its name; "No matches" appears where results go; no result
-  count or "Keep typing…"; the bar clears after asking an agent.
-- Indexing progress moved from the search bar to the timeline (in place of "x minutes ago").
-- **Transcript card:** consecutive lines from the same speaker merge into one (voice match, short pauses, up to
-  60 s), and clicking a line keeps it selected.
-- The close button is at the far left. Playback fades in where it is when it opens (it used to grow out to the
-  corners), and captions sit above the suggestion pills.
+- **Activity overview:** pinch out to see every day as a grid; click a day to go there.
+- App icons on search results; simpler search bar; indexing progress on the timeline.
+- Transcript lines from the same speaker merge; clicked lines stay selected.
+- Close button at the far left; opens with a fade in place.
 
-### Recording and what's saved
+### Recording
 
-- **Open document** path of the front window (Xcode, Pages, Preview, TextEdit and many editors).
-- **Front window position and size** on every frame.
-- **Every app switch** at the moment it happens (`app_switches`), for exact time per app.
+- Saves the front window's open document, its position and size, and every app switch.
 
 ### Privacy
 
-- **Exclusions pause recording** while they're on screen, instead of leaving windows out of the frame: excluded apps,
-  password managers, excluded websites, Photos' Hidden / Recently Deleted albums and the Trash. The menu bar says why
-  ("Paused — Password manager on screen"); windows entirely covered by others don't count.
-- **Never record folders:** while any Finder window shows an excluded folder (or one inside it), recording pauses
-  ("Excluded folder open in Finder", without naming it).
-- **Personal information redaction** now also covers email addresses, phone numbers, street addresses, public IP
-  addresses, UK National Insurance numbers, and labeled dates of birth, passport / license, bank, tax, national ID,
-  medical record and policy numbers (on top of cards, US SSNs and IBANs). Document paths are scrubbed too.
-- **Token redaction** also catches long random-looking tokens (mixed letters and digits, high entropy), not just
-  known key formats; commit hashes, UUIDs, identifiers, paths and URLs stay visible.
-- **Deleting recordings** (Playback, tray, Delete All, retention) also deletes app switches and agent answers about
-  that time; Delete All also removes the agents' scratch folder.
+- Exclusions (apps, websites, password managers, private albums, the Trash) pause recording while on screen.
+- **Excluded folders:** recording pauses while Finder shows one.
+- Redaction now also covers emails, phone numbers, addresses, IP addresses and labeled ID numbers, plus any long
+  random-looking token.
+- Deleting recordings also deletes app switches and agent answers about that time.
 
-### Agent skill
+### Settings
 
-- New recipes: exact time per app from app switches, open documents, cropping to the front window.
-- The Codex row is labeled **ChatGPT + Codex** (the skill folder is shared).
+- Settings is split into tabs; setup's Agents step matches it. Keep raw audio is out of beta.
 
-### Settings and setup
+### Other
 
-- Settings is split into tabs: **General, Privacy, Audio, Storage, Playback, Agents, About**.
-- **Keep raw audio** has its own section and is no longer marked beta.
-- Setup's Agents step matches Settings (skills, Claude Desktop, suggested questions).
-
-### Removed
-
-- The screenpipe acknowledgement (no screenpipe code is included).
-
-### Build
-
-- The disk image and its volume have Opticon's icon.
-- Render tests create their output folder (a fresh checkout's Playback render used to fail with a misleading error).
+- Disk image has Opticon's icon. Removed the screenpipe acknowledgement.
 
 ## 0.1.0 — 2026-11-05
 
