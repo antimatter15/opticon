@@ -91,6 +91,26 @@ final class AgentRunner: ObservableObject {
     return nil
   }
 
+  /// Where tasks are saved (opticon.sqlite), set when Playback first opens.
+  private(set) var database: TextDatabase?
+
+  /// Uses `db` for saving and loads the tasks saved there (once).
+  func attach(_ db: TextDatabase?) {
+    guard database == nil, let db else { return }
+    database = db
+    let known = Set(tasks.map(\.id))
+    let saved = db.agentTasks().compactMap(AgentTask.init(restoring:)).filter { !known.contains($0.id) }
+    saved.forEach(wire)
+    tasks.insert(contentsOf: saved, at: 0)
+    tasks.forEach(save)  // tasks from before (e.g. marked stopped by a quit) and any asked before attaching
+  }
+
+  private func save(_ task: AgentTask) { database?.saveAgentTask(task.record) }
+
+  private func wire(_ task: AgentTask) {
+    task.onChange = { [weak self, weak task] in if let task { self?.save(task) } }
+  }
+
   /// Opens Playback (set by the app delegate); a notification about a finished task was clicked.
   var openPlayback: (() -> Void)?
   private let notifications = AgentNotifications()
@@ -106,14 +126,18 @@ final class AgentRunner: ObservableObject {
       self?.startNext()
     }
     notifications.requestPermission()
+    wire(task)
     tasks.append(task)
+    save(task)
     startNext()
   }
 
   /// Stops a running or waiting task, or dismisses a finished one.
   func remove(_ task: AgentTask) {
+    task.onChange = nil  // stopping it shouldn't save it again
     task.terminate()
     tasks.removeAll { $0 === task }
+    database?.deleteAgentTask(id: task.id.uuidString)
     startNext()
   }
 
@@ -140,13 +164,13 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   struct Step: Identifiable {
-    enum Kind { case thinking, tool, text, info }
+    enum Kind: String { case thinking, tool, text, info }
     let id = UUID()
     let kind: Kind
     let text: String
   }
 
-  let id = UUID()
+  let id: UUID
   let prompt: String
   let agent: AgentSkill.Agent
   /// When it was asked; collapsed, it only shows in Playback on that day.
@@ -156,11 +180,15 @@ final class AgentTask: ObservableObject, Identifiable {
   @Published private(set) var started: Date?
   @Published private(set) var finished: Date?
   @Published private(set) var answer: AgentAnswer?
-  @Published var collapsed = false
+  @Published var collapsed = false {
+    didSet { if collapsed != oldValue { onChange?() } }
+  }
   /// The step log is open (running tasks show only the latest step otherwise).
   @Published var showsSteps = false
 
   var onFinish: (() -> Void)?
+  /// Something worth saving changed (started, finished, collapsed).
+  var onChange: (() -> Void)?
 
   private let executable: URL
   private let storage: URL
@@ -171,9 +199,12 @@ final class AgentTask: ObservableObject, Identifiable {
   private var stderrTail = Data()
   /// The last message the agent wrote (its answer, once it's done).
   private var lastMessage = ""
+  /// The final message as the agent wrote it (what `answer` was parsed from), kept for saving.
+  private var rawAnswer: String?
   private var workDir: URL?
 
   init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String) {
+    id = UUID()
     self.prompt = prompt
     self.agent = agent
     asked = Date()
@@ -186,6 +217,7 @@ final class AgentTask: ObservableObject, Identifiable {
   /// A finished task with a given answer (for screenshots and tests).
   init(preview prompt: String, agent: AgentSkill.Agent, answer: AgentAnswer?, steps: [String], running: Bool = false,
        asked: Date = Date()) {
+    id = UUID()
     self.prompt = prompt
     self.agent = agent
     self.asked = asked
@@ -199,6 +231,60 @@ final class AgentTask: ObservableObject, Identifiable {
     if running { state = .running } else {
       finished = Date()
       state = .done
+    }
+  }
+
+  // MARK: Saving
+
+  var record: TextDatabase.AgentTaskRecord {
+    let stateName: String, saved: String?
+    switch state {
+    case .queued: (stateName, saved) = ("queued", nil)
+    case .running: (stateName, saved) = ("running", nil)
+    case .done: (stateName, saved) = ("done", rawAnswer)
+    case .failed(let m): (stateName, saved) = ("failed", m)
+    case .cancelled: (stateName, saved) = ("cancelled", nil)
+    }
+    let stepList = steps.map { ["kind": $0.kind.rawValue, "text": $0.text] }
+    let stepJSON = (try? JSONSerialization.data(withJSONObject: stepList)).flatMap { String(data: $0, encoding: .utf8) }
+    return .init(id: id.uuidString, prompt: prompt, agent: agent.rawValue, asked: asked.timeIntervalSince1970,
+                 started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
+                 state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed)
+  }
+
+  /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
+  init?(restoring r: TextDatabase.AgentTaskRecord) {
+    guard let uuid = UUID(uuidString: r.id), let agent = AgentSkill.Agent(rawValue: r.agent) else { return nil }
+    id = uuid
+    prompt = r.prompt
+    self.agent = agent
+    asked = Date(timeIntervalSince1970: r.asked)
+    executable = URL(fileURLWithPath: "/usr/bin/true")
+    storage = URL(fileURLWithPath: "/tmp")
+    viewing = nil
+    path = ""
+    started = r.started.map(Date.init(timeIntervalSince1970:))
+    collapsed = r.collapsed
+    let list = r.steps.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: String]] } ?? []
+    steps = list.compactMap { d in
+      guard let text = d["text"] else { return nil }
+      return Step(kind: Step.Kind(rawValue: d["kind"] ?? "") ?? .info, text: text)
+    }
+    switch r.state {
+    case "done":
+      rawAnswer = r.answer
+      answer = AgentAnswer.parse(r.answer ?? "")
+      state = .done
+      finished = r.finished.map(Date.init(timeIntervalSince1970:))
+    case "failed":
+      state = .failed(r.answer ?? "Failed")
+      finished = r.finished.map(Date.init(timeIntervalSince1970:))
+    case "cancelled":
+      state = .cancelled
+      finished = r.finished.map(Date.init(timeIntervalSince1970:))
+    default:  // queued or running when Opticon quit
+      state = .failed("Stopped when Opticon quit.")
+      finished = r.finished.map(Date.init(timeIntervalSince1970:)) ?? started ?? asked
     }
   }
 
@@ -279,6 +365,7 @@ final class AgentTask: ObservableObject, Identifiable {
       inPipe.fileHandleForWriting.write(Data(stdin.utf8))
       try? inPipe.fileHandleForWriting.close()
       add(.info, "Started \(agent.name)")
+      onChange?()
     } catch {
       finish(.failed("Couldn't start \(agent.name): \(error.localizedDescription)"))
     }
@@ -298,6 +385,7 @@ final class AgentTask: ObservableObject, Identifiable {
     state = s
     finished = Date()
     if let workDir { try? FileManager.default.removeItem(at: workDir) }
+    onChange?()
     onFinish?()
   }
 
@@ -380,6 +468,7 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   private func complete(with text: String) {
+    rawAnswer = text
     answer = AgentAnswer.parse(text)
     finish(.done)
   }

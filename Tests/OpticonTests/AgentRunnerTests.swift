@@ -37,6 +37,42 @@ final class AgentRunnerTests: XCTestCase {
                    [.moment(time: 1762366512.5, region: nil, caption: nil)])
   }
 
+  @MainActor
+  func testSavesAndRestoresTasks() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agent-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let raw = #"{"blocks":[{"type":"text","text":"Hi"},{"type":"moment","time":1762366512.5}]}"#
+    let done = AgentTask(preview: "q1", agent: .codex, answer: AgentAnswer.parse(raw), steps: ["$ sqlite3 x"])
+    // A finished task saves the raw answer only when it came from a run; give the record one directly.
+    var rec = done.record
+    rec.answer = raw
+    rec.collapsed = true
+    db.saveAgentTask(rec)
+    let running = AgentTask(preview: "q2", agent: .claudeCode, answer: nil, steps: [], running: true,
+                            asked: Date(timeIntervalSince1970: 1_762_000_000))
+    db.saveAgentTask(running.record)
+
+    let loaded = db.agentTasks()
+    XCTAssertEqual(loaded.map(\.prompt), ["q2", "q1"])  // oldest first
+    let restored = loaded.compactMap(AgentTask.init(restoring:))
+    XCTAssertEqual(restored.count, 2)
+    XCTAssertEqual(restored[1].id, done.id)
+    XCTAssertEqual(restored[1].state, .done)
+    XCTAssertTrue(restored[1].collapsed)
+    XCTAssertEqual(restored[1].answer, AgentAnswer.parse(raw))
+    XCTAssertEqual(restored[1].steps.map(\.text), ["$ sqlite3 x"])
+    XCTAssertEqual(restored[1].steps.first?.kind, .tool)
+    XCTAssertEqual(restored[0].state, .failed("Stopped when Opticon quit."))
+    XCTAssertEqual(restored[0].asked.timeIntervalSince1970, 1_762_000_000)
+    // Saving again keeps its answer; deleting removes it.
+    db.saveAgentTask(restored[1].record)
+    XCTAssertEqual(db.agentTasks().first { $0.id == done.id.uuidString }?.answer, raw)
+    db.deleteAgentTask(id: done.id.uuidString)
+    XCTAssertEqual(db.agentTasks().map(\.prompt), ["q2"])
+  }
+
   func testDescribesSteps() {
     XCTAssertEqual(AgentTask.unwrapShell("/bin/zsh -lc 'sqlite3 -readonly x.sqlite'"), "sqlite3 -readonly x.sqlite")
     XCTAssertEqual(AgentTask.describeTool("Read", ["file_path": "/tmp/a/frame.png"]), "Read frame.png")

@@ -239,6 +239,16 @@ final class TextDatabase: @unchecked Sendable {
         end REAL NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idle_start ON idle_periods(start);
+      CREATE TABLE IF NOT EXISTS agent_tasks(
+        id TEXT PRIMARY KEY,   -- questions asked from Playback's search bar (Claude Code / Codex)
+        prompt TEXT NOT NULL,
+        agent TEXT NOT NULL,   -- claudeCode | codex
+        asked REAL NOT NULL, started REAL, finished REAL,
+        state TEXT NOT NULL,   -- queued | running | done | failed | cancelled
+        answer TEXT,           -- the agent's final message (JSON blocks), or the error if it failed
+        steps TEXT,            -- JSON: [{"kind": "tool", "text": "…"}, …]
+        collapsed INTEGER NOT NULL DEFAULT 0
+      );
       CREATE INDEX IF NOT EXISTS spans_seg ON line_spans(segment_id, start);
       """) && addColumnIfMissing("captions", "embedding", "BLOB")
   }
@@ -1071,6 +1081,48 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  // MARK: Agent tasks
+
+  struct AgentTaskRecord: Sendable, Equatable {
+    var id: String
+    var prompt: String
+    var agent: String
+    var asked: TimeInterval
+    var started: TimeInterval?
+    var finished: TimeInterval?
+    var state: String
+    var answer: String?
+    var steps: String?
+    var collapsed: Bool
+  }
+
+  func saveAgentTask(_ r: AgentTaskRecord) {
+    queue.sync {
+      run("""
+        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed)
+        VALUES (?,?,?,?,?,?,?,?,?,?)
+        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0])
+    }
+  }
+
+  func deleteAgentTask(id: String) {
+    queue.sync { _ = run("DELETE FROM agent_tasks WHERE id=?", [id]) }
+  }
+
+  /// Every saved task, oldest first.
+  func agentTasks() -> [AgentTaskRecord] {
+    queue.sync {
+      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed FROM agent_tasks ORDER BY asked", []) {
+        AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
+                        asked: double($0, 3),
+                        started: sqlite3_column_type($0, 4) == SQLITE_NULL ? nil : double($0, 4),
+                        finished: sqlite3_column_type($0, 5) == SQLITE_NULL ? nil : double($0, 5),
+                        state: string($0, 6) ?? "", answer: string($0, 7), steps: string($0, 8),
+                        collapsed: int64($0, 9) != 0)
+      }
+    }
+  }
+
   // MARK: Result previews
 
   /// How well a line matches: whole words count more than prefixes ("bill" in "Bill" beats
@@ -1224,6 +1276,7 @@ final class TextDatabase: @unchecked Sendable {
         _ = v.withUnsafeBytes { sqlite3_bind_blob(stmt, idx, $0.baseAddress, Int32(v.count), SQLITE_TRANSIENT) }
       case let v as Int64?: if let v { sqlite3_bind_int64(stmt, idx, v) } else { sqlite3_bind_null(stmt, idx) }
       case let v as String?: if let v { sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, idx) }
+      case let v as Double?: if let v { sqlite3_bind_double(stmt, idx, v) } else { sqlite3_bind_null(stmt, idx) }
       default: sqlite3_bind_null(stmt, idx)
       }
     }

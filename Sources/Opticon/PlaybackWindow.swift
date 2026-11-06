@@ -1976,6 +1976,7 @@ private struct SearchPanel: View {
     .offset(x: model.searchOffset.width + dragging.width, y: model.searchOffset.height + dragging.height)
     .onAppear {
       runner.detect()
+      runner.attach(model.database)  // saved tasks, from earlier runs of Opticon
       // The panel becomes key just after it's shown.
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
     }
