@@ -498,7 +498,7 @@ struct AgentIntegrationRows: View {
   }
 }
 
-/// Playback's suggested questions switch (its own section in setup and Settings).
+/// Playback's suggested questions switch (Settings › Agents only; on by default).
 struct SuggestedQuestionsToggle: View {
   @ObservedObject var settings: Settings
 
