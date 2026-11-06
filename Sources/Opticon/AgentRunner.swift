@@ -307,17 +307,17 @@ final class AgentTask: ObservableObject, Identifiable {
     guard state == .queued else { return }
     started = Date()
     state = .running
-    let dir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("Opticon Agent", isDirectory: true)
-      .appendingPathComponent(id.uuidString, isDirectory: true)
+    // Agents work in the storage folder's Agents/ (the only place Codex's sandbox lets them write);
+    // each task gets its own scratch folder there, removed when it ends.
+    let agentsDir = AgentPrompt.agentsFolder(storage: storage)
+    let dir = agentsDir.appendingPathComponent(id.uuidString, isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     workDir = dir
 
     let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing)
     let p = Process()
     p.executableURL = executable
-    // Run from the Opticon folder (its recordings and database); scratch files go in `dir`.
-    p.currentDirectoryURL = storage
+    p.currentDirectoryURL = agentsDir
     var env = ProcessInfo.processInfo.environment
     env["PATH"] = path
     env.removeValue(forKey: "CLAUDECODE")  // not a nested session
@@ -331,7 +331,7 @@ final class AgentTask: ObservableObject, Identifiable {
         // macOS ask whether Opticon may control it); none of them apply here.
         "--settings", #"{"disableAllHooks": true}"#,
         "--append-system-prompt", instructions,
-        "--add-dir", dir.path,  // so it can read the frames it extracts
+        "--add-dir", storage.path,  // the recordings and database, for the file tools
         // Read-only work: the database, frames, and scratch files in its own folder.
         "--allowedTools",
         "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Read,Glob,Grep",
@@ -339,7 +339,7 @@ final class AgentTask: ObservableObject, Identifiable {
       stdin = prompt
     case .codex:
       // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
-      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", storage.path,
+      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", agentsDir.path,
                      "-c", "notify=[]", "-"]
       stdin = instructions + "\n\n# The user's question\n\n" + prompt
     }
@@ -524,6 +524,11 @@ final class AgentTask: ObservableObject, Identifiable {
 // MARK: - Instructions
 
 enum AgentPrompt {
+  /// Where agents asked from Playback run: `<storage>/Agents`.
+  static func agentsFolder(storage: URL) -> URL {
+    storage.appendingPathComponent("Agents", isDirectory: true)
+  }
+
   static func instructions(storage: URL, workDir: URL, viewing: Date?) -> String {
     let now = Date()
     let local = DateFormatter()
@@ -546,9 +551,10 @@ enum AgentPrompt {
 
       \(context)
 
-      Your working directory is the Opticon storage folder (`\(storage.path)`), holding the recordings and the database.
-      Treat it as read-only: never create, change or delete anything in it. Put extracted frames and other temporary
-      files in the scratch folder `\(workDir.path)` (deleted afterwards).
+      Your working directory is `\(workDir.deletingLastPathComponent().path)`, inside the Opticon storage folder
+      (`\(storage.path)`, the recordings and database). Treat the rest of the storage folder as read-only: never create,
+      change or delete anything outside your working directory. Put extracted frames and other temporary files in
+      this task's scratch folder `\(workDir.path)` (deleted afterwards).
       Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.
 
       ## Output format
