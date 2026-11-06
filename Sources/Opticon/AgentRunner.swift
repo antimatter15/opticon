@@ -316,7 +316,8 @@ final class AgentTask: ObservableObject, Identifiable {
     let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing)
     let p = Process()
     p.executableURL = executable
-    p.currentDirectoryURL = dir
+    // Run from the Opticon folder (its recordings and database); scratch files go in `dir`.
+    p.currentDirectoryURL = storage
     var env = ProcessInfo.processInfo.environment
     env["PATH"] = path
     env.removeValue(forKey: "CLAUDECODE")  // not a nested session
@@ -330,7 +331,7 @@ final class AgentTask: ObservableObject, Identifiable {
         // macOS ask whether Opticon may control it); none of them apply here.
         "--settings", #"{"disableAllHooks": true}"#,
         "--append-system-prompt", instructions,
-        "--add-dir", storage.path,
+        "--add-dir", dir.path,  // so it can read the frames it extracts
         // Read-only work: the database, frames, and scratch files in its own folder.
         "--allowedTools",
         "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Read,Glob,Grep",
@@ -338,7 +339,7 @@ final class AgentTask: ObservableObject, Identifiable {
       stdin = prompt
     case .codex:
       // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
-      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", dir.path,
+      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", storage.path,
                      "-c", "notify=[]", "-"]
       stdin = instructions + "\n\n# The user's question\n\n" + prompt
     }
@@ -545,8 +546,9 @@ enum AgentPrompt {
 
       \(context)
 
-      Scratch folder for extracted frames and other temporary files: `\(workDir.path)` (your working directory; it's
-      deleted afterwards). Read-only access to the database and recordings is all you need; don't modify anything.
+      Your working directory is the Opticon storage folder (`\(storage.path)`), holding the recordings and the database.
+      Treat it as read-only: never create, change or delete anything in it. Put extracted frames and other temporary
+      files in the scratch folder `\(workDir.path)` (deleted afterwards).
       Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.
 
       ## Output format
