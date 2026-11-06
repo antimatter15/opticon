@@ -474,73 +474,28 @@ struct AppMark: View {
   }
 }
 
-/// The SF Symbol "rectangle.and.hand.point.up.left" with the middle finger extended too, all vector:
-/// the symbol itself, masked, with its index finger copied one finger over (along the hand's angle)
-/// in place of the curled middle knuckle. Coordinates were measured from the symbol drawn
-/// resizable (aspect kept) in a 566 × 505 frame, which is how it's drawn here.
+/// SF Symbols' "rectangle.and.hand.point.up.left" with the middle finger extended too: an SVG
+/// (Resources/two-finger-trackpad.svg, made by scripts/make-two-finger-icon.swift), drawn as a vector
+/// template image so it takes the text color.
 struct FingertipSwipeIcon: View {
   var size: CGFloat = 34  // the icon's height
 
-  static let symbol = "rectangle.and.hand.point.up.left"
-  static let box = CGSize(width: 566, height: 505)
-  /// The index finger's axis: a point on it, toward the tip (19.8° from vertical), and across
-  /// toward the curled fingers. Fingers are 61 apart horizontally at the same height.
-  static let axisPoint = CGPoint(x: 245.25, y: 140)
-  static let theta = atan(0.36)
-  static let along = CGVector(dx: -sin(theta), dy: -cos(theta))
-  static let across = CGVector(dx: cos(theta), dy: -sin(theta))
-  static let shift = CGVector(dx: 61 * cos(theta) * cos(theta), dy: -61 * cos(theta) * sin(theta))
-  /// The trackpad's vertical middle (it spans 0.5…344 of 505): what lines up with neighbors centered
+  static let image: NSImage = {
+    let image = NSImage(data: Data(TwoFingerTrackpadSVG.svg.utf8)) ?? NSImage()
+    image.isTemplate = true
+    return image
+  }()
+  /// The trackpad's vertical middle (it spans 0…628.9 of 873): what lines up with neighbors centered
   /// next to it, rather than the middle of the whole icon (the hand hangs below the pad).
-  static let trackpadCenter: CGFloat = 172.25 / 505
+  static let trackpadCenter: CGFloat = 314.45 / 873
 
   var body: some View {
-    let k = size / Self.box.height
-    let frame = CGSize(width: Self.box.width * k, height: size)
-    // Both layers, opaque, as a mask for one fill of the text color (drawn twice in a translucent
-    // color, the line the fingers share would come out darker).
-    Rectangle().fill(.primary).mask {
-      ZStack(alignment: .topLeading) {
-        // The symbol, minus the middle finger's place (from the index finger's outer edge across).
-        Self.symbolView(frame)
-          .mask(Strip(k: k, offset: Self.shift, t0: -14.5, t1: 43.5, s0: -99, s1: 72, frame: frame, inverted: true)
-            .fill(style: FillStyle(eoFill: true)))
-        // The index finger, copied over as the middle finger (a little past the erased edges: no seam).
-        Self.symbolView(frame)
-          .mask(Strip(k: k, offset: .zero, t0: -44, t1: 44.5, s0: -100, s1: 73, frame: frame, inverted: false))
-          .offset(x: Self.shift.dx * k, y: Self.shift.dy * k)
-      }
-      .foregroundStyle(.black)
-      .frame(width: frame.width, height: frame.height, alignment: .topLeading)
-    }
-    .frame(width: frame.width, height: frame.height)
-    .alignmentGuide(VerticalAlignment.center) { $0.height * Self.trackpadCenter }
-    .accessibilityElement()
-    .accessibilityLabel("Two fingers on the trackpad")
-  }
-
-  private static func symbolView(_ frame: CGSize) -> some View {
-    Image(systemName: symbol).resizable().aspectRatio(contentMode: .fit).frame(width: frame.width, height: frame.height)
-  }
-
-  /// A strip along the index finger's axis (`t` across it, `s` along it toward the tip), moved by
-  /// `offset`; `inverted`, the whole frame minus the strip (with an even-odd fill).
-  struct Strip: Shape {
-    let k: CGFloat
-    let offset: CGVector
-    let t0, t1, s0, s1: CGFloat
-    let frame: CGSize
-    let inverted: Bool
-
-    func path(in r: CGRect) -> Path {
-      let c = FingertipSwipeIcon.axisPoint, u = FingertipSwipeIcon.along, n = FingertipSwipeIcon.across
-      func point(_ s: CGFloat, _ t: CGFloat) -> CGPoint {
-        CGPoint(x: (c.x + s * u.dx + t * n.dx + offset.dx) * k, y: (c.y + s * u.dy + t * n.dy + offset.dy) * k)
-      }
-      var p = inverted ? Path(CGRect(origin: .zero, size: frame)) : Path()
-      p.addLines([point(s1, t0), point(s1, t1), point(s0, t1), point(s0, t0)])
-      p.closeSubpath()
-      return p
-    }
+    Image(nsImage: Self.image)
+      .renderingMode(.template)
+      .resizable()
+      .aspectRatio(contentMode: .fit)
+      .frame(height: size)
+      .alignmentGuide(VerticalAlignment.center) { $0.height * Self.trackpadCenter }
+      .accessibilityLabel("Two fingers on the trackpad")
   }
 }
