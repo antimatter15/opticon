@@ -311,6 +311,9 @@ final class RenderTests: XCTestCase {
   }
 
   private func snapshot<V: View>(_ view: V, size: NSSize, to url: URL, light: Bool = true) throws {
+    // build/shots may not exist yet (a fresh checkout); writing there then fails with an unhelpful
+    // "InvalidTransition … failed(deinit)" error rather than "no such directory".
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     let host = NSHostingView(rootView: view)
     let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
     win.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
