@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import UserNotifications
 
 /// Runs questions typed into Playback's search bar through a local coding agent (Claude Code or Codex)
@@ -154,7 +155,9 @@ final class AgentRunner: ObservableObject {
       let next = tasks.first(where: { $0.state == .queued })
     else { return }
     // Earlier answers fold away so the new one has room.
-    for t in tasks where t !== next && t.state.isFinished { t.collapsed = true }
+    withAnimation(AgentTaskCard.spring) {
+      for t in tasks where t !== next && t.state.isFinished { t.collapsed = true }
+    }
     next.start()
   }
 

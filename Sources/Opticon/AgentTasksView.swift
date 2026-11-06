@@ -103,7 +103,7 @@ struct AgentTasksColumn: View {
       ScrollView(showsIndicators: false) {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(runner.tasks) { task in
-            AgentTaskSlot(task: task, model: model) { withAnimation(.easeOut(duration: 0.15)) { runner.remove(task) } }
+            AgentTaskSlot(task: task, model: model) { withAnimation(AgentTaskCard.spring) { runner.remove(task) } }
           }
         }
         .background(GeometryReader { g in
@@ -113,7 +113,9 @@ struct AgentTasksColumn: View {
         })
       }
       .defaultScrollAnchor(.bottom)
-      .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)))
+      .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)), alignment: .bottom)
+      // The column's height is measured after its cards change; follow them with the same spring.
+      .animation(AgentTaskCard.spring, value: contentHeight)
     }
   }
 }
@@ -146,34 +148,51 @@ struct AgentTaskCard: View {
   /// Just copied: the copy button shows a checkmark for a moment.
   @State private var copied = false
 
+  /// For collapsing and expanding (and the column following along).
+  static let spring = Animation.spring(response: 0.36, dampingFraction: 0.88)
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 0) {
       header
       switch task.state {
       case .queued:
         Text("Waiting for the task before it…").font(.system(size: 12)).foregroundStyle(.secondary)
+          .padding(.top, 8)
       case .running:
-        progress
+        progress.padding(.top, 8)
       case .done:
-        if !task.collapsed, let answer = task.answer {
-          AgentAnswerView(answer: answer, model: model)
+        if let answer = task.answer {
+          reveal(!task.collapsed) { AgentAnswerView(answer: answer, model: model) }
         }
       case .failed(let message):
-        if !task.collapsed {
+        reveal(!task.collapsed) {
           Text(message).font(.system(size: 12)).foregroundStyle(.red.opacity(0.9))
             .lineLimit(8).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
       case .cancelled:
         EmptyView()
       }
-      if task.showsSteps && !task.collapsed {
-        stepLog
+      if task.state == .running || task.showsSteps {
+        reveal(task.showsSteps && !task.collapsed) { stepLog }
       }
     }
     .padding(12)
     .frame(width: AgentTasksColumn.width, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
+  }
+
+  /// Content that folds away: it stays in place (so it isn't rebuilt and re-measured on the way back)
+  /// and its height animates between nothing and its full size, clipped, fading as it goes.
+  private func reveal<Content: View>(_ shown: Bool, @ViewBuilder _ content: () -> Content) -> some View {
+    content()
+      .padding(.top, 8)
+      .frame(height: shown ? nil : 0, alignment: .top)
+      .clipped()
+      .opacity(shown ? 1 : 0)
+      .allowsHitTesting(shown)
+      .accessibilityHidden(!shown)
   }
 
   private var header: some View {
@@ -200,21 +219,25 @@ struct AgentTaskCard: View {
         }
       }
       if task.state.isFinished && task.state != .cancelled {
-        iconButton(task.collapsed ? "chevron.up" : "chevron.down", help: task.collapsed ? "Show the answer" : "Collapse") { toggle() }
+        // One chevron that turns over (down = collapse, up = expand).
+        iconButton("chevron.down", rotation: task.collapsed ? 180 : 0,
+                   help: task.collapsed ? "Show the answer" : "Collapse") { toggle() }
       }
       iconButton("xmark", help: task.state.isFinished ? "Dismiss" : "Stop") { remove() }
     }
   }
 
   private func toggle() {
-    withAnimation(.easeOut(duration: 0.15)) {
+    withAnimation(Self.spring) {
       if task.state == .running { task.showsSteps.toggle() } else if task.state.isFinished { task.collapsed.toggle() }
     }
   }
 
-  private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+  private func iconButton(_ symbol: String, rotation: Double = 0, help: String,
+                          action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Image(systemName: symbol).font(.system(size: 10, weight: .bold))
+        .rotationEffect(.degrees(rotation))
         .frame(width: 20, height: 20)
         .background(Circle().fill(Color.white.opacity(0.1)))
         .contentShape(Circle())
