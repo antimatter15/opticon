@@ -317,7 +317,7 @@ struct OnboardingView: View {
         HStack(spacing: 14) {
           KeyCap("⌘"); KeyCap("⇧")
           Text("+").foregroundStyle(.secondary)
-          Image(systemName: "rectangle.and.hand.point.up.left").font(.system(size: 24))  // a trackpad
+          TwoFingerTrackpad()
           Image(systemName: "arrow.left.and.right").foregroundStyle(.secondary)
           Spacer()
         }
@@ -471,5 +471,21 @@ struct AppMark: View {
         .frame(width: size * 0.26, height: size * 0.26)
     }
     .frame(width: size, height: size)
+  }
+}
+
+/// A trackpad with two fingertips on it (no SF Symbol shows a two-finger swipe).
+private struct TwoFingerTrackpad: View {
+  var body: some View {
+    RoundedRectangle(cornerRadius: 5)
+      .strokeBorder(Color.primary, lineWidth: 1.8)
+      .frame(width: 38, height: 27)
+      .overlay {
+        HStack(spacing: 5) {
+          Circle().fill(Color.primary).frame(width: 8, height: 8)
+          Circle().fill(Color.primary).frame(width: 8, height: 8)
+        }
+      }
+      .accessibilityLabel("Two fingers on the trackpad")
   }
 }
