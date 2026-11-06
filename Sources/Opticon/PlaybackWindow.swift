@@ -259,6 +259,7 @@ final class PlaybackModel: ObservableObject {
     loading = false
     if frs.isEmpty { image = nil }
     seek(to: max(0, frs.count - 1))
+    findRecentMeeting()
   }
 
   func seek(to index: Int) {
@@ -402,6 +403,56 @@ final class PlaybackModel: ObservableObject {
     runner.submit(q, storage: folder, viewing: currentTime)
     query = ""  // sent: the bar is ready for the next search or question
     return true
+  }
+
+  // MARK: Meeting suggestion
+
+  /// A meeting app seen in the last few hours, offered as "Transcribe recent meeting" above the search
+  /// bar (only with captions on, since that's what a transcript comes from).
+  @Published private(set) var recentMeeting: MeetingDetector.Sighting?
+
+  static let meetingLookback: TimeInterval = 6 * 3600
+  /// The end of the latest meeting already transcribed or dismissed; later ones are offered again.
+  private static let handledMeetingKey = "meetingSuggestionHandledUntil"
+
+  func findRecentMeeting() {
+    let s = Settings.shared
+    guard s.captureAudio || s.captureMeetingAudio, let db = database else { recentMeeting = nil; return }
+    let since = Date().timeIntervalSince1970 - Self.meetingLookback
+    Task {
+      let found = await Task.detached(priority: .utility) { db.recentMeeting(since: since) }.value
+      let handled = UserDefaults.standard.double(forKey: Self.handledMeetingKey)
+      self.recentMeeting = found.flatMap { $0.end > handled ? $0 : nil }
+    }
+  }
+
+  /// Shows a given suggestion (screenshots and tests).
+  func showMeetingSuggestionForPreview(_ m: MeetingDetector.Sighting?) { recentMeeting = m }
+
+  /// Hides the suggestion for this meeting (and earlier ones).
+  func dismissMeetingSuggestion() {
+    guard let m = recentMeeting else { return }
+    UserDefaults.standard.set(m.end, forKey: Self.handledMeetingKey)
+    withAnimation(.easeOut(duration: 0.2)) { recentMeeting = nil }
+  }
+
+  /// Asks the agent for the meeting's transcript, speakers, summary and action items.
+  func transcribeRecentMeeting() {
+    guard let m = recentMeeting else { return }
+    AgentRunner.shared.submit(Self.meetingPrompt(m), storage: folder, viewing: currentTime)
+    dismissMeetingSuggestion()
+  }
+
+  nonisolated static func meetingPrompt(_ m: MeetingDetector.Sighting, now: Date = Date()) -> String {
+    let start = Date(timeIntervalSince1970: m.start), end = Date(timeIntervalSince1970: m.end)
+    let day = DateFormatter(), time = DateFormatter()
+    day.dateFormat = "MMM d"
+    time.dateFormat = "h:mm a"
+    let when = (Calendar.current.isDate(start, inSameDayAs: now) ? "today" : "on " + day.string(from: start))
+      + ", \(time.string(from: start))–\(time.string(from: end))"
+    return "Transcribe my recent \(m.app) meeting (\(when)): the transcript with who said what (Me = my microphone; "
+      + "tell the others apart by voice and name them from what was on screen if you can), then a short summary "
+      + "and action items."
   }
 
   private let thumbnailDecoder = FrameDecoder()
@@ -1996,6 +2047,16 @@ private struct SearchPanel: View {
         .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
         .help("Drag to move · double-click to put back")
     }
+    // "Transcribe recent meeting", floating just above the bar while nothing is typed.
+    .overlay(alignment: .topLeading) {
+      if let meeting = model.recentMeeting, model.query.isEmpty, model.bookmarks == nil, runner.activeAgent != nil {
+        MeetingSuggestionPill(meeting: meeting, transcribe: model.transcribeRecentMeeting,
+                              dismiss: model.dismissMeetingSuggestion)
+          .fixedSize()
+          .offset(y: -(MeetingSuggestionPill.height + 8))
+          .transition(.opacity.combined(with: .offset(y: 6)))
+      }
+    }
     // Agent tasks to the right of the bar, bottoms lined up; they move with it.
     .overlay(alignment: .bottomTrailing) {
       if model.bookmarks == nil {
@@ -2953,5 +3014,50 @@ enum AppIconCache {
     let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { NSWorkspace.shared.icon(forFile: $0.path) }
     icons[id] = icon
     return icon
+  }
+}
+
+/// A suggested question above the search bar: "✦ Transcribe recent Zoom meeting  ×".
+private struct MeetingSuggestionPill: View {
+  let meeting: MeetingDetector.Sighting
+  let transcribe: () -> Void
+  let dismiss: () -> Void
+  static let height: CGFloat = 28
+  @State private var hovered = false
+
+  private static let time: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "h:mm a"
+    return f
+  }()
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Button(action: transcribe) {
+        HStack(spacing: 6) {
+          Image(systemName: "waveform").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.accentColor)
+          Text("Transcribe recent \(meeting.app) meeting").font(.system(size: 12, weight: .medium))
+          Text(Self.time.string(from: Date(timeIntervalSince1970: meeting.start)))
+            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .padding(.leading, 11).padding(.trailing, 6)
+        .frame(height: Self.height)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help("Ask the agent for this meeting's transcript, summary and action items")
+      Button(action: dismiss) {
+        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+          .frame(width: 22, height: Self.height)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .help("Don't suggest this meeting")
+    }
+    .padding(.trailing, 3)
+    .background(Capsule().fill(.ultraThinMaterial))
+    .overlay(Capsule().strokeBorder(Color.white.opacity(hovered ? 0.3 : 0.14)))
+    .onHover { hovered = $0 }
+    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
   }
 }

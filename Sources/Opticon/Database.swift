@@ -1102,6 +1102,31 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  // MARK: Meetings
+
+  /// The latest meeting (a meeting app in front or on screen) since `since`, if any.
+  func recentMeeting(since: TimeInterval) -> MeetingDetector.Sighting? {
+    if let reader { return reader.recentMeeting(since: since) }
+    return queue.sync {
+      // Contexts seen since then that show a meeting app (few: contexts are shared by many frames).
+      let contexts: [(Int64, String)] = query("""
+        SELECT id, bundle_id, url, windows_json FROM contexts
+        WHERE id IN (SELECT DISTINCT context_id FROM frames WHERE time >= ? AND context_id IS NOT NULL)
+        """, [since]) { st in
+        (int64(st, 0), MeetingDetector.label(bundleID: string(st, 1), url: string(st, 2), windowsJSON: string(st, 3)) ?? "")
+      }.filter { !$0.1.isEmpty }
+      guard !contexts.isEmpty else { return nil }
+      let label = Dictionary(contexts, uniquingKeysWith: { a, _ in a })
+      // The IDs as one JSON parameter: fixed SQL text (statements are cached by it).
+      let ids = "[" + contexts.map { String($0.0) }.joined(separator: ",") + "]"
+      let frames: [(time: TimeInterval, app: String)] = query("""
+        SELECT time, context_id FROM frames
+        WHERE time >= ? AND context_id IN (SELECT value FROM json_each(?)) ORDER BY time DESC LIMIT 20000
+        """, [since, ids]) { (double($0, 0), label[int64($0, 1)] ?? "") }
+      return MeetingDetector.latest(frames)
+    }
+  }
+
   // MARK: App switches
 
   /// The frontmost app changed (nil app: not recorded from `time` on).
