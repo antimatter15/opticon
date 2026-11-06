@@ -1465,7 +1465,7 @@ struct PlaybackView: View {
   }
 }
 
-/// A soft multicolor vignette from the edges and corners of the screen, its colors
+/// A soft, shallow multicolor vignette just around the edges of the screen, its colors
 /// slowly travelling around and its glow gently breathing (still with Reduce Motion). Doesn't take clicks.
 struct PlaybackEdgeGlow: View {
   /// Frozen at a moment (screenshots).
@@ -1486,16 +1486,12 @@ struct PlaybackEdgeGlow: View {
       let turn = reduceMotion ? 0 : (t / 10).truncatingRemainder(dividingBy: 1)  // a lap every 10 s
       let breath = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(t * 2 * .pi / 3.2)      // every ~3 s
       let gradient = AngularGradient(colors: Self.colors, center: .center, angle: .degrees(turn * 360))
-      // A vignette: the colors, faded out toward the middle by an elliptical mask (clear inside, growing
-      // toward the edges, strongest in the corners).
+      // A shallow vignette: the colors only near the edges, strongest right at the edge and fading out
+      // within about 45 pt (a band centered on the screen's edge, its outer half off screen).
       Rectangle()
         .fill(gradient)
-        .mask(EllipticalGradient(stops: [
-          .init(color: .clear, location: 0.5),
-          .init(color: .black.opacity(0.6), location: 0.9),
-          .init(color: .black, location: 1.15),
-        ], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.75))
-        .opacity(0.34 + 0.12 * breath)
+        .mask(Rectangle().stroke(Color.black, lineWidth: 44).blur(radius: 20))
+        .opacity(0.32 + 0.12 * breath)
       .drawingGroup()  // one GPU pass
     }
     .ignoresSafeArea()
