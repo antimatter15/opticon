@@ -39,6 +39,8 @@ enum SecretPatterns {
     p(#"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b"#, .secrets),          // Stripe
     p(#"\bAIza[0-9A-Za-z_\-]{35}\b"#, .secrets),                               // Google API key
     p(#"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"#, .secrets),  // JWT
+    // Anything else that looks like a random token (long, mixed letters and digits, high entropy).
+    p(#"(?<![A-Za-z0-9_\-+/=])[A-Za-z0-9_\-+/]{24,}={0,2}(?![A-Za-z0-9_\-+/=])"#, .secrets, valid: isRandomToken),
     p(#"(?i)(?<=\b(?:api[_\-]?key|apikey|secret(?:[_\-]?key)?|access[_\-]?token|auth[_\-]?token|token|password|passwd)\b["']?\s{0,3}[:=]\s{0,3}["']?)[A-Za-z0-9_\-\/+=.]{16,}"#, .secrets),
     // Payment card: 13–19 digits, optionally grouped by spaces or dashes; Luhn-checked, known network prefix.
     p(#"(?<![\d.])[3-6]\d{3}(?:[ \-]?\d){9,15}(?![\d.])"#, .pii, valid: isCardNumber),
@@ -114,6 +116,44 @@ enum SecretPatterns {
   private static func isStreetAddress(_ m: NSTextCheckingResult) -> Bool {
     guard let street = m.addressComponents?[.street] else { return false }
     return street.contains(where: \.isNumber) && street.contains(where: \.isLetter)
+  }
+
+  /// Looks machine-generated rather than written: its longest piece between `_` / `-` separators is
+  /// 20+ characters of letters mixed with digits (switching back and forth), with high Shannon entropy.
+  /// Pure hex (commit hashes, checksums, UUIDs) is left alone: those are everywhere and aren't secret.
+  static func isRandomToken(_ s: String) -> Bool {
+    let body = s.trimmingCharacters(in: CharacterSet(charactersIn: "="))
+    guard body.count >= 24 else { return false }
+    if body.allSatisfy({ $0.isHexDigit || $0 == "-" }) { return false }
+    let pieces: [String] = body.split(whereSeparator: { $0 == "_" || $0 == "-" }).map { String($0) }
+    guard let piece = pieces.max(by: { $0.count < $1.count }), piece.count >= 20
+    else { return false }
+    let digits = piece.filter(\.isNumber).count
+    let upper = piece.filter(\.isUppercase).count, lower = piece.filter(\.isLowercase).count
+    guard digits >= 2, upper + lower >= 8, (upper > 0 && lower > 0) || digits >= 5 else { return false }
+    // Letters and digits interleaved, not a word followed by a number ("Opticon2026", a path with a date).
+    var switches = 0
+    var lastIsDigit: Bool?
+    for ch in piece where ch.isLetter || ch.isNumber {
+      if let last = lastIsDigit, last != ch.isNumber { switches += 1 }
+      lastIsDigit = ch.isNumber
+    }
+    guard switches >= 4 else { return false }
+    // Paths: mostly lowercase words between slashes.
+    if piece.hasPrefix("/") || piece.contains("//") { return false }
+    return entropy(piece) >= 3.6
+  }
+
+  /// Shannon entropy in bits per character.
+  static func entropy<S: Sequence>(_ s: S) -> Double where S.Element == Character {
+    var counts: [Character: Int] = [:]
+    var n = 0
+    for ch in s { counts[ch, default: 0] += 1; n += 1 }
+    guard n > 0 else { return 0 }
+    return counts.values.reduce(0) { acc, c in
+      let p = Double(c) / Double(n)
+      return acc - p * log2(p)
+    }
   }
 
   static func isInternationalPhone(_ s: String) -> Bool {

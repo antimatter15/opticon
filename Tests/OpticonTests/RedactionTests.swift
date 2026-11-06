@@ -62,6 +62,41 @@ final class RedactionTests: XCTestCase {
   }
 }
 
+final class RandomTokenRedactionTests: XCTestCase {
+  func testRedactsRandomLookingTokens() {
+    let tokens = [
+      "Zx8f9QpL2mN7vB4cT6yR1wK3",                          // generic base62
+      "8Kd93jfQ0aLm2PzX7vB1nC5tY4uR6eWq",                 // 32 chars
+      "key-3ax6xnjp29jd6fds4gc373sgvjxteol0",              // lowercase + digits after a prefix
+      "AbCdEf123456GhIjKl789012MnOpQr345678StUv",          // 40, base64-ish
+      "dGhpcyBpcyBhIHNlY3JldCB0b2tlbiAxMjM0NTY3OA==",      // base64 with padding
+      "shpat_9f8Kq2Lm4Nx7Pz1Rv3Ts6Wy8Ab0Cd5Ef",            // unknown vendor prefix
+    ]
+    for t in tokens {
+      XCTAssertEqual(SecretPatterns.scrub("token \(t) here", kinds: .secrets), "token [REDACTED] here", t)
+    }
+  }
+
+  func testLeavesOrdinaryLongStringsAlone() {
+    let ok = [
+      "ThisIsAVeryLongCamelCaseIdentifierName",
+      "test_user_2024_records_table_v2_backup",
+      "IMG_20261105_142233.jpg",
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",   // SHA-256 (hex)
+      "commit 3a2ef5d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5",                  // git SHA
+      "550e8400-e29b-41d4-a716-446655440000",                              // UUID
+      "/Users/kevin/Movies/Opticon/2026-11-06/09-05-18.mp4",
+      "https://github.com/antimatter15/opticon/pull/new/worktree-agent-search",
+      "internationalization-and-localization-guide",
+      "com.googlecode.iterm2 com.apple.dt.Xcode",
+      "Opticon2026ReleaseNotesForNovember",
+      "supercalifragilisticexpialidocious12",
+      "Screenshot 2026-11-05 at 11.54.12 PM",
+    ]
+    for s in ok { XCTAssertFalse(SecretPatterns.containsSecret(s, kinds: .secrets), "\(s) → \(SecretPatterns.scrub(s, kinds: .secrets))") }
+  }
+}
+
 final class PIIRedactionTests: XCTestCase {
   func testDetectsPII() {
     let pii = [
