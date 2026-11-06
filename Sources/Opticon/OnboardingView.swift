@@ -350,10 +350,10 @@ struct OnboardingView: View {
   private var agents: some View {
     stepLayout(
       title: "Use with agents",
-      subtitle: "Install a skill that teaches Claude Code or Codex how to search and analyze your recordings: the folder layout, the SQLite index and how to pull frames. Everything stays on this Mac; agents read the files directly."
+      subtitle: "Install a skill that teaches Claude Code or ChatGPT + Codex how to search and analyze your recordings (the folder layout, the SQLite index and how to pull frames), and a connector that lets Claude Desktop do the same. Everything stays on this Mac; agents read the files directly."
     ) {
       card {
-        AgentSkillsList(storage: settings.storageFolder)
+        AgentIntegrationRows(settings: settings)
       }
       AgentSkillsFooter(storage: settings.storageFolder)
         .padding(.horizontal, 4)

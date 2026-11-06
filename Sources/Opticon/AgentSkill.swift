@@ -455,6 +455,19 @@ enum AgentSkill {
 }
 
 
+/// Everything for agents, the same in setup and Settings: the skill for Claude Code and ChatGPT + Codex,
+/// the Claude Desktop connector, and Playback's suggested questions.
+struct AgentIntegrationRows: View {
+  @ObservedObject var settings: Settings
+
+  var body: some View {
+    AgentSkillsList(storage: settings.storageFolder)
+    ClaudeDesktopConnectorRow()
+    Toggle("Suggest questions in Playback", isOn: $settings.suggestedActions)
+      .help("Pills above the search bar like “Transcribe recent meeting”, “Summarize my day” and “Weekly time report”")
+  }
+}
+
 /// Install / remove buttons for the Opticon skill, one row per agent.
 struct AgentSkillsList: View {
   let storage: URL
