@@ -357,6 +357,9 @@ struct OnboardingView: View {
       }
       AgentSkillsFooter(storage: settings.storageFolder)
         .padding(.horizontal, 4)
+      card {
+        SuggestedQuestionsToggle(settings: settings)
+      }
     }
   }
 

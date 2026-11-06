@@ -253,6 +253,9 @@ struct SettingsView: View {
     } footer: {
       AgentSkillsFooter(storage: settings.storageFolder)
     }
+    Section("Suggested questions") {
+      SuggestedQuestionsToggle(settings: settings)
+    }
   }
 
   @ViewBuilder private var about: some View {
