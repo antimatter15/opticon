@@ -1465,7 +1465,7 @@ struct PlaybackView: View {
   }
 }
 
-/// A soft multicolor glow bleeding in from the edge of the screen (no hard line), its colors
+/// A soft multicolor vignette from the edges and corners of the screen, its colors
 /// slowly travelling around and its glow gently breathing (still with Reduce Motion). Doesn't take clicks.
 struct PlaybackEdgeGlow: View {
   /// Frozen at a moment (screenshots).
@@ -1479,8 +1479,6 @@ struct PlaybackEdgeGlow: View {
     Color(red: 1.00, green: 0.56, blue: 0.26),  // orange
     Color(red: 0.24, green: 0.62, blue: 1.00),  // back to blue (seamless)
   ]
-  /// Matches the rounded corners of MacBook displays (and is harmless on square ones).
-  static let cornerRadius: CGFloat = 12
 
   var body: some View {
     TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || still != nil)) { context in
@@ -1488,18 +1486,17 @@ struct PlaybackEdgeGlow: View {
       let turn = reduceMotion ? 0 : (t / 10).truncatingRemainder(dividingBy: 1)  // a lap every 10 s
       let breath = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(t * 2 * .pi / 3.2)      // every ~3 s
       let gradient = AngularGradient(colors: Self.colors, center: .center, angle: .degrees(turn * 360))
-      let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-      ZStack {
-        // Wide, soft glow bleeding in from the edge.
-        shape.strokeBorder(gradient, lineWidth: 22)
-          .blur(radius: 20)
-          .opacity(0.13 + 0.07 * breath)
-        // Closer glow, brightest at the very edge (no hard line).
-        shape.strokeBorder(gradient, lineWidth: 7)
-          .blur(radius: 6)
-          .opacity(0.28 + 0.12 * breath)
-      }
-      .drawingGroup()  // one GPU pass for the blurs
+      // A vignette: the colors, faded out toward the middle by an elliptical mask (clear inside, growing
+      // toward the edges, strongest in the corners).
+      Rectangle()
+        .fill(gradient)
+        .mask(EllipticalGradient(stops: [
+          .init(color: .clear, location: 0.5),
+          .init(color: .black.opacity(0.6), location: 0.9),
+          .init(color: .black, location: 1.15),
+        ], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.75))
+        .opacity(0.34 + 0.12 * breath)
+      .drawingGroup()  // one GPU pass
     }
     .ignoresSafeArea()
     .allowsHitTesting(false)
