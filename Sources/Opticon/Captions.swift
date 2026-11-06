@@ -19,6 +19,42 @@ struct Caption: Sendable, Equatable, Identifiable {
   var id: String { "\(start)-\(source.rawValue)" }
 }
 
+extension Caption {
+  /// Joins consecutive lines into one when they're the same speaker: same source, a short pause
+  /// apart, and (when both have a voice embedding) a voice like the group's so far. Lines too short
+  /// for an embedding join on timing alone. Each merged line is at most `maxLength` seconds long.
+  static func mergedBySpeaker(_ lines: [Caption], maxGap: TimeInterval = 1.5, minSimilarity: Float = 0.55,
+                              maxLength: TimeInterval = 60) -> [Caption] {
+    var out: [Caption] = []
+    var voice: [Float]?  // sum of the group's embeddings
+    for c in lines {
+      if var last = out.last, last.source == c.source, c.start - last.end <= maxGap,
+        c.end - last.start <= maxLength, sameVoice(voice, c.embedding, minSimilarity)
+      {
+        last.end = max(last.end, c.end)
+        last.text += " " + c.text
+        if let e = c.embedding { voice = voice.map { zip($0, e).map { $0 + $1 } } ?? e }
+        last.embedding = voice.map(normalized)
+        out[out.count - 1] = last
+      } else {
+        out.append(c)
+        voice = c.embedding
+      }
+    }
+    return out
+  }
+
+  private static func sameVoice(_ group: [Float]?, _ e: [Float]?, _ threshold: Float) -> Bool {
+    guard let group, let e, group.count == e.count else { return true }
+    return zip(normalized(group), e).reduce(0) { $0 + $1.0 * $1.1 } >= threshold
+  }
+
+  private static func normalized(_ v: [Float]) -> [Float] {
+    let n = sqrt(v.reduce(0) { $0 + $1 * $1 })
+    return n > 0 ? v.map { $0 / n } : v
+  }
+}
+
 /// Turns streamed audio into caption lines with Apple's speech recognizer, on this Mac.
 /// Audio is fed to one recognition request at a time; a request is finished after a pause in speech
 /// (or after `maxRequest` seconds), which gives final, punctuated results, and the next buffer starts a

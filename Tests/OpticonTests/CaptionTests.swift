@@ -280,3 +280,35 @@ final class ConcurrentTranscriberTests: XCTestCase {
     XCTAssertEqual(got[.microphone]?.joined(separator: " "), "This is an Opticon caption test. Everything is working.")
   }
 }
+
+final class CaptionMergeTests: XCTestCase {
+  private func voice(_ i: Int) -> [Float] {
+    var v = [Float](repeating: 0, count: 256)
+    v[i] = 1
+    return v
+  }
+
+  func testMergesSameSpeakerLines() {
+    let a = voice(0), b = voice(1)
+    let lines = [
+      Caption(start: 0, end: 4, text: "Hello there.", embedding: a),
+      Caption(start: 4.5, end: 8, text: "How are you?", embedding: a),
+      Caption(start: 8.2, end: 8.6, text: "Yeah", embedding: nil),        // too short for a voice: joins on timing
+      Caption(start: 9, end: 12, text: "I'm fine.", embedding: b),         // another voice
+      Caption(start: 20, end: 23, text: "Later.", embedding: b),           // long pause
+      Caption(start: 23.5, end: 25, text: "Me.", source: .microphone),     // other source
+    ]
+    let merged = Caption.mergedBySpeaker(lines)
+    XCTAssertEqual(merged.map(\.text), ["Hello there. How are you? Yeah", "I'm fine.", "Later.", "Me."])
+    XCTAssertEqual(merged[0].start, 0)
+    XCTAssertEqual(merged[0].end, 8.6)
+  }
+
+  func testMergedLinesStayShort() {
+    let lines = (0..<30).map { Caption(start: Double($0) * 4, end: Double($0) * 4 + 3.5, text: "w\($0)", embedding: voice(0)) }
+    let merged = Caption.mergedBySpeaker(lines)
+    XCTAssertGreaterThan(merged.count, 1)
+    XCTAssertTrue(merged.allSatisfy { $0.end - $0.start <= 60 })
+    XCTAssertEqual(merged.map(\.text).joined(separator: " "), lines.map(\.text).joined(separator: " "))
+  }
+}

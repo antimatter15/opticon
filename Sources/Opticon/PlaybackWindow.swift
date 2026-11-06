@@ -1721,8 +1721,26 @@ enum CaptionText {
 /// line at the frame shown is highlighted, and clicking a line goes there.
 private struct TranscriptCard: View {
   @ObservedObject var model: PlaybackModel
+  /// Consecutive lines by the same speaker are shown as one.
   let lines: [Caption]
   let focus: TimeInterval
+  /// The line last clicked, and the frame that click went to: it stays highlighted while that
+  /// frame is shown (the nearest frame can be closer to a neighboring line, or outside it).
+  @State private var picked: (id: String, position: Int)?
+
+  init(model: PlaybackModel, lines: [Caption], focus: TimeInterval) {
+    self.model = model
+    self.lines = Caption.mergedBySpeaker(lines)
+    self.focus = focus
+  }
+
+  /// The one line to highlight: the clicked one while its frame is shown, else the latest line
+  /// that was being said at the frame shown.
+  private var highlighted: String? {
+    if let picked, picked.position == model.position { return picked.id }
+    guard let t = model.currentTime?.timeIntervalSince1970 else { return nil }
+    return lines.last { $0.start <= t + 0.5 && $0.end >= t - 2.5 }?.id
+  }
 
   private static let time: DateFormatter = {
     let f = DateFormatter()
@@ -1737,7 +1755,7 @@ private struct TranscriptCard: View {
 
   var body: some View {
     let terms = TextDatabase.queryTerms(model.query)
-    let now = model.currentTime?.timeIntervalSince1970
+    let current = highlighted
     VStack(alignment: .leading, spacing: 0) {
       HStack {
         Image(systemName: "captions.bubble").foregroundStyle(.secondary)
@@ -1757,7 +1775,7 @@ private struct TranscriptCard: View {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(lines) { c in
-              row(c, terms: terms, isNow: now.map { c.start <= $0 + 0.5 && c.end >= $0 - 2.5 } ?? false)
+              row(c, terms: terms, isNow: c.id == current)
                 .id(c.id)
             }
           }
@@ -1790,7 +1808,10 @@ private struct TranscriptCard: View {
     .padding(.horizontal, 16).padding(.vertical, 6)
     .background(isNow ? Color.accentColor.opacity(0.3) : Color.clear)
     .contentShape(Rectangle())
-    .onTapGesture { model.seek(toTime: c.start + 0.5) }
+    .onTapGesture {
+      model.seek(toTime: c.start + 0.5)
+      picked = (c.id, model.position)
+    }
   }
 }
 
