@@ -310,6 +310,22 @@ final class RenderTests: XCTestCase {
     }
   }
 
+  /// The menu bar icon with and without the "agents running" dot, large.
+  func testRenderAgentBadge() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+    func icon(_ name: String) -> NSImage { NSImage(systemSymbolName: name, accessibilityDescription: nil)!.withSymbolConfiguration(config)! }
+    let images = ["record.circle", "pause.circle", "eye.slash.circle"].flatMap { [icon($0), StatusBarController.badged(icon($0))] }
+    try snapshot(HStack(spacing: 24) {
+                   ForEach(Array(images.enumerated()), id: \.offset) { _, img in
+                     Image(nsImage: img).renderingMode(.template).resizable().aspectRatio(contentMode: .fit).frame(height: 60)
+                   }
+                 }.padding(20).background(Color(nsColor: .windowBackgroundColor)),
+                 size: NSSize(width: 620, height: 110), to: out.appendingPathComponent("agent-badge.png"))
+  }
+
   /// The setup gesture icon, large, for judging the drawing.
   func testRenderFingertipIcon() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }

@@ -160,7 +160,11 @@ final class AgentRunner: ObservableObject {
     startNext()
   }
 
+  /// Questions running or waiting their turn (the menu bar shows them).
+  @Published private(set) var activeTasks: [AgentTask] = []
+
   private func startNext() {
+    defer { activeTasks = tasks.filter { $0.state == .running || $0.state == .queued } }
     guard !tasks.contains(where: { $0.state == .running }),
       let next = tasks.first(where: { $0.state == .queued })
     else { return }

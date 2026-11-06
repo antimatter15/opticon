@@ -10,6 +10,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   private var bag = Set<AnyCancellable>()
   private var headerItem: NSMenuItem?
   private var countdownTimer: Timer?
+  /// Agent questions running or queued (badge on the icon, items in the menu).
+  private var agentsActive = 0
 
   init(controller: RecordingController, actions: AppActions) {
     self.controller = controller
@@ -19,6 +21,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     menu.delegate = self
     statusItem.menu = menu
     controller.$state.sink { [weak self] s in self?.updateIcon(s) }.store(in: &bag)
+    // A dot on the icon while agents are answering questions.
+    AgentRunner.shared.$activeTasks.sink { [weak self] tasks in
+      guard let self else { return }
+      self.agentsActive = tasks.count
+      self.updateIcon(self.controller.state)
+    }.store(in: &bag)
     // The reason can change while the state stays .pausedExcluded (e.g. 1Password, then a website).
     controller.$exclusion.sink { [weak self] _ in
       DispatchQueue.main.async { if let self { self.updateIcon(self.controller.state) } }
@@ -36,11 +44,31 @@ final class StatusBarController: NSObject, NSMenuDelegate {
       symbol = "exclamationmark.circle"
     }
     let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
-    let image = NSImage(systemSymbolName: symbol, accessibilityDescription: state.title)?
+    var image = NSImage(systemSymbolName: symbol, accessibilityDescription: state.title)?
       .withSymbolConfiguration(config)
+    if agentsActive > 0, let base = image { image = Self.badged(base) }
     image?.isTemplate = true
     statusItem.button?.image = image
-    statusItem.button?.toolTip = "Opticon — \(headerTitle(state))"
+    let agents = agentsActive == 0 ? "" : " · \(agentsActive) agent question\(agentsActive == 1 ? "" : "s") running"
+    statusItem.button?.toolTip = "Opticon — \(headerTitle(state))\(agents)"
+  }
+
+  /// The icon with a dot at its top right (cut out of the icon so it reads at menu bar size).
+  static func badged(_ base: NSImage) -> NSImage {
+    let size = base.size
+    let image = NSImage(size: size, flipped: false) { r in
+      base.draw(in: r)
+      let d = max(5, r.width * 0.36)
+      let dot = NSRect(x: r.maxX - d, y: r.maxY - d, width: d, height: d)
+      NSGraphicsContext.current?.compositingOperation = .clear
+      NSBezierPath(ovalIn: dot.insetBy(dx: -1.5, dy: -1.5)).fill()
+      NSGraphicsContext.current?.compositingOperation = .sourceOver
+      NSColor.black.setFill()
+      NSBezierPath(ovalIn: dot).fill()
+      return true
+    }
+    image.isTemplate = true
+    return image
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
@@ -52,6 +80,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     header.image = dot(state == .recording ? .systemRed : .systemGray)
     menu.addItem(header)
     headerItem = header
+
+    // Agent questions running or waiting; click to see them in Playback.
+    for task in AgentRunner.shared.activeTasks.prefix(4) {
+      let prompt = task.prompt.count > 40 ? String(task.prompt.prefix(39)) + "…" : task.prompt
+      let title = task.state == .running
+        ? "Asking \(task.agent.name): “\(prompt)” · \(AgentTaskCard.clock(task.elapsed))"
+        : "Queued: “\(prompt)”"
+      menu.addItem(item(title, #selector(openPlayback), icon: "sparkles"))
+    }
 
     switch state {
     case .notSetUp:
