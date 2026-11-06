@@ -128,7 +128,8 @@ struct SettingsView: View {
   @ViewBuilder private var privacy: some View {
     Section("Never record these apps, websites and folders") {
       ExcludedAppsEditor(apps: $settings.excludedApps, privateContent: $settings.pauseForIncognito,
-                         passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites,
+                         passwordManagers: $settings.excludePasswordManagers,
+                           signalDisappearing: $settings.pauseForSignalDisappearing, sites: $settings.excludedSites,
                          folders: $settings.excludedFolders, onAddFolder: perms.requestFinderAccess)
       if !settings.excludedFolders.isEmpty, let access = perms.finderAccess, access != .granted {
         HStack {
@@ -311,6 +312,8 @@ struct ExcludedAppsEditor: View {
   @Binding var privateContent: Bool
   /// The built-in "Password Managers" entry (on/off), shown as the first row of the list.
   @Binding var passwordManagers: Bool
+  /// The built-in "Signal Disappearing Messages" entry (beta).
+  @Binding var signalDisappearing: Bool
   /// Website domains (recording pauses while a browser window shows one).
   @Binding var sites: [String]
   /// Folders (recording pauses while Finder shows one of them or a folder inside).
@@ -330,6 +333,11 @@ struct ExcludedAppsEditor: View {
       builtInRow(icon: "key.fill", title: "Password Managers",
                  detail: Settings.passwordManagerDisplayNames.joined(separator: ", "),
                  help: "Record password managers") { passwordManagers = false }
+    }
+    if signalDisappearing {
+      builtInRow(icon: "timer", title: "Signal Disappearing Messages", beta: true,
+                 detail: "Pauses while Signal shows a chat with disappearing messages on, or a message sent while they were.",
+                 help: "Record Signal's disappearing messages") { signalDisappearing = false }
     }
     ForEach(apps, id: \.self) { id in
       HStack(spacing: 10) {
@@ -379,24 +387,30 @@ struct ExcludedAppsEditor: View {
         Button("App…") { add() }
         Button("Website…") { addWebsite() }
         Button("Folder…") { addFolder() }
-        if !privateContent || !passwordManagers { Divider() }
+        if !privateContent || !passwordManagers || !signalDisappearing { Divider() }
         if !privateContent {
           Button("Private Windows") { privateContent = true }
         }
         if !passwordManagers {
           Button("Password Managers") { passwordManagers = true }
         }
+        if !signalDisappearing {
+          Button("Signal Disappearing Messages (Beta)") { signalDisappearing = true }
+        }
       }
       .fixedSize()
     }
   }
 
-  private func builtInRow(icon: String, title: String, detail: String, help: String,
+  private func builtInRow(icon: String, title: String, beta: Bool = false, detail: String, help: String,
                           remove: @escaping () -> Void) -> some View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: icon).foregroundStyle(.secondary).frame(width: 20, height: 20)
       VStack(alignment: .leading, spacing: 2) {
-        Text(title)
+        HStack(spacing: 6) {
+          Text(title)
+          if beta { BetaBadge() }
+        }
         Text(detail)
           .font(.caption).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

@@ -10,6 +10,7 @@ enum ExclusionReason: Equatable {
   case website         // a browser window showing an excluded site
   case privatePhotos   // Photos showing its Hidden or Recently Deleted album
   case trash           // a Finder window showing the Trash
+  case signalDisappearing  // Signal showing a disappearing-messages chat or message (beta)
 
   var title: String {
     switch self {
@@ -18,6 +19,7 @@ enum ExclusionReason: Equatable {
     case .website: return "Paused — Excluded website on screen"
     case .privatePhotos: return "Paused — Private Photos album on screen"
     case .trash: return "Paused — Trash open in Finder"
+    case .signalDisappearing: return "Paused — Signal disappearing messages on screen"
     }
   }
 }
@@ -45,6 +47,7 @@ final class ScreenRecorder {
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private let contextReader = ContextReader()
   private let photosGuard = PhotosGuard()
+  private let signalGuard = SignalGuard()
   private let websiteGuard = WebsiteGuard()
 
   let sink = SegmentSink()
@@ -169,12 +172,14 @@ final class ScreenRecorder {
       let sites = settings.excludedSites
       guard let siteWindows = await websiteGuard.blockedWindows(sites: sites) else { return }  // couldn't check: skip frame
       let trashWindows = privateOn ? TrashGuard.windows() : []
-      let blockedWindows = siteWindows.union(trashWindows).union(excludedWindows())
+      let signalWindows = settings.pauseForSignalDisappearing ? await signalGuard.blockedWindows() : []
+      let blockedWindows = siteWindows.union(trashWindows).union(excludedWindows()).union(signalWindows)
 
       // Anything excluded that's visible (not entirely covered by other windows, on any display) pauses
       // recording: no frame until it's gone.
       let visible = ScreenWindows.uncovered(ScreenWindows.list()) {
         ($0.pid != ownPID && hiddenPIDs.contains($0.pid)) || siteWindows.contains($0.id) || trashWindows.contains($0.id)
+          || signalWindows.contains($0.id)
       }
       let reason: ExclusionReason?
       if let w = visible.first(where: { hiddenPIDs.contains($0.pid) }) {
@@ -188,6 +193,8 @@ final class ScreenRecorder {
         }
       } else if visible.contains(where: { siteWindows.contains($0.id) }) {
         reason = .website
+      } else if visible.contains(where: { signalWindows.contains($0.id) }) {
+        reason = .signalDisappearing
       } else if !visible.isEmpty {
         reason = .trash
       } else {
