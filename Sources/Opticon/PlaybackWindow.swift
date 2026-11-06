@@ -1958,10 +1958,6 @@ private struct SearchPanel: View {
             if empty { focused = true } else { model.askAgent() }
           }
         }
-        // Always last, so the ring stays pinned to the right edge.
-        if model.indexPending > 0 {
-          IndexingIndicator(model: model, compact: !model.query.isEmpty)
-        }
       }
       .padding(.horizontal, 14).padding(.vertical, 10)
     }
@@ -2293,7 +2289,12 @@ private struct PlaybackHUD: View {
         Label(note, systemImage: "moon.zzz").font(.system(size: 11)).foregroundStyle(.secondary)
       }
       Spacer()
-      Text(relative(t)).font(.system(size: 12)).foregroundStyle(.secondary)
+      // While frames are still being indexed, their progress takes the place of "x minutes ago".
+      if model.indexPending > 0 {
+        IndexingIndicator(model: model, compact: false)
+      } else {
+        Text(relative(t)).font(.system(size: 12)).foregroundStyle(.secondary)
+      }
     }
   }
 
