@@ -326,13 +326,13 @@ final class RenderTests: XCTestCase {
                  size: NSSize(width: 620, height: 110), to: out.appendingPathComponent("agent-badge.png"))
   }
 
-  /// Playback's edge glow over dark, mid and light screens (a still moment).
+  /// Playback's edge vignette over dark, mid and light screens.
   func testRenderEdgeGlow() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
     for (name, bg) in [("dark", Color(white: 0.1)), ("mid", Color(white: 0.45)), ("light", Color(white: 0.93))] {
-      try snapshot(ZStack { bg; PlaybackEdgeGlow(still: Date(timeIntervalSinceReferenceDate: 0)) },
+      try snapshot(ZStack { bg; PlaybackEdgeGlow() },
                    size: NSSize(width: 900, height: 560), to: out.appendingPathComponent("edge-glow-\(name).png"))
     }
   }

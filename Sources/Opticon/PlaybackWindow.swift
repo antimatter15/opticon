@@ -1465,38 +1465,19 @@ struct PlaybackView: View {
   }
 }
 
-/// A soft, shallow multicolor vignette just around the edges of the screen, its colors
-/// slowly travelling around and its glow gently breathing (still with Reduce Motion). Doesn't take clicks.
+/// A dark vignette just around the edges of the screen (darkest at the edge, gone within about 45 pt),
+/// so Playback reads as Playback. Doesn't take clicks.
 struct PlaybackEdgeGlow: View {
-  /// Frozen at a moment (screenshots).
-  var still: Date? = nil
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  static let colors: [Color] = [
-    Color(red: 0.24, green: 0.62, blue: 1.00),  // blue
-    Color(red: 0.56, green: 0.38, blue: 1.00),  // purple
-    Color(red: 1.00, green: 0.33, blue: 0.69),  // pink
-    Color(red: 1.00, green: 0.56, blue: 0.26),  // orange
-    Color(red: 0.24, green: 0.62, blue: 1.00),  // back to blue (seamless)
-  ]
-
   var body: some View {
-    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || still != nil)) { context in
-      let t = (still ?? context.date).timeIntervalSinceReferenceDate
-      let turn = reduceMotion ? 0 : (t / 10).truncatingRemainder(dividingBy: 1)  // a lap every 10 s
-      let breath = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(t * 2 * .pi / 3.2)      // every ~3 s
-      let gradient = AngularGradient(colors: Self.colors, center: .center, angle: .degrees(turn * 360))
-      // A shallow vignette: the colors only near the edges, strongest right at the edge and fading out
-      // within about 45 pt (a band centered on the screen's edge, its outer half off screen).
-      Rectangle()
-        .fill(gradient)
-        .mask(Rectangle().stroke(Color.black, lineWidth: 44).blur(radius: 20))
-        .opacity(0.32 + 0.12 * breath)
-      .drawingGroup()  // one GPU pass
-    }
-    .ignoresSafeArea()
-    .allowsHitTesting(false)
-    .accessibilityHidden(true)
+    // A band centered on the screen's edge (outer half off screen), blurred: dark at the edge, fading in.
+    Rectangle()
+      .stroke(Color.black, lineWidth: 44)
+      .blur(radius: 20)
+      .opacity(0.55)
+      .drawingGroup()  // render the blur offscreen (it's dropped otherwise)
+      .ignoresSafeArea()
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
   }
 }
 
