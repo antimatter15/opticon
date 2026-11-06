@@ -450,7 +450,7 @@ enum AgentSkill {
     - Start narrow (a time range, an app, a distinctive word), then widen. Results can be large; always `LIMIT`.
     - `lines_fts` and `contexts_fts` are external-content FTS tables: query them with `MATCH` and join back by rowid.
     - Recent frames may not be OCR'd yet (`ocr_state = 0`); look at the image if text is missing.
-    - When you cite something, give the local time and app/window so the user can find it in Playback (⌘⇧ + scroll).
+    - When you cite something, give the local time and app/window so the user can find it in Playback (⌘⇧ + swipe sideways on the trackpad).
     """#
 }
 

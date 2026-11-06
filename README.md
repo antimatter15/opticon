@@ -45,7 +45,7 @@ with local text search and a full-screen Playback.
   and Codex (`~/.agents/skills/opticon`). It documents the folder layout, the SQLite/FTS5 schema,
   tested query recipes (search, what was on screen at a time, daily timeline, time per app, bookmarks) and how to pull
   frames with ffmpeg. Installed copies are refreshed when Opticon updates or the storage folder moves.
-- **⌘⇧ + scroll** anywhere opens full-screen Playback. Scroll or drag on the timeline to move through time; ↑ ↓ move between search results; Esc closes it.
+- **⌘⇧ + swipe sideways** on the trackpad (or scroll a mouse wheel) anywhere opens full-screen Playback. Scroll or drag on the timeline to move through time; ↑ ↓ move between search results; Esc closes it.
 - **Text search**: every frame is OCR'd
   on-device with Apple Vision. Frames are split into 64 px tiles and compared with the previous frame; only changed
   regions are re-read (merged into one pass, or a full read when most of the screen changed).

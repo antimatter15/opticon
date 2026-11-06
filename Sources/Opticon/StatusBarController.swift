@@ -102,7 +102,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     menu.addItem(.separator())
     let playback = item("Playback", #selector(openPlayback), key: "r", icon: "clock.arrow.circlepath")
-    playback.toolTip = "Or hold ⌘⇧ and scroll anywhere"
+    playback.toolTip = "Or hold ⌘⇧ and swipe sideways on the trackpad"
     menu.addItem(playback)
     menu.addItem(item("Bookmarks…", #selector(openBookmarks), key: "k", icon: "bookmark"))
     menu.addItem(item("Open Recordings Folder", #selector(openFolder), icon: "folder"))

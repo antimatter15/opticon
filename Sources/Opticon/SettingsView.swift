@@ -243,7 +243,7 @@ struct SettingsView: View {
         .font(.caption).foregroundStyle(.secondary)
     }
     Section("Playback") {
-      Toggle("⌘⇧ + scroll opens Playback", isOn: $settings.playbackGestureEnabled)
+      Toggle("⌘⇧ + trackpad swipe opens Playback", isOn: $settings.playbackGestureEnabled)
       Toggle("Bookmark anything copied from Playback", isOn: $settings.bookmarkCopies)
       HStack {
         Text("Accessibility")

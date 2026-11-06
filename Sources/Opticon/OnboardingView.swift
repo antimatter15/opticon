@@ -176,7 +176,7 @@ struct OnboardingView: View {
       VStack(alignment: .leading, spacing: 14) {
         feature("lock.shield", "Stays on your Mac", "Recordings are plain video files. Nothing is uploaded.")
         feature("eye.slash", "Pauses for private windows", "Recording pauses automatically while private windows are open.")
-        feature("clock.arrow.circlepath", "Play back anything", "Hold ⌘⇧ and scroll to go back in time.")
+        feature("clock.arrow.circlepath", "Play back anything", "Hold ⌘⇧ and swipe sideways on the trackpad to go back in time.")
         feature("magnifyingglass", "Search what you've seen", "Search for any text ever on your screen.")
       }
     }
@@ -310,20 +310,20 @@ struct OnboardingView: View {
 
   private var playback: some View {
     stepLayout(
-      title: "Playback with ⌘⇧ + scroll",
-      subtitle: "Hold Command and Shift, then scroll up anywhere to open a full-screen playback of your screen. Keep scrolling to go further back, type to search, drag to copy or bookmark. Esc closes it."
+      title: "Playback with ⌘⇧ + swipe",
+      subtitle: "Hold Command and Shift, then swipe sideways with two fingers on the trackpad, anywhere, to open a full-screen playback of your screen. Keep swiping to go further back, type to search, drag to copy or bookmark. Esc closes it. A mouse's scroll wheel works too."
     ) {
       card {
         HStack(spacing: 14) {
           KeyCap("⌘"); KeyCap("⇧")
           Text("+").foregroundStyle(.secondary)
-          Image(systemName: "computermouse").font(.system(size: 24))
-          Image(systemName: "arrow.up.and.down").foregroundStyle(.secondary)
+          Image(systemName: "rectangle.and.hand.point.up.left").font(.system(size: 24))  // a trackpad
+          Image(systemName: "arrow.left.and.right").foregroundStyle(.secondary)
           Spacer()
         }
       }
       card {
-        Toggle("Enable the ⌘⇧-scroll gesture", isOn: $settings.playbackGestureEnabled)
+        Toggle("Enable the ⌘⇧-swipe gesture", isOn: $settings.playbackGestureEnabled)
         if !perms.accessibility {
           Text("Works without Accessibility, but the app under your cursor will scroll along with it.")
             .font(.caption).foregroundStyle(.secondary)
