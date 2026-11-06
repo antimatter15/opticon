@@ -27,25 +27,29 @@ enum ExcludedFolders {
   static func abbreviated(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 }
 
-/// Watches Finder for a window on screen showing an excluded folder (or a folder inside one);
-/// recording pauses while there is one. Minimized windows and other Spaces don't count.
+/// Watches Finder for a visible window showing an excluded folder (or a folder inside one); recording
+/// pauses while there is one. Windows entirely covered by others, minimized or on other Spaces don't
+/// count (covered ones are left out of the image instead, see `excludedWindows`).
 ///
 /// Finder says what folder a window shows only over Apple Events (Accessibility exposes the items'
 /// URLs but not the folder's, so an empty folder is invisible to it). Asking costs about 30 ms, so
-/// Finder is asked only when it's the frontmost app (where folders change) or when its windows'
-/// IDs or titles changed since the last answer (opened, closed, shown, hidden, or moved to another folder). Windows
-/// that changed and haven't been checked yet hold off recording (`checking`) until they are.
+/// Finder is asked only when it's the frontmost app (where folders change) or when its on-screen
+/// windows' IDs or titles changed since the last answer (opened, closed, shown, or moved to another
+/// folder). Windows that changed and haven't been checked yet hold off recording (`checking`) until
+/// they are. Whether they're covered is worked out every second from the window list, without asking.
 @MainActor
 final class FolderMonitor: ObservableObject {
   enum Status: Equatable {
-    case clear            // no Finder window on screen shows an excluded folder
+    case clear            // no visible Finder window shows an excluded folder
     case folderOpen       // one does
-    case needsPermission  // Finder has windows on screen but Opticon may not ask it (fail safe: treated as open)
+    case needsPermission  // a Finder window is visible but Opticon may not ask Finder (fail safe: treated as open)
     case checking         // Finder's windows changed and haven't been checked yet (frames are skipped)
     case unresponsive     // Finder hasn't answered for a while (fail safe: treated as open)
   }
 
   @Published private(set) var status: Status = .clear
+  /// On-screen Finder windows showing an excluded folder, visible or not: left out of the image.
+  private(set) var excludedWindows: Set<CGWindowID> = []
 
   nonisolated static let finderBundleID = "com.apple.finder"
   private static let answerTimeout: TimeInterval = 3
@@ -55,6 +59,9 @@ final class FolderMonitor: ObservableObject {
   private let finder = FinderQuery()
   private var timer: Timer?
   private var activationToken: NSObjectProtocol?
+  /// The last answer: for the windows in `checkedFingerprint`, the folder each shows (nil: not a
+  /// folder), or nil when Opticon may not ask Finder.
+  private var answer: [CGWindowID: String?]?
   private var checkedFingerprint: [String]?
   private var checkStartedAt: Date?
   private var recheckRequested = false
@@ -63,7 +70,7 @@ final class FolderMonitor: ObservableObject {
   func start() {
     guard timer == nil else { return }
     // Cheap unless Finder is in front or its windows changed (see `refresh`). Runs while recording
-    // is paused too, so closing the folder resumes it.
+    // is paused too, so closing or covering the folder resumes it.
     let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { _ = self?.refresh() }
     }
@@ -84,6 +91,8 @@ final class FolderMonitor: ObservableObject {
     if let activationToken { NSWorkspace.shared.notificationCenter.removeObserver(activationToken) }
     activationToken = nil
     checkedFingerprint = nil
+    answer = nil
+    excludedWindows = []
     set(.clear)
   }
 
@@ -96,13 +105,18 @@ final class FolderMonitor: ObservableObject {
       let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.finderBundleID).first
     else {
       checkedFingerprint = nil
+      excludedWindows = []
       set(.clear)
       return status
     }
-    let fingerprint = Self.windowFingerprint(pid: app.processIdentifier)
+    let pid = app.processIdentifier
+    let windows = ScreenWindows.list()
+    let fingerprint = Self.fingerprint(windows, pid: pid)
     guard !fingerprint.isEmpty else {
-      // No Finder windows on screen: nothing visible can be showing a folder.
+      // No Finder windows on screen: nothing can be showing a folder.
       checkedFingerprint = fingerprint
+      answer = [:]
+      excludedWindows = []
       set(.clear)
       return status
     }
@@ -116,7 +130,8 @@ final class FolderMonitor: ObservableObject {
       }
       return status
     }
-    let finderInFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+    if !changed { apply(windows: windows, pid: pid, folders: folders) }
+    let finderInFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     guard force || changed || finderInFront else { return status }
     // Unchecked windows: don't record until we know what they show.
     if changed, status == .clear { set(.checking) }
@@ -124,43 +139,61 @@ final class FolderMonitor: ObservableObject {
     return status
   }
 
-  private enum Result: Sendable { case clear, folderOpen, noPermission, failed }
+  /// Finder's folder windows on screen as "ID:title", sorted. A window that changes folder changes
+  /// title, so this changes whenever what Finder shows might have.
+  private static func fingerprint(_ windows: [ScreenWindows.Window], pid: pid_t) -> [String] {
+    windows.filter { isFolderWindow($0, pid: pid) }.map { "\($0.id):\($0.title)" }.sorted()
+  }
+
+  /// A normal, titled Finder window (untitled ones aren't folder windows).
+  private static func isFolderWindow(_ w: ScreenWindows.Window, pid: pid_t) -> Bool {
+    w.pid == pid && w.layer == 0 && !w.title.isEmpty
+  }
+
+  /// Sets the status from the last answer and which Finder windows can be seen right now.
+  private func apply(windows: [ScreenWindows.Window], pid: pid_t, folders: [String]) {
+    let visible = Set(ScreenWindows.uncovered(windows) { Self.isFolderWindow($0, pid: pid) }.map(\.id))
+    guard let answer else {
+      // May not ask Finder: any visible Finder window might be showing an excluded folder.
+      excludedWindows = Set(windows.filter { Self.isFolderWindow($0, pid: pid) }.map(\.id))
+      set(visible.isEmpty ? .clear : .needsPermission)
+      return
+    }
+    excludedWindows = Set(answer.compactMap { id, folder in ExcludedFolders.contains(folder, folders: folders) ? id : nil })
+    set(excludedWindows.contains(where: visible.contains) ? .folderOpen : .clear)
+  }
+
+  private enum Result: Sendable { case answer([CGWindowID: String?]), noPermission, failed }
 
   private func check(fingerprint: [String], folders: [String]) {
     checkStartedAt = Date()
     let finder = finder
-    let onScreen = Set(fingerprint.compactMap { CGWindowID($0.prefix { $0 != ":" }) })
     worker.async {
       let result: Result
       if FinderQuery.permission(askUser: false) != noErr {
         result = .noPermission
       } else if let windows = finder.folders() {
-        let showing = windows.contains { id, folder in onScreen.contains(id) && ExcludedFolders.contains(folder, folders: folders) }
-        result = showing ? .folderOpen : .clear
+        result = .answer(windows)
       } else {
         result = .failed
       }
       DispatchQueue.main.async {
-        MainActor.assumeIsolated { [weak self] in self?.finish(result, fingerprint: fingerprint) }
+        MainActor.assumeIsolated { [weak self] in self?.finish(result, fingerprint: fingerprint, folders: folders) }
       }
     }
   }
 
-  private func finish(_ result: Result, fingerprint: [String]) {
+  private func finish(_ result: Result, fingerprint: [String], folders: [String]) {
     checkStartedAt = nil
     switch result {
-    case .clear:
+    case .answer(let windows):
       failures = 0
+      answer = windows
       checkedFingerprint = fingerprint
-      set(.clear)
-    case .folderOpen:
-      failures = 0
-      checkedFingerprint = fingerprint
-      set(.folderOpen)
     case .noPermission:
       failures = 0
-      checkedFingerprint = nil
-      set(.needsPermission)
+      answer = nil
+      checkedFingerprint = fingerprint
     case .failed:
       // Finder busy (e.g. a slow network volume): try again shortly; paused meanwhile.
       failures += 1
@@ -170,6 +203,11 @@ final class FolderMonitor: ObservableObject {
         MainActor.assumeIsolated { _ = self?.refresh(force: true) }
       }
     }
+    if checkedFingerprint != nil,
+      let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.finderBundleID).first
+    {
+      apply(windows: ScreenWindows.list(), pid: app.processIdentifier, folders: folders)
+    }
     if recheckRequested {
       recheckRequested = false
       refresh(force: true)
@@ -178,19 +216,6 @@ final class FolderMonitor: ObservableObject {
 
   private func set(_ s: Status) {
     if status != s { status = s }
-  }
-
-  /// Finder's normal windows on screen as "ID:title", sorted. A window that changes folder changes
-  /// title, so this changes whenever what Finder shows might have.
-  private static func windowFingerprint(pid: pid_t) -> [String] {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    return list.compactMap { w -> String? in
-      guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-        let id = w[kCGWindowNumber as String] as? CGWindowID,
-        let title = w[kCGWindowName as String] as? String, !title.isEmpty  // untitled: not a folder window
-      else { return nil }
-      return "\(id):\(title)"
-    }.sorted()
   }
 }
 

@@ -33,6 +33,8 @@ final class ScreenRecorder {
   /// Called on every tick that gets to check: what excluded thing is on screen (no frame was taken),
   /// or nil (recording). The timer keeps running while something is, so recording resumes on its own.
   var onExclusion: (ExclusionReason?) -> Void = { _ in }
+  /// Windows showing an excluded folder (they pause recording while visible; covered, they're left out).
+  var excludedWindows: () -> Set<CGWindowID> = { [] }
 
   private(set) var isRunning = false
   private var timer: Timer?
@@ -154,20 +156,29 @@ final class ScreenRecorder {
         contentFetchedAt = .distantPast
         return
       }
-      // Opticon itself is never captured. Excluded apps (e.g. 1Password) pause recording while one of
-      // their windows is on screen (below); they're also left out of the image, for what that check
-      // skips (menu bar icons, small popups).
+      // Opticon itself is never captured. Excluded apps (e.g. 1Password) pause recording while part of
+      // one of their windows is visible (below); they're always left out of the image too, so covered
+      // ones don't show through a translucent window, nor do menu bar icons and small popups.
       let hidden = content.applications.filter {
         $0.processID == ownPID || mustHide($0.bundleIdentifier, $0.applicationName)
       }
-      let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
+      var filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
+      let hiddenPIDs = Set(hidden.map(\.processID))
 
-      // Anything excluded on screen (any display) pauses recording: no frame until it's gone.
+      // Excluded websites, the Trash and excluded folders: the same, per window.
       let sites = settings.excludedSites
       guard let siteWindows = await websiteGuard.blockedWindows(sites: sites) else { return }  // couldn't check: skip frame
+      let trashWindows = privateOn ? TrashGuard.windows() : []
+      let blockedWindows = siteWindows.union(trashWindows).union(excludedWindows())
+
+      // Anything excluded that's visible (not entirely covered by other windows, on any display) pauses
+      // recording: no frame until it's gone.
+      let visible = ScreenWindows.uncovered(ScreenWindows.list()) {
+        ($0.pid != ownPID && hiddenPIDs.contains($0.pid)) || siteWindows.contains($0.id) || trashWindows.contains($0.id)
+      }
       let reason: ExclusionReason?
-      if let pid = Self.visibleWindowOwners().first(where: { $0 != ownPID && hidden.map(\.processID).contains($0) }) {
-        let app = NSRunningApplication(processIdentifier: pid)
+      if let w = visible.first(where: { hiddenPIDs.contains($0.pid) }) {
+        let app = NSRunningApplication(processIdentifier: w.pid)
         if hidePhotos && app?.bundleIdentifier == PhotosSensitiveDetector.bundleID {
           reason = .privatePhotos
         } else if Settings.isExcluded(app?.bundleIdentifier, name: app?.localizedName, in: excludedIDs) {
@@ -175,9 +186,9 @@ final class ScreenRecorder {
         } else {
           reason = .passwordManager
         }
-      } else if !siteWindows.isEmpty {
+      } else if visible.contains(where: { siteWindows.contains($0.id) }) {
         reason = .website
-      } else if privateOn && !TrashGuard.windows().isEmpty {
+      } else if !visible.isEmpty {
         reason = .trash
       } else {
         reason = nil
@@ -187,6 +198,19 @@ final class ScreenRecorder {
         input.discard()
         inputTakenUpTo = Date().timeIntervalSince1970
         return
+      }
+
+      // Covered excluded windows are left out of the image too (a translucent window in front would
+      // show them).
+      if !blockedWindows.isEmpty {
+        // A window list is needed for per-window exclusion; use a fresh one so it's complete.
+        let fresh = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let windows = fresh.windows.filter {
+          blockedWindows.contains($0.windowID) || hiddenPIDs.contains($0.owningApplication?.processID ?? -1)
+        }
+        // Without the display in the fresh list the windows can't be left out: skip this frame.
+        guard let freshDisplay = fresh.displays.first(where: { $0.displayID == display.displayID }) else { return }
+        filter = SCContentFilter(display: freshDisplay, excludingWindows: windows)
       }
 
       let size = outputSize(for: display)
@@ -204,12 +228,21 @@ final class ScreenRecorder {
       async let snap = reader.snapshot(timeout: 1, excluding: settings.excludedApps,
                                        passwordManagers: settings.excludePasswordManagers,
                                        textDisplay: textDisplay,
-                                       skipText: [])
+                                       skipText: Set((hidePhotos ? [PhotosSensitiveDetector.bundleID] : [])
+                                         + (blockedWindows.isEmpty ? [] : [TrashGuard.finderBundleID])),
+                                       hiddenWindows: blockedWindows)
       let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
       var snapshot = await snap
-      // The front browser moved to an excluded site during the capture: drop the frame (the next
-      // tick pauses).
-      if ExcludedSites.matches(snapshot?.context.url, sites: sites) { return }
+      // The front browser is on an excluded site: if its window wasn't left out (the page changed
+      // during capture), drop the frame; either way, don't keep its URL, title or text.
+      if ExcludedSites.matches(snapshot?.context.url, sites: sites) {
+        guard let front = snapshot?.frontWindowID, siteWindows.contains(front) else { return }
+        snapshot?.context.url = nil
+        snapshot?.context.window = nil
+        snapshot?.context.document = nil
+        snapshot?.context.windowFrame = nil
+        snapshot?.text = []
+      }
       // The front window's bounds, in the frame's coordinates (normalized, top-left origin) like text
       // positions; a window on another display ends up outside 0–1.
       if let r = snapshot?.context.windowFrame {
@@ -228,7 +261,7 @@ final class ScreenRecorder {
       }
       let inputJSON = takeInput(upTo: capturedAt.timeIntervalSince1970, display: display.displayID,
                                 frameSize: CGSize(width: size.width, height: size.height),
-                                hiddenPIDs: Set(hidden.map(\.processID)), hiddenWindows: [])
+                                hiddenPIDs: hiddenPIDs, hiddenWindows: blockedWindows)
       let folder = settings.storageFolder
       sink.append(image, capturedAt: capturedAt, folder: folder, context: context, axText: snapshot?.text ?? [],
                   input: inputJSON)
@@ -268,24 +301,6 @@ final class ScreenRecorder {
       else { return nil }
       return r
     }
-  }
-
-  /// Owners of real windows on screen (any display), front to back: normal windows and floating
-  /// panels, not menu bar icons (status items), the menu bar itself or tiny windows.
-  private static func visibleWindowOwners() -> [pid_t] {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    var out: [pid_t] = []
-    for w in list {
-      let layer = w[kCGWindowLayer as String] as? Int ?? 0
-      guard layer >= 0, layer != Int(CGWindowLevelForKey(.statusWindow)), layer != Int(CGWindowLevelForKey(.mainMenuWindow)),
-        let pid = w[kCGWindowOwnerPID as String] as? pid_t, !out.contains(pid),
-        (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-        let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
-        r.width >= 50, r.height >= 50
-      else { continue }
-      out.append(pid)
-    }
-    return out
   }
 
   /// Processes with a normal window on screen.

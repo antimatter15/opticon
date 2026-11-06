@@ -23,11 +23,12 @@ with local text search and a full-screen Playback.
   browsers' window IDs and is skipped if a new window hasn't been checked yet. Without Accessibility, Chrome falls back
   to Apple Events and Safari counts as private while it's open.
 - **Never record these apps, websites and folders**: password managers (built-in list), apps you pick, website
-  domains (subdomains included) and folders (subfolders included). Recording pauses while any of them is on screen
-  (any display; minimized windows, hidden apps and other Spaces don't count), with the reason in the menu bar
-  ("Paused — Password manager on screen"); it resumes on its own when it's gone. Apps count when they have a real
-  window on screen (not a menu bar icon or a window under 50 pt); excluded apps are also always left out of the
-  image, for what that check skips. Websites: each browser window's page URL is read via Accessibility; without
+  domains (subdomains included) and folders (subfolders included). Recording pauses while any of them is visible
+  (some part of its window, on any display, isn't covered by windows in front, sampled on a 12 pt grid; minimized
+  windows, hidden apps and other Spaces don't count), with the reason in the menu bar ("Paused — Password manager on
+  screen"); it resumes on its own when it's gone. Apps count when they have a real window (not a menu bar icon or a
+  window under 50 pt). Excluded windows that are covered are still left out of the image, since a translucent
+  window in front would show them (the window list can't tell translucent windows apart). Websites: each browser window's page URL is read via Accessibility; without
   it, pages can't be told apart, so any browser window on screen pauses. Folders: Finder is asked over Apple Events
   (`id` and `URL of target` of every Finder window, about 30 ms) while it's the frontmost app, or when its on-screen
   windows' IDs or titles change; Accessibility can't name an empty folder, hence Apple Events. Without Finder access

@@ -72,6 +72,7 @@ final class RecordingController: ObservableObject {
       // While something excluded is on screen the recorder keeps ticking, to notice when it's gone.
       return self.state == .recording || self.state == .pausedExcluded
     }
+    recorder.excludedWindows = { [weak self] in self?.folders.excludedWindows ?? [] }
     recorder.onExclusion = { [weak self] reason in
       guard let self, self.exclusion != reason else { return }
       self.exclusion = reason
