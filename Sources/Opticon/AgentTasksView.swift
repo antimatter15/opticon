@@ -143,6 +143,8 @@ struct AgentTaskCard: View {
   @ObservedObject var task: AgentTask
   @ObservedObject var model: PlaybackModel
   let remove: () -> Void
+  /// Just copied: the copy button shows a checkmark for a moment.
+  @State private var copied = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -189,6 +191,14 @@ struct AgentTaskCard: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
       .onTapGesture { toggle() }
+      if let answer = task.answer, task.state == .done {
+        iconButton(copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(answer.plainText, forType: .string)
+          withAnimation(.easeOut(duration: 0.15)) { copied = true }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { copied = false } }
+        }
+      }
       if task.state.isFinished && task.state != .cancelled {
         iconButton(task.collapsed ? "chevron.up" : "chevron.down", help: task.collapsed ? "Show the answer" : "Collapse") { toggle() }
       }

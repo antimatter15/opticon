@@ -605,6 +605,29 @@ struct AgentAnswer: Equatable {
 
   var blocks: [Block]
 
+  /// The answer as text, for the clipboard: text blocks as written (Markdown), moments as their local
+  /// time and caption, charts as a titled list.
+  var plainText: String {
+    let time = DateFormatter()
+    time.dateFormat = "MMM d, h:mm:ss a"
+    func list(_ title: String?, _ unit: String?, _ data: [Datum]) -> String {
+      let head = title.map { "\($0)\(unit.map { " (\($0))" } ?? ""):" }
+      return ([head].compactMap { $0 } + data.map { "- \($0.label): \(formatChartValue($0.value, unit: unit))" })
+        .joined(separator: "\n")
+    }
+    return blocks.map { b -> String in
+      switch b {
+      case .text(let s): return s
+      case .moment(let t, let region, let caption):
+        let when = time.string(from: Date(timeIntervalSince1970: t)) + (region == nil ? "" : " (region)")
+        return "- " + when + (caption.map { ": " + $0 } ?? "")
+      case .bars(let title, let unit, let data), .pie(let title, let unit, let data):
+        return list(title, unit, data)
+      }
+    }
+    .joined(separator: "\n\n")
+  }
+
   /// Parses the agent's final message. Tolerates a code fence or text around the JSON; falls back to
   /// showing the message as text.
   static func parse(_ raw: String) -> AgentAnswer {

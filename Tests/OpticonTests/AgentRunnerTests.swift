@@ -29,6 +29,26 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertEqual(a.blocks[4], .pie(title: nil, unit: nil, data: [.init(label: "b", value: 3), .init(label: "a", value: 1)]))
   }
 
+  func testPlainTextForClipboard() {
+    let t = Date(timeIntervalSince1970: 1_762_366_512)
+    let f = DateFormatter()
+    f.dateFormat = "MMM d, h:mm:ss a"
+    let a = AgentAnswer(blocks: [
+      .text("Mostly **iTerm2**."),
+      .moment(time: t.timeIntervalSince1970, region: nil, caption: "The terminal"),
+      .bars(title: "Hours", unit: "h", data: [.init(label: "iTerm2", value: 3.5), .init(label: "Chrome", value: 1)]),
+    ])
+    XCTAssertEqual(a.plainText, """
+      Mostly **iTerm2**.
+
+      - \(f.string(from: t)): The terminal
+
+      Hours (h):
+      - iTerm2: 3.50h
+      - Chrome: 1h
+      """)
+  }
+
   func testFallsBackToText() {
     XCTAssertEqual(AgentAnswer.parse("Just words.").blocks, [.text("Just words.")])
     XCTAssertEqual(AgentAnswer.parse("{not json}").blocks, [.text("{not json}")])
