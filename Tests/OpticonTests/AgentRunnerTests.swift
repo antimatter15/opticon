@@ -49,6 +49,30 @@ final class AgentRunnerTests: XCTestCase {
       """)
   }
 
+  static func friday(hour: Int) -> Date {
+    var c = DateComponents(year: 2026, month: 11, day: 6, hour: hour)  // a Friday
+    c.calendar = .current
+    return c.date!
+  }
+
+  func testTimedSuggestions() {
+    let cal = Calendar.current
+    let fri = Self.friday(hour: 15), thu = cal.date(byAdding: .day, value: -1, to: fri)!
+    XCTAssertEqual(PlaybackModel.timedSuggestions(now: fri, recordedToday: true).map(\.title), ["Weekly time report"])
+    XCTAssertEqual(PlaybackModel.timedSuggestions(now: Self.friday(hour: 11), recordedToday: true), [], "Friday morning")
+    XCTAssertEqual(PlaybackModel.timedSuggestions(now: Self.friday(hour: 19), recordedToday: true).map(\.title),
+                   ["Weekly time report"], "Friday evening: the weekly report, not the day")
+    XCTAssertEqual(PlaybackModel.timedSuggestions(now: cal.date(byAdding: .hour, value: 3, to: thu)!, recordedToday: true)
+                     .map(\.title), ["Summarize my day"], "Thursday 6 PM")
+    XCTAssertEqual(PlaybackModel.timedSuggestions(now: thu, recordedToday: true), [], "Thursday 3 PM")
+    XCTAssertEqual(PlaybackModel.timedSuggestions(now: cal.date(byAdding: .hour, value: 3, to: thu)!, recordedToday: false), [],
+                   "nothing recorded today")
+    // One per day / week.
+    let thuEvening = cal.date(byAdding: .hour, value: 3, to: thu)!
+    XCTAssertEqual(PlaybackModel.timedSuggestions(now: thuEvening, recordedToday: true).first?.id,
+                   PlaybackModel.timedSuggestions(now: cal.date(byAdding: .hour, value: 2, to: thuEvening)!, recordedToday: true).first?.id)
+  }
+
   func testFallsBackToText() {
     XCTAssertEqual(AgentAnswer.parse("Just words.").blocks, [.text("Just words.")])
     XCTAssertEqual(AgentAnswer.parse("{not json}").blocks, [.text("{not json}")])
@@ -152,7 +176,8 @@ final class AgentRunnerTests: XCTestCase {
     for _ in 0..<200 where runner.available.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
     model.query = ProcessInfo.processInfo.environment["OPTICON_RENDER_QUERY"] ?? "terminal error"
     if ProcessInfo.processInfo.environment["OPTICON_RENDER_MEETING"] == "1" {
-      model.showMeetingSuggestionForPreview(.init(app: "Zoom", start: t1 - 3000, end: t1))
+      model.showSuggestionsForPreview([PlaybackModel.meetingSuggestion(.init(app: "Zoom", start: t1 - 3000, end: t1))]
+        + PlaybackModel.timedSuggestions(now: Self.friday(hour: 15), recordedToday: true))
     }
     try await Task.sleep(nanoseconds: 1_500_000_000)
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")

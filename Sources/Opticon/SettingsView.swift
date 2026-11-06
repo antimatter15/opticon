@@ -158,6 +158,8 @@ struct SettingsView: View {
 
       Section {
         AgentSkillsList(storage: settings.storageFolder)
+        Toggle("Suggest questions in Playback", isOn: $settings.suggestedActions)
+          .help("Pills above the search bar like “Transcribe recent meeting”, “Summarize my day” and “Weekly time report”")
       } header: {
         Text("Agents")
       } footer: {

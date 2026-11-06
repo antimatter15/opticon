@@ -267,7 +267,7 @@ final class PlaybackModel: ObservableObject {
     loading = false
     if frs.isEmpty { image = nil }
     seek(to: max(0, frs.count - 1))
-    findRecentMeeting()
+    refreshSuggestions()
   }
 
   func seek(to index: Int) {
@@ -413,42 +413,87 @@ final class PlaybackModel: ObservableObject {
     return true
   }
 
-  // MARK: Meeting suggestion
+  // MARK: Suggested actions
 
-  /// A meeting app seen in the last few hours, offered as "Transcribe recent meeting" above the search
-  /// bar (only with captions on, since that's what a transcript comes from).
-  @Published private(set) var recentMeeting: MeetingDetector.Sighting?
+  /// A question offered as a pill above the empty search bar, asked of the agent when clicked.
+  struct SuggestedAction: Identifiable, Equatable {
+    /// Also what marks it handled, so it isn't offered again (per meeting, per day, per week).
+    let id: String
+    let title: String
+    let prompt: String
+  }
+
+  /// At most this many pills at a time, most specific first.
+  static let maxSuggestions = 2
+
+  /// What's offered now: a recent meeting's transcript, Friday afternoon's weekly time report, an
+  /// evening's day summary. Refreshed when Playback opens.
+  @Published private(set) var suggestions: [SuggestedAction] = []
 
   static let meetingLookback: TimeInterval = 6 * 3600
-  /// The end of the latest meeting already transcribed or dismissed; later ones are offered again.
-  private static let handledMeetingKey = "meetingSuggestionHandledUntil"
+  private static let handledKey = "handledSuggestions"
 
-  func findRecentMeeting() {
+  private static var handled: [String] { UserDefaults.standard.stringArray(forKey: handledKey) ?? [] }
+
+  func refreshSuggestions() {
+    guard Settings.shared.suggestedActions else { return setSuggestions([]) }
+    let now = Date()
+    let recordedToday = dayActivity[Calendar.current.startOfDay(for: now)].map { $0 > 15 * 60 } ?? false
+    let timed = Self.timedSuggestions(now: now, recordedToday: recordedToday)
     let s = Settings.shared
-    guard s.captureAudio || s.captureMeetingAudio, let db = database else { recentMeeting = nil; return }
-    let since = Date().timeIntervalSince1970 - Self.meetingLookback
+    // Meetings only with captions on: that's what a transcript comes from.
+    guard s.captureAudio || s.captureMeetingAudio, let db = database else { return setSuggestions(timed) }
+    let since = now.timeIntervalSince1970 - Self.meetingLookback
+    setSuggestions(timed)
     Task {
-      let found = await Task.detached(priority: .utility) { db.recentMeeting(since: since) }.value
-      let handled = UserDefaults.standard.double(forKey: Self.handledMeetingKey)
-      self.recentMeeting = found.flatMap { $0.end > handled ? $0 : nil }
+      let meeting = await Task.detached(priority: .utility) { db.recentMeeting(since: since) }.value
+      self.setSuggestions((meeting.map { [Self.meetingSuggestion($0, now: now)] } ?? []) + timed)
     }
   }
 
-  /// Shows a given suggestion (screenshots and tests).
-  func showMeetingSuggestionForPreview(_ m: MeetingDetector.Sighting?) { recentMeeting = m }
-
-  /// Hides the suggestion for this meeting (and earlier ones).
-  func dismissMeetingSuggestion() {
-    guard let m = recentMeeting else { return }
-    UserDefaults.standard.set(m.end, forKey: Self.handledMeetingKey)
-    withAnimation(.easeOut(duration: 0.2)) { recentMeeting = nil }
+  private func setSuggestions(_ list: [SuggestedAction]) {
+    let handled = Set(Self.handled)
+    suggestions = Array(list.filter { !handled.contains($0.id) }.prefix(Self.maxSuggestions))
   }
 
-  /// Asks the agent for the meeting's transcript, speakers, summary and action items.
-  func transcribeRecentMeeting() {
-    guard let m = recentMeeting else { return }
-    AgentRunner.shared.submit(Self.meetingPrompt(m), storage: folder, viewing: currentTime)
-    dismissMeetingSuggestion()
+  /// Shows given suggestions (screenshots and tests).
+  func showSuggestionsForPreview(_ list: [SuggestedAction]) { suggestions = list }
+
+  /// Asks the agent, and doesn't offer this one again.
+  func runSuggestion(_ action: SuggestedAction) {
+    AgentRunner.shared.submit(action.prompt, storage: folder, viewing: currentTime)
+    UserDefaults.standard.set(Array((Self.handled + [action.id]).suffix(100)), forKey: Self.handledKey)
+    withAnimation(.easeOut(duration: 0.2)) { suggestions.removeAll { $0.id == action.id } }
+  }
+
+  /// Friday from noon: the week's time report. Other evenings from 5 PM, after a day with some
+  /// recording: a summary of the day.
+  nonisolated static func timedSuggestions(now: Date, recordedToday: Bool, calendar: Calendar = .current) -> [SuggestedAction] {
+    let weekday = calendar.component(.weekday, from: now)  // 1 = Sunday … 6 = Friday
+    let hour = calendar.component(.hour, from: now)
+    let day = DateFormatter()
+    day.dateFormat = "yyyy-MM-dd"
+    day.calendar = calendar
+    day.timeZone = calendar.timeZone
+    if weekday == 6, hour >= 12 {
+      let week = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: now)
+      return [SuggestedAction(
+        id: "week-\(week.yearForWeekOfYear ?? 0)-\(week.weekOfYear ?? 0)", title: "Weekly time report",
+        prompt: "Give me a time report for this week (Monday until now): hours per app and per website as bar "
+          + "charts, how it compares with last week, and the main things I worked on each day.")]
+    }
+    if weekday != 6, hour >= 17, recordedToday {
+      return [SuggestedAction(
+        id: "day-\(day.string(from: now))", title: "Summarize my day",
+        prompt: "Summarize my day: what I worked on and when, time per app as a chart, and the highlights "
+          + "(decisions, things I read or wrote, anything left unfinished).")]
+    }
+    return []
+  }
+
+  nonisolated static func meetingSuggestion(_ m: MeetingDetector.Sighting, now: Date = Date()) -> SuggestedAction {
+    SuggestedAction(id: "meeting-\(Int(m.start))", title: "Transcribe recent \(m.app) meeting",
+                    prompt: meetingPrompt(m, now: now))
   }
 
   nonisolated static func meetingPrompt(_ m: MeetingDetector.Sighting, now: Date = Date()) -> String {
@@ -2079,13 +2124,17 @@ private struct SearchPanel: View {
         .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
         .help("Drag to move · double-click to put back")
     }
-    // "Transcribe recent meeting", floating centered just above the bar while nothing is typed.
+    // Suggested questions ("Transcribe recent meeting", …), centered just above the bar while nothing is typed.
     .overlay(alignment: .top) {
-      if let meeting = model.recentMeeting, model.query.isEmpty, model.bookmarks == nil, runner.activeAgent != nil {
-        MeetingSuggestionPill(meeting: meeting, transcribe: model.transcribeRecentMeeting)
-          .fixedSize()
-          .offset(y: -(MeetingSuggestionPill.height + 8))
-          .transition(.opacity.combined(with: .offset(y: 6)))
+      if !model.suggestions.isEmpty, model.query.isEmpty, model.bookmarks == nil, runner.activeAgent != nil {
+        HStack(spacing: 8) {
+          ForEach(model.suggestions) { action in
+            SuggestionPill(title: action.title) { model.runSuggestion(action) }
+          }
+        }
+        .fixedSize()
+        .offset(y: -(SuggestionPill.height + 8))
+        .transition(.opacity.combined(with: .offset(y: 6)))
       }
     }
     // Agent tasks to the right of the bar, bottoms lined up; they move with it.
@@ -3247,24 +3296,22 @@ enum AppIconCache {
   }
 }
 
-/// A suggested question above the search bar: "Transcribe recent Zoom meeting".
-private struct MeetingSuggestionPill: View {
-  let meeting: MeetingDetector.Sighting
-  let transcribe: () -> Void
+/// A suggested question above the search bar, e.g. "Transcribe recent Zoom meeting".
+private struct SuggestionPill: View {
+  let title: String
+  let run: () -> Void
   static let height: CGFloat = 28
   @State private var hovered = false
 
   var body: some View {
-    Button(action: transcribe) {
-      HStack(spacing: 6) {
-        Text("Transcribe recent \(meeting.app) meeting").font(.system(size: 12, weight: .medium))
-      }
-      .padding(.horizontal, 12)
-      .frame(height: Self.height)
-      .contentShape(Capsule())
+    Button(action: run) {
+      Text(title).font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 12)
+        .frame(height: Self.height)
+        .contentShape(Capsule())
     }
     .buttonStyle(.plain)
-    .help("Ask the agent for this meeting's transcript, summary and action items")
+    .help("Ask the agent")
     .background(Capsule().fill(.ultraThinMaterial))
     .overlay(Capsule().strokeBorder(Color.white.opacity(hovered ? 0.3 : 0.14)))
     .onHover { hovered = $0 }

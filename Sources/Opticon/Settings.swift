@@ -134,6 +134,11 @@ final class Settings: ObservableObject {
     didSet { defaults.set(captureMeetingAudio, forKey: "captureMeetingAudio") }
   }
 
+  /// Offer suggested questions for the agent above Playback's search bar ("Summarize my day", …).
+  @Published var suggestedActions: Bool {
+    didSet { defaults.set(suggestedActions, forKey: "suggestedActions") }
+  }
+
   /// Keep the raw audio captions are made from (in <storage>/Audio). For testing; off by default.
   @Published var keepRawAudio: Bool {
     didSet { defaults.set(keepRawAudio, forKey: "keepRawAudio") }
@@ -216,6 +221,7 @@ final class Settings: ObservableObject {
     captureAudio = defaults.bool(forKey: "captureAudio")  // off by default
     captureMeetingAudio = defaults.bool(forKey: "captureMeetingAudio")  // off by default
     keepRawAudio = defaults.bool(forKey: "keepRawAudio")  // off by default
+    suggestedActions = defaults.object(forKey: "suggestedActions") as? Bool ?? true
     redactPII = defaults.bool(forKey: "redactPII")  // off by default
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true
