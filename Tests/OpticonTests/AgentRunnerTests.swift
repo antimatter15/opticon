@@ -78,6 +78,11 @@ final class AgentRunnerTests: XCTestCase {
                               answer: AgentAnswer.parse("Three."), steps: [])
     collapsed.collapsed = true
     runner.addForPreview(collapsed)
+    // Collapsed and asked on another day: not shown on today's frames.
+    let older = AgentTask(preview: "an old question from three days ago", agent: .codex, answer: AgentAnswer.parse("Old."),
+                          steps: [], asked: Date().addingTimeInterval(-3 * 86400))
+    older.collapsed = true
+    runner.addForPreview(older)
     runner.addForPreview(AgentTask(preview: "what was the error in the terminal this morning?", agent: .codex, answer: nil,
                                    steps: ["$ sqlite3 -readonly opticon.sqlite \"SELECT … FROM lines_fts WHERE lines_fts MATCH 'error'\""],
                                    running: true))

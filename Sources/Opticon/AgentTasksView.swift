@@ -103,8 +103,7 @@ struct AgentTasksColumn: View {
       ScrollView(showsIndicators: false) {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(runner.tasks) { task in
-            AgentTaskCard(task: task, model: model) { withAnimation(.easeOut(duration: 0.15)) { runner.remove(task) } }
-              .transition(.move(edge: .trailing).combined(with: .opacity))
+            AgentTaskSlot(task: task, model: model) { withAnimation(.easeOut(duration: 0.15)) { runner.remove(task) } }
           }
         }
         .background(GeometryReader { g in
@@ -115,6 +114,27 @@ struct AgentTasksColumn: View {
       }
       .defaultScrollAnchor(.bottom)
       .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)))
+    }
+  }
+}
+
+/// A task's card, unless it's collapsed and was asked on another day than the one Playback shows
+/// (collapsed answers stay with their day; expanded and running ones show on every day).
+private struct AgentTaskSlot: View {
+  @ObservedObject var task: AgentTask
+  @ObservedObject var model: PlaybackModel
+  let remove: () -> Void
+
+  private var shown: Bool {
+    guard task.collapsed else { return true }
+    guard let day = model.currentTime else { return true }
+    return Calendar.current.isDate(task.asked, inSameDayAs: day)
+  }
+
+  var body: some View {
+    if shown {
+      AgentTaskCard(task: task, model: model, remove: remove)
+        .transition(.move(edge: .trailing).combined(with: .opacity))
     }
   }
 }

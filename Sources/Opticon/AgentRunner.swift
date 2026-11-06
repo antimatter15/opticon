@@ -149,6 +149,8 @@ final class AgentTask: ObservableObject, Identifiable {
   let id = UUID()
   let prompt: String
   let agent: AgentSkill.Agent
+  /// When it was asked; collapsed, it only shows in Playback on that day.
+  let asked: Date
   @Published private(set) var state: State = .queued
   @Published private(set) var steps: [Step] = []
   @Published private(set) var started: Date?
@@ -174,6 +176,7 @@ final class AgentTask: ObservableObject, Identifiable {
   init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String) {
     self.prompt = prompt
     self.agent = agent
+    asked = Date()
     self.executable = executable
     self.storage = storage
     self.viewing = viewing
@@ -181,9 +184,11 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   /// A finished task with a given answer (for screenshots and tests).
-  init(preview prompt: String, agent: AgentSkill.Agent, answer: AgentAnswer?, steps: [String], running: Bool = false) {
+  init(preview prompt: String, agent: AgentSkill.Agent, answer: AgentAnswer?, steps: [String], running: Bool = false,
+       asked: Date = Date()) {
     self.prompt = prompt
     self.agent = agent
+    self.asked = asked
     executable = URL(fileURLWithPath: "/usr/bin/true")
     storage = URL(fileURLWithPath: "/tmp")
     viewing = nil
