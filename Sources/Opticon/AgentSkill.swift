@@ -477,12 +477,29 @@ enum AgentSkill {
     Without ffmpeg, decode the frame with `AVAssetImageGenerator` (zero tolerance) and crop
     `x*W, y*H, w*W, h*H` in pixels.
 
+    ## Linking to a moment
+
+    Opticon opens links like these in Playback, at that moment (the nearest captured frame), optionally with a
+    region of the frame selected:
+
+        opticon://playback?t=1762366512.42
+        opticon://playback?t=1762366512.42&crop=0.12,0.30,0.40,0.15
+        opticon://playback?t=2026-11-05T14:03:00
+
+    - `t`: Unix seconds (a `frames.time`, span or caption time) or a local time `YYYY-MM-DDTHH:MM:SS`.
+    - `crop` (optional): `x,y,w,h`, normalized 0–1 with a top-left origin, like `line_spans` and `bookmarks`.
+
+    When you cite something you found, include its link (as a Markdown link, e.g.
+    `[2:03 PM in Zoom](opticon://playback?t=1762366512.42)`) so the user can click straight to it; add `crop` to
+    point at the exact region (an error message, a chart, a name). In a terminal, `open "<link>"` opens it.
+
     ## Tips
 
     - Start narrow (a time range, an app, a distinctive word), then widen. Results can be large; always `LIMIT`.
     - `lines_fts` and `contexts_fts` are external-content FTS tables: query them with `MATCH` and join back by rowid.
     - Recent frames may not be OCR'd yet (`ocr_state = 0`); look at the image if text is missing.
-    - When you cite something, give the local time and app/window so the user can find it in Playback (⌘⇧ + swipe sideways on the trackpad).
+    - When you cite something, give the local time and app/window, and an `opticon://playback?t=…` link (above) so
+      the user can jump to it in Playback.
     """#
 }
 

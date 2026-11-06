@@ -144,6 +144,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     audioCaptions.stopAndFinish()
   }
 
+  /// opticon://playback?t=…&crop=… links (from agents' answers, notes, anywhere): Playback at that moment.
+  func application(_ application: NSApplication, open urls: [URL]) {
+    guard let link = urls.lazy.compactMap(OpticonLink.parse).first else { return }
+    playback.show(moment: link.time, region: link.region)
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     // Launching the app again from Finder opens Settings (or setup, if it isn't finished).
     if !flag { settings.onboardingComplete ? showSettings() : showOnboarding() }

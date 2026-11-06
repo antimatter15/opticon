@@ -739,6 +739,11 @@ final class PlaybackModel: ObservableObject {
     selectionCorner = .bottomRight
   }
 
+  /// Goes to a moment, selecting `region` if given.
+  func show(moment time: TimeInterval, region: CGRect?) {
+    if let region { show(bookmarkAt: time, region: region) } else { seek(toTime: time) }
+  }
+
   // MARK: Video clips
 
   /// A stretch of time picked on the timeline (shift-click or shift-drag), to save or copy as video.
@@ -1118,12 +1123,21 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
   /// Opens Playback at a bookmark, with its region selected.
   func show(bookmark: TextDatabase.Bookmark) {
-    if !isVisible { show() }
-    pendingBookmark = bookmark
-    if let model, !model.frames.isEmpty { model.show(bookmarkAt: bookmark.time, region: bookmark.region); pendingBookmark = nil }
+    show(moment: bookmark.time, region: bookmark.region)
   }
 
-  private var pendingBookmark: TextDatabase.Bookmark?
+  /// Opens Playback at a moment, with `region` (normalized, top-left) selected if given; for
+  /// bookmarks and opticon:// links.
+  func show(moment time: TimeInterval, region: CGRect?) {
+    if !isVisible { show() }
+    pendingMoment = (time, region)
+    if let model, !model.frames.isEmpty {
+      model.show(moment: time, region: region)
+      pendingMoment = nil
+    }
+  }
+
+  private var pendingMoment: (time: TimeInterval, region: CGRect?)?
 
   /// Opens Playback with the delete card up, set to the last 5 minutes of the frame shown.
   func showForDeleting() {
@@ -1279,9 +1293,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       await recorder.finishSegment()
       await model.load(folder: folder)
       if initialScroll != 0 { model.scroll(delta: initialScroll, precise: true) }
-      if let b = pendingBookmark {
-        model.show(bookmarkAt: b.time, region: b.region)
-        pendingBookmark = nil
+      if let m = pendingMoment {
+        model.show(moment: m.time, region: m.region)
+        pendingMoment = nil
       }
       if pendingDeleting, !model.frames.isEmpty { startDeleting(model) }
     }

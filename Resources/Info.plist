@@ -14,6 +14,13 @@
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>com.eponymous.opticon.link</string>
+      <key>CFBundleURLSchemes</key><array><string>opticon</string></array>
+    </dict>
+  </array>
   <key>NSAppleEventsUsageDescription</key>
   <string>Opticon asks Google Chrome whether an Incognito window is open so it can pause recording. It does not read your tabs or history.</string>
   <key>NSAudioCaptureUsageDescription</key>
