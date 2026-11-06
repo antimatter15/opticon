@@ -222,18 +222,15 @@ struct AgentTaskCard: View {
   private var header: some View {
     HStack(alignment: .top, spacing: 8) {
       statusIcon.frame(width: 16, height: 16).padding(.top, 1)
-      VStack(alignment: .leading, spacing: 2) {
-        // Not selectable: a click here opens or closes the card.
-        Text(task.prompt)
-          .font(.system(size: 13, weight: .semibold))
-          .lineLimit(task.collapsed ? 1 : 3)
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-          Text(subtitle).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-        }
+      // An expanded answer's question can be selected (collapse with the chevron); otherwise a
+      // click on it opens the card (or a running task's steps).
+      if titleSelectable {
+        titleBlock.textSelection(.enabled)
+      } else {
+        titleBlock
+          .contentShape(Rectangle())
+          .onTapGesture { toggle() }
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-      .onTapGesture { toggle() }
       if let answer = task.answer, task.state == .done {
         iconButton(copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
           NSPasteboard.general.clearContents()
@@ -249,6 +246,22 @@ struct AgentTaskCard: View {
       }
       iconButton("xmark", help: task.state.isFinished ? "Dismiss" : "Stop") { remove() }
     }
+  }
+
+  private var titleSelectable: Bool {
+    task.state.isFinished && task.state != .cancelled && !task.collapsed
+  }
+
+  private var titleBlock: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text(task.prompt)
+        .font(.system(size: 13, weight: .semibold))
+        .lineLimit(task.collapsed ? 1 : 3)
+      TimelineView(.periodic(from: .now, by: 1)) { _ in
+        Text(subtitle).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func toggle() {
