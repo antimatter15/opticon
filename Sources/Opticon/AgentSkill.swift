@@ -15,6 +15,14 @@ enum AgentSkill {
       }
     }
 
+    /// In Settings, where the skill is installed: Codex's skill folder is shared with ChatGPT's.
+    var settingsName: String {
+      switch self {
+      case .claudeCode: return "Claude Code"
+      case .codex: return "ChatGPT + Codex"
+      }
+    }
+
     /// The agent's config folder; its presence means the agent is set up on this Mac.
     var home: URL {
       let h = FileManager.default.homeDirectoryForCurrentUser
@@ -458,7 +466,7 @@ struct AgentSkillsList: View {
       HStack(spacing: 10) {
         Image(systemName: "terminal").foregroundStyle(.secondary).frame(width: 20, height: 20)
         VStack(alignment: .leading, spacing: 2) {
-          Text(agent.name)
+          Text(agent.settingsName)
           Text(subtitle(agent)).font(.caption).foregroundStyle(.secondary)
         }
         Spacer()
