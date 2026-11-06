@@ -1,0 +1,570 @@
+import AppKit
+import Foundation
+
+/// Runs questions typed into Playback's search bar through a local coding agent (Claude Code or Codex)
+/// in its non-interactive JSON mode, with the Opticon skill as instructions. One task runs at a time;
+/// the rest wait their turn. Shared, so tasks keep going (and answers stay) when Playback closes.
+@MainActor
+final class AgentRunner: ObservableObject {
+  static let shared = AgentRunner()
+
+  /// The agents whose command-line tool was found on this Mac, with where.
+  @Published private(set) var available: [AgentSkill.Agent: URL] = [:]
+  @Published private(set) var tasks: [AgentTask] = []
+  @Published var selectedAgent: AgentSkill.Agent {
+    didSet { UserDefaults.standard.set(selectedAgent.rawValue, forKey: "playbackAgent") }
+  }
+
+  /// The user's login-shell PATH (apps launched from the Dock get a minimal one), found once.
+  private var shellPath: String?
+  private var detecting = false
+
+  var availableAgents: [AgentSkill.Agent] { AgentSkill.Agent.allCases.filter { available[$0] != nil } }
+
+  /// The agent Enter runs: the one picked, or the other if the picked one isn't installed.
+  var activeAgent: AgentSkill.Agent? {
+    available[selectedAgent] != nil ? selectedAgent : availableAgents.first
+  }
+
+  private init() {
+    selectedAgent = UserDefaults.standard.string(forKey: "playbackAgent").flatMap(AgentSkill.Agent.init) ?? .claudeCode
+    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+      MainActor.assumeIsolated { AgentRunner.shared.tasks.forEach { $0.terminate() } }
+    }
+  }
+
+  /// Looks for `claude` and `codex` (again, in case one was installed or removed since).
+  func detect() {
+    guard !detecting else { return }
+    detecting = true
+    let known = shellPath
+    Task.detached(priority: .utility) {
+      let path = known ?? Self.loginShellPath()
+      var found: [AgentSkill.Agent: URL] = [:]
+      for agent in AgentSkill.Agent.allCases {
+        if let url = Self.locate(agent.executableName, path: path) { found[agent] = url }
+      }
+      let result = found
+      await MainActor.run {
+        self.shellPath = path
+        self.available = result
+        self.detecting = false
+      }
+    }
+  }
+
+  nonisolated static func loginShellPath() -> String {
+    let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: shell)
+    p.arguments = ["-lc", "printf '%s' \"$PATH\""]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    p.standardInput = FileHandle.nullDevice
+    var path = ""
+    if (try? p.run()) != nil {
+      // Don't hang on a shell profile that waits for something.
+      let deadline = Date().addingTimeInterval(4)
+      while p.isRunning && Date() < deadline { usleep(20_000) }
+      if p.isRunning { p.terminate() } else {
+        path = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+      }
+    }
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let extra = ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin",
+                 "\(home)/.npm-global/bin", "\(home)/.bun/bin", "\(home)/.volta/bin", "\(home)/.cargo/bin",
+                 "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    var parts: [String] = []
+    for dir in path.split(separator: ":").map(String.init) + extra where !dir.isEmpty && !parts.contains(dir) {
+      parts.append(dir)
+    }
+    return parts.joined(separator: ":")
+  }
+
+  nonisolated static func locate(_ name: String, path: String) -> URL? {
+    for dir in path.split(separator: ":") {
+      let candidate = URL(fileURLWithPath: String(dir)).appendingPathComponent(name)
+      if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
+    }
+    return nil
+  }
+
+  /// Queues `prompt` for `agent` (the active one by default); it starts when nothing else is running.
+  func submit(_ prompt: String, agent: AgentSkill.Agent? = nil, storage: URL, viewing: Date?) {
+    let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !prompt.isEmpty, let agent = agent ?? activeAgent, let exe = available[agent] else { return }
+    let task = AgentTask(prompt: prompt, agent: agent, executable: exe, storage: storage, viewing: viewing,
+                         path: shellPath ?? Self.loginShellPath())
+    task.onFinish = { [weak self] in self?.startNext() }
+    tasks.append(task)
+    startNext()
+  }
+
+  /// Stops a running or waiting task, or dismisses a finished one.
+  func remove(_ task: AgentTask) {
+    task.terminate()
+    tasks.removeAll { $0 === task }
+    startNext()
+  }
+
+  private func startNext() {
+    guard !tasks.contains(where: { $0.state == .running }),
+      let next = tasks.first(where: { $0.state == .queued })
+    else { return }
+    // Earlier answers fold away so the new one has room.
+    for t in tasks where t !== next && t.state.isFinished { t.collapsed = true }
+    next.start()
+  }
+
+  /// Adds a finished task (for screenshots and tests).
+  func addForPreview(_ task: AgentTask) { tasks.append(task) }
+}
+
+// MARK: - A task
+
+@MainActor
+final class AgentTask: ObservableObject, Identifiable {
+  enum State: Equatable {
+    case queued, running, done, failed(String), cancelled
+    var isFinished: Bool { self != .queued && self != .running }
+  }
+
+  struct Step: Identifiable {
+    enum Kind { case thinking, tool, text, info }
+    let id = UUID()
+    let kind: Kind
+    let text: String
+  }
+
+  let id = UUID()
+  let prompt: String
+  let agent: AgentSkill.Agent
+  @Published private(set) var state: State = .queued
+  @Published private(set) var steps: [Step] = []
+  @Published private(set) var started: Date?
+  @Published private(set) var finished: Date?
+  @Published private(set) var answer: AgentAnswer?
+  @Published var collapsed = false
+  /// The step log is open (running tasks show only the latest step otherwise).
+  @Published var showsSteps = false
+
+  var onFinish: (() -> Void)?
+
+  private let executable: URL
+  private let storage: URL
+  private let viewing: Date?
+  private let path: String
+  private var process: Process?
+  private var buffer = Data()
+  private var stderrTail = Data()
+  /// The last message the agent wrote (its answer, once it's done).
+  private var lastMessage = ""
+  private var workDir: URL?
+
+  init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String) {
+    self.prompt = prompt
+    self.agent = agent
+    self.executable = executable
+    self.storage = storage
+    self.viewing = viewing
+    self.path = path
+  }
+
+  /// A finished task with a given answer (for screenshots and tests).
+  init(preview prompt: String, agent: AgentSkill.Agent, answer: AgentAnswer?, steps: [String], running: Bool = false) {
+    self.prompt = prompt
+    self.agent = agent
+    executable = URL(fileURLWithPath: "/usr/bin/true")
+    storage = URL(fileURLWithPath: "/tmp")
+    viewing = nil
+    path = ""
+    self.steps = steps.map { Step(kind: $0.hasPrefix("$") ? .tool : .info, text: $0) }
+    self.answer = answer
+    started = Date().addingTimeInterval(-74)
+    if running { state = .running } else {
+      finished = Date()
+      state = .done
+    }
+  }
+
+  var elapsed: TimeInterval {
+    guard let started else { return 0 }
+    return (finished ?? Date()).timeIntervalSince(started)
+  }
+
+  var latestStep: Step? { steps.last }
+
+  func start() {
+    guard state == .queued else { return }
+    started = Date()
+    state = .running
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("Opticon Agent", isDirectory: true)
+      .appendingPathComponent(id.uuidString, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    workDir = dir
+
+    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing)
+    let p = Process()
+    p.executableURL = executable
+    p.currentDirectoryURL = dir
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = path
+    env.removeValue(forKey: "CLAUDECODE")  // not a nested session
+    p.environment = env
+    let stdin: String
+    switch agent {
+    case .claudeCode:
+      p.arguments = [
+        "-p", "--output-format", "stream-json", "--verbose",
+        "--append-system-prompt", instructions,
+        "--add-dir", storage.path,
+        // Read-only work: the database, frames, and scratch files in its own folder.
+        "--allowedTools",
+        "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Read,Glob,Grep",
+      ]
+      stdin = prompt
+    case .codex:
+      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", dir.path, "-"]
+      stdin = instructions + "\n\n# The user's question\n\n" + prompt
+    }
+    let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
+    p.standardInput = inPipe
+    p.standardOutput = outPipe
+    p.standardError = errPipe
+    outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+      let data = h.availableData
+      guard !data.isEmpty else { h.readabilityHandler = nil; return }
+      DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(data) } }
+    }
+    errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+      let data = h.availableData
+      guard !data.isEmpty else { h.readabilityHandler = nil; return }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          self.stderrTail.append(data)
+          if self.stderrTail.count > 8000 { self.stderrTail = self.stderrTail.suffix(4000) }
+        }
+      }
+    }
+    p.terminationHandler = { [weak self] proc in
+      let status = proc.terminationStatus
+      // Let the last output land before wrapping up.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { MainActor.assumeIsolated { self?.ended(status: status) } }
+    }
+    do {
+      try p.run()
+      process = p
+      inPipe.fileHandleForWriting.write(Data(stdin.utf8))
+      try? inPipe.fileHandleForWriting.close()
+      add(.info, "Started \(agent.name)")
+    } catch {
+      finish(.failed("Couldn't start \(agent.name): \(error.localizedDescription)"))
+    }
+  }
+
+  /// Stops it (interrupt); a waiting task just won't start.
+  func terminate() {
+    if state == .running || state == .queued { finish(.cancelled) }
+    if let p = process, p.isRunning {
+      p.interrupt()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if p.isRunning { p.terminate() } }
+    }
+  }
+
+  private func finish(_ s: State) {
+    guard !state.isFinished else { return }
+    state = s
+    finished = Date()
+    if let workDir { try? FileManager.default.removeItem(at: workDir) }
+    onFinish?()
+  }
+
+  private func add(_ kind: Step.Kind, _ text: String) {
+    let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty else { return }
+    steps.append(Step(kind: kind, text: t))
+  }
+
+  // MARK: Output
+
+  private func received(_ data: Data) {
+    buffer.append(data)
+    while let nl = buffer.firstIndex(of: 0x0A) {
+      let line = buffer[buffer.startIndex..<nl]
+      buffer.removeSubrange(buffer.startIndex...nl)
+      if let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { handle(obj) }
+    }
+  }
+
+  private func handle(_ e: [String: Any]) {
+    guard state == .running else { return }
+    switch agent {
+    case .claudeCode: handleClaude(e)
+    case .codex: handleCodex(e)
+    }
+  }
+
+  private func handleClaude(_ e: [String: Any]) {
+    switch e["type"] as? String {
+    case "assistant":
+      let content = (e["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+      for c in content {
+        switch c["type"] as? String {
+        case "thinking":
+          let t = (c["thinking"] as? String) ?? ""
+          add(.thinking, t.isEmpty ? "Thinking…" : t)
+        case "text":
+          let t = c["text"] as? String ?? ""
+          lastMessage = t
+          // The final JSON answer isn't a progress step.
+          if !t.trimmingCharacters(in: .whitespaces).hasPrefix("{") && !t.contains("\"blocks\"") { add(.text, t) }
+        case "tool_use":
+          add(.tool, Self.describeTool(c["name"] as? String ?? "Tool", c["input"] as? [String: Any] ?? [:]))
+        default: break
+        }
+      }
+    case "result":
+      let result = e["result"] as? String ?? lastMessage
+      if (e["is_error"] as? Bool) == true || (e["subtype"] as? String).map({ $0 != "success" }) == true {
+        finish(.failed(result.isEmpty ? "\(agent.name) stopped (\(e["subtype"] as? String ?? "error"))" : result))
+      } else {
+        complete(with: result)
+      }
+    default: break
+    }
+  }
+
+  private func handleCodex(_ e: [String: Any]) {
+    let item = e["item"] as? [String: Any] ?? [:]
+    switch (e["type"] as? String, item["type"] as? String) {
+    case ("item.started", "command_execution"):
+      add(.tool, "$ " + Self.unwrapShell(item["command"] as? String ?? ""))
+    case ("item.completed", "reasoning"):
+      add(.thinking, item["text"] as? String ?? "Thinking…")
+    case ("item.completed", "agent_message"):
+      let t = item["text"] as? String ?? ""
+      lastMessage = t
+      if !t.trimmingCharacters(in: .whitespaces).hasPrefix("{") && !t.contains("\"blocks\"") { add(.text, t) }
+    case ("item.started", "mcp_tool_call"), ("item.started", "web_search"):
+      add(.tool, (item["tool"] as? String) ?? (item["query"] as? String) ?? "Tool call")
+    case ("turn.completed", _):
+      complete(with: lastMessage)
+    case ("turn.failed", _), ("error", _):
+      let err = (e["error"] as? [String: Any])?["message"] as? String ?? e["message"] as? String ?? "Codex failed"
+      // Codex reports reconnects as errors too; only a failed turn ends the task.
+      if e["type"] as? String == "turn.failed" { finish(.failed(err)) } else { add(.info, err) }
+    default: break
+    }
+  }
+
+  private func complete(with text: String) {
+    answer = AgentAnswer.parse(text)
+    finish(.done)
+  }
+
+  private func ended(status: Int32) {
+    guard state == .running else { return }
+    if status == 0, !lastMessage.isEmpty {
+      complete(with: lastMessage)
+    } else {
+      let err = String(data: stderrTail, encoding: .utf8)?
+        .split(separator: "\n").suffix(4).joined(separator: "\n") ?? ""
+      finish(.failed(err.isEmpty ? "\(agent.name) exited with status \(status)" : err))
+    }
+  }
+
+  // MARK: Describing steps
+
+  nonisolated static func describeTool(_ name: String, _ input: [String: Any]) -> String {
+    switch name {
+    case "Bash":
+      let cmd = (input["command"] as? String) ?? ""
+      if let d = input["description"] as? String, !d.isEmpty { return d + "\n$ " + cmd }
+      return "$ " + cmd
+    case "Read":
+      return "Read " + ((input["file_path"] as? String).map { ($0 as NSString).lastPathComponent } ?? "a file")
+    case "Grep", "Glob":
+      return "\(name) \(input["pattern"] as? String ?? "")"
+    default:
+      return name
+    }
+  }
+
+  /// `/bin/zsh -lc 'sqlite3 …'` → `sqlite3 …`
+  nonisolated static func unwrapShell(_ cmd: String) -> String {
+    for prefix in ["/bin/zsh -lc ", "/bin/bash -lc ", "bash -lc ", "zsh -lc "] where cmd.hasPrefix(prefix) {
+      var rest = String(cmd.dropFirst(prefix.count))
+      if rest.count >= 2, let f = rest.first, f == "'" || f == "\"", rest.last == f { rest = String(rest.dropFirst().dropLast()) }
+      return rest
+    }
+    return cmd
+  }
+}
+
+// MARK: - Instructions
+
+enum AgentPrompt {
+  static func instructions(storage: URL, workDir: URL, viewing: Date?) -> String {
+    let now = Date()
+    let local = DateFormatter()
+    local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
+    let tz = TimeZone.current
+    var context = """
+      The current local time is \(local.string(from: now)) (\(tz.identifier), UTC\(tz.secondsFromGMT() >= 0 ? "+" : "")\(tz.secondsFromGMT() / 3600)); \
+      Unix time \(Int(now.timeIntervalSince1970)).
+      """
+    if let viewing {
+      context += "\nIn Playback the user is looking at the frame captured at \(local.string(from: viewing)) "
+        + "(Unix \(String(format: "%.3f", viewing.timeIntervalSince1970))). \"This\", \"here\" or \"now\" in the question may mean that moment."
+    }
+    return """
+      # Answering from Opticon Playback
+
+      The user typed this question into the search bar of Opticon's Playback (their screen history). Answer it using
+      their Opticon data, as described in the skill below. Your answer is shown in a small panel next to the search bar,
+      not in a terminal, so it must follow the JSON format at the end.
+
+      \(context)
+
+      Scratch folder for extracted frames and other temporary files: `\(workDir.path)` (your working directory; it's
+      deleted afterwards). Read-only access to the database and recordings is all you need; don't modify anything.
+      Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.
+
+      ## Output format
+
+      Your final message must be ONLY a JSON object, with no text or code fence around it:
+
+      {"blocks": [ ... ]}
+
+      Each block is one of:
+      - {"type": "text", "text": "Markdown (bold, italics, `code`, links, - lists). Short and direct."}
+      - {"type": "moment", "time": 1762366512.42, "caption": "What this frame shows"}
+          A moment in the recording, shown as a clickable thumbnail that jumps there in Playback.
+          `time` is Unix seconds: use a real `frames.time` (or a span/caption time) from the database.
+      - {"type": "crop", "time": 1762366512.42, "x": 0.12, "y": 0.30, "w": 0.40, "h": 0.15, "caption": "…"}
+          A region of that moment's frame (normalized 0–1, top-left origin, like `line_spans` and `bookmarks`), shown
+          cropped; clicking it selects that region in Playback. Use it to point at the exact thing on screen.
+      - {"type": "bar_chart", "title": "Hours per app this week", "unit": "h", "bars": [{"label": "Xcode", "value": 12.5}, …]}
+      - {"type": "pie_chart", "title": "Time by site today", "unit": "min", "slices": [{"label": "github.com", "value": 95}, …]}
+
+      Start with a text block that answers the question directly. Add moments or crops as evidence when they help the
+      user find or see something (usually 1–6; consecutive ones are shown side by side). Use a chart when the answer is
+      a breakdown of numbers (at most ~12 bars or ~8 slices; group the rest as "Other"). Write times for the user in
+      their local time. If you can't find it, say so in a text block and suggest what to search for.
+
+      ---
+
+      \(AgentSkill.contents(storage: storage))
+      """
+  }
+}
+
+// MARK: - Answers
+
+struct AgentAnswer: Equatable {
+  struct Datum: Equatable, Identifiable {
+    let label: String
+    let value: Double
+    var id: String { label }
+  }
+
+  enum Block: Equatable {
+    case text(String)
+    /// A moment (Unix time), optionally a normalized top-left-origin region of its frame.
+    case moment(time: TimeInterval, region: CGRect?, caption: String?)
+    case bars(title: String?, unit: String?, data: [Datum])
+    case pie(title: String?, unit: String?, data: [Datum])
+  }
+
+  var blocks: [Block]
+
+  /// Parses the agent's final message. Tolerates a code fence or text around the JSON; falls back to
+  /// showing the message as text.
+  static func parse(_ raw: String) -> AgentAnswer {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
+      let obj = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
+    {
+      let list = (obj["blocks"] as? [[String: Any]]) ?? (obj["text"] as? String).map { [["type": "text", "text": $0]] } ?? []
+      let blocks = list.compactMap(block)
+      if !blocks.isEmpty { return AgentAnswer(blocks: blocks) }
+    }
+    return AgentAnswer(blocks: text.isEmpty ? [.text("_No answer._")] : [.text(text)])
+  }
+
+  private static func block(_ b: [String: Any]) -> Block? {
+    let caption = (b["caption"] as? String) ?? (b["label"] as? String)
+    switch (b["type"] as? String ?? "").lowercased() {
+    case "text", "markdown":
+      return (b["text"] as? String).map(Block.text)
+    case "moment", "timestamp", "frame":
+      return time(b["time"]).map { .moment(time: $0, region: nil, caption: caption) }
+    case "crop", "region":
+      guard let t = time(b["time"]) else { return nil }
+      let r = CGRect(x: num(b["x"]) ?? 0, y: num(b["y"]) ?? 0, width: num(b["w"]) ?? 1, height: num(b["h"]) ?? 1)
+        .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+      let usable = !r.isNull && r.width > 0.002 && r.height > 0.002
+      return .moment(time: t, region: usable ? r : nil, caption: caption)
+    case "bar_chart", "bars", "bar":
+      return .bars(title: b["title"] as? String, unit: b["unit"] as? String, data: data(b["bars"] ?? b["data"]))
+    case "pie_chart", "pie":
+      return .pie(title: b["title"] as? String, unit: b["unit"] as? String, data: data(b["slices"] ?? b["data"]))
+    default:
+      return nil
+    }
+  }
+
+  private static func num(_ v: Any?) -> Double? {
+    if let d = v as? Double { return d }
+    if let n = v as? NSNumber { return n.doubleValue }
+    if let s = v as? String { return Double(s) }
+    return nil
+  }
+
+  /// Unix seconds, or a local "yyyy-MM-dd HH:mm[:ss]" / ISO 8601 string.
+  static func time(_ v: Any?) -> TimeInterval? {
+    if let d = num(v), d > 1_000_000_000 { return d > 10_000_000_000 ? d / 1000 : d }
+    guard let s = v as? String else { return nil }
+    if let d = ISO8601DateFormatter().date(from: s) { return d.timeIntervalSince1970 }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    for format in ["yyyy-MM-dd HH:mm:ss.SSS", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd'T'HH:mm:ss"] {
+      f.dateFormat = format
+      if let d = f.date(from: s) { return d.timeIntervalSince1970 }
+    }
+    return nil
+  }
+
+  private static func data(_ v: Any?) -> [Datum] {
+    if let list = v as? [[String: Any]] {
+      return list.compactMap { d in
+        guard let value = num(d["value"]) else { return nil }
+        return Datum(label: (d["label"] as? String) ?? (d["name"] as? String) ?? "—", value: value)
+      }
+    }
+    if let dict = v as? [String: Any] {  // {"Xcode": 3.2, …}
+      return dict.compactMap { k, val in num(val).map { Datum(label: k, value: $0) } }.sorted { $0.value > $1.value }
+    }
+    return []
+  }
+}
+
+extension AgentSkill.Agent {
+  var executableName: String {
+    switch self {
+    case .claudeCode: return "claude"
+    case .codex: return "codex"
+    }
+  }
+
+  /// Short label for the search bar's button.
+  var shortName: String {
+    switch self {
+    case .claudeCode: return "Claude"
+    case .codex: return "Codex"
+    }
+  }
+}

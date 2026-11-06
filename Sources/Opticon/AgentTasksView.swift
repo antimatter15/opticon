@@ -1,0 +1,511 @@
+import Charts
+import SwiftUI
+
+/// In the search bar while something is typed: "✦ Ask Claude | ⌄". The left part runs the query
+/// through the agent (as Return does); the chevron picks which agent. Drawn in SwiftUI, not as an
+/// NSMenu, since menus open below Playback's screen-saver-level panel.
+struct AgentAskButton: View {
+  @ObservedObject var runner: AgentRunner
+  let ask: () -> Void
+  @State private var picking = false
+  @State private var hovered = false
+
+  var body: some View {
+    if let agent = runner.activeAgent {
+      HStack(spacing: 0) {
+        Button(action: ask) {
+          HStack(spacing: 4) {
+            Image(systemName: "sparkles").font(.system(size: 11, weight: .semibold))
+            Text("Ask \(agent.shortName)").font(.system(size: 12, weight: .medium))
+          }
+          .padding(.leading, 8).padding(.trailing, runner.availableAgents.count > 1 ? 5 : 8)
+          .frame(height: 22)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Ask \(agent.name) about your screen history (Return)")
+        if runner.availableAgents.count > 1 {
+          Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 14)
+          Button { picking.toggle() } label: {
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+              .frame(width: 20, height: 22)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .help("Choose the agent")
+        }
+      }
+      .foregroundStyle(.primary)
+      .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(hovered ? 0.55 : 0.4)))
+      .onHover { hovered = $0 }
+      .overlay(alignment: .bottomTrailing) {
+        if picking {
+          picker
+            .fixedSize()
+            .alignmentGuide(.bottom) { d in d[.top] - 8 }  // above the bar
+            .transition(.opacity)
+        }
+      }
+    }
+  }
+
+  private var picker: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      ForEach(runner.availableAgents) { a in
+        Button {
+          runner.selectedAgent = a
+          picking = false
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+              .opacity(runner.activeAgent == a ? 1 : 0)
+            Text(a.name).font(.system(size: 13))
+            Spacer(minLength: 12)
+          }
+          .padding(.horizontal, 10).padding(.vertical, 5)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(PickerRowStyle())
+      }
+    }
+    .padding(4)
+    .frame(minWidth: 150)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.16)))
+    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.12)))
+    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+  }
+
+  private struct PickerRowStyle: ButtonStyle {
+    @State private var hovered = false
+    func makeBody(configuration: Configuration) -> some View {
+      configuration.label
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(hovered || configuration.isPressed ? 0.6 : 0)))
+        .onHover { hovered = $0 }
+    }
+  }
+}
+
+/// The agent tasks, stacked upward from the search bar's bottom edge, to its right: progress while they
+/// run, answers once they're done.
+struct AgentTasksColumn: View {
+  @ObservedObject var runner: AgentRunner
+  @ObservedObject var model: PlaybackModel
+  static let width: CGFloat = 380
+  @State private var contentHeight: CGFloat = 0
+
+  var body: some View {
+    if !runner.tasks.isEmpty {
+      // Grows with its cards up to a limit, then scrolls (newest at the bottom, by the search bar).
+      let maxHeight = max(240, (NSScreen.main?.visibleFrame.height ?? 900) - 320)
+      ScrollView(showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 8) {
+          ForEach(runner.tasks) { task in
+            AgentTaskCard(task: task, model: model) { withAnimation(.easeOut(duration: 0.15)) { runner.remove(task) } }
+              .transition(.move(edge: .trailing).combined(with: .opacity))
+          }
+        }
+        .background(GeometryReader { g in
+          Color.clear
+            .onAppear { contentHeight = g.size.height }
+            .onChange(of: g.size.height) { _, h in contentHeight = h }
+        })
+      }
+      .defaultScrollAnchor(.bottom)
+      .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)))
+    }
+  }
+}
+
+struct AgentTaskCard: View {
+  @ObservedObject var task: AgentTask
+  @ObservedObject var model: PlaybackModel
+  let remove: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      header
+      switch task.state {
+      case .queued:
+        Text("Waiting for the task before it…").font(.system(size: 12)).foregroundStyle(.secondary)
+      case .running:
+        progress
+      case .done:
+        if !task.collapsed, let answer = task.answer {
+          AgentAnswerView(answer: answer, model: model)
+        }
+      case .failed(let message):
+        if !task.collapsed {
+          Text(message).font(.system(size: 12)).foregroundStyle(.red.opacity(0.9))
+            .lineLimit(8).textSelection(.enabled)
+        }
+      case .cancelled:
+        EmptyView()
+      }
+      if task.showsSteps && !task.collapsed {
+        stepLog
+      }
+    }
+    .padding(12)
+    .frame(width: AgentTasksColumn.width, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
+  }
+
+  private var header: some View {
+    HStack(alignment: .top, spacing: 8) {
+      statusIcon.frame(width: 16, height: 16).padding(.top, 1)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(task.prompt)
+          .font(.system(size: 13, weight: .semibold))
+          .lineLimit(task.collapsed ? 1 : 3)
+          .textSelection(.enabled)
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          Text(subtitle).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .contentShape(Rectangle())
+      .onTapGesture { toggle() }
+      if task.state.isFinished && task.state != .cancelled {
+        iconButton(task.collapsed ? "chevron.up" : "chevron.down", help: task.collapsed ? "Show the answer" : "Collapse") { toggle() }
+      }
+      iconButton("xmark", help: task.state.isFinished ? "Dismiss" : "Stop") { remove() }
+    }
+  }
+
+  private func toggle() {
+    withAnimation(.easeOut(duration: 0.15)) {
+      if task.state == .running { task.showsSteps.toggle() } else if task.state.isFinished { task.collapsed.toggle() }
+    }
+  }
+
+  private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Image(systemName: symbol).font(.system(size: 10, weight: .bold))
+        .frame(width: 20, height: 20)
+        .background(Circle().fill(Color.white.opacity(0.1)))
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(.secondary)
+    .help(help)
+  }
+
+  @ViewBuilder private var statusIcon: some View {
+    switch task.state {
+    case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
+    case .running: ProgressView().controlSize(.small).scaleEffect(0.8)
+    case .done: Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+    case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+    case .cancelled: Image(systemName: "stop.circle").foregroundStyle(.secondary)
+    }
+  }
+
+  private var subtitle: String {
+    var parts = [task.agent.name]
+    let toolSteps = task.steps.filter { $0.kind == .tool }.count
+    if toolSteps > 0 { parts.append(toolSteps == 1 ? "1 step" : "\(toolSteps) steps") }
+    if task.started != nil { parts.append(Self.clock(task.elapsed)) }
+    switch task.state {
+    case .queued: parts.append("Queued")
+    case .cancelled: parts.append("Stopped")
+    case .failed: parts.append("Failed")
+    default: break
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  static func clock(_ t: TimeInterval) -> String {
+    let s = Int(t)
+    return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+  }
+
+  /// The latest thing the agent did; click the header for all of them.
+  @ViewBuilder private var progress: some View {
+    if !task.showsSteps, let step = task.latestStep {
+      StepRow(step: step, lines: 3)
+        .transition(.opacity)
+        .id(step.id)
+    }
+  }
+
+  private var stepLog: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(task.steps) { StepRow(step: $0, lines: 6) }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .defaultScrollAnchor(.bottom)
+    .frame(maxHeight: 220)
+  }
+}
+
+private struct StepRow: View {
+  let step: AgentTask.Step
+  let lines: Int
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
+      Image(systemName: symbol).font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).frame(width: 12)
+      Text(step.text)
+        .font(step.kind == .tool ? .system(size: 11, design: .monospaced) : .system(size: 12))
+        .italic(step.kind == .thinking)
+        .foregroundStyle(.secondary)
+        .lineLimit(lines)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  private var symbol: String {
+    switch step.kind {
+    case .thinking: return "brain"
+    case .tool: return "terminal"
+    case .text: return "text.bubble"
+    case .info: return "info.circle"
+    }
+  }
+}
+
+// MARK: - Answers
+
+struct AgentAnswerView: View {
+  let answer: AgentAnswer
+  @ObservedObject var model: PlaybackModel
+  @State private var contentHeight: CGFloat = 0
+
+  /// Blocks, with runs of moments grouped into one row of thumbnails.
+  private enum Group: Identifiable {
+    case block(Int, AgentAnswer.Block)
+    case moments(Int, [(time: TimeInterval, region: CGRect?, caption: String?)])
+    var id: Int {
+      switch self {
+      case .block(let i, _), .moments(let i, _): return i
+      }
+    }
+  }
+
+  private var groups: [Group] {
+    var out: [Group] = []
+    for (i, b) in answer.blocks.enumerated() {
+      if case let .moment(t, r, c) = b {
+        if case .moments(let start, var list)? = out.last {
+          list.append((t, r, c))
+          out[out.count - 1] = .moments(start, list)
+        } else {
+          out.append(.moments(i, [(t, r, c)]))
+        }
+      } else {
+        out.append(.block(i, b))
+      }
+    }
+    return out
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 10) {
+        ForEach(groups) { g in
+          switch g {
+          case .block(_, let b): blockView(b)
+          case .moments(_, let list):
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(alignment: .top, spacing: 8) {
+                ForEach(Array(list.enumerated()), id: \.offset) { _, m in
+                  MomentThumbnail(time: m.time, region: m.region, caption: m.caption, model: model,
+                                  wide: list.count == 1)
+                }
+              }
+            }
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(GeometryReader { g in
+        Color.clear
+          .onAppear { contentHeight = g.size.height }
+          .onChange(of: g.size.height) { _, h in contentHeight = h }
+      })
+    }
+    .frame(height: min(460, max(contentHeight, 1)))
+  }
+
+  @ViewBuilder private func blockView(_ b: AgentAnswer.Block) -> some View {
+    switch b {
+    case .text(let s):
+      Text(Self.markdown(s))
+        .font(.system(size: 13))
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    case .bars(let title, let unit, let data):
+      AnswerBarChart(title: title, unit: unit, data: data)
+    case .pie(let title, let unit, let data):
+      AnswerPieChart(title: title, unit: unit, data: data)
+    case .moment:
+      EmptyView()
+    }
+  }
+
+  static func markdown(_ s: String) -> AttributedString {
+    (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+      ?? AttributedString(s)
+  }
+}
+
+/// A frame (or a region of one) from the answer; click to go there in Playback.
+private struct MomentThumbnail: View {
+  let time: TimeInterval
+  let region: CGRect?
+  let caption: String?
+  @ObservedObject var model: PlaybackModel
+  /// The only one in its row: use the card's width.
+  let wide: Bool
+  @State private var image: CGImage?
+  @State private var loaded = false
+  @State private var hovered = false
+
+  private static let timeFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "MMM d, h:mm:ss a"
+    return f
+  }()
+
+  private var width: CGFloat { wide ? AgentTasksColumn.width - 24 : 168 }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      ZStack {
+        RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06))
+        if let image {
+          Image(decorative: image, scale: 1)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        } else if loaded {
+          Image(systemName: "photo").foregroundStyle(.tertiary)
+        } else {
+          ProgressView().controlSize(.small)
+        }
+      }
+      .frame(width: width, height: thumbHeight)
+      .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(hovered ? 0.9 : 0), lineWidth: 2))
+      HStack(spacing: 4) {
+        Image(systemName: region == nil ? "clock" : "crop").font(.system(size: 9))
+        Text(Self.timeFormat.string(from: Date(timeIntervalSince1970: time)))
+      }
+      .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+      if let caption, !caption.isEmpty {
+        Text(caption).font(.system(size: 11)).lineLimit(3).frame(width: width, alignment: .leading)
+      }
+    }
+    .frame(width: width, alignment: .leading)
+    .contentShape(Rectangle())
+    .onHover { hovered = $0 }
+    .onTapGesture {
+      if let region { model.show(bookmarkAt: time, region: region) } else { model.seek(toTime: time) }
+    }
+    .help(region == nil ? "Go to this moment" : "Go to this moment, with the region selected")
+    .task(id: "\(time)-\(String(describing: region))") {
+      image = await model.thumbnail(at: time, region: region)
+      loaded = true
+    }
+  }
+
+  private var thumbHeight: CGFloat {
+    guard let image else { return wide ? width * 0.5 : 100 }
+    let h = width * CGFloat(image.height) / CGFloat(max(1, image.width))
+    return min(max(h, 40), wide ? 260 : 120)
+  }
+}
+
+private struct ChartTitle: View {
+  let title: String?
+  let unit: String?
+  var body: some View {
+    if let title, !title.isEmpty {
+      HStack(spacing: 4) {
+        Text(title).font(.system(size: 12, weight: .semibold))
+        if let unit, !unit.isEmpty { Text("(\(unit))").font(.system(size: 11)).foregroundStyle(.secondary) }
+      }
+    }
+  }
+}
+
+func formatChartValue(_ v: Double, unit: String?) -> String {
+  let n = v == v.rounded() && abs(v) < 1e9 ? String(Int(v)) : String(format: abs(v) < 10 ? "%.2f" : "%.1f", v)
+  guard let unit, !unit.isEmpty else { return n }
+  return unit.count <= 3 ? n + unit : "\(n) \(unit)"
+}
+
+private struct AnswerBarChart: View {
+  let title: String?
+  let unit: String?
+  let data: [AgentAnswer.Datum]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ChartTitle(title: title, unit: unit)
+      // Label, bar, value per row (plain views: Charts' axis labels crowd a chart this narrow).
+      let top = max(data.map(\.value).max() ?? 1, .ulpOfOne)
+      Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
+        ForEach(Array(data.enumerated()), id: \.offset) { _, d in
+          GridRow {
+            Text(d.label).font(.system(size: 11)).lineLimit(1).frame(maxWidth: 120, alignment: .leading)
+            GeometryReader { g in
+              RoundedRectangle(cornerRadius: 3)
+                .fill(Color.accentColor.gradient)
+                .frame(width: max(2, g.size.width * CGFloat(max(0, d.value) / top)))
+            }
+            .frame(height: 12)
+            Text(formatChartValue(d.value, unit: unit))
+              .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+              .gridColumnAlignment(.trailing)
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct AnswerPieChart: View {
+  let title: String?
+  let unit: String?
+  let data: [AgentAnswer.Datum]
+
+  private var total: Double { max(data.reduce(0) { $0 + max(0, $1.value) }, .ulpOfOne) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ChartTitle(title: title, unit: unit)
+      HStack(alignment: .center, spacing: 14) {
+        Chart(Array(data.enumerated()), id: \.offset) { _, d in
+          SectorMark(angle: .value("Value", max(0, d.value)), innerRadius: .ratio(0.55), angularInset: 1.2)
+            .foregroundStyle(by: .value("Label", d.label))
+            .cornerRadius(2)
+        }
+        .chartLegend(.hidden)
+        .chartForegroundStyleScale(domain: data.map(\.label), range: Self.palette)
+        .frame(width: 120, height: 120)
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(Array(data.enumerated()), id: \.offset) { i, d in
+            HStack(spacing: 6) {
+              Circle().fill(Self.palette[i % Self.palette.count]).frame(width: 8, height: 8)
+              Text(d.label).font(.system(size: 11)).lineLimit(1)
+              Spacer(minLength: 4)
+              Text("\(formatChartValue(d.value, unit: unit)) · \(Int((max(0, d.value) / total * 100).rounded()))%")
+                .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  static let palette: [Color] = [
+    Color(red: 0.36, green: 0.55, blue: 0.98), Color(red: 0.98, green: 0.62, blue: 0.27),
+    Color(red: 0.35, green: 0.78, blue: 0.55), Color(red: 0.91, green: 0.38, blue: 0.48),
+    Color(red: 0.66, green: 0.50, blue: 0.95), Color(red: 0.30, green: 0.78, blue: 0.85),
+    Color(red: 0.93, green: 0.80, blue: 0.30), Color(red: 0.62, green: 0.62, blue: 0.66),
+  ]
+}

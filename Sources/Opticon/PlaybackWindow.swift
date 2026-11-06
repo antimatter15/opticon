@@ -386,6 +386,50 @@ final class PlaybackModel: ObservableObject {
     selectHit(0)
   }
 
+  /// Return in search: asks the agent picked next to the search bar, if one is installed (not while
+  /// filtering bookmarks); otherwise picks the first result. Returns whether an agent was asked.
+  func submitSearchOrAsk() {
+    if !askAgent() { submitSearch() }
+  }
+
+  /// Runs the query through the agent (Claude Code or Codex); its progress and answer show next to the
+  /// search bar.
+  @discardableResult
+  func askAgent() -> Bool {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let runner = AgentRunner.shared
+    guard bookmarks == nil, !q.isEmpty, runner.activeAgent != nil else { return false }
+    runner.submit(q, storage: folder, viewing: currentTime)
+    return true
+  }
+
+  private let thumbnailDecoder = FrameDecoder()
+
+  /// The frame nearest `time` (cropped to `region`, normalized top-left, if given), scaled down for a thumbnail.
+  func thumbnail(at time: TimeInterval, region: CGRect?, maxPixels: CGFloat = 720) async -> CGImage? {
+    guard !frames.isEmpty else { return nil }
+    let ref = frames[index(nearest: time)]
+    guard segments.indices.contains(ref.segment),
+      let full = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
+    else { return nil }
+    var img = full
+    if let r = region {
+      let W = CGFloat(full.width), H = CGFloat(full.height)
+      let rect = CGRect(x: r.minX * W, y: r.minY * H, width: r.width * W, height: r.height * H).integral
+      img = full.cropping(to: rect) ?? full
+    }
+    let scale = min(1, maxPixels / CGFloat(max(img.width, img.height)))
+    guard scale < 1 else { return img }
+    let w = max(1, Int(CGFloat(img.width) * scale)), h = max(1, Int(CGFloat(img.height) * scale))
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceRGB(),
+                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    else { return img }
+    ctx.interpolationQuality = .high
+    ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return ctx.makeImage() ?? img
+  }
+
   /// The next older match (↑), or newer with `backwards` (↓).
   func nextHit(backwards: Bool = false) {
     guard !hits.isEmpty else { return }
@@ -1812,6 +1856,7 @@ private struct SearchPanel: View {
 
   @ObservedObject var model: PlaybackModel
   let close: () -> Void
+  @ObservedObject private var runner = AgentRunner.shared
   @FocusState private var focused: Bool
 
   private static let timeFormat: DateFormatter = {
@@ -1869,8 +1914,7 @@ private struct SearchPanel: View {
           .textFieldStyle(.plain)
           .font(.system(size: 15))
           .focused($focused)
-          .onSubmit { model.submitSearch() }
-          // ↑/↓ are for moving through search results only, never through frames.
+          .onSubmit { model.submitSearchOrAsk() }
           // ↑/↓ are for moving through search results only, never through frames.
           .onKeyPress(.upArrow) {
             if !model.hits.isEmpty { model.nextHit() }
@@ -1906,6 +1950,10 @@ private struct SearchPanel: View {
           Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
             .buttonStyle(.plain)
         }
+        // Ask Claude Code / Codex (only when one is installed).
+        if !model.query.trimmingCharacters(in: .whitespaces).isEmpty, model.bookmarks == nil, runner.activeAgent != nil {
+          AgentAskButton(runner: runner) { model.askAgent() }
+        }
         // Always last, so the ring stays pinned to the right edge.
         if model.indexPending > 0 {
           IndexingIndicator(model: model, compact: !model.query.isEmpty)
@@ -1924,8 +1972,16 @@ private struct SearchPanel: View {
         .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
         .help("Drag to move · double-click to put back")
     }
+    // Agent tasks to the right of the bar, bottoms lined up; they move with it.
+    .overlay(alignment: .bottomTrailing) {
+      if model.bookmarks == nil {
+        AgentTasksColumn(runner: runner, model: model)
+          .offset(x: AgentTasksColumn.width + 12)
+      }
+    }
     .offset(x: model.searchOffset.width + dragging.width, y: model.searchOffset.height + dragging.height)
     .onAppear {
+      runner.detect()
       // The panel becomes key just after it's shown.
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true }
     }

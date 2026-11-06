@@ -121,6 +121,27 @@ final class RenderTests: XCTestCase {
     try await Task.sleep(nanoseconds: 300_000_000)
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-search.png"))
+    // Agent tasks beside the search bar: one answered (text, thumbnails, a crop, charts), one running.
+    let runner = AgentRunner.shared
+    runner.detect()
+    let t0 = model.frames[30].time, t1 = model.frames[50].time
+    runner.addForPreview(AgentTask(preview: "how did I spend this afternoon?", agent: .claudeCode, answer: AgentAnswer.parse("""
+      {"blocks": [
+        {"type": "text", "text": "Mostly **planning**: the quarterly draft, then the budget review."},
+        {"type": "moment", "time": \(t0), "caption": "Quarterly planning draft"},
+        {"type": "crop", "time": \(t1), "x": 0.05, "y": 0.3, "w": 0.45, "h": 0.35, "caption": "Budget table"},
+        {"type": "bar_chart", "title": "Time per app", "unit": "h", "bars": [{"label": "Pages", "value": 2.5}, {"label": "Safari", "value": 1.25}, {"label": "Mail", "value": 0.5}]},
+        {"type": "pie_chart", "title": "Sites", "unit": "min", "slices": [{"label": "github.com", "value": 45}, {"label": "docs.google.com", "value": 30}, {"label": "Other", "value": 12}]}
+      ]}
+      """), steps: ["$ sqlite3 -readonly opticon.sqlite …"]))
+    runner.addForPreview(AgentTask(preview: "what was the error in the terminal this morning?", agent: .codex, answer: nil,
+                                   steps: ["$ sqlite3 -readonly opticon.sqlite \"SELECT … FROM lines_fts WHERE lines_fts MATCH 'error'\""],
+                                   running: true))
+    for _ in 0..<100 where runner.available.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    try await Task.sleep(nanoseconds: 800_000_000)  // thumbnails
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-agent.png"))
+    runner.tasks.forEach(runner.remove)
     model.query = ""
     try await Task.sleep(nanoseconds: 300_000_000)
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),

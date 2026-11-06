@@ -1,0 +1,129 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Opticon
+
+final class AgentRunnerTests: XCTestCase {
+  func testParsesBlocks() {
+    let a = AgentAnswer.parse("""
+      Here you go:
+      ```json
+      {"blocks": [
+        {"type": "text", "text": "Hi"},
+        {"type": "moment", "time": 1762366512.5, "caption": "A"},
+        {"type": "crop", "time": "2026-11-04 15:30:00", "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.4},
+        {"type": "bar_chart", "title": "T", "unit": "h", "bars": [{"label": "X", "value": 2}, {"label": "Y", "value": "1.5"}]},
+        {"type": "pie_chart", "slices": {"a": 1, "b": 3}},
+        {"type": "unknown"}
+      ]}
+      ```
+      """)
+    XCTAssertEqual(a.blocks.count, 5)
+    XCTAssertEqual(a.blocks[0], .text("Hi"))
+    XCTAssertEqual(a.blocks[1], .moment(time: 1762366512.5, region: nil, caption: "A"))
+    guard case let .moment(t, r, _) = a.blocks[2] else { return XCTFail() }
+    XCTAssertGreaterThan(t, 1_700_000_000)
+    XCTAssertEqual(r!.minX, 0.1, accuracy: 1e-9)
+    XCTAssertEqual(r!.height, 0.4, accuracy: 1e-9)
+    XCTAssertEqual(a.blocks[3], .bars(title: "T", unit: "h", data: [.init(label: "X", value: 2), .init(label: "Y", value: 1.5)]))
+    XCTAssertEqual(a.blocks[4], .pie(title: nil, unit: nil, data: [.init(label: "b", value: 3), .init(label: "a", value: 1)]))
+  }
+
+  func testFallsBackToText() {
+    XCTAssertEqual(AgentAnswer.parse("Just words.").blocks, [.text("Just words.")])
+    XCTAssertEqual(AgentAnswer.parse("{not json}").blocks, [.text("{not json}")])
+    // Milliseconds are taken as such.
+    XCTAssertEqual(AgentAnswer.parse(#"{"blocks":[{"type":"moment","time":1762366512500}]}"#).blocks,
+                   [.moment(time: 1762366512.5, region: nil, caption: nil)])
+  }
+
+  func testDescribesSteps() {
+    XCTAssertEqual(AgentTask.unwrapShell("/bin/zsh -lc 'sqlite3 -readonly x.sqlite'"), "sqlite3 -readonly x.sqlite")
+    XCTAssertEqual(AgentTask.describeTool("Read", ["file_path": "/tmp/a/frame.png"]), "Read frame.png")
+  }
+
+  func testInstructionsIncludeSkillAndFormat() {
+    let s = AgentPrompt.instructions(storage: URL(fileURLWithPath: "/x/Opticon"), workDir: URL(fileURLWithPath: "/tmp/w"),
+                                     viewing: Date(timeIntervalSince1970: 1_762_366_512))
+    XCTAssertTrue(s.contains("sqlite3 -readonly \"/x/Opticon/opticon.sqlite\""))
+    XCTAssertTrue(s.contains("\"bar_chart\""))
+    XCTAssertTrue(s.contains("Unix 1762366512.000"))
+  }
+
+  /// Renders Playback over the real recordings with sample agent tasks to build/shots/playback-agent-real.png.
+  /// Opt in: OPTICON_RENDER_REAL=1 (the image shows the user's own screen; it stays on this Mac).
+  @MainActor
+  func testRenderAgentTasksOverRealRecordings() async throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER_REAL"] == "1" else { throw XCTSkip("set OPTICON_RENDER_REAL=1") }
+    _ = NSApplication.shared
+    let folder = Settings.shared.storageFolder
+    let model = PlaybackModel()
+    model.database = TextDatabase(folder: folder)
+    await model.load(folder: folder)
+    try XCTSkipIf(model.frames.count < 100, "no recordings")
+    let n = model.frames.count
+    let t0 = model.frames[n - 40].time, t1 = model.frames[n - 80].time
+    let runner = AgentRunner.shared
+    runner.detect()
+    runner.addForPreview(AgentTask(preview: "how did I spend this afternoon?", agent: .claudeCode, answer: AgentAnswer.parse("""
+      {"blocks": [
+        {"type": "text", "text": "Mostly in **iTerm2** (about 3 h), then Chrome.\\n\\n- Claude Code sessions\\n- GitHub reviews"},
+        {"type": "moment", "time": \(t0), "caption": "The terminal session"},
+        {"type": "crop", "time": \(t1), "x": 0.05, "y": 0.1, "w": 0.45, "h": 0.35, "caption": "Top-left of the screen"},
+        {"type": "bar_chart", "title": "Time per app", "unit": "h", "bars": [{"label": "iTerm2", "value": 3.1}, {"label": "Google Chrome", "value": 1.25}, {"label": "Messages", "value": 0.5}]},
+        {"type": "pie_chart", "title": "Sites", "unit": "min", "slices": [{"label": "github.com", "value": 45}, {"label": "docs.google.com", "value": 30}, {"label": "Other", "value": 12}]}
+      ]}
+      """), steps: ["$ sqlite3 -readonly opticon.sqlite …"]))
+    let collapsed = AgentTask(preview: "which PRs did I review yesterday?", agent: .claudeCode,
+                              answer: AgentAnswer.parse("Three."), steps: [])
+    collapsed.collapsed = true
+    runner.addForPreview(collapsed)
+    runner.addForPreview(AgentTask(preview: "what was the error in the terminal this morning?", agent: .codex, answer: nil,
+                                   steps: ["$ sqlite3 -readonly opticon.sqlite \"SELECT … FROM lines_fts WHERE lines_fts MATCH 'error'\""],
+                                   running: true))
+    for _ in 0..<200 where runner.available.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    model.query = "terminal error"
+    try await Task.sleep(nanoseconds: 1_500_000_000)
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    let host = NSHostingView(rootView: PlaybackView(model: model, close: {}))
+    let size = NSSize(width: 1512, height: 982)
+    let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+    win.contentView = host
+    host.frame = NSRect(origin: .zero, size: size)
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(nanoseconds: 4_000_000_000)  // thumbnails
+    let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: rep)
+    try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: out.appendingPathComponent("playback-agent-real.png"))
+    runner.tasks.forEach(runner.remove)
+  }
+
+  /// Asks a real agent a question about the real recordings. Opt in: OPTICON_AGENT_E2E=claudeCode|codex
+  /// (and optionally OPTICON_AGENT_PROMPT).
+  @MainActor
+  func testEndToEnd() async throws {
+    guard let name = ProcessInfo.processInfo.environment["OPTICON_AGENT_E2E"], let agent = AgentSkill.Agent(rawValue: name)
+    else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode or codex") }
+    let runner = AgentRunner.shared
+    runner.detect()
+    for _ in 0..<300 where runner.available[agent] == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+    XCTAssertNotNil(runner.available[agent], "\(agent.name) not found")
+    runner.submit(ProcessInfo.processInfo.environment["OPTICON_AGENT_PROMPT"]
+                    ?? "Which 3 apps did I use most in the last 24 hours? Give a bar chart and one moment from the top app.",
+                  agent: agent, storage: Settings.shared.storageFolder, viewing: Date())
+    let task = try XCTUnwrap(runner.tasks.last)
+    var printed = 0
+    for _ in 0..<(5 * 60 * 5) where !task.state.isFinished {
+      try await Task.sleep(nanoseconds: 200_000_000)
+      while printed < task.steps.count {
+        print("step:", task.steps[printed].text.prefix(200))
+        printed += 1
+      }
+    }
+    print("state:", task.state, "elapsed:", Int(task.elapsed))
+    print("answer:", task.answer.map { String(describing: $0.blocks) } ?? "nil")
+    XCTAssertEqual(task.state, .done)
+    XCTAssertTrue(task.answer?.blocks.contains { if case .text = $0 { return true } else { return false } } ?? false)
+  }
+}
