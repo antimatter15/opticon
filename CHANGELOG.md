@@ -41,7 +41,7 @@ Ask questions about your screen history: from Playback, from Claude Desktop, or 
 
 ### Other
 
-- Disk image has Opticon's icon. Removed the screenpipe acknowledgement.
+- Disk image has Opticon's icon.
 
 ## 0.1.0 — 2026-11-05
 
