@@ -310,6 +310,16 @@ final class RenderTests: XCTestCase {
     }
   }
 
+  /// The symbol as SwiftUI draws it, resizable in a 566 × 505 frame (to compare with AppKit's drawing).
+  func testRenderSymbolForMeasuring() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try snapshot(Image(systemName: "rectangle.and.hand.point.up.left").resizable().aspectRatio(contentMode: .fit)
+                   .foregroundStyle(.black).frame(width: 566, height: 505).background(Color.white),
+                 size: NSSize(width: 566, height: 505), to: out.appendingPathComponent("symbol-swiftui.png"))
+  }
+
   /// The setup gesture icon, large, for judging the drawing.
   func testRenderFingertipIcon() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
