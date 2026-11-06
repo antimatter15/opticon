@@ -147,6 +147,7 @@ struct AgentTaskCard: View {
   let remove: () -> Void
   /// Just copied: the copy button shows a checkmark for a moment.
   @State private var copied = false
+  @State private var handCursor = false
 
   /// For collapsing and expanding (and the column following along).
   static let spring = Animation.spring(response: 0.36, dampingFraction: 0.88)
@@ -179,6 +180,29 @@ struct AgentTaskCard: View {
     }
     .padding(12)
     .frame(width: AgentTasksColumn.width, alignment: .leading)
+    // Collapsed, the whole card is one click target for expanding it (its buttons still do their own thing).
+    .contentShape(RoundedRectangle(cornerRadius: 12))
+    .onTapGesture {
+      guard task.collapsed, task.state.isFinished, task.state != .cancelled else { return }
+      withAnimation(Self.spring) { task.collapsed = false }
+    }
+    .onHover { inside in
+      // Pointing hand over a collapsed card; always popped on the way out (it may have expanded since).
+      if inside, !handCursor, task.collapsed, task.state.isFinished, task.state != .cancelled {
+        NSCursor.pointingHand.push()
+        handCursor = true
+      } else if !inside, handCursor {
+        NSCursor.pop()
+        handCursor = false
+      }
+    }
+    .onChange(of: task.collapsed) { _, collapsed in
+      if !collapsed, handCursor {
+        NSCursor.pop()
+        handCursor = false
+      }
+    }
+    .help(task.collapsed && task.state == .done ? "Show the answer" : "")
     .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
   }
