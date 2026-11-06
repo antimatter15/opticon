@@ -223,10 +223,10 @@ struct AgentTaskCard: View {
     HStack(alignment: .top, spacing: 8) {
       statusIcon.frame(width: 16, height: 16).padding(.top, 1)
       VStack(alignment: .leading, spacing: 2) {
+        // Not selectable: a click here opens or closes the card.
         Text(task.prompt)
           .font(.system(size: 13, weight: .semibold))
           .lineLimit(task.collapsed ? 1 : 3)
-          .textSelection(.enabled)
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           Text(subtitle).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
         }
