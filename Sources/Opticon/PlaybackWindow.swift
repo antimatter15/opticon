@@ -1457,8 +1457,56 @@ struct PlaybackView: View {
         TranscriptCard(model: model, lines: model.transcript(around: t), focus: t)
           .transition(.opacity.combined(with: .scale(scale: 0.98)))
       }
+
+      // A soft, slowly moving glow around the screen's edge: you're in Playback, not looking at the live screen.
+      PlaybackEdgeGlow()
     }
     .environment(\.colorScheme, .dark)
+  }
+}
+
+/// A thin multicolor line around the edge of the screen with soft glows bleeding inward, its colors
+/// slowly travelling around and its glow gently breathing (still with Reduce Motion). Doesn't take clicks.
+struct PlaybackEdgeGlow: View {
+  /// Frozen at a moment (screenshots).
+  var still: Date? = nil
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  static let colors: [Color] = [
+    Color(red: 0.24, green: 0.62, blue: 1.00),  // blue
+    Color(red: 0.56, green: 0.38, blue: 1.00),  // purple
+    Color(red: 1.00, green: 0.33, blue: 0.69),  // pink
+    Color(red: 1.00, green: 0.56, blue: 0.26),  // orange
+    Color(red: 0.24, green: 0.62, blue: 1.00),  // back to blue (seamless)
+  ]
+  /// Matches the rounded corners of MacBook displays (and is harmless on square ones).
+  static let cornerRadius: CGFloat = 12
+
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || still != nil)) { context in
+      let t = (still ?? context.date).timeIntervalSinceReferenceDate
+      let turn = reduceMotion ? 0 : (t / 10).truncatingRemainder(dividingBy: 1)  // a lap every 10 s
+      let breath = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(t * 2 * .pi / 3.2)      // every ~3 s
+      let gradient = AngularGradient(colors: Self.colors, center: .center, angle: .degrees(turn * 360))
+      let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+      ZStack {
+        // Wide, soft glow bleeding in from the edge.
+        shape.strokeBorder(gradient, lineWidth: 44)
+          .blur(radius: 38)
+          .opacity(0.22 + 0.12 * breath)
+        // Closer glow.
+        shape.strokeBorder(gradient, lineWidth: 14)
+          .blur(radius: 12)
+          .opacity(0.45 + 0.20 * breath)
+        // The line itself.
+        shape.strokeBorder(gradient, lineWidth: 3)
+          .opacity(0.75 + 0.20 * breath)
+      }
+      .drawingGroup()  // one GPU pass for the blurs
+    }
+    .ignoresSafeArea()
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
   }
 }
 
