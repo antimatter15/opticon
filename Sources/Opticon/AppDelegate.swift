@@ -43,6 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       PlaybackOpenFlag.shared.isOpen = visible
     }
     playback.database = { [weak self] in self?.indexBox.indexer?.db }
+    // Clicking "Claude Code answered" opens Playback, where the answer is.
+    AgentRunner.shared.openPlayback = { [weak self] in self?.playback.show() }
     playback.deleteRange = { [weak self] range in await self?.deleteRecordings(range) }
     playback.indexPausedReason = { [weak self] in
       guard let self else { return nil }

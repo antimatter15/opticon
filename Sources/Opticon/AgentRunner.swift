@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UserNotifications
 
 /// Runs questions typed into Playback's search bar through a local coding agent (Claude Code or Codex)
 /// in its non-interactive JSON mode, with the Opticon skill as instructions. One task runs at a time;
@@ -90,13 +91,21 @@ final class AgentRunner: ObservableObject {
     return nil
   }
 
+  /// Opens Playback (set by the app delegate); a notification about a finished task was clicked.
+  var openPlayback: (() -> Void)?
+  private let notifications = AgentNotifications()
+
   /// Queues `prompt` for `agent` (the active one by default); it starts when nothing else is running.
   func submit(_ prompt: String, agent: AgentSkill.Agent? = nil, storage: URL, viewing: Date?) {
     let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !prompt.isEmpty, let agent = agent ?? activeAgent, let exe = available[agent] else { return }
     let task = AgentTask(prompt: prompt, agent: agent, executable: exe, storage: storage, viewing: viewing,
                          path: shellPath ?? Self.loginShellPath())
-    task.onFinish = { [weak self] in self?.startNext() }
+    task.onFinish = { [weak self, weak task] in
+      if let task { self?.notifications.finished(task) }
+      self?.startNext()
+    }
+    notifications.requestPermission()
     tasks.append(task)
     startNext()
   }
@@ -218,6 +227,9 @@ final class AgentTask: ObservableObject, Identifiable {
     case .claudeCode:
       p.arguments = [
         "-p", "--output-format", "stream-json", "--verbose",
+        // The user's hooks are for their terminal sessions (some talk to the terminal app, which makes
+        // macOS ask whether Opticon may control it); none of them apply here.
+        "--settings", #"{"disableAllHooks": true}"#,
         "--append-system-prompt", instructions,
         "--add-dir", storage.path,
         // Read-only work: the database, frames, and scratch files in its own folder.
@@ -226,7 +238,9 @@ final class AgentTask: ObservableObject, Identifiable {
       ]
       stdin = prompt
     case .codex:
-      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", dir.path, "-"]
+      // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
+      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", dir.path,
+                     "-c", "notify=[]", "-"]
       stdin = instructions + "\n\n# The user's question\n\n" + prompt
     }
     let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
@@ -565,6 +579,68 @@ extension AgentSkill.Agent {
     switch self {
     case .claudeCode: return "Claude"
     case .codex: return "Codex"
+    }
+  }
+}
+
+// MARK: - Notifications
+
+/// Posts "Claude Code answered: …" when a task ends (not when the user stopped it); clicking it opens Playback.
+final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
+  private var asked = false
+
+  private var center: UNUserNotificationCenter? {
+    // Only in the app bundle (UNUserNotificationCenter crashes in test runners).
+    Bundle.main.bundleURL.pathExtension == "app" ? UNUserNotificationCenter.current() : nil
+  }
+
+  func requestPermission() {
+    guard !asked, let center else { return }
+    asked = true
+    center.delegate = self
+    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+  }
+
+  @MainActor
+  func finished(_ task: AgentTask) {
+    guard let center else { return }
+    let content = UNMutableNotificationContent()
+    switch task.state {
+    case .done:
+      content.title = "\(task.agent.name) answered"
+      content.body = task.answer.map(Self.summary) ?? ""
+    case .failed(let message):
+      content.title = "\(task.agent.name) couldn't answer"
+      content.body = message
+    default:
+      return
+    }
+    content.subtitle = task.prompt
+    content.sound = .default
+    center.add(UNNotificationRequest(identifier: task.id.uuidString, content: content, trigger: nil))
+  }
+
+  /// The answer's first text, as plain text.
+  static func summary(_ answer: AgentAnswer) -> String {
+    for case .text(let s) in answer.blocks {
+      let plain = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+        .map { String($0.characters) } ?? s
+      return String(plain.prefix(300))
+    }
+    return "See the answer in Playback."
+  }
+
+  // Show it even while Opticon is the active app (Playback open).
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                              withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    completionHandler([.banner, .sound])
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                              withCompletionHandler completionHandler: @escaping () -> Void) {
+    DispatchQueue.main.async {
+      MainActor.assumeIsolated { AgentRunner.shared.openPlayback?() }
+      completionHandler()
     }
   }
 }
