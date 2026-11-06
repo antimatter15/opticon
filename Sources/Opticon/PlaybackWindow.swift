@@ -332,10 +332,10 @@ final class PlaybackModel: ObservableObject {
           // Skip stale results if the user has already moved on.
           if pendingPosition == nil || t == position {
             if !hasShownFrame {
-              withAnimation(.easeOut(duration: 0.12)) {
-                image = img
-                hasShownFrame = true
-              }
+              // Faded in by the view (opacity only, scoped there), not withAnimation, which would
+              // also animate any layout change in the same update.
+              image = img
+              hasShownFrame = true
               loadingIsSlow = false
             } else {
               image = img
@@ -454,6 +454,11 @@ final class PlaybackModel: ObservableObject {
   private func setSuggestions(_ list: [SuggestedAction]) {
     let handled = Set(Self.handled)
     suggestions = Array(list.filter { !handled.contains($0.id) }.prefix(Self.maxSuggestions))
+  }
+
+  /// The pills are on screen (an agent to ask, nothing typed, not in bookmarks).
+  var suggestionsShown: Bool {
+    !suggestions.isEmpty && query.isEmpty && bookmarks == nil && AgentRunner.shared.activeAgent != nil
   }
 
   /// Shows given suggestions (screenshots and tests).
@@ -1161,8 +1166,14 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.hasShadow = false
     panel.isReleasedWhenClosed = false
     panel.delegate = self
-    panel.contentView = NSHostingView(rootView: PlaybackView(model: model, close: { [weak self] in self?.close() }))
-    panel.setFrame(screen.frame, display: true)
+    // Full size from the start, and never sized to fit its content: otherwise the first layout can
+    // happen at a smaller size and then grow (corner buttons sliding outward) as Playback opens.
+    let host = NSHostingView(rootView: PlaybackView(model: model, close: { [weak self] in self?.close() }))
+    host.sizingOptions = []
+    host.frame = NSRect(origin: .zero, size: screen.frame.size)
+    panel.setFrame(screen.frame, display: false)
+    panel.contentView = host
+    host.layoutSubtreeIfNeeded()
     panel.onScroll = { [weak model] e in
       model?.scroll(delta: playbackDelta(dy: e.scrollingDeltaY, dx: e.scrollingDeltaX,
                                        precise: e.hasPreciseScrollingDeltas),
@@ -1252,7 +1263,14 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     let front = NSWorkspace.shared.frontmostApplication
     previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
     NSApp.activate(ignoringOtherApps: true)
+    // Fade in, in place.
+    panel.alphaValue = 0
     panel.makeKeyAndOrderFront(nil)
+    NSAnimationContext.runAnimationGroup { ctx in
+      ctx.duration = 0.15
+      ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      panel.animator().alphaValue = 1
+    }
 
     let folder = Settings.shared.storageFolder
     Task {
@@ -1307,19 +1325,25 @@ struct PlaybackView: View {
       // Black backdrop only once there's something to show (or nothing to show at all).
       Color.black.ignoresSafeArea()
         .opacity(model.hasShownFrame ? 1 : (!model.loading && model.frames.isEmpty ? 0.85 : 0))
-      if let img = model.image {
-        FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model)
-          .transition(.opacity)
-      } else if model.loading && model.loadingIsSlow {
-        ProgressView().controlSize(.large).tint(.white)
-      } else if !model.loading && model.frames.isEmpty {
-        VStack(spacing: 12) {
-          Image(systemName: "film.stack").font(.system(size: 48))
-          Text("No recordings yet").font(.title2)
-          Text("Frames will show up here once Opticon has captured a few.").foregroundStyle(.secondary)
+        .animation(.easeOut(duration: 0.12), value: model.hasShownFrame)
+      // The frame (or spinner / empty state). The first frame fades in; the animation is scoped to
+      // this container so nothing else (the corner buttons, search bar) animates with it.
+      ZStack {
+        if let img = model.image {
+          FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model)
+            .transition(.opacity)
+        } else if model.loading && model.loadingIsSlow {
+          ProgressView().controlSize(.large).tint(.white)
+        } else if !model.loading && model.frames.isEmpty {
+          VStack(spacing: 12) {
+            Image(systemName: "film.stack").font(.system(size: 48))
+            Text("No recordings yet").font(.title2)
+            Text("Frames will show up here once Opticon has captured a few.").foregroundStyle(.secondary)
+          }
+          .foregroundStyle(.white)
         }
-        .foregroundStyle(.white)
       }
+      .animation(.easeOut(duration: 0.12), value: model.hasShownFrame)
 
       VStack(spacing: 0) {
         HStack(alignment: .top, spacing: 12) {
@@ -1366,6 +1390,8 @@ struct PlaybackView: View {
                   CaptionsView(lines: model.captionsNow, terms: TextDatabase.queryTerms(model.query)) { c in
                     withAnimation(.easeOut(duration: 0.15)) { model.transcriptTime = c.start }
                   }
+                  // Above the suggestion pills when they're showing (they float just over the search bar).
+                  .padding(.bottom, model.suggestionsShown ? SuggestionPill.height + 8 : 0)
                   .transition(.opacity)
                 }
                 SearchPanel(model: model, close: close)
@@ -2126,7 +2152,7 @@ private struct SearchPanel: View {
     }
     // Suggested questions ("Transcribe recent meeting", …), centered just above the bar while nothing is typed.
     .overlay(alignment: .top) {
-      if !model.suggestions.isEmpty, model.query.isEmpty, model.bookmarks == nil, runner.activeAgent != nil {
+      if model.suggestionsShown {
         HStack(spacing: 8) {
           ForEach(model.suggestions) { action in
             SuggestionPill(title: action.title) { model.runSuggestion(action) }
