@@ -370,8 +370,40 @@ enum AgentSkill {
         labels.append(k)
     for r, k in zip(rows, labels): print(f"Speaker {k + 1}: {r[3]}")
     ```
-    Embeddings only say which lines sound alike, not who someone is; name speakers from context (what's on
-    screen at the time, e.g. the call window's participant names).
+    Embeddings only say which lines sound alike, not who someone is; the next section is how to name them.
+
+    ### Transcripts: who said what, with names
+
+    When the user asks for a transcript (of a meeting, call, interview, video), don't stop at "Me" and "Them":
+    tell the voices apart, then put names to them from evidence.
+
+    1. **The stretch.** Find when it happened: the call app's or meeting page's frames (Zoom, Meet, Teams,
+       FaceTime, Webex…) and the captions in that time. `microphone` lines are the user; `system` lines are
+       everyone else (or whatever the Mac was playing).
+    2. **Voices.** Group the `system` lines with the embedding recipe above. A line without an embedding
+       (under 0.5 s) goes with a neighboring speaker only when the content clearly continues their sentence;
+       otherwise leave it unattributed. If two groups turn out to be one person (their mic changed, they moved),
+       merge them and say so; don't split or merge voices to fit a guess.
+    3. **Names, from evidence (strongest first):**
+       - *The call window while they talk.* Zoom, Meet, Teams and FaceTime label video tiles with names and
+         highlight whoever is speaking (a colored border, or their name in the top bar). For each voice, pull the
+         frames at a few of its longer lines (the frame nearest `captions.start + 1`), look at them, and see whose
+         tile is highlighted; one highlighted tile across several of the same voice's lines is strong evidence.
+         Read the on-screen text at those moments too (`line_spans`): participant lists, name tags, "X is
+         presenting".
+       - *What's said.* People address each other ("Thanks, Priya", "Sam, over to you"), introduce themselves
+         ("Hi, this is Dana from…") and mention roles. The line right after someone is addressed by name is often
+         theirs.
+       - *Context on screen.* The calendar event, invite, chat thread or document around the meeting (attendee
+         lists), and the window title.
+       - *The user.* `microphone` lines are the user; their name may be on screen (the call's self-view label, an
+         account menu, an email's "From"), or run `id -F` for the Mac account's full name.
+    4. **Confidence.** Name a voice only with evidence, and say briefly why ("Priya: her tile is highlighted at
+       2:03 and 2:11 PM; she's thanked by name at 2:05"). Without enough evidence keep "Speaker 2", maybe with a
+       guess marked as one ("Speaker 2, possibly Sam"). Speech from a video or podcast isn't a participant: label it
+       by its source (the app, window title or URL at the time).
+    5. **Layout.** One line per turn: local time, name, what they said, with consecutive lines by the same
+       speaker joined. Then, if asked, a summary and action items attributed by name.
 
     ## Bookmarks
 

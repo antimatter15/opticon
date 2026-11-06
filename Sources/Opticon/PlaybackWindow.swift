@@ -508,9 +508,10 @@ final class PlaybackModel: ObservableObject {
     time.dateFormat = "h:mm a"
     let when = (Calendar.current.isDate(start, inSameDayAs: now) ? "today" : "on " + day.string(from: start))
       + ", \(time.string(from: start))–\(time.string(from: end))"
-    return "Transcribe my recent \(m.app) meeting (\(when)): the transcript with who said what (Me = my microphone; "
-      + "tell the others apart by voice and name them from what was on screen if you can), then a short summary "
-      + "and action items."
+    return "Transcribe my recent \(m.app) meeting (\(when)): the transcript with who said what. I'm the microphone; "
+      + "tell the others apart by their voices (speaker embeddings), then name them from the call window in the frames "
+      + "(name tiles, who's highlighted while speaking), other text on screen and what's said, and say how sure you are. "
+      + "Then a short summary and action items by person."
   }
 
   private let thumbnailDecoder = FrameDecoder()

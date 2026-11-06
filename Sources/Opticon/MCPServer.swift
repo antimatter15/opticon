@@ -273,7 +273,10 @@ enum MCPServer {
     when the user asks what they saw, read, did or worked on, or how they spent their time. Start with `search` \
     for words or names; use `get_frame` to look at a moment (and to check what OCR text means); use `sql` for \
     timelines and time-per-app questions — call `guide` first for the schema and ready-made queries. Times are \
-    Unix seconds; tell the user local times. This is private data: answer the question, don't dump it.
+    Unix seconds; tell the user local times. For a transcript of a meeting or call, follow the guide's \
+    "Transcripts" steps: group voices by their speaker embeddings, then name speakers from the call window in the \
+    frames (name tiles, the highlighted speaker), on-screen text and what's said. This is private data: answer \
+    the question, don't dump it.
     """
 
   static let tools: [[String: Any]] = [

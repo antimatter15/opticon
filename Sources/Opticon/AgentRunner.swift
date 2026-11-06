@@ -597,6 +597,11 @@ enum AgentPrompt {
       - {"type": "bar_chart", "title": "Hours per app this week", "unit": "h", "bars": [{"label": "Xcode", "value": 12.5}, …]}
       - {"type": "pie_chart", "title": "Time by site today", "unit": "min", "slices": [{"label": "github.com", "value": 95}, …]}
 
+      For a transcript (a meeting, call or video), follow the skill's "Transcripts: who said what, with names" steps:
+      group voices with the speaker embeddings, then name them from the frames (participant tiles, the highlighted
+      speaker), on-screen text and what's said, and say how sure you are. Show a few of the frames that identify
+      speakers as moments or crops.
+
       Start with a text block that answers the question directly. Add moments or crops as evidence when they help the
       user find or see something (usually 1–6; consecutive ones are shown side by side). Use a chart when the answer is
       a breakdown of numbers (at most ~12 bars or ~8 slices; group the rest as "Other"). Write times for the user in
