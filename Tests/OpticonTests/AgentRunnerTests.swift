@@ -260,3 +260,63 @@ final class ChartColorTests: XCTestCase {
     XCTAssertNil(c(.init(label: "x", value: 1, color: "not a color")))
   }
 }
+
+@MainActor
+final class CodexModelFallbackTests: XCTestCase {
+  func testRecognizesUnavailableModelErrors() {
+    let friend = #"{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found"}}"#
+    XCTAssertEqual(CodexModels.unavailableModel(in: friend), "gpt-6.1-sol")
+    XCTAssertEqual(CodexModels.unavailableModel(in: "error: model_not_found"), "")
+    XCTAssertNil(CodexModels.unavailableModel(in: "stream disconnected before completion"))
+  }
+
+  func testReadsTheCatalogInPriorityOrder() {
+    let json = #"{"models":[{"slug":"b","priority":2,"visibility":"list"},{"slug":"hidden","priority":0,"visibility":"hide"},{"slug":"a","priority":1,"visibility":"list"}]}"#
+    XCTAssertEqual(CodexModels.parse(Data(json.utf8)), ["a", "b"])
+  }
+
+  /// A fake `codex` that rejects its default model like a ChatGPT account does, and answers with gpt-6-astra.
+  func testRetriesWithTheNextModelAndRemembersIt() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-codex-\(UUID())")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("codex")
+    try #"""
+      #!/bin/sh
+      if [ "$1" = debug ]; then
+        echo '{"models":[{"slug":"gpt-6.1-sol","priority":1,"visibility":"list"},{"slug":"gpt-6-astra","priority":2,"visibility":"list"}]}'
+        exit 0
+      fi
+      cat > /dev/null
+      case " $* " in
+        *" -m gpt-6-astra "*)
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"hi\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+        *)
+          echo '{"type":"turn.failed","error":{"message":"{\"error\":{\"message\":\"The '"'"'gpt-6.1-sol'"'"' model is not supported when using Codex with a ChatGPT account.\",\"code\":\"model_not_found\"}}"}}'
+          exit 1 ;;
+      esac
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    let saved = CodexModels.saved
+    CodexModels.saved = nil
+    defer { CodexModels.saved = saved }
+
+    func run() async throws -> AgentTask {
+      let task = AgentTask(prompt: "q", agent: .codex, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+      task.start()
+      for _ in 0..<200 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+      return task
+    }
+    let first = try await run()
+    XCTAssertEqual(first.state, .done, "\(first.state)")
+    XCTAssertEqual(first.answer?.blocks, [.text("hi")])
+    XCTAssertTrue(first.steps.contains { $0.text.contains("gpt-6.1-sol isn't available") })
+    XCTAssertTrue(first.steps.contains { $0.text == "Trying gpt-6-astra" })
+    XCTAssertEqual(CodexModels.saved, "gpt-6-astra")
+    // Next time it goes straight to the model that works.
+    let second = try await run()
+    XCTAssertEqual(second.state, .done)
+    XCTAssertFalse(second.steps.contains { $0.text.contains("isn't available") })
+  }
+}

@@ -336,7 +336,25 @@ final class AgentTask: ObservableObject, Identifiable {
     let dir = agentsDir.appendingPathComponent(id.uuidString, isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     workDir = dir
+    launch(model: agent == .codex ? CodexModels.saved : nil)
+  }
 
+  /// Bumped for each launch: output and exits from a process that was replaced are ignored.
+  private var generation = 0
+  /// Codex: the model asked for (nil: Codex's own choice), and ones that turned out to be unavailable.
+  private var model: String?
+  private var unavailableModels: Set<String> = []
+
+  /// Starts the agent's process (again, with another model, if the first wasn't available).
+  private func launch(model: String?) {
+    guard let dir = workDir else { return }
+    let agentsDir = dir.deletingLastPathComponent()
+    generation += 1
+    let gen = generation
+    self.model = model
+    buffer = Data()
+    stderrTail = Data()
+    lastMessage = ""
     let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing)
     let p = Process()
     p.executableURL = executable
@@ -363,7 +381,7 @@ final class AgentTask: ObservableObject, Identifiable {
     case .codex:
       // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
       p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", agentsDir.path,
-                     "-c", "notify=[]", "-"]
+                     "-c", "notify=[]"] + (model.map { ["-m", $0] } ?? []) + ["-"]
       stdin = instructions + "\n\n# The user's question\n\n" + prompt
     }
     let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
@@ -373,14 +391,19 @@ final class AgentTask: ObservableObject, Identifiable {
     outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
       let data = h.availableData
       guard !data.isEmpty else { h.readabilityHandler = nil; return }
-      DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(data) } }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          guard let self, self.generation == gen else { return }
+          self.received(data)
+        }
+      }
     }
     errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
       let data = h.availableData
       guard !data.isEmpty else { h.readabilityHandler = nil; return }
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
-          guard let self else { return }
+          guard let self, self.generation == gen else { return }
           self.stderrTail.append(data)
           if self.stderrTail.count > 8000 { self.stderrTail = self.stderrTail.suffix(4000) }
         }
@@ -389,15 +412,22 @@ final class AgentTask: ObservableObject, Identifiable {
     p.terminationHandler = { [weak self] proc in
       let status = proc.terminationStatus
       // Let the last output land before wrapping up.
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { MainActor.assumeIsolated { self?.ended(status: status) } }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        MainActor.assumeIsolated {
+          guard let self, self.generation == gen else { return }
+          self.ended(status: status)
+        }
+      }
     }
     do {
       try p.run()
       process = p
       inPipe.fileHandleForWriting.write(Data(stdin.utf8))
       try? inPipe.fileHandleForWriting.close()
-      add(.info, "Started \(agent.name)")
-      onChange?()
+      if gen == 1 {
+        add(.info, "Started \(agent.name)")
+        onChange?()
+      }
     } catch {
       finish(.failed("Couldn't start \(agent.name): \(error.localizedDescription)"))
     }
@@ -494,12 +524,18 @@ final class AgentTask: ObservableObject, Identifiable {
     case ("turn.failed", _), ("error", _):
       let err = (e["error"] as? [String: Any])?["message"] as? String ?? e["message"] as? String ?? "Codex failed"
       // Codex reports reconnects as errors too; only a failed turn ends the task.
-      if e["type"] as? String == "turn.failed" { finish(.failed(err)) } else { add(.info, err) }
+      if e["type"] as? String == "turn.failed" {
+        if !retryWithAnotherModel(error: err) { finish(.failed(err)) }
+      } else if CodexModels.unavailableModel(in: err) == nil {
+        add(.info, err)
+      }
     default: break
     }
   }
 
   private func complete(with text: String) {
+    // Codex answered with a model Opticon picked: use it from now on.
+    if agent == .codex, let model, !unavailableModels.isEmpty { CodexModels.saved = model }
     rawAnswer = text
     answer = AgentAnswer.parse(text)
     finish(.done)
@@ -512,8 +548,38 @@ final class AgentTask: ObservableObject, Identifiable {
     } else {
       let err = String(data: stderrTail, encoding: .utf8)?
         .split(separator: "\n").suffix(4).joined(separator: "\n") ?? ""
+      if retryWithAnotherModel(error: err + "\n" + lastMessage) { return }
       finish(.failed(err.isEmpty ? "\(agent.name) exited with status \(status)" : err))
     }
+  }
+
+  /// Codex said the model isn't available (e.g. "The 'gpt-6.1-sol' model is not supported when using
+  /// Codex with a ChatGPT account"): try the next model in Codex's own catalog. True if it's retrying.
+  private func retryWithAnotherModel(error: String) -> Bool {
+    guard agent == .codex, state == .running, unavailableModels.count < CodexModels.maxTries,
+      let named = CodexModels.unavailableModel(in: error)
+    else { return false }
+    let failed = named.isEmpty ? (model ?? "") : named
+    if !failed.isEmpty { unavailableModels.insert(failed) }
+    if let model { unavailableModels.insert(model) }
+    if CodexModels.saved.map({ unavailableModels.contains($0) }) == true { CodexModels.saved = nil }
+    generation += 1  // the failed process's remaining output and exit no longer count
+    if let p = process, p.isRunning { p.terminate() }
+    add(.info, "\(failed.isEmpty ? "The model" : failed) isn't available with this Codex account; trying another")
+    let exe = executable, path = path, tried = unavailableModels, original = error
+    Task.detached(priority: .userInitiated) {
+      let next = CodexModels.listed(executable: exe, path: path).first { !tried.contains($0) }
+      await MainActor.run {
+        guard self.state == .running else { return }
+        guard let next else {
+          self.finish(.failed(original.trimmingCharacters(in: .whitespacesAndNewlines)))
+          return
+        }
+        self.add(.info, "Trying \(next)")
+        self.launch(model: next)
+      }
+    }
+    return true
   }
 
   // MARK: Describing steps
@@ -813,5 +879,63 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
       MainActor.assumeIsolated { AgentRunner.shared.openPlayback?() }
       completionHandler()
     }
+  }
+}
+
+// MARK: - Codex models
+
+/// Codex's models, for when the one it picks isn't available with the user's account.
+enum CodexModels {
+  static let maxTries = 4
+  private static let savedKey = "codexModel"
+
+  /// The model that last worked after Codex's own choice didn't (used from then on).
+  static var saved: String? {
+    get { UserDefaults.standard.string(forKey: savedKey) }
+    set { UserDefaults.standard.set(newValue, forKey: savedKey) }
+  }
+
+  /// The model named in a "model not available" error ("" if it doesn't say which); nil for other errors.
+  static func unavailableModel(in message: String) -> String? {
+    let m = message.lowercased()
+    let markers = ["model is not supported", "model_not_found", "not supported when using codex",
+                   "does not have access to model", "model does not exist", "unsupported model"]
+    guard markers.contains(where: m.contains) else { return nil }
+    for pattern in [#"['"`]([A-Za-z0-9._:-]+)['"`] model"#, #"model ['"`]([A-Za-z0-9._:-]+)['"`]"#] {
+      if let re = try? NSRegularExpression(pattern: pattern),
+        let match = re.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
+        let r = Range(match.range(at: 1), in: message)
+      {
+        return String(message[r])
+      }
+    }
+    return ""
+  }
+
+  /// The models Codex lists (its catalog, most preferred first; hidden ones left out).
+  static func listed(executable: URL, path: String) -> [String] {
+    let p = Process()
+    p.executableURL = executable
+    p.arguments = ["debug", "models"]
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = path
+    p.environment = env
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    p.standardInput = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return [] }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return parse(data)
+  }
+
+  static func parse(_ data: Data) -> [String] {
+    guard let json = try? JSONSerialization.jsonObject(with: data) else { return [] }
+    let models = (json as? [String: Any])?["models"] as? [[String: Any]] ?? json as? [[String: Any]] ?? []
+    return models
+      .filter { ($0["visibility"] as? String) != "hide" }
+      .sorted { (($0["priority"] as? NSNumber)?.intValue ?? .max) < (($1["priority"] as? NSNumber)?.intValue ?? .max) }
+      .compactMap { $0["slug"] as? String }
   }
 }
