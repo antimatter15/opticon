@@ -1465,7 +1465,7 @@ struct PlaybackView: View {
   }
 }
 
-/// A thin multicolor line around the edge of the screen with soft glows bleeding inward, its colors
+/// A soft multicolor glow bleeding in from the edge of the screen (no hard line), its colors
 /// slowly travelling around and its glow gently breathing (still with Reduce Motion). Doesn't take clicks.
 struct PlaybackEdgeGlow: View {
   /// Frozen at a moment (screenshots).
@@ -1491,16 +1491,13 @@ struct PlaybackEdgeGlow: View {
       let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
       ZStack {
         // Wide, soft glow bleeding in from the edge.
-        shape.strokeBorder(gradient, lineWidth: 44)
-          .blur(radius: 38)
-          .opacity(0.22 + 0.12 * breath)
-        // Closer glow.
-        shape.strokeBorder(gradient, lineWidth: 14)
-          .blur(radius: 12)
-          .opacity(0.45 + 0.20 * breath)
-        // The line itself.
-        shape.strokeBorder(gradient, lineWidth: 3)
-          .opacity(0.75 + 0.20 * breath)
+        shape.strokeBorder(gradient, lineWidth: 22)
+          .blur(radius: 20)
+          .opacity(0.13 + 0.07 * breath)
+        // Closer glow, brightest at the very edge (no hard line).
+        shape.strokeBorder(gradient, lineWidth: 7)
+          .blur(radius: 6)
+          .opacity(0.28 + 0.12 * breath)
       }
       .drawingGroup()  // one GPU pass for the blurs
     }
