@@ -14,7 +14,12 @@ struct AppContext: Codable, Hashable, Sendable {
   var bundleID: String?
   var window: String?
   var url: String?
+  /// The file open in the front window (Accessibility's AXDocument), as a path (or URL if not a file).
+  var document: String? = nil
   var windows: [VisibleWindow] = []
+  /// The front window's bounds: global screen points (top-left origin) when read, then normalized to
+  /// the frame by the recorder. Stored on the frame, not in `contexts` (it changes as windows move).
+  var windowFrame: CGRect? = nil
 
   var isEmpty: Bool { app == nil && window == nil && url == nil && windows.isEmpty }
 }
@@ -158,6 +163,7 @@ final class ContextReader: @unchecked Sendable {
       ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
     }
     if let id = frontCG?[kCGWindowNumber as String] as? CGWindowID, hiddenWindows.contains(id) { return ctx }
+    ctx.windowFrame = (frontCG?[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
 
     if AXIsProcessTrusted() {
       let appEl = AXUIElementCreateApplication(pid)
@@ -166,6 +172,7 @@ final class ContextReader: @unchecked Sendable {
         let win = w as! AXUIElement
         if let id = WebsiteGuard.windowID(of: win), hiddenWindows.contains(id) { return ctx }
         ctx.window = (Self.attr(win, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ctx.document = Self.documentPath(Self.attr(win, kAXDocumentAttribute))
         if let id = front.bundleIdentifier, Self.browsers.contains(id) {
           ctx.url = browserURL(pid: pid, bundleID: id, app: appEl, window: win, title: ctx.window)
         }
@@ -211,6 +218,14 @@ final class ContextReader: @unchecked Sendable {
       queue.append(contentsOf: kids.map { ($0, depth + 1) })
     }
     return nil
+  }
+
+  /// AXDocument is a URL string ("file:///Users/…"); keep file paths as plain paths.
+  static func documentPath(_ value: AnyObject?) -> String? {
+    let raw: String? = (value as? String) ?? (value as? URL)?.absoluteString
+    guard let raw, !raw.isEmpty else { return nil }
+    if let u = URL(string: raw), u.isFileURL { return u.path }
+    return raw
   }
 
   private static func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {

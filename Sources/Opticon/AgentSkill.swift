@@ -133,11 +133,15 @@ enum AgentSkill {
     frames(id, segment_id, frame_index INTEGER, time REAL,
            context_id INTEGER,      -- what was on screen (contexts.id), may be NULL
            ocr_state INTEGER,       -- 0 not read yet, 1 read, 2 failed, 3 read with fast (low-power) OCR
-           input)                   -- mouse input since the previous frame (JSONB or JSON; read with json(input)), or NULL
+           input,                   -- mouse input since the previous frame (JSONB or JSON; read with json(input)), or NULL
+           win_x, win_y, win_w, win_h REAL) -- the front window's bounds in the frame (normalized 0–1, top-left;
+                                    -- outside 0–1 = on another display), NULL if unknown or not recorded
     contexts(id, hash, app TEXT,    -- frontmost app name, e.g. 'Google Chrome'
              bundle_id TEXT,        -- e.g. 'com.google.Chrome'
              window TEXT,           -- frontmost window title
              url TEXT,              -- browser page URL when the front app is a browser
+             document TEXT,         -- the file open in the front window (path), when the app says (Xcode, Pages,
+                                    -- Preview, TextEdit, many editors); NULL otherwise
              windows_json TEXT)     -- every visible window: [{"app":"…","title":"…"}]
     contexts_fts(app, window, url)  -- FTS5 over contexts (rowid = contexts.id)
     lines(id, hash, text TEXT)      -- each distinct line of on-screen text, stored once
@@ -150,6 +154,9 @@ enum AgentSkill {
               kind TEXT,            -- 'bookmark' | 'text' | 'image' (copied as text/image from Playback)
               text TEXT, created REAL)
     idle_periods(segment_id, start REAL, end REAL)    -- screen unchanged between these times
+    app_switches(time REAL, app TEXT, bundle_id TEXT) -- every change of the frontmost app, at the moment it
+                                                      -- happened; app NULL = not recorded from then on (paused,
+                                                      -- or an excluded app in front). New: older history has none
     captions(id, start REAL, end REAL, text TEXT,     -- speech, transcribed on device
              source TEXT,          -- 'system' (what the Mac played) or 'microphone' (the user, during a call)
              embedding BLOB)       -- who spoke: WeSpeaker voice embedding, 256 little-endian float32, unit
@@ -222,6 +229,31 @@ enum AgentSkill {
     SELECT app, round(sum(min(dt, 10)) / 3600.0, 2) AS hours
     FROM f WHERE dt IS NOT NULL GROUP BY app ORDER BY hours DESC;
     ```
+    Exact time per app from `app_switches` (each row lasts until the next; more precise than counting frames, and
+    catches switches between frames). Cap each stretch so a forgotten window overnight doesn't count:
+    ```sql
+    WITH s AS (
+      SELECT app, time, lead(time) OVER (ORDER BY time) - time AS dt FROM app_switches
+      WHERE time >= strftime('%s','now','-1 day')
+    )
+    SELECT app, round(sum(min(dt, 1800)) / 3600.0, 2) AS hours, count(*) AS switches
+    FROM s WHERE app IS NOT NULL AND dt IS NOT NULL GROUP BY app ORDER BY hours DESC;
+    ```
+    Idle time is still in there (the app stays in front); subtract `idle_periods` or cross-check with frames for
+    "active" time. Older history has no `app_switches` rows; use the frames recipe above for it.
+
+    Files that were open (documents), with when:
+    ```sql
+    SELECT c.document, c.app, datetime(min(f.time),'unixepoch','localtime') AS first,
+           datetime(max(f.time),'unixepoch','localtime') AS last, count(*) AS frames
+    FROM frames f JOIN contexts c ON c.id = f.context_id
+    WHERE c.document IS NOT NULL AND f.time >= strftime('%s','now','-7 days')
+    GROUP BY c.document ORDER BY last DESC LIMIT 30;
+    ```
+
+    The front window alone, as an image: crop its frame to `win_x/y/w/h` (same normalized form as bookmarks,
+    `crop=iw*w:ih*h:iw*x:ih*y`; clamp to 0–1 first, the window may reach past the screen edge).
+
     For websites, group by the host: `substr(url, instr(url,'//')+2, instr(substr(url, instr(url,'//')+2),'/')-1)`.
 
     ## Mouse input

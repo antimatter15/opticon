@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   let indexBox = IndexerBox()
   let indexStatus = IndexStatus()
   private var bag = Set<AnyCancellable>()
+  /// Frontmost-app changes, logged as they happen while recording.
+  private var appSwitches: AppSwitchLog?
   private let settings = Settings.shared
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -54,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       return nil
     }
     setUpIndexer()
+    let switches = AppSwitchLog(database: { [indexBox] in indexBox.indexer?.db })
+    appSwitches = switches
+    controller.$state.sink { [weak switches] state in switches?.recording = state.isRecording }.store(in: &bag)
     controller.recorder.sink.onSegmentFinished = { [indexBox] in indexBox.indexer?.segmentFinished() }
     controller.recorder.sink.onFrame = { [indexBox] image, url, start, index, time, info in
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,

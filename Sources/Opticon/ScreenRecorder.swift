@@ -181,7 +181,18 @@ final class ScreenRecorder {
         guard let front = snapshot?.frontWindowID, siteWindows.contains(front) else { return }
         snapshot?.context.url = nil
         snapshot?.context.window = nil
+        snapshot?.context.document = nil
+        snapshot?.context.windowFrame = nil
         snapshot?.text = []
+      }
+      // The front window's bounds, in the frame's coordinates (normalized, top-left origin) like text
+      // positions; a window on another display ends up outside 0–1.
+      if let r = snapshot?.context.windowFrame {
+        let d = CGDisplayBounds(display.displayID)
+        snapshot?.context.windowFrame = d.width > 0 && d.height > 0
+          ? CGRect(x: (r.minX - d.minX) / d.width, y: (r.minY - d.minY) / d.height,
+                   width: r.width / d.width, height: r.height / d.height)
+          : nil
       }
       let context = snapshot?.context
 

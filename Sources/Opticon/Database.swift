@@ -252,7 +252,17 @@ final class TextDatabase: @unchecked Sendable {
         collapsed INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS spans_seg ON line_spans(segment_id, start);
+      CREATE TABLE IF NOT EXISTS app_switches(
+        time REAL NOT NULL,    -- the moment the frontmost app changed (not rounded to frames)
+        app TEXT,              -- the app that came to the front; NULL = not recorded from here on
+        bundle_id TEXT         -- (recording paused or stopped, or an excluded app came to the front)
+      );
+      CREATE INDEX IF NOT EXISTS app_switches_time ON app_switches(time);
       """) && addColumnIfMissing("captions", "embedding", "BLOB")
+      && addColumnIfMissing("contexts", "document", "TEXT")
+      // The front window's bounds in the frame (normalized, top-left origin; outside 0–1 = another display).
+      && addColumnIfMissing("frames", "win_x", "REAL") && addColumnIfMissing("frames", "win_y", "REAL")
+      && addColumnIfMissing("frames", "win_w", "REAL") && addColumnIfMissing("frames", "win_h", "REAL")
   }
 
   /// Adds a column to a table made before it existed.
@@ -271,22 +281,26 @@ final class TextDatabase: @unchecked Sendable {
     queue.sync {
       guard let segID = segmentID(path: segmentPath, start: segmentStart) else { return nil }
       let ctxID = context.flatMap { $0.isEmpty ? nil : contextID($0) }
+      let w = context?.windowFrame
       run(supportsJSONB
-            ? "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input) VALUES (?,?,?,?,jsonb(?))"
-            : "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input) VALUES (?,?,?,?,?)",
-          [segID, index, time, ctxID, input])
+            ? "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h) VALUES (?,?,?,?,jsonb(?),?,?,?,?)"
+            : "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h) VALUES (?,?,?,?,?,?,?,?,?)",
+          [segID, index, time, ctxID, input,
+           w.map { Double($0.minX) }, w.map { Double($0.minY) }, w.map { Double($0.width) }, w.map { Double($0.height) }])
       return queryOne("SELECT id FROM frames WHERE segment_id=? AND frame_index=?", [segID, index]) { int64($0, 0) }
     }
   }
 
   private func contextID(_ c: AppContext) -> Int64? {
     let windowsJSON = (try? JSONEncoder().encode(c.windows)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+    // (The document is only part of the key when there is one, so existing contexts keep their hashes.)
     let key = [c.app, c.bundleID, c.window, c.url].map { $0 ?? "" }.joined(separator: "\u{1}") + "\u{1}" + windowsJSON
+      + (c.document.map { "\u{1}" + $0 } ?? "")
     let hash = Self.hash(key)
     if let id = queryOne("SELECT id FROM contexts WHERE hash=?", [hash], { int64($0, 0) }) { return id }
     // On failure there's no new row: don't hand back the ID of whatever was inserted last.
-    guard run("INSERT INTO contexts(hash, app, bundle_id, window, url, windows_json) VALUES (?,?,?,?,?,?)",
-              [hash, c.app, c.bundleID, c.window, c.url, windowsJSON])
+    guard run("INSERT INTO contexts(hash, app, bundle_id, window, url, windows_json, document) VALUES (?,?,?,?,?,?,?)",
+              [hash, c.app, c.bundleID, c.window, c.url, windowsJSON, c.document])
     else { return nil }
     return sqlite3_last_insert_rowid(db)
   }
@@ -900,11 +914,12 @@ final class TextDatabase: @unchecked Sendable {
     if let reader { return reader.context(segmentPath: segmentPath, frameIndex: frameIndex) }
     return queue.sync {
       queryOne("""
-        SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json FROM frames f
+        SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json, c.document FROM frames f
         JOIN segments s ON s.id = f.segment_id JOIN contexts c ON c.id = f.context_id
         WHERE s.path = ? AND f.frame_index = ?
         """, [segmentPath, frameIndex]) { st in
-        var c = AppContext(app: string(st, 0), bundleID: string(st, 1), window: string(st, 2), url: string(st, 3))
+        var c = AppContext(app: string(st, 0), bundleID: string(st, 1), window: string(st, 2), url: string(st, 3),
+                           document: string(st, 5))
         if let j = string(st, 4)?.data(using: .utf8) {
           c.windows = (try? JSONDecoder().decode([AppContext.VisibleWindow].self, from: j)) ?? []
         }
@@ -1083,6 +1098,21 @@ final class TextDatabase: @unchecked Sendable {
                  region: CGRect(x: double($0, 4), y: double($0, 5), width: double($0, 6), height: double($0, 7)),
                  kind: Bookmark.Kind(rawValue: string($0, 8) ?? "") ?? .bookmark, text: string($0, 9),
                  app: string($0, 10), window: string($0, 11), url: string($0, 12))
+      }
+    }
+  }
+
+  // MARK: App switches
+
+  /// The frontmost app changed (nil app: not recorded from `time` on).
+  func addAppSwitch(time: TimeInterval, app: String?, bundleID: String?) {
+    queue.sync { _ = run("INSERT INTO app_switches(time, app, bundle_id) VALUES (?,?,?)", [time, app, bundleID]) }
+  }
+
+  func appSwitches(from: TimeInterval, to: TimeInterval) -> [(time: TimeInterval, app: String?, bundleID: String?)] {
+    queue.sync {
+      query("SELECT time, app, bundle_id FROM app_switches WHERE time BETWEEN ? AND ? ORDER BY time", [from, to]) {
+        (double($0, 0), string($0, 1), string($0, 2))
       }
     }
   }
