@@ -2047,11 +2047,10 @@ private struct SearchPanel: View {
         .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
         .help("Drag to move · double-click to put back")
     }
-    // "Transcribe recent meeting", floating just above the bar while nothing is typed.
-    .overlay(alignment: .topLeading) {
+    // "Transcribe recent meeting", floating centered just above the bar while nothing is typed.
+    .overlay(alignment: .top) {
       if let meeting = model.recentMeeting, model.query.isEmpty, model.bookmarks == nil, runner.activeAgent != nil {
-        MeetingSuggestionPill(meeting: meeting, transcribe: model.transcribeRecentMeeting,
-                              dismiss: model.dismissMeetingSuggestion)
+        MeetingSuggestionPill(meeting: meeting, transcribe: model.transcribeRecentMeeting)
           .fixedSize()
           .offset(y: -(MeetingSuggestionPill.height + 8))
           .transition(.opacity.combined(with: .offset(y: 6)))
@@ -3017,11 +3016,10 @@ enum AppIconCache {
   }
 }
 
-/// A suggested question above the search bar: "✦ Transcribe recent Zoom meeting  ×".
+/// A suggested question above the search bar: "Transcribe recent Zoom meeting 9:08 AM".
 private struct MeetingSuggestionPill: View {
   let meeting: MeetingDetector.Sighting
   let transcribe: () -> Void
-  let dismiss: () -> Void
   static let height: CGFloat = 28
   @State private var hovered = false
 
@@ -3032,29 +3030,18 @@ private struct MeetingSuggestionPill: View {
   }()
 
   var body: some View {
-    HStack(spacing: 0) {
-      Button(action: transcribe) {
-        HStack(spacing: 6) {
-          Image(systemName: "waveform").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.accentColor)
-          Text("Transcribe recent \(meeting.app) meeting").font(.system(size: 12, weight: .medium))
-          Text(Self.time.string(from: Date(timeIntervalSince1970: meeting.start)))
-            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-        }
-        .padding(.leading, 11).padding(.trailing, 6)
-        .frame(height: Self.height)
-        .contentShape(Rectangle())
+    Button(action: transcribe) {
+      HStack(spacing: 6) {
+        Text("Transcribe recent \(meeting.app) meeting").font(.system(size: 12, weight: .medium))
+        Text(Self.time.string(from: Date(timeIntervalSince1970: meeting.start)))
+          .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
       }
-      .buttonStyle(.plain)
-      .help("Ask the agent for this meeting's transcript, summary and action items")
-      Button(action: dismiss) {
-        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
-          .frame(width: 22, height: Self.height)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .help("Don't suggest this meeting")
+      .padding(.horizontal, 12)
+      .frame(height: Self.height)
+      .contentShape(Capsule())
     }
-    .padding(.trailing, 3)
+    .buttonStyle(.plain)
+    .help("Ask the agent for this meeting's transcript, summary and action items")
     .background(Capsule().fill(.ultraThinMaterial))
     .overlay(Capsule().strokeBorder(Color.white.opacity(hovered ? 0.3 : 0.14)))
     .onHover { hovered = $0 }
