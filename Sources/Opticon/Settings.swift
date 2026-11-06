@@ -74,6 +74,11 @@ final class Settings: ObservableObject {
     didSet { defaults.set(excludedSites, forKey: "excludedSites") }
   }
 
+  /// Folders (subfolders too) whose Finder windows are never captured, as normalized paths.
+  @Published var excludedFolders: [String] {
+    didSet { defaults.set(excludedFolders, forKey: "excludedFolders") }
+  }
+
   /// The user's own additions (password managers are covered separately, see below).
   static let defaultExcludedApps = ["com.1password.1password", "com.agilebits.onepassword7"]
 
@@ -215,6 +220,7 @@ final class Settings: ObservableObject {
     pauseUntil = (until.map { $0 > Date() } ?? false) ? until : nil
     excludedApps = defaults.stringArray(forKey: "excludedApps") ?? []
     excludedSites = defaults.stringArray(forKey: "excludedSites") ?? []
+    excludedFolders = defaults.stringArray(forKey: "excludedFolders") ?? []
     excludePasswordManagers = defaults.object(forKey: "excludePasswordManagers") as? Bool ?? true
     redactSecrets = defaults.bool(forKey: "redactSecrets")  // off by default
     recordInput = defaults.object(forKey: "recordInput") as? Bool ?? true

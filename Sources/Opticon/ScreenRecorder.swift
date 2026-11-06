@@ -22,6 +22,7 @@ final class ScreenRecorder {
   private let contextReader = ContextReader()
   private let photosGuard = PhotosGuard()
   private let websiteGuard = WebsiteGuard()
+  private let folderGuard = FolderGuard()
 
   let sink = SegmentSink()
   /// Mouse movement, clicks and scrolling between frames (stored with each frame).
@@ -142,7 +143,10 @@ final class ScreenRecorder {
       // Browser windows showing an excluded website are left out individually.
       let sites = settings.excludedSites
       guard let siteWindows = await websiteGuard.blockedWindows(sites: sites) else { return }  // couldn't check: skip frame
-      let blockedWindows = siteWindows.union(trashWindows)
+      // So are Finder windows showing an excluded folder.
+      let folders = settings.excludedFolders
+      guard let folderWindows = await folderGuard.blockedWindows(folders: folders) else { return }  // couldn't check: skip frame
+      let blockedWindows = siteWindows.union(trashWindows).union(folderWindows)
       if !blockedWindows.isEmpty {
         // A window list is needed for per-window exclusion; use a fresh one so it's complete.
         let fresh = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -171,7 +175,7 @@ final class ScreenRecorder {
                                        passwordManagers: settings.excludePasswordManagers,
                                        textDisplay: textDisplay,
                                        skipText: Set((hidePhotos ? [PhotosSensitiveDetector.bundleID] : [])
-                                         + (trashWindows.isEmpty ? [] : [TrashGuard.finderBundleID])),
+                                         + (trashWindows.isEmpty && folderWindows.isEmpty ? [] : [TrashGuard.finderBundleID])),
                                        hiddenWindows: blockedWindows)
       let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
       var snapshot = await snap
@@ -184,6 +188,14 @@ final class ScreenRecorder {
         snapshot?.context.document = nil
         snapshot?.context.windowFrame = nil
         snapshot?.text = []
+      }
+      // Finder in front with a window that wasn't checked under its current title: it may have just
+      // moved into an excluded folder during the capture, so drop the frame (the next one is checked).
+      if !folders.isEmpty, snapshot?.context.bundleID == FolderGuard.finderBundleID,
+        let front = snapshot?.frontWindowID, !folderWindows.contains(front),
+        !folderGuard.isVerified(window: front)
+      {
+        return
       }
       // The front window's bounds, in the frame's coordinates (normalized, top-left origin) like text
       // positions; a window on another display ends up outside 0–1.

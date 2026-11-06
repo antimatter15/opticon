@@ -19,6 +19,9 @@ final class RenderTests: XCTestCase {
     let savedSites = Settings.shared.excludedSites
     defer { Settings.shared.excludedSites = savedSites }
     Settings.shared.excludedSites = ["chase.com"]
+    let savedFolders = Settings.shared.excludedFolders
+    defer { Settings.shared.excludedFolders = savedFolders }
+    Settings.shared.excludedFolders = [NSHomeDirectory() + "/Documents/Taxes"]
     for step in SetupStep.allCases {
       let view = OnboardingView(settings: Settings.shared, perms: perms, incognito: incognito, finish: { _ in }, step: step, restoresProgress: false)
       try snapshot(view, size: NSSize(width: 760, height: 520), to: out.appendingPathComponent("onboarding-\(step.rawValue).png"))

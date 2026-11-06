@@ -10,6 +10,10 @@ final class PermissionState: ObservableObject {
   @Published var chromeRunning = false
   @Published var chromeAccess: Bool?   // nil = Chrome not running, can't tell
   @Published var launchAtLogin = LaunchAtLogin.isEnabled
+  /// Apple Events to Finder (for excluded folders). nil until checked or while no folder is excluded.
+  @Published var finderAccess: FinderAccess?
+
+  enum FinderAccess: Equatable { case granted, notAsked, denied }
 
   private var timer: Timer?
   private weak var incognito: IncognitoMonitor?
@@ -48,6 +52,33 @@ final class PermissionState: ObservableObject {
       set(\.chromeAccess, nil)
     }
     set(\.launchAtLogin, LaunchAtLogin.isEnabled)
+    if Settings.shared.excludedFolders.isEmpty {
+      set(\.finderAccess, nil)
+    } else {
+      Task { [weak self] in
+        let status = await Task.detached { FolderGuard.permission(askUser: false) }.value
+        self?.set(\.finderAccess, Self.finderAccess(status))
+      }
+    }
+  }
+
+  static func finderAccess(_ status: OSStatus) -> FinderAccess {
+    switch status {
+    case noErr: return .granted
+    case OSStatus(errAEEventWouldRequireUserConsent): return .notAsked
+    default: return .denied
+    }
+  }
+
+  /// Shows the "Opticon wants to control Finder" prompt (if it hasn't been answered), else opens
+  /// System Settings › Automation.
+  func requestFinderAccess() {
+    Task { [weak self] in
+      let status = await Task.detached { FolderGuard.permission(askUser: true) }.value
+      let access = Self.finderAccess(status)
+      self?.set(\.finderAccess, access)
+      if access == .denied { Permissions.openAutomationSettings() }
+    }
   }
 
   private func set<T: Equatable>(_ kp: ReferenceWritableKeyPath<PermissionState, T>, _ v: T) {

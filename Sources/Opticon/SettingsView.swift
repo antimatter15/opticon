@@ -126,9 +126,18 @@ struct SettingsView: View {
   }
 
   @ViewBuilder private var privacy: some View {
-    Section("Never record these apps and websites") {
+    Section("Never record these apps, websites and folders") {
       ExcludedAppsEditor(apps: $settings.excludedApps, privateContent: $settings.pauseForIncognito,
-                         passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites)
+                         passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites,
+                         folders: $settings.excludedFolders, onAddFolder: perms.requestFinderAccess)
+      if !settings.excludedFolders.isEmpty, let access = perms.finderAccess, access != .granted {
+        HStack {
+          Text("Without Finder access, Finder windows aren't recorded at all (folders can't be told apart)")
+            .foregroundStyle(.orange)
+          Spacer()
+          Button(access == .notAsked ? "Allow…" : "Fix…") { perms.requestFinderAccess() }
+        }
+      }
       if !settings.excludedSites.isEmpty && !perms.accessibility {
         HStack {
           Text("Without Accessibility, browser windows aren't recorded at all (websites can't be told apart)")
@@ -304,6 +313,10 @@ struct ExcludedAppsEditor: View {
   @Binding var passwordManagers: Bool
   /// Website domains (browser windows showing them are left out).
   @Binding var sites: [String]
+  /// Folders (Finder windows showing them or a subfolder are left out).
+  @Binding var folders: [String]
+  /// Called after folders are added (to ask for Finder access).
+  var onAddFolder: () -> Void = {}
 
   static let knownNames = ["com.agilebits.onepassword7": "1Password 7", "com.1password.1password": "1Password"]
 
@@ -345,11 +358,27 @@ struct ExcludedAppsEditor: View {
           .help("Record this website again")
       }
     }
+    ForEach(folders, id: \.self) { folder in
+      HStack(spacing: 10) {
+        // A folder that's gone (or on a disk that isn't connected) still shows as a folder.
+        Image(nsImage: FileManager.default.fileExists(atPath: folder)
+          ? NSWorkspace.shared.icon(forFile: folder) : NSWorkspace.shared.icon(for: .folder))
+          .resizable().frame(width: 20, height: 20)
+        Text(ExcludedFolders.abbreviated(folder)).lineLimit(1).truncationMode(.middle)
+          .help(folder)
+        Text("and its subfolders, in Finder").font(.caption).foregroundStyle(.tertiary).fixedSize()
+        Spacer()
+        Button { folders.removeAll { $0 == folder } } label: { Image(systemName: "minus.circle") }
+          .buttonStyle(.borderless)
+          .help("Record this folder again")
+      }
+    }
     HStack {
       Spacer()
       Menu("Add…") {
         Button("App…") { add() }
         Button("Website…") { addWebsite() }
+        Button("Folder…") { addFolder() }
         if !privateContent || !passwordManagers { Divider() }
         if !privateContent {
           Button("Private Windows") { privateContent = true }
@@ -398,6 +427,23 @@ struct ExcludedAppsEditor: View {
       }
       alert.informativeText = "“\(field.stringValue)” doesn't look like a website address. Try something like chase.com."
     }
+  }
+
+  /// Picks folders; Finder windows showing them (or a subfolder) are left out.
+  private func addFolder() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = true
+    panel.message = "Finder windows showing these folders, or folders inside them, won't be recorded."
+    panel.prompt = "Exclude"
+    NSApp.activate(ignoringOtherApps: true)
+    guard panel.runModal() == .OK else { return }
+    for url in panel.urls {
+      let path = ExcludedFolders.normalize(url.path)
+      if !folders.contains(path) { folders.append(path) }
+    }
+    onAddFolder()
   }
 
   private func add() {

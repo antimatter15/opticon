@@ -274,9 +274,10 @@ struct OnboardingView: View {
       subtitle: "Things Opticon leaves out of your recordings. You can change these later in Settings."
     ) {
       card {
-        Text("Never record these apps and websites").font(.system(size: 13, weight: .medium))
+        Text("Never record these apps, websites and folders").font(.system(size: 13, weight: .medium))
         ExcludedAppsEditor(apps: $settings.excludedApps, privateContent: $settings.pauseForIncognito,
-                           passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites)
+                           passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites,
+                           folders: $settings.excludedFolders, onAddFolder: perms.requestFinderAccess)
         if settings.pauseForIncognito && !perms.accessibility {
           Text("Without Accessibility, Opticon stays paused whenever Safari is open, to be safe.")
             .font(.caption).foregroundStyle(.orange)
@@ -284,6 +285,14 @@ struct OnboardingView: View {
         if !settings.excludedSites.isEmpty && !perms.accessibility {
           Text("Without Accessibility, browser windows aren't recorded at all, since websites can't be told apart.")
             .font(.caption).foregroundStyle(.orange)
+        }
+        if !settings.excludedFolders.isEmpty, let access = perms.finderAccess, access != .granted {
+          HStack {
+            Text("Without Finder access, Finder windows aren't recorded at all, since folders can't be told apart.")
+              .font(.caption).foregroundStyle(.orange)
+            Spacer()
+            Button(access == .notAsked ? "Allow…" : "Fix…") { perms.requestFinderAccess() }.controlSize(.small)
+          }
         }
       }
       card {
