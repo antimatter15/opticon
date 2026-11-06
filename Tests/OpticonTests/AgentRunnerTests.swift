@@ -233,3 +233,30 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertTrue(task.answer?.blocks.contains { if case .text = $0 { return true } else { return false } } ?? false)
   }
 }
+
+@MainActor
+final class ChartColorTests: XCTestCase {
+  func testParsesColorsAndApps() {
+    let a = AgentAnswer.parse(##"{"blocks":[{"type":"bar_chart","bars":[{"label":"Coding","value":2,"app":"Xcode"},{"label":"Mail","value":1,"color":"#FF9500"}]}]}"##)
+    guard case let .bars(_, _, data) = a.blocks.first else { return XCTFail() }
+    XCTAssertEqual(data[0].app, "Xcode")
+    XCTAssertEqual(data[1].color, "#FF9500")
+  }
+
+  func testResolvesColors() {
+    let day = AppPalette.assign(["iTerm2", "github.com", "Messages"])
+    func c(_ d: AgentAnswer.Datum) -> Color? { ChartColors.color(for: d, dayColors: day) }
+    // Explicit colors win.
+    XCTAssertEqual(c(.init(label: "iTerm2", value: 1, color: "#ff9500")), Color(red: 1, green: 149.0 / 255, blue: 0))
+    XCTAssertEqual(c(.init(label: "x", value: 1, color: "teal")), .teal)
+    XCTAssertEqual(c(.init(label: "x", value: 1, color: "f90")), Color(red: 1, green: 153.0 / 255, blue: 0))
+    // Labels matching the timeline (any case; hosts as the timeline writes them) get its colors.
+    XCTAssertEqual(c(.init(label: "iterm2", value: 1)), AppPalette.color(for: "iTerm2", in: day))
+    XCTAssertEqual(c(.init(label: "www.GitHub.com", value: 1)), AppPalette.color(for: "github.com", in: day))
+    // Another label borrowing an app's color.
+    XCTAssertEqual(c(.init(label: "Chatting", value: 1, app: "Messages")), AppPalette.color(for: "Messages", in: day))
+    // Not an app or site: the chart's default.
+    XCTAssertNil(c(.init(label: "Monday", value: 1)))
+    XCTAssertNil(c(.init(label: "x", value: 1, color: "not a color")))
+  }
+}

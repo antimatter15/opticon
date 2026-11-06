@@ -138,8 +138,8 @@ final class RenderTests: XCTestCase {
         {"type": "text", "text": "Mostly **planning**: the quarterly draft, then the budget review."},
         {"type": "moment", "time": \(t0), "caption": "Quarterly planning draft"},
         {"type": "crop", "time": \(t1), "x": 0.05, "y": 0.3, "w": 0.45, "h": 0.35, "caption": "Budget table"},
-        {"type": "bar_chart", "title": "Time per app", "unit": "h", "bars": [{"label": "Pages", "value": 2.5}, {"label": "Safari", "value": 1.25}, {"label": "Mail", "value": 0.5}]},
-        {"type": "pie_chart", "title": "Sites", "unit": "min", "slices": [{"label": "github.com", "value": 45}, {"label": "docs.google.com", "value": 30}, {"label": "Other", "value": 12}]}
+        {"type": "bar_chart", "title": "Time per app", "unit": "h", "bars": [{"label": "iTerm2", "value": 2.5}, {"label": "Messages", "value": 1.25}, {"label": "Planning", "value": 0.75, "app": "docs.google.com"}, {"label": "Other", "value": 0.5, "color": "gray"}]},
+        {"type": "pie_chart", "title": "Sites", "unit": "min", "slices": [{"label": "x.com", "value": 45}, {"label": "docs.google.com", "value": 30}, {"label": "Other", "value": 12, "color": "#8E8E93"}]}
       ]}
       """), steps: ["$ sqlite3 -readonly opticon.sqlite …"]))
     runner.addForPreview(AgentTask(preview: "what was the error in the terminal this morning?", agent: .codex, answer: nil,

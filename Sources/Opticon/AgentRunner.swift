@@ -596,6 +596,11 @@ enum AgentPrompt {
           cropped; clicking it selects that region in Playback. Use it to point at the exact thing on screen.
       - {"type": "bar_chart", "title": "Hours per app this week", "unit": "h", "bars": [{"label": "Xcode", "value": 12.5}, …]}
       - {"type": "pie_chart", "title": "Time by site today", "unit": "min", "slices": [{"label": "github.com", "value": 95}, …]}
+          Colors: bars and slices labeled with an app's name (as in `contexts.app`) or a website's host (lowercase,
+          no "www.", e.g. "github.com") automatically get the same color as in Playback's timeline legend, so label
+          time-per-app/site charts that way. Under another label, add "app": "<app name or host>" to use that one's
+          color. Or set "color" yourself: "#RRGGBB" or a name (red, orange, yellow, green, mint, teal, cyan, blue,
+          indigo, purple, pink, brown, gray).
 
       For a transcript (a meeting, call or video), follow the skill's "Transcripts: who said what, with names" steps:
       group voices with the speaker embeddings, then name them from the frames (participant tiles, the highlighted
@@ -620,6 +625,10 @@ struct AgentAnswer: Equatable {
   struct Datum: Equatable, Identifiable {
     let label: String
     let value: Double
+    /// Its color, if the agent gave one: "#RRGGBB" / "#RGB" or a name ("orange").
+    var color: String? = nil
+    /// An app or website whose timeline color to use (for a label that isn't its name).
+    var app: String? = nil
     var id: String { label }
   }
 
@@ -717,7 +726,8 @@ struct AgentAnswer: Equatable {
     if let list = v as? [[String: Any]] {
       return list.compactMap { d in
         guard let value = num(d["value"]) else { return nil }
-        return Datum(label: (d["label"] as? String) ?? (d["name"] as? String) ?? "—", value: value)
+        return Datum(label: (d["label"] as? String) ?? (d["name"] as? String) ?? "—", value: value,
+                     color: d["color"] as? String, app: (d["app"] as? String) ?? (d["site"] as? String))
       }
     }
     if let dict = v as? [String: Any] {  // {"Xcode": 3.2, …}

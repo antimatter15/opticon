@@ -432,9 +432,13 @@ struct AgentAnswerView: View {
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
     case .bars(let title, let unit, let data):
-      AnswerBarChart(title: title, unit: unit, data: data)
+      AnswerBarChart(title: title, unit: unit, data: data,
+                     colors: data.map { ChartColors.color(for: $0, dayColors: model.dayColors) ?? Color.accentColor })
     case .pie(let title, let unit, let data):
-      AnswerPieChart(title: title, unit: unit, data: data)
+      AnswerPieChart(title: title, unit: unit, data: data,
+                     colors: data.enumerated().map { i, d in
+                       ChartColors.color(for: d, dayColors: model.dayColors) ?? AnswerPieChart.palette[i % AnswerPieChart.palette.count]
+                     })
     case .moment:
       EmptyView()
     }
@@ -535,6 +539,7 @@ private struct AnswerBarChart: View {
   let title: String?
   let unit: String?
   let data: [AgentAnswer.Datum]
+  let colors: [Color]
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -542,12 +547,12 @@ private struct AnswerBarChart: View {
       // Label, bar, value per row (plain views: Charts' axis labels crowd a chart this narrow).
       let top = max(data.map(\.value).max() ?? 1, .ulpOfOne)
       Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
-        ForEach(Array(data.enumerated()), id: \.offset) { _, d in
+        ForEach(Array(data.enumerated()), id: \.offset) { i, d in
           GridRow {
             Text(d.label).font(.system(size: 11)).lineLimit(1).frame(maxWidth: 120, alignment: .leading)
             GeometryReader { g in
               RoundedRectangle(cornerRadius: 3)
-                .fill(Color.accentColor.gradient)
+                .fill(colors[i].gradient)
                 .frame(width: max(2, g.size.width * CGFloat(max(0, d.value) / top)))
             }
             .frame(height: 12)
@@ -565,6 +570,7 @@ private struct AnswerPieChart: View {
   let title: String?
   let unit: String?
   let data: [AgentAnswer.Datum]
+  let colors: [Color]
 
   private var total: Double { max(data.reduce(0) { $0 + max(0, $1.value) }, .ulpOfOne) }
 
@@ -572,18 +578,17 @@ private struct AnswerPieChart: View {
     VStack(alignment: .leading, spacing: 6) {
       ChartTitle(title: title, unit: unit)
       HStack(alignment: .center, spacing: 14) {
-        Chart(Array(data.enumerated()), id: \.offset) { _, d in
+        Chart(Array(data.enumerated()), id: \.offset) { i, d in
           SectorMark(angle: .value("Value", max(0, d.value)), innerRadius: .ratio(0.55), angularInset: 1.2)
-            .foregroundStyle(by: .value("Label", d.label))
+            .foregroundStyle(colors[i])
             .cornerRadius(2)
         }
         .chartLegend(.hidden)
-        .chartForegroundStyleScale(domain: data.map(\.label), range: Self.palette)
         .frame(width: 120, height: 120)
         VStack(alignment: .leading, spacing: 4) {
           ForEach(Array(data.enumerated()), id: \.offset) { i, d in
             HStack(spacing: 6) {
-              Circle().fill(Self.palette[i % Self.palette.count]).frame(width: 8, height: 8)
+              Circle().fill(colors[i]).frame(width: 8, height: 8)
               Text(d.label).font(.system(size: 11)).lineLimit(1)
               Spacer(minLength: 4)
               Text("\(formatChartValue(d.value, unit: unit)) · \(Int((max(0, d.value) / total * 100).rounded()))%")
@@ -601,4 +606,41 @@ private struct AnswerPieChart: View {
     Color(red: 0.66, green: 0.50, blue: 0.95), Color(red: 0.30, green: 0.78, blue: 0.85),
     Color(red: 0.93, green: 0.80, blue: 0.30), Color(red: 0.62, green: 0.62, blue: 0.66),
   ]
+}
+
+/// Colors for chart bars and slices: one the agent set, else the timeline legend's color for the app or
+/// site it names (or its label is), else nil (the chart's default).
+enum ChartColors {
+  static func color(for d: AgentAnswer.Datum, dayColors: [String: Int]) -> Color? {
+    if let c = d.color.flatMap(parse) { return c }
+    if let app = d.app, !app.isEmpty { return AppPalette.color(for: timelineKey(app, dayColors) ?? app, in: dayColors) }
+    return timelineKey(d.label, dayColors).map { AppPalette.color(for: $0, in: dayColors) }
+  }
+
+  /// The timeline's key for a name: an app or site in the day's legend (any case), or a website host
+  /// (as the timeline writes them: lowercase, no "www.").
+  static func timelineKey(_ name: String, _ dayColors: [String: Int]) -> String? {
+    let s = name.trimmingCharacters(in: .whitespaces)
+    if dayColors[s] != nil { return s }
+    if let k = dayColors.keys.first(where: { $0.caseInsensitiveCompare(s) == .orderedSame }) { return k }
+    if !s.contains(" "), s.contains("."), let host = ContextInference.host(of: s) {
+      return dayColors.keys.first { $0 == host } ?? host
+    }
+    return nil
+  }
+
+  /// "#RRGGBB", "#RGB" (with or without "#") or a color name.
+  static func parse(_ raw: String) -> Color? {
+    let s = raw.trimmingCharacters(in: .whitespaces).lowercased()
+    let named: [String: Color] = [
+      "red": .red, "orange": .orange, "yellow": .yellow, "green": .green, "mint": .mint, "teal": .teal,
+      "cyan": .cyan, "blue": .blue, "indigo": .indigo, "purple": .purple, "pink": .pink, "brown": .brown,
+      "gray": .gray, "grey": .gray, "black": .black, "white": .white,
+    ]
+    if let c = named[s] { return c }
+    var hex = s.hasPrefix("#") ? String(s.dropFirst()) : s
+    if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
+    guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return nil }
+    return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+  }
 }
