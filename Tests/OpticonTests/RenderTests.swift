@@ -310,6 +310,21 @@ final class RenderTests: XCTestCase {
     }
   }
 
+  /// The setup gesture icon, large, for judging the drawing.
+  func testRenderFingertipIcon() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    for (dark, name) in [(false, "light"), (true, "dark")] {
+      try snapshot(HStack(spacing: 40) {
+                     Image(systemName: "rectangle.and.hand.point.up.left").font(.system(size: 120))
+                     FingertipSwipeIcon(size: 160); FingertipSwipeIcon(size: 34)
+                   }
+                     .padding(30).background(Color(nsColor: .windowBackgroundColor)),
+                   size: NSSize(width: 620, height: 240), to: out.appendingPathComponent("fingertip-icon-\(name).png"), light: !dark)
+    }
+  }
+
   private func snapshot<V: View>(_ view: V, size: NSSize, to url: URL, light: Bool = true) throws {
     // build/shots may not exist yet (a fresh checkout); writing there then fails with an unhelpful
     // "InvalidTransition … failed(deinit)" error rather than "no such directory".

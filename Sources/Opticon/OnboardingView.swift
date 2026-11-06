@@ -317,7 +317,7 @@ struct OnboardingView: View {
         HStack(spacing: 14) {
           KeyCap("⌘"); KeyCap("⇧")
           Text("+").foregroundStyle(.secondary)
-          TwoFingerTrackpad()
+          FingertipSwipeIcon()
           Image(systemName: "arrow.left.and.right").foregroundStyle(.secondary)
           Spacer()
         }
@@ -474,18 +474,79 @@ struct AppMark: View {
   }
 }
 
-/// A trackpad with two fingertips on it (no SF Symbol shows a two-finger swipe).
-private struct TwoFingerTrackpad: View {
+/// A hand with two fingers (index and middle) on a trackpad: the SF Symbol
+/// "rectangle.and.hand.point.up.left" but with two fingers out (no symbol shows a two-finger swipe).
+struct FingertipSwipeIcon: View {
+  var size: CGFloat = 34  // the icon's height; everything scales with it
+
   var body: some View {
-    RoundedRectangle(cornerRadius: 5)
-      .strokeBorder(Color.primary, lineWidth: 1.8)
-      .frame(width: 38, height: 27)
-      .overlay {
-        HStack(spacing: 5) {
-          Circle().fill(Color.primary).frame(width: 8, height: 8)
-          Circle().fill(Color.primary).frame(width: 8, height: 8)
-        }
+    let line = max(1.3, size * 0.055)
+    ZStack(alignment: .topLeading) {
+      // The trackpad, with the hand's shape cut out of it (so it works on any background).
+      ZStack(alignment: .topLeading) {
+        RoundedRectangle(cornerRadius: size * 0.13)
+          .strokeBorder(Color.primary, lineWidth: line)
+          .frame(width: size * 0.98, height: size * 0.7)
+        placed(Hand.Silhouette().fill(Color.black)).blendMode(.destinationOut)
       }
-      .accessibilityLabel("Two fingers on the trackpad")
+      .compositingGroup()
+      placed(Hand().stroke(Color.primary, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round)))
+    }
+    .frame(width: size * 1.28, height: size * 1.04, alignment: .topLeading)
+    .accessibilityElement()
+    .accessibilityLabel("Two fingers on the trackpad")
+  }
+
+  /// Lower right, tilted like the symbol's hand, fingertips on the pad.
+  private func placed<V: View>(_ v: V) -> some View {
+    v.frame(width: size * 0.54, height: size * 0.9)
+      .rotationEffect(.degrees(-18))
+      .offset(x: size * 0.5, y: size * 0.12)
+  }
+
+  /// An upright hand drawn in a 68 × 124 box (y down): index and middle finger out, ring and pinky
+  /// curled (bumps), thumb out on the left, rounded palm.
+  private struct Hand: Shape {
+    func path(in r: CGRect) -> Path {
+      var p = Self.outline(in: r)
+      // Lines between the fingers, down from where they part.
+      let t = Self.transform(r)
+      for (a, b) in [((39.0, 47.0), (39.0, 55.0)), ((51.0, 50.0), (51.0, 57.0))] {
+        p.move(to: CGPoint(x: a.0, y: a.1).applying(t))
+        p.addLine(to: CGPoint(x: b.0, y: b.1).applying(t))
+      }
+      return p
+    }
+
+    /// The hand's outline alone, closed (also what's cut out of the trackpad).
+    struct Silhouette: Shape {
+      func path(in r: CGRect) -> Path { Hand.outline(in: r) }
+    }
+
+    static func transform(_ r: CGRect) -> CGAffineTransform {
+      let k = min(r.width / 68, r.height / 124)
+      return CGAffineTransform(translationX: r.midX - 34 * k, y: r.midY - 62 * k).scaledBy(x: k, y: k)
+    }
+
+    static func outline(in r: CGRect) -> Path {
+      var p = Path()
+      p.move(to: CGPoint(x: 8, y: 66))
+      p.addLine(to: CGPoint(x: 8, y: 16))                        // index, left side
+      p.addArc(center: CGPoint(x: 15, y: 16), radius: 7, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+      p.addLine(to: CGPoint(x: 22, y: 42))                       // index, right side
+      p.addArc(center: CGPoint(x: 23.5, y: 42), radius: 1.5, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: true)
+      p.addLine(to: CGPoint(x: 25, y: 9))                        // middle, left side
+      p.addArc(center: CGPoint(x: 32, y: 9), radius: 7, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+      p.addLine(to: CGPoint(x: 39, y: 47))                       // middle, right side
+      p.addArc(center: CGPoint(x: 45, y: 49), radius: 6, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)  // ring, curled
+      p.addArc(center: CGPoint(x: 56.5, y: 55), radius: 5.5, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)  // pinky
+      p.addLine(to: CGPoint(x: 62, y: 90))                       // edge of the hand
+      p.addQuadCurve(to: CGPoint(x: 38, y: 122), control: CGPoint(x: 62, y: 122))
+      p.addQuadCurve(to: CGPoint(x: 13, y: 99), control: CGPoint(x: 19, y: 120))
+      p.addLine(to: CGPoint(x: 3, y: 84))                        // thumb, lower edge
+      p.addArc(center: CGPoint(x: 7, y: 79), radius: 6, startAngle: .degrees(130), endAngle: .degrees(-40), clockwise: false)
+      p.closeSubpath()                                           // thumb, upper edge back to the index
+      return p.applying(transform(r))
+    }
   }
 }
