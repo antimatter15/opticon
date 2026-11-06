@@ -1202,6 +1202,8 @@ struct PlaybackView: View {
 
       VStack(spacing: 0) {
         HStack(alignment: .top, spacing: 12) {
+          // Close at the far left; bookmarks and delete stay at the right.
+          CircleButton(symbol: "xmark", help: "Close (Esc)", action: close)
           Spacer()
           HStack(spacing: 10) {
             CircleButton(symbol: model.bookmarks == nil ? "bookmark" : "bookmark.fill",
@@ -1215,7 +1217,6 @@ struct PlaybackView: View {
               model.deleting = true
             }
             .disabled(model.frames.isEmpty || model.bookmarks != nil)
-            CircleButton(symbol: "xmark", help: "Close (Esc)", action: close)
           }
         }
         .padding(20)
