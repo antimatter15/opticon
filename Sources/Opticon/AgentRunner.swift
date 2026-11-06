@@ -141,6 +141,16 @@ final class AgentRunner: ObservableObject {
     startNext()
   }
 
+  /// Recordings in `lo...hi` were deleted: removes tasks asked then, or whose answers point at moments
+  /// then (they summarize and show that content), whether loaded or only saved in `db`.
+  func purge(from lo: TimeInterval, to hi: TimeInterval, db: TextDatabase?) {
+    for t in tasks where t.touches(from: lo, to: hi) { remove(t) }
+    guard let db else { return }
+    for r in db.agentTasks() where AgentTask(restoring: r)?.touches(from: lo, to: hi) ?? false {
+      db.deleteAgentTask(id: r.id)
+    }
+  }
+
   /// Stops a running or waiting task, or dismisses a finished one.
   func remove(_ task: AgentTask) {
     task.onChange = nil  // stopping it shouldn't save it again
@@ -297,6 +307,16 @@ final class AgentTask: ObservableObject, Identifiable {
       state = .failed("Stopped when Opticon quit.")
       finished = r.finished.map(Date.init(timeIntervalSince1970:)) ?? started ?? asked
     }
+  }
+
+  /// Asked during `lo...hi`, or its answer shows a moment from then.
+  func touches(from lo: TimeInterval, to hi: TimeInterval) -> Bool {
+    let range = lo...hi
+    if range.contains(asked.timeIntervalSince1970) { return true }
+    return answer?.blocks.contains {
+      if case let .moment(t, _, _) = $0 { return range.contains(t) }
+      return false
+    } ?? false
   }
 
   var elapsed: TimeInterval {

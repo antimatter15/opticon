@@ -1161,6 +1161,19 @@ final class TextDatabase: @unchecked Sendable {
     queue.sync { _ = run("INSERT INTO app_switches(time, app, bundle_id) VALUES (?,?,?)", [time, app, bundleID]) }
   }
 
+  /// Deletes switches in `from...to`; with recordings left before it, marks `from` as "not recorded"
+  /// so the app in front before the gap isn't credited with the deleted time.
+  func deleteAppSwitches(from: TimeInterval, to: TimeInterval) {
+    queue.sync {
+      let hadEarlier = queryOne("SELECT 1 FROM app_switches WHERE time < ? LIMIT 1", [from]) { _ in true } ?? false
+      let hadInRange = queryOne("SELECT 1 FROM app_switches WHERE time BETWEEN ? AND ? LIMIT 1", [from, to]) { _ in true } ?? false
+      run("DELETE FROM app_switches WHERE time BETWEEN ? AND ?", [from, to])
+      if hadEarlier || hadInRange, from > 0 {
+        run("INSERT INTO app_switches(time, app, bundle_id) VALUES (?, NULL, NULL)", [from])
+      }
+    }
+  }
+
   func appSwitches(from: TimeInterval, to: TimeInterval) -> [(time: TimeInterval, app: String?, bundleID: String?)] {
     queue.sync {
       query("SELECT time, app, bundle_id FROM app_switches WHERE time BETWEEN ? AND ? ORDER BY time", [from, to]) {

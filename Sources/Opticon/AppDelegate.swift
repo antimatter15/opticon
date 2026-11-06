@@ -311,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     let indexer = indexBox.indexer
     let db = indexer?.db
     // On a plain thread: re-encoding can take a while and would tie up Swift's shared pool.
-    return await onBackgroundThread { () -> String? in
+    let error = await onBackgroundThread { () -> String? in
       defer {
         // Screenshots of deleted frames still waiting for OCR, and deleted words in the search index.
         indexer?.discardStaleSpills()
@@ -325,6 +325,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         return error.localizedDescription
       }
     }
+    // Agent answers about that time go too (they summarize and show it).
+    AgentRunner.shared.purge(from: range.lowerBound.timeIntervalSince1970, to: range.upperBound.timeIntervalSince1970, db: db)
+    return error
   }
 
   /// Settings › Delete All Recordings. Deliberately hard to do by accident: a warning with what
@@ -346,7 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     let warn = NSAlert()
     warn.alertStyle = .critical
     warn.messageText = "Delete all recordings?"
-    warn.informativeText = "This permanently deletes every recording since \(since) (\(size)), along with all searchable text and app history. It can't be undone."
+    warn.informativeText = "This permanently deletes every recording since \(since) (\(size)), along with all searchable text, app history and agent answers. It can't be undone."
     warn.addButton(withTitle: "Cancel")
     warn.addButton(withTitle: "Continue…")
     guard warn.runModal() == .alertSecondButtonReturn else { return }
@@ -384,6 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       await onBackgroundThread {
         RecordingsLibrary.removeAllVideos(in: folder, except: active)
         try? FileManager.default.removeItem(at: AudioArchive.folder(in: folder))
+        try? FileManager.default.removeItem(at: AgentPrompt.agentsFolder(storage: folder))  // agents' scratch files
         db?.purgeDeleted(vacuum: true)
       }
       NotificationCenter.default.post(name: .opticonRecordingsDeleted, object: nil)
@@ -398,7 +402,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   func confirmDelete(last seconds: TimeInterval?, label: String) {
     let alert = NSAlert()
     alert.messageText = "Delete recordings from \(label)?"
-    alert.informativeText = "This removes the video, screen text and app history. It can't be undone."
+    alert.informativeText = "This removes the video, screen text, app history and agent answers about that time. It can't be undone."
     alert.alertStyle = .warning
     alert.addButton(withTitle: "Delete")
     alert.addButton(withTitle: "Cancel")
@@ -436,9 +440,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         let removed = RecordingsLibrary.applyRetention(folder: folder, days: days, active: active)
         RecordingsLibrary.applyRetention(folder: AudioArchive.folder(in: folder), days: days, active: nil)
         for day in removed { db?.deleteSegments(pathPrefix: day + "/") }
-        // Captions older than the oldest day kept.
+        // Captions, app switches and agent answers older than the oldest day kept.
         if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) {
-          db?.deleteCaptions(from: 0, to: Calendar.current.startOfDay(for: cutoff).timeIntervalSince1970)
+          let end = Calendar.current.startOfDay(for: cutoff).timeIntervalSince1970
+          db?.deleteCaptions(from: 0, to: end)
+          db?.deleteAppSwitches(from: 0, to: end)
+          DispatchQueue.main.async { MainActor.assumeIsolated { AgentRunner.shared.purge(from: 0, to: end, db: db) } }
         }
         if !removed.isEmpty {
           indexer?.discardStaleSpills()
