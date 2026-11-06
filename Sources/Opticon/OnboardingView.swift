@@ -276,8 +276,7 @@ struct OnboardingView: View {
       card {
         Text("Never record these apps, websites and folders").font(.system(size: 13, weight: .medium))
         ExcludedAppsEditor(apps: $settings.excludedApps, privateContent: $settings.pauseForIncognito,
-                           passwordManagers: $settings.excludePasswordManagers,
-                           signalDisappearing: $settings.pauseForSignalDisappearing, sites: $settings.excludedSites,
+                           passwordManagers: $settings.excludePasswordManagers, sites: $settings.excludedSites,
                            folders: $settings.excludedFolders, onAddFolder: perms.requestFinderAccess)
         if settings.pauseForIncognito && !perms.accessibility {
           Text("Without Accessibility, Opticon stays paused whenever Safari is open, to be safe.")

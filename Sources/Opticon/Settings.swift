@@ -173,11 +173,6 @@ final class Settings: ObservableObject {
 
   /// The "Private" exclusion: pause while a private browsing window is open, and leave out Photos'
   /// Hidden / Recently Deleted albums and Finder's Trash.
-  /// Pause while Signal shows a chat or message with disappearing messages (beta, off by default).
-  @Published var pauseForSignalDisappearing: Bool {
-    didSet { defaults.set(pauseForSignalDisappearing, forKey: "pauseForSignalDisappearing") }
-  }
-
   @Published var pauseForIncognito: Bool {
     didSet { defaults.set(pauseForIncognito, forKey: "pauseForIncognito") }
   }
@@ -235,7 +230,6 @@ final class Settings: ObservableObject {
     suggestedActions = defaults.object(forKey: "suggestedActions") as? Bool ?? true
     redactPII = defaults.bool(forKey: "redactPII")  // off by default
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
-    pauseForSignalDisappearing = defaults.bool(forKey: "pauseForSignalDisappearing")  // off by default (beta)
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true
     useAccessibilityText = defaults.object(forKey: "useAccessibilityText") as? Bool ?? true
     bookmarkCopies = defaults.object(forKey: "bookmarkCopies") as? Bool ?? true

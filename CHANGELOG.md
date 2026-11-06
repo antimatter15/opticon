@@ -3,11 +3,6 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
-## Unreleased
-
-- **Signal disappearing messages (beta):** a never-record entry that pauses recording while Signal shows a chat
-  with disappearing messages on, or a message sent while they were. Off by default.
-
 ## 0.2.0 — 2026-11-06
 
 Ask questions about your screen history: from Playback, from Claude Desktop, or with one-click suggestions.
