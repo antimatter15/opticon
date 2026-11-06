@@ -105,6 +105,14 @@ final class AgentRunner: ObservableObject {
     tasks.forEach(save)  // tasks from before (e.g. marked stopped by a quit) and any asked before attaching
   }
 
+  /// Tests: forget the tasks shown and save to `db` instead (never the real database).
+  func attachForTesting(_ db: TextDatabase?) {
+    tasks.forEach { $0.onChange = nil; $0.terminate() }
+    tasks.removeAll()
+    database = nil
+    attach(db)
+  }
+
   private func save(_ task: AgentTask) { database?.saveAgentTask(task.record) }
 
   private func wire(_ task: AgentTask) {

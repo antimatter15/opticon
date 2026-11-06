@@ -100,6 +100,13 @@ final class AgentRunnerTests: XCTestCase {
     let n = model.frames.count
     let t0 = model.frames[n - 40].time, t1 = model.frames[n - 80].time
     let runner = AgentRunner.shared
+    // Save into a scratch database, never the real one: Playback attaches the runner to its database
+    // (the first attach wins), and removing these sample tasks afterwards would delete saved ones.
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agent-render-\(UUID())")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    runner.attachForTesting(TextDatabase(folder: scratch))
+    XCTAssertFalse(runner.database === model.database)
     runner.detect()
     runner.addForPreview(AgentTask(preview: "how did I spend this afternoon?", agent: .claudeCode, answer: AgentAnswer.parse("""
       {"blocks": [
@@ -147,6 +154,12 @@ final class AgentRunnerTests: XCTestCase {
     guard let name = ProcessInfo.processInfo.environment["OPTICON_AGENT_E2E"], let agent = AgentSkill.Agent(rawValue: name)
     else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode or codex") }
     let runner = AgentRunner.shared
+    // Saved to a scratch database (checked below), never the real one.
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agent-e2e-\(UUID())")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let db = try XCTUnwrap(TextDatabase(folder: scratch))
+    runner.attachForTesting(db)
     runner.detect()
     for _ in 0..<300 where runner.available[agent] == nil { try await Task.sleep(nanoseconds: 20_000_000) }
     XCTAssertNotNil(runner.available[agent], "\(agent.name) not found")
@@ -165,6 +178,10 @@ final class AgentRunnerTests: XCTestCase {
     print("state:", task.state, "elapsed:", Int(task.elapsed))
     print("answer:", task.answer.map { String(describing: $0.blocks) } ?? "nil")
     XCTAssertEqual(task.state, .done)
+    // Saved with its answer, and it comes back the same after a restart.
+    let saved = try XCTUnwrap(db.agentTasks().first { $0.id == task.id.uuidString })
+    XCTAssertEqual(saved.state, "done")
+    XCTAssertEqual(AgentTask(restoring: saved)?.answer, task.answer)
     XCTAssertTrue(task.answer?.blocks.contains { if case .text = $0 { return true } else { return false } } ?? false)
   }
 }
