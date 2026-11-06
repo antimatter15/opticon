@@ -168,13 +168,15 @@ struct SettingsView: View {
   }
 
   @ViewBuilder private var audio: some View {
-    Section("Audio") {
+    Section("Captions") {
       if #available(macOS 14.2, *) { CaptionsToggle(settings: settings) }
       MeetingCaptionsToggle(settings: settings)
-      if settings.captureAudio || settings.captureMeetingAudio || settings.keepRawAudio {
+    }
+    if settings.captureAudio || settings.captureMeetingAudio || settings.keepRawAudio {
+      Section("Raw audio") {
         Toggle(isOn: $settings.keepRawAudio) {
           VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) { Text("Keep raw audio"); BetaBadge() }
+            Text("Keep raw audio")
             Text("For testing: also saves the captioned audio, lossless, in the Audio folder of your recordings. Uses about 100 MB per hour for each of system audio and the microphone.")
               .font(.caption).foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
