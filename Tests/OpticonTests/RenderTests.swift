@@ -198,6 +198,11 @@ final class RenderTests: XCTestCase {
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-selection-collapsed.png"))
     model.selection = nil
+    // Pinched out: every day as a grid, one column per week.
+    model.overviewShown = true
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-overview.png"))
+    model.overviewShown = false
     // A time range picked on the timeline: Save/Copy Video centered (whole screen)…
     if let t = model.currentTime?.timeIntervalSince1970 {
       model.clipRange = (t - 1800)...t

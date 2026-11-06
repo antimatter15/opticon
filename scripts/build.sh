@@ -148,6 +148,10 @@ OSA
   then
     echo "warning: couldn't lay out the disk image window (Finder automation not allowed?); it still works." >&2
   fi
+  # The volume's icon (sidebar, desktop) is Opticon's.
+  cp Resources/AppIcon.icns "$mnt/.VolumeIcon.icns"
+  xcrun SetFile -a V "$mnt/.VolumeIcon.icns" 2>/dev/null || true
+  xcrun SetFile -a C "$mnt" 2>/dev/null || echo "warning: couldn't set the disk image's volume icon." >&2
   rm -rf "$mnt/.fseventsd" "$mnt/.Trashes"
   chmod -Rf go-w "$mnt" 2>/dev/null || true
   sync
@@ -155,6 +159,17 @@ OSA
   hdiutil convert -quiet "$rw" -format UDZO -imagekey zlib-level=9 -o "$out"
   rm -rf "$stage" "$rw"
   codesign --force --sign "$IDENTITY" $([[ "$LABEL" == Developer\ ID* ]] && echo --timestamp) "$out"
+}
+
+# Gives the .dmg file Opticon's icon in Finder. Lives in the file's Finder metadata (not its data),
+# so it doesn't touch the signature or the stapled ticket; some ways of sending files drop it.
+set_file_icon() {
+  local file icon
+  file="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+  icon="$(pwd)/Resources/AppIcon.icns"
+  osascript -l JavaScript -e "ObjC.import('AppKit');
+    \$.NSWorkspace.sharedWorkspace.setIconForFileOptions(\$.NSImage.alloc.initWithContentsOfFile('$icon'), '$file', 0)" >/dev/null ||
+    echo "warning: couldn't set the disk image's file icon." >&2
 }
 
 notarize_dmg() {
@@ -178,9 +193,11 @@ if [[ "$MODE" == "--release" ]]; then
   notarize          # the app itself, stapled, so it's approved even after it's copied out of the image
   make_dmg "$DMG"
   notarize_dmg "$DMG"
+  set_file_icon "$DMG"
   echo "Ready to send: $DMG ($(du -h "$DMG" | cut -f1)), build $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")"
 elif [[ "$MODE" == "--dmg" ]]; then
   make_dmg "$DMG"
+  set_file_icon "$DMG"
   echo "Made $DMG ($(du -h "$DMG" | cut -f1)), signed by $LABEL — not notarized, so other Macs will block it (use --release)."
 elif [[ "$LABEL" == Developer\ ID* && -n "${OPTICON_NOTARY_PROFILE:-}" ]]; then
   notarize

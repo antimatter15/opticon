@@ -206,6 +206,14 @@ final class PlaybackModel: ObservableObject {
     return dayBookmarks.filter { $0.segmentPath == path && abs($0.time - ref.time) < 0.05 }.map(\.region)
   }
 
+  /// The activity overview (a grid of days, one column per week), opened by pinching out.
+  @Published var overviewShown = false
+
+  func setOverview(_ shown: Bool) {
+    guard shown != overviewShown, bookmarks == nil else { return }
+    withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { overviewShown = shown }
+  }
+
   /// Recorded time per local day (keyed by the day's midnight), for the calendar's shading.
   @Published private(set) var dayActivity: [Date: TimeInterval] = [:]
 
@@ -971,6 +979,10 @@ final class TextClipboardPromise: NSObject, NSPasteboardItemDataProvider, @unche
 final class PlaybackPanel: NSPanel {
   var onScroll: ((NSEvent) -> Void)?
   var onKey: ((NSEvent) -> Bool)?
+  /// A trackpad pinch, as the total magnification so far in this gesture (negative = pinching in…
+  /// i.e. zooming out) and whether it just ended.
+  var onPinch: ((CGFloat, Bool) -> Void)?
+  private var pinchTotal: CGFloat = 0
   /// When true, scrolling goes to the views (e.g. the bookmarks grid) instead of moving through time.
   var scrollsContent: () -> Bool = { false }
 
@@ -980,7 +992,7 @@ final class PlaybackPanel: NSPanel {
     var v = contentView?.hitTest(event.locationInWindow)
     while let view = v {
       if let sv = view as? NSScrollView, let doc = sv.documentView,
-        doc.frame.height > sv.contentView.bounds.height + 1
+        doc.frame.height > sv.contentView.bounds.height + 1 || doc.frame.width > sv.contentView.bounds.width + 1
       {
         return true
       }
@@ -994,6 +1006,14 @@ final class PlaybackPanel: NSPanel {
 
   // Catch scrolls before SwiftUI sees them, wherever the cursor is in the panel.
   override func sendEvent(_ event: NSEvent) {
+    if event.type == .magnify {
+      if event.phase == .began { pinchTotal = 0 }
+      pinchTotal += event.magnification
+      let ended = event.phase == .ended || event.phase == .cancelled
+      onPinch?(pinchTotal, ended)
+      if ended { pinchTotal = 0 }
+      return
+    }
     if event.type == .scrollWheel, !scrollsContent(), !isOverScrollableList(event) {
       onScroll?(event)
       return
@@ -1104,6 +1124,11 @@ final class PlaybackController: NSObject, NSWindowDelegate {
                     precise: e.hasPreciseScrollingDeltas)
     }
     panel.scrollsContent = { [weak model] in model?.bookmarks != nil }
+    // Pinch out (zoom out) for the overview of every day; pinch in to go back.
+    panel.onPinch = { [weak model] total, _ in
+      guard let model else { return }
+      if total < -0.12 { model.setOverview(true) } else if total > 0.12 { model.setOverview(false) }
+    }
     panel.onKey = { [weak self, weak model] e in
       guard let model else { return false }
       // The bookmarks grid handles its own keys; Esc that reaches here leaves it.
@@ -1303,7 +1328,14 @@ struct PlaybackView: View {
               }
               .padding(.bottom, model.bookmarks == nil ? hudHeight + 12 : 0)
               if !model.timelineHidden && model.bookmarks == nil {
-                PlaybackHUD(model: model, showCalendar: showCalendar)
+                VStack(spacing: 10) {
+                  PlaybackHUD(model: model, showCalendar: showCalendar)
+                  // Pinched out: every day, under the timeline (pushing it and the search bar up).
+                  if model.overviewShown {
+                    ActivityOverview(model: model)
+                      .transition(.move(edge: .bottom).combined(with: .opacity))
+                  }
+                }
                   .background(GeometryReader { g in
                     Color.clear
                       .onAppear { hudHeight = g.size.height }
@@ -2453,6 +2485,205 @@ private struct DateWithCalendar: View {
       }
     }
   }
+}
+
+/// Every day as a small square, one column per week (like a contribution graph), shaded by how much
+/// was recorded. Each month is its own block of weeks, with its name written up the gap before it.
+/// Fills the width with the current week at the right; scroll left for earlier months and years.
+/// Hover for the day, click to go there. Opened by pinching out in Playback.
+private struct ActivityOverview: View {
+  @ObservedObject var model: PlaybackModel
+  @State private var hovered: Date?
+
+  private static let cal = Calendar.current
+  static let cell: CGFloat = 14
+  static let gap: CGFloat = 4
+  static let labelWidth: CGFloat = 16
+  static let monthGap: CGFloat = 6
+  private static var step: CGFloat { cell + gap }
+  private static var gridHeight: CGFloat { 7 * cell + 6 * gap }
+  private static let monthFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "MMM"
+    return f
+  }()
+  private static let monthYearFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "MMM yyyy"
+    return f
+  }()
+  private static let dayFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "EEEE, MMMM d, yyyy"
+    return f
+  }()
+
+  /// One month: its first day and its week columns, each 7 slots (nil outside the month).
+  struct Month: Identifiable {
+    let start: Date
+    let columns: [[Date?]]
+    var id: Date { start }
+    var width: CGFloat { ActivityOverview.labelWidth + ActivityOverview.monthGap + CGFloat(columns.count) * ActivityOverview.step }
+  }
+
+  static func month(starting first: Date) -> Month {
+    let days = cal.range(of: .day, in: .month, for: first)?.count ?? 30
+    let lead = (cal.component(.weekday, from: first) - cal.firstWeekday + 7) % 7
+    let count = (lead + days + 6) / 7
+    var columns = [[Date?]](repeating: [Date?](repeating: nil, count: 7), count: count)
+    for d in 0..<days {
+      let slot = lead + d
+      columns[slot / 7][slot % 7] = cal.date(byAdding: .day, value: d, to: first)
+    }
+    // This month stops at the current week (the grid's right edge).
+    let today = cal.startOfDay(for: Date())
+    if let last = columns.lastIndex(where: { $0.contains { $0.map { $0 <= today } ?? false } }) {
+      columns = Array(columns[...last])
+    }
+    return Month(start: first, columns: columns)
+  }
+
+  /// Months up to this one, oldest first: back to the first recording, and at least enough to fill `width`.
+  private func months(fitting width: CGFloat) -> [Month] {
+    guard var m = Self.cal.date(from: Self.cal.dateComponents([.year, .month], from: Date())) else { return [] }
+    let firstRecorded = model.dayActivity.keys.min()
+    var out: [Month] = []
+    var used: CGFloat = 0
+    var extra = 12  // months beyond what fills the view, to scroll back into
+    while out.count < 600 {
+      let month = Self.month(starting: m)
+      out.append(month)
+      used += month.width
+      let coversRecordings = firstRecorded.map { m <= $0 } ?? true
+      if used >= width && coversRecordings {
+        if extra == 0 { break }
+        extra -= 1
+      }
+      guard let prev = Self.cal.date(byAdding: .month, value: -1, to: m) else { break }
+      m = prev
+    }
+    return out.reversed()
+  }
+
+  var body: some View {
+    let maxActivity = max(1, model.dayActivity.values.max() ?? 1)
+    let shown = model.currentTime.map { Self.cal.startOfDay(for: $0) }
+    VStack(alignment: .leading, spacing: 0) {
+      GeometryReader { geo in
+        let months = months(fitting: geo.size.width)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(alignment: .top, spacing: 0) {
+            Spacer(minLength: 0)
+            ForEach(months) { month in
+              monthView(month, maxActivity: maxActivity, shown: shown)
+            }
+          }
+          .frame(minWidth: geo.size.width, alignment: .trailing)
+        }
+        .defaultScrollAnchor(.trailing)  // the current week at the right
+      }
+      .frame(height: Self.gridHeight)
+    }
+    .padding(16)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))  // like the timeline above it
+    .overlay(alignment: .topTrailing) {
+      Button { model.setOverview(false) } label: {
+        Image(systemName: "chevron.down")
+          .font(.system(size: 11, weight: .semibold))
+          .frame(width: 22, height: 18)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .foregroundStyle(.secondary)
+      .help("Hide (or pinch in)")
+      .padding(.top, 2).padding(.trailing, 4)
+    }
+    // The hovered day's tooltip, above its square (drawn here so the grid's scroll view can't clip it).
+    .overlayPreferenceValue(HoveredDayAnchor.self) { anchor in
+      GeometryReader { g in
+        if let anchor, let day = hovered {
+          let r = g[anchor]
+          tooltip(day)
+            .fixedSize()
+            .overlay(alignment: .bottom) { TooltipPointer().offset(y: TooltipPointer.size.height) }
+            .position(x: r.midX, y: r.minY - 22)
+            .allowsHitTesting(false)
+        }
+      }
+    }
+  }
+
+  /// The month's name written upward in the gap before its weeks, then the weeks.
+  private func monthView(_ month: Month, maxActivity: TimeInterval, shown: Date?) -> some View {
+    let isJanuary = Self.cal.component(.month, from: month.start) == 1
+    let label = (isJanuary ? Self.monthYearFormat : Self.monthFormat).string(from: month.start)
+    return HStack(alignment: .top, spacing: 0) {
+      Text(label)
+        .font(.system(size: 11, weight: isJanuary ? .semibold : .regular))
+        .foregroundStyle(.secondary)
+        .fixedSize()
+        .rotationEffect(.degrees(-90))
+        .frame(width: Self.labelWidth, height: Self.gridHeight, alignment: .center)
+      HStack(alignment: .top, spacing: Self.gap) {
+        ForEach(Array(month.columns.enumerated()), id: \.offset) { _, column in
+          VStack(spacing: Self.gap) {
+            ForEach(0..<7, id: \.self) { d in
+              if let day = column[d] {
+                cellView(day, maxActivity: maxActivity, shown: shown)
+              } else {
+                Color.clear.frame(width: Self.cell, height: Self.cell)
+              }
+            }
+          }
+        }
+      }
+      .padding(.leading, Self.monthGap / 2)
+      .padding(.trailing, Self.monthGap / 2 + Self.gap)
+    }
+  }
+
+  private static func color(level: Double) -> Color {
+    level <= 0 ? Color.white.opacity(0.07) : Color.accentColor.opacity(0.2 + 0.8 * level)
+  }
+
+  @ViewBuilder
+  private func cellView(_ day: Date, maxActivity: TimeInterval, shown: Date?) -> some View {
+    let future = day > Date()
+    let seconds = model.dayActivity[day] ?? 0
+    let level = seconds > 0 ? 0.1 + 0.9 * sqrt(seconds / maxActivity) : 0
+    RoundedRectangle(cornerRadius: 3)
+      .fill(future ? Color.clear : Self.color(level: level))
+      .frame(width: Self.cell, height: Self.cell)
+      .overlay(RoundedRectangle(cornerRadius: 3)
+        .strokeBorder(day == shown ? Color.white : hovered == day ? Color.white.opacity(0.6) : .clear, lineWidth: 1.5))
+      .contentShape(Rectangle())
+      .onHover { inside in
+        if inside { hovered = future ? nil : day } else if hovered == day { hovered = nil }
+      }
+      .onTapGesture {
+        guard seconds > 0 else { return }
+        model.jump(toDay: day)
+      }
+      .anchorPreference(key: HoveredDayAnchor.self, value: .bounds) { hovered == day ? $0 : nil }
+  }
+
+  private func tooltip(_ day: Date) -> some View {
+    let seconds = model.dayActivity[day] ?? 0
+    return HStack(spacing: 6) {
+      Text(Self.dayFormat.string(from: day)).font(.system(size: 12, weight: .semibold))
+      Text(seconds > 0 ? "\(AppLegend.duration(seconds)) recorded" : "Nothing recorded")
+        .font(.system(size: 11)).foregroundStyle(.secondary)
+    }
+    .padding(.horizontal, 9).padding(.vertical, 5)
+    .background(RoundedRectangle(cornerRadius: 7).fill(TooltipPointer.color))
+  }
+}
+
+/// Where the hovered day's square is, for placing its tooltip.
+private struct HoveredDayAnchor: PreferenceKey {
+  static let defaultValue: Anchor<CGRect>? = nil
+  static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 /// A month of days shaded by recorded time; days with recordings can be clicked.
