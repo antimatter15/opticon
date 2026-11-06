@@ -1890,12 +1890,6 @@ private struct SearchPanel: View {
             }
           }
         }
-        if model.indexPending > 0 {
-          Text("Still indexing — \(model.indexPending.formatted()) frames not searchable yet")
-            .font(.system(size: 11)).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 5)
-        }
         Divider()
       }
 
