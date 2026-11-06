@@ -13,9 +13,11 @@ enum ScreenWindows {
     let alpha: Double
   }
 
-  /// On-screen windows (current Space, not minimized or hidden), front to back.
-  static func list() -> [Window] {
-    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  /// On-screen windows (current Space, not minimized or hidden), front to back; with `onScreenOnly`
+  /// false, every window (other Spaces, minimized, hidden apps too).
+  static func list(onScreenOnly: Bool = true) -> [Window] {
+    let options: CGWindowListOption = onScreenOnly ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionAll, .excludeDesktopElements]
+    let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
     return info.compactMap { w in
       guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
         let b = w[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: b)

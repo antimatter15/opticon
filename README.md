@@ -29,10 +29,11 @@ with local text search and a full-screen Playback.
   screen"); it resumes on its own when it's gone. Apps count when they have a real window (not a menu bar icon or a
   window under 50 pt). Excluded windows that are covered are still left out of the image, since a translucent
   window in front would show them (the window list can't tell translucent windows apart). Websites: each browser window's page URL is read via Accessibility; without
-  it, pages can't be told apart, so any browser window on screen pauses. Folders: Finder is asked over Apple Events
-  (`id` and `URL of target` of every Finder window, about 30 ms) while it's the frontmost app, or when its on-screen
-  windows' IDs or titles change; Accessibility can't name an empty folder, hence Apple Events. Without Finder access
-  (asked for when the first folder is added), any Finder window on screen pauses. Privacy checks fail closed: if a
+  it, pages can't be told apart, so any browser window on screen pauses. Folders are the exception to "visible":
+  any Finder window showing one pauses recording, even covered, minimized or on another Space. Finder is asked over
+  Apple Events (`id` and `URL of target` of every Finder window, about 30 ms) while it's the frontmost app, or when
+  its windows' IDs or titles change; Accessibility can't name an empty folder, hence Apple Events. Without Finder
+  access (asked for when the first folder is added), any open Finder window pauses. Privacy checks fail closed: if a
   private-window, website or folder check can't complete, that frame isn't saved.
 - **Photos' Hidden and Recently Deleted albums and Finder's Trash** pause recording the same way: while Photos'
   selected sidebar item (read via Accessibility) is one of them and Photos is on screen, or a Finder window titled
