@@ -2048,9 +2048,14 @@ private struct HitRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 6) {
+        // The app's icon (its name on hover); the name itself if the app isn't on this Mac.
+        if let icon = AppIconCache.icon(bundleID: hit.bundleID) {
+          Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14, height: 14)
+            .help(hit.app ?? "")
+        }
         Text(timeLabel)
           .font(.system(size: 11, weight: .semibold).monospacedDigit())
-        if let app = hit.app {
+        if let app = hit.app, AppIconCache.icon(bundleID: hit.bundleID) == nil {
           Text("· \(app)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer()
@@ -2905,4 +2910,18 @@ private struct HourLabels: View {
 func playbackDelta(dy: CGFloat, dx: CGFloat, precise: Bool) -> CGFloat {
   if abs(dy) >= abs(dx) { return dy }
   return precise ? -dx : dx
+}
+
+/// App icons by bundle ID, looked up once each (nil for apps that aren't installed).
+@MainActor
+enum AppIconCache {
+  private static var icons: [String: NSImage?] = [:]
+
+  static func icon(bundleID: String?) -> NSImage? {
+    guard let id = bundleID, !id.isEmpty else { return nil }
+    if let cached = icons[id] { return cached }
+    let icon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { NSWorkspace.shared.icon(forFile: $0.path) }
+    icons[id] = icon
+    return icon
+  }
 }

@@ -54,6 +54,8 @@ final class TextDatabase: @unchecked Sendable {
     var bookmarkTime: TimeInterval? = nil
     /// The match was in something said in the Mac's audio (a caption), not on screen.
     var fromCaption = false
+    /// The app's bundle ID, for its icon.
+    var bundleID: String? = nil
     var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)" }
   }
 
@@ -766,6 +768,7 @@ final class TextDatabase: @unchecked Sendable {
         var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
                             app: frame.app, window: frame.window, url: frame.url,
                             snippet: Self.mark(preview, terms: terms), matchedContext: false)
+        hit.bundleID = frame.bundleID
         // A bookmark made during this stretch whose region's text contains the query.
         hit.bookmarkTime = query("""
           SELECT time, text FROM bookmarks WHERE segment_id = ? AND time BETWEEN ? AND ? ORDER BY time DESC
@@ -782,9 +785,11 @@ final class TextDatabase: @unchecked Sendable {
         guard let frame = frameAt(segmentID: g.segmentID, time: g.end) else { continue }
         let label = [frame.window, frame.url].compactMap { $0 }.first { s in terms.allSatisfy { s.lowercased().contains($0) } }
           ?? frame.window ?? frame.url ?? frame.app ?? ""
-        hits.append(SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
-                              app: frame.app, window: frame.window, url: frame.url,
-                              snippet: Self.mark(label, terms: terms), matchedContext: true))
+        var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
+                            app: frame.app, window: frame.window, url: frame.url,
+                            snippet: Self.mark(label, terms: terms), matchedContext: true)
+        hit.bundleID = frame.bundleID
+        hits.append(hit)
       }
       // Something said in the Mac's audio. Lines said close together are one result.
       let captionLines: [(start: Double, end: Double, text: String)] = query("""
@@ -815,6 +820,7 @@ final class TextDatabase: @unchecked Sendable {
                             app: frame.app, window: frame.window, url: frame.url,
                             snippet: Self.mark(Self.window(g.text, around: terms), terms: terms), matchedContext: false)
         hit.fromCaption = true
+        hit.bundleID = frame.bundleID
         hits.append(hit)
       }
 
@@ -831,14 +837,14 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   private func frameAt(segmentID: Int64, time: Double)
-    -> (path: String, index: Int, app: String?, window: String?, url: String?)?
+    -> (path: String, index: Int, app: String?, window: String?, url: String?, bundleID: String?)?
   {
     queryOne("""
-      SELECT s.path, f.frame_index, c.app, c.window, c.url FROM frames f
+      SELECT s.path, f.frame_index, c.app, c.window, c.url, c.bundle_id FROM frames f
       JOIN segments s ON s.id = f.segment_id LEFT JOIN contexts c ON c.id = f.context_id
       WHERE f.segment_id = ? AND f.time BETWEEN ? AND ? ORDER BY abs(f.time - ?) LIMIT 1
       """, [segmentID, time - 0.01, time + 0.01, time]) {
-      (string($0, 0) ?? "", Int(int64($0, 1)), string($0, 2), string($0, 3), string($0, 4))
+      (string($0, 0) ?? "", Int(int64($0, 1)), string($0, 2), string($0, 3), string($0, 4), string($0, 5))
     }
   }
 
