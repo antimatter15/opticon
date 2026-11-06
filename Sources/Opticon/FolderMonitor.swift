@@ -39,15 +39,13 @@ enum ExcludedFolders {
 final class FolderMonitor: ObservableObject {
   enum Status: Equatable {
     case clear            // no Finder window shows an excluded folder
-    case folderOpen       // one does (see `openFolder`)
+    case folderOpen       // one does
     case needsPermission  // Finder has windows but Opticon may not ask it (fail safe: treated as open)
     case checking         // Finder's windows changed and haven't been checked yet (frames are skipped)
     case unresponsive     // Finder hasn't answered for a while (fail safe: treated as open)
   }
 
   @Published private(set) var status: Status = .clear
-  /// The excluded folder that's open, for the menu.
-  @Published private(set) var openFolder: String?
 
   nonisolated static let finderBundleID = "com.apple.finder"
   private static let answerTimeout: TimeInterval = 3
@@ -86,7 +84,7 @@ final class FolderMonitor: ObservableObject {
     if let activationToken { NSWorkspace.shared.notificationCenter.removeObserver(activationToken) }
     activationToken = nil
     checkedFingerprint = nil
-    set(.clear, folder: nil)
+    set(.clear)
   }
 
   /// Non-blocking. Returns the status to use right now; asks Finder in the background when it's in
@@ -98,35 +96,35 @@ final class FolderMonitor: ObservableObject {
       let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.finderBundleID).first
     else {
       checkedFingerprint = nil
-      set(.clear, folder: nil)
+      set(.clear)
       return status
     }
     let fingerprint = Self.windowFingerprint(pid: app.processIdentifier)
     guard !fingerprint.isEmpty else {
       // No Finder windows at all: nothing can be showing a folder.
       checkedFingerprint = fingerprint
-      set(.clear, folder: nil)
+      set(.clear)
       return status
     }
     let changed = fingerprint != checkedFingerprint
 
     if let started = checkStartedAt {
-      if Date().timeIntervalSince(started) > Self.answerTimeout { set(.unresponsive, folder: nil) }
+      if Date().timeIntervalSince(started) > Self.answerTimeout { set(.unresponsive) }
       if changed {
         recheckRequested = true
-        if status == .clear { set(.checking, folder: nil) }
+        if status == .clear { set(.checking) }
       }
       return status
     }
     let finderInFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
     guard force || changed || finderInFront else { return status }
     // Unchecked windows: don't record until we know what they show.
-    if changed, status == .clear { set(.checking, folder: nil) }
+    if changed, status == .clear { set(.checking) }
     check(fingerprint: fingerprint, folders: folders)
     return status
   }
 
-  private enum Result: Sendable { case clear, open(String), noPermission, failed }
+  private enum Result: Sendable { case clear, folderOpen, noPermission, failed }
 
   private func check(fingerprint: [String], folders: [String]) {
     checkStartedAt = Date()
@@ -136,8 +134,7 @@ final class FolderMonitor: ObservableObject {
       if FinderQuery.permission(askUser: false) != noErr {
         result = .noPermission
       } else if let windows = finder.folders() {
-        let open = windows.values.lazy.compactMap { ExcludedFolders.match($0, folders: folders) }.first
-        result = open.map { .open($0) } ?? .clear
+        result = windows.values.contains { ExcludedFolders.contains($0, folders: folders) } ? .folderOpen : .clear
       } else {
         result = .failed
       }
@@ -153,20 +150,20 @@ final class FolderMonitor: ObservableObject {
     case .clear:
       failures = 0
       checkedFingerprint = fingerprint
-      set(.clear, folder: nil)
-    case .open(let folder):
+      set(.clear)
+    case .folderOpen:
       failures = 0
       checkedFingerprint = fingerprint
-      set(.folderOpen, folder: folder)
+      set(.folderOpen)
     case .noPermission:
       failures = 0
       checkedFingerprint = nil
-      set(.needsPermission, folder: nil)
+      set(.needsPermission)
     case .failed:
       // Finder busy (e.g. a slow network volume): try again shortly; paused meanwhile.
       failures += 1
       checkedFingerprint = nil
-      set(failures > Self.maxFailures ? .unresponsive : .checking, folder: nil)
+      set(failures > Self.maxFailures ? .unresponsive : .checking)
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
         MainActor.assumeIsolated { _ = self?.refresh(force: true) }
       }
@@ -177,9 +174,8 @@ final class FolderMonitor: ObservableObject {
     }
   }
 
-  private func set(_ s: Status, folder: String?) {
+  private func set(_ s: Status) {
     if status != s { status = s }
-    if openFolder != folder { openFolder = folder }
   }
 
   /// Every normal Finder window (on any Space, minimized too) as "ID:title", sorted. A window that

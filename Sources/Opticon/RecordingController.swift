@@ -29,7 +29,7 @@ final class RecordingController: ObservableObject {
       case .pausedIncognito: return "Paused — Private window open"
       case .pausedChromePermission: return "Paused — can't check for private windows"
       case .pausedChromeUnresponsive: return "Paused — a browser isn't responding"
-      case .pausedFolder: return "Paused — Excluded folder open"
+      case .pausedFolder: return "Paused — Excluded folder open in Finder"
       case .pausedFinderPermission: return "Paused — can't check Finder for excluded folders"
       case .pausedFinderUnresponsive: return "Paused — Finder isn't responding"
       case .pausedSystem: return "Paused — screen locked"

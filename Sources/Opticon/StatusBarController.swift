@@ -153,9 +153,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
       return "Paused — Private window open in \(b)"
     }
-    if state == .pausedFolder, let f = controller.folders.openFolder {
-      return "Paused — \(FileManager.default.displayName(atPath: f)) is open in Finder"
-    }
     if state == .pausedByUser, Settings.shared.pauseUntilCharging { return "Paused — until plugged in" }
     if state == .pausedByUser, Settings.shared.pauseUntilSleep { return "Paused — until sleep" }
     guard state == .pausedByUser, let until = Settings.shared.pauseUntil else { return state.title }
