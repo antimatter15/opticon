@@ -28,7 +28,6 @@ enum Diorama {
   static func gadget(_ chapter: Int) -> String? {
     switch chapter {
     case 15: return "Family Tree"
-    case 16, 17: return "Brain Size"
     default: return nil
     }
   }

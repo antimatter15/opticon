@@ -750,17 +750,26 @@ private enum Scenes {
       f.windows.append(Win(id: "weather-early", title: "Weather", center: CGPoint(x: s.map.midX, y: top + size.height * fit / 2), size: size,
                            content: .weather11(event, lu), opacity: open, scale: fit * (0.94 + 0.06 * open)))
     }
-    // Journeys side by side along the bottom, each in a fixed place (overlapping a little at full size).
+    // Journeys along the bottom: Maps comes to the front and the route changes to the new
+    // destination, in the same window. Only if two whole windows fit side by side does a second
+    // one open (journeys then take turns between them).
     let shown = journeys.filter(happened)
-    for (n, j) in shown.enumerated() {
-      let size = j.artifact.size
+    if let size = journeys.first?.artifact.size {
       let scale = min(1, room.width / size.width)
       let w = size.width * scale, h = size.height * scale
-      let step = journeys.count > 1 ? (wr.width - w) / CGFloat(journeys.count - 1) : 0
-      let r = CGRect(x: wr.minX + CGFloat(n) * step, y: wr.maxY - h, width: w, height: h)
-      let current = j.chapter == i && j.event == k
-      put("map-\(j.chapter)-\(j.event)", j.artifact.title, size, .artifact(j.artifact, current ? lu : 1, nil), in: r, opacity: current ? glide : 1, current: current)
-      if let p = previousUse, p.chapter == j.chapter, p.event == j.event { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
+      let slots = max(1, min(journeys.count, Int(wr.width / w)))
+      let gap = slots > 1 ? (wr.width - CGFloat(slots) * w) / CGFloat(slots - 1) : 0
+      for slot in 0..<slots {
+        let mine = shown.enumerated().filter { $0.offset % slots == slot }.map(\.element)
+        guard let latest = mine.last else { continue }
+        let r = CGRect(x: wr.minX + CGFloat(slot) * (w + gap), y: wr.maxY - h, width: w, height: h)
+        let current = latest.chapter == i && latest.event == k
+        let previous = mine.dropLast().last
+        let opening = current && previous == nil
+        put("maps-\(slot)", latest.artifact.title, size, .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil),
+            in: r, opacity: opening ? glide : 1, current: current)
+        if let p = previousUse, mine.contains(where: { $0.chapter == p.chapter && $0.event == p.event }) { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
+      }
     }
     f.windows += onTop
     if let a = Artifacts.table[i]?[k], modal.contains(a.app) {
