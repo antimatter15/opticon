@@ -356,16 +356,52 @@ final class RenderTests: XCTestCase {
     }
   }
 
-  /// The whole history, Big Bang to the welcome card, as one video: build/Opticon-history.mp4.
+  /// The whole history, Big Bang to the welcome card, as one video of Playback (the scene with its
+  /// timeline along the bottom): build/Opticon-history.mp4. OPTICON_EXPORT_PART="i/n" exports only
+  /// the i-th of n equal parts (to build/Opticon-history-part-i.mp4), to run several at once and join.
   @MainActor
   func testExportPrologueVideo() async throws {
-    guard ProcessInfo.processInfo.environment["OPTICON_EXPORT_PROLOGUE"] == "1" else { throw XCTSkip("set OPTICON_EXPORT_PROLOGUE=1") }
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/Opticon-history.mp4").standardizedFileURL
-    let range = 0...CosmicPrologue.epoch
-    let n = ClipExporter.historyFrameCount(range, maxSeconds: .infinity)
-    print("Exporting \(n) frames (\(n / Int(ClipExporter.historyFPS)) s) to \(url.path)")
+    let env = ProcessInfo.processInfo.environment
+    guard env["OPTICON_EXPORT_PROLOGUE"] == "1" else { throw XCTSkip("set OPTICON_EXPORT_PROLOGUE=1") }
+    let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build").standardizedFileURL
+    let size = NSSize(width: 1440, height: 900)
+    let fps = Double(ClipExporter.historyFPS)
+    let whole = 0...CosmicPrologue.epoch
+    let total = ClipExporter.historyFrameCount(whole, maxSeconds: .infinity)
+    // This part's frames, on the same grid as the whole.
+    var first = 0, count = total, name = "Opticon-history.mp4"
+    if let part = env["OPTICON_EXPORT_PART"]?.split(separator: "/").compactMap({ Int($0) }), part.count == 2 {
+      first = total * part[0] / part[1]
+      count = total * (part[0] + 1) / part[1] - first
+      name = "Opticon-history-part-\(part[0]).mp4"
+    }
+    let at = { (k: Int) in whole.lowerBound + (whole.upperBound - whole.lowerBound) * Double(k) / Double(total - 1) }
+    let range = at(first)...at(first + count - 1)
+    let url = build.appendingPathComponent(name)
+
+    let model = PlaybackModel()
+    model.setPrologue(range.lowerBound)
+    let host = NSHostingView(rootView: PlaybackView(model: model, close: {}))
+    let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+    win.appearance = NSAppearance(named: .darkAqua)
+    win.contentView = host
+    host.frame = NSRect(origin: .zero, size: size)
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(nanoseconds: 1_500_000_000)  // the timeline slides up
+    print("Exporting frames \(first)..<\(first + count) of \(total) (\(total / Int(fps)) s in all) to \(url.path)")
     var last = -1
-    try await ClipExporter.exportHistory(range, size: CGSize(width: 1440, height: 900), crop: nil, to: url, maxSeconds: .infinity) { done in
+    try await ClipExporter.exportHistory(range, size: size, crop: nil, to: url, maxSeconds: .infinity, frames: count, render: { p in
+      model.setPrologue(p)
+      await Task.yield()
+      host.layoutSubtreeIfNeeded()
+      // Drawn straight at the video's size (1920 × 1200), not the window's 2×: much quicker.
+      guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1920, pixelsHigh: 1200, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+      else { return nil }
+      rep.size = size
+      host.cacheDisplay(in: host.bounds, to: rep)
+      return rep.cgImage
+    }) { done in
       let pct = Int(done * 100)
       if pct / 5 != last / 5 { print("… \(pct)%"); last = pct }
     }

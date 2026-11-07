@@ -105,9 +105,10 @@ enum ClipExporter {
   /// frame by frame into an HEVC .mp4. `progress` gets 0…1 along the way.
   @MainActor
   static func exportHistory(_ range: ClosedRange<Double>, size: CGSize, crop: CGRect?, to url: URL,
-                            maxSeconds: Double = historyMaxSeconds,
+                            maxSeconds: Double = historyMaxSeconds, frames: Int? = nil,
+                            render: ((Double) async -> CGImage?)? = nil,
                             progress: @escaping (Double) -> Void) async throws {
-    let n = historyFrameCount(range, maxSeconds: maxSeconds)
+    let n = frames ?? historyFrameCount(range, maxSeconds: maxSeconds)
     // At most ~1920 wide (the scene is drawn, so it's sharp at any size).
     let scale = min(2, 1920 / max(1, size.width))
     var px = CGRect(origin: .zero, size: CGSize(width: size.width * scale, height: size.height * scale))
@@ -133,10 +134,21 @@ enum ClipExporter {
 
     for k in 0..<n {
       let p = range.lowerBound + (range.upperBound - range.lowerBound) * Double(k) / Double(max(1, n - 1))
-      let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: size.width, height: size.height)
-        .environment(\.colorScheme, .dark))
-      renderer.scale = scale
-      guard let full = renderer.cgImage, let img = full.cropping(to: px) else { continue }
+      // The scene alone, or whatever `render` draws for this moment (e.g. all of Playback).
+      var drawn: CGImage?
+      if let render {
+        drawn = await render(p)
+      } else {
+        let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: size.width, height: size.height)
+          .environment(\.colorScheme, .dark))
+        renderer.scale = scale
+        drawn = renderer.cgImage
+      }
+      guard let full = drawn else { continue }
+      // (A renderer may draw at another scale: crop in its pixels.)
+      let ratio = CGFloat(full.width) / (size.width * scale)
+      let src = CGRect(x: px.minX * ratio, y: px.minY * ratio, width: px.width * ratio, height: px.height * ratio).integral
+      guard let img = full.cropping(to: src) else { continue }
       while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
       guard let pool = adaptor.pixelBufferPool else { throw ExportError.cannotExport("no buffers") }
       var buffer: CVPixelBuffer?
