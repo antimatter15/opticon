@@ -135,6 +135,8 @@ final class PlaybackModel: ObservableObject {
     let bundleID: String?
     var id: String { key }
   }
+  /// How much time the timeline shows at once, centered on the playhead.
+  nonisolated static let timelineSpan: TimeInterval = 3600
   @Published private(set) var dayRuns: [AppRun] = []
   /// Bookmarks on the day being shown, for the timeline.
   @Published private(set) var dayBookmarks: [TextDatabase.Bookmark] = []
@@ -894,8 +896,13 @@ final class PlaybackModel: ObservableObject {
     runsTask = Task { [weak self] in
       let (runs, legend, marks, idle, captions) = await Task.detached(priority: .userInitiated) {
         let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
-        let (r, l) = PlaybackModel.buildRuns(db.appSamples(from: lo, to: hi))
-        return (r, l, db.bookmarks(from: lo, to: hi), db.idlePeriods(from: lo, to: hi), db.captions(from: lo, to: hi))
+        // The timeline shows a window around the playhead, so near midnight it reaches into the
+        // neighboring days: load a margin on each side. The legend covers just this day.
+        let pad = PlaybackModel.timelineSpan
+        let samples = db.appSamples(from: lo - pad, to: hi + pad)
+        let (r, _) = PlaybackModel.buildRuns(samples)
+        let (_, l) = PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi })
+        return (r, l, db.bookmarks(from: lo - pad, to: hi + pad), db.idlePeriods(from: lo - pad, to: hi + pad), db.captions(from: lo, to: hi))
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
       self.dayCaptions = captions
@@ -2497,11 +2504,11 @@ private struct PlaybackHUD: View {
           .frame(height: 34)
           .padding(.top, Self.labelLane)
       }
-      HourLabels(day: model.currentTime ?? Date())
+      TimeLabels(center: model.currentTime ?? Date())
         .frame(height: 12)
       HStack(alignment: .firstTextBaseline, spacing: 14) {
         AppLegend(items: Array(model.dayLegend.prefix(8)), colors: model.dayColors,
-                  idle: model.dayIdle.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) })
+                  idle: dayIdleTotal)
         Text("Drag to select · ⇧-drag timeline for a clip · Esc to close")
           .font(.system(size: 11))
           .foregroundStyle(.tertiary)
@@ -2510,6 +2517,14 @@ private struct PlaybackHUD: View {
     }
     .padding(16)
     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+  }
+
+  /// Idle time within the shown day (the loaded stretches reach a little into the next and previous).
+  private var dayIdleTotal: TimeInterval {
+    let cal = Calendar.current, start = cal.startOfDay(for: model.currentTime ?? Date())
+    let lo = start.timeIntervalSince1970
+    let hi = (cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)).timeIntervalSince1970
+    return model.dayIdle.reduce(0) { $0 + max(0, min(hi, $1.upperBound) - max(lo, $1.lowerBound)) }
   }
 
   private func timeRow(_ t: Date) -> some View {
@@ -2909,6 +2924,10 @@ private struct DayTimeline: View {
   @State private var hoverX: CGFloat?
   /// This drag started with Shift held: it picks a time range instead of scrubbing.
   @State private var pickingRange: Bool?
+  /// Where the playhead was when a drag began; dragging pans the strip from there.
+  @State private var dragStartTime: TimeInterval?
+  /// The drag moved far enough to be a pan rather than a click.
+  @State private var panned = false
 
   private func run(at t: TimeInterval) -> PlaybackModel.AppRun? {
     model.dayRuns.first { $0.start <= t && t <= $0.end }
@@ -2916,7 +2935,7 @@ private struct DayTimeline: View {
 
   var body: some View {
     GeometryReader { geo in
-      let range = dayRange()
+      let range = visibleRange()
       let span = max(1, range.upperBound - range.lowerBound)
       let x: (TimeInterval) -> CGFloat = { CGFloat(($0 - range.lowerBound) / span) * geo.size.width }
 
@@ -3000,9 +3019,17 @@ private struct DayTimeline: View {
             .allowsHitTesting(false)
         }
 
-        ForEach(hourMarks(range), id: \.self) { h in
-          Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 8)
-            .offset(x: x(h), y: 13)
+        // A tick every 10 minutes, taller on the hour; a full-height line at midnight.
+        ForEach(TimeLabels.marks(in: range, every: 600), id: \.self) { m in
+          let onHour = Calendar.current.component(.minute, from: Date(timeIntervalSince1970: m)) == 0
+          Rectangle().fill(Color.white.opacity(onHour ? 0.3 : 0.15)).frame(width: 1, height: onHour ? 12 : 6)
+            .offset(x: x(m), y: onHour ? 11 : 14)
+            .allowsHitTesting(false)
+        }
+        ForEach(midnights(range), id: \.self) { m in
+          Rectangle().fill(Color.white.opacity(0.55)).frame(width: 1)
+            .offset(x: x(m))
+            .allowsHitTesting(false)
         }
 
         // Bookmarks: a small flag above the bar; click to jump there with the region selected.
@@ -3076,9 +3103,15 @@ private struct DayTimeline: View {
       .gesture(DragGesture(minimumDistance: 0)
         .onChanged { v in
           let time: (CGFloat) -> TimeInterval = { range.lowerBound + Double(min(max(0, $0 / geo.size.width), 1)) * span }
-          if pickingRange == nil { pickingRange = NSEvent.modifierFlags.contains(.shift) }
+          if pickingRange == nil {
+            pickingRange = NSEvent.modifierFlags.contains(.shift)
+            dragStartTime = model.currentTime?.timeIntervalSince1970
+          }
           guard pickingRange == true else {
-            model.seek(toTime: time(v.location.x), within: range)
+            // Dragging pans the strip under the fixed playhead, like pulling a strip of film.
+            guard panned || abs(v.translation.width) >= 3, let t0 = dragStartTime else { return }
+            panned = true
+            model.seek(toTime: t0 - Double(v.translation.width) * span / Double(geo.size.width))
             return
           }
           // Shift-drag: the range dragged over. Shift-click: from the playhead to the click.
@@ -3086,7 +3119,16 @@ private struct DayTimeline: View {
           let start = abs(v.translation.width) < 3 ? (model.currentTime?.timeIntervalSince1970 ?? end) : time(v.startLocation.x)
           model.clipRange = start == end ? nil : min(start, end)...max(start, end)
         }
-        .onEnded { _ in pickingRange = nil })
+        .onEnded { v in
+          // A click (no pan) jumps to the clicked time, which then slides to the middle.
+          if pickingRange == false, !panned {
+            let t = range.lowerBound + Double(min(max(0, v.location.x / geo.size.width), 1)) * span
+            model.seek(toTime: t)
+          }
+          pickingRange = nil
+          dragStartTime = nil
+          panned = false
+        })
     }
   }
 
@@ -3105,14 +3147,19 @@ private struct DayTimeline: View {
     return [max(0, a), b]
   }
 
-  /// Always the whole calendar day containing the current frame, midnight to midnight.
-  private func dayRange() -> ClosedRange<TimeInterval> {
-    let t = model.currentTime ?? Date()
+  /// The stretch of time shown: centered on the current frame, so the playhead stays in the middle
+  /// and the strip slides under it.
+  private func visibleRange() -> ClosedRange<TimeInterval> {
+    let t = (model.currentTime ?? Date()).timeIntervalSince1970
+    let half = PlaybackModel.timelineSpan / 2
+    return (t - half)...(t + half)
+  }
+
+  /// Midnights within the range (where one day ends and the next begins).
+  private func midnights(_ r: ClosedRange<TimeInterval>) -> [TimeInterval] {
     let cal = Calendar.current
-    let start = cal.startOfDay(for: t)
-    // Use the calendar (not +86,400) so DST days are 23 or 25 hours long.
-    let end = cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-    return start.timeIntervalSince1970...end.timeIntervalSince1970
+    guard let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date(timeIntervalSince1970: r.lowerBound))) else { return [] }
+    return r.contains(next.timeIntervalSince1970) ? [next.timeIntervalSince1970] : []
   }
 
   private func bookmarkHelp(_ b: TextDatabase.Bookmark) -> String {
@@ -3122,14 +3169,6 @@ private struct DayTimeline: View {
     return "Bookmark, \(f.string(from: Date(timeIntervalSince1970: b.time)))\(what)"
   }
 
-  /// Each local wall-clock hour in the day (correct in half-hour time zones and on DST days).
-  private func hourMarks(_ r: ClosedRange<TimeInterval>) -> [TimeInterval] {
-    let cal = Calendar.current
-    let start = Date(timeIntervalSince1970: r.lowerBound)
-    return (1..<24).compactMap { h in
-      cal.date(bySettingHour: h, minute: 0, second: 0, of: start).map(\.timeIntervalSince1970)
-    }.filter { r.contains($0) }
-  }
 }
 
 /// Stable colors per app/site so the same thing looks the same every day.
@@ -3300,46 +3339,68 @@ private struct HoverLabel: View {
   }
 }
 
-/// 12 AM, 3 AM, … under the full-day timeline.
-private struct HourLabels: View {
-  let day: Date
+/// Times under the timeline every 10 minutes, sliding with it; on the hour just the hour ("3 PM"),
+/// and the date at midnight.
+private struct TimeLabels: View {
+  let center: Date
+
+  /// Every `step` seconds of wall-clock time within the range (aligned to the local hour, so it's
+  /// right in half-hour time zones).
+  static func marks(in r: ClosedRange<TimeInterval>, every step: TimeInterval) -> [TimeInterval] {
+    let cal = Calendar.current
+    let lo = Date(timeIntervalSince1970: r.lowerBound)
+    guard let hour = cal.dateInterval(of: .hour, for: lo)?.start.timeIntervalSince1970 else { return [] }
+    var out: [TimeInterval] = []
+    var t = hour
+    while t <= r.upperBound {
+      if t >= r.lowerBound { out.append(t) }
+      t += step
+    }
+    return out
+  }
 
   var body: some View {
     GeometryReader { geo in
-      let cal = Calendar.current
-      let start = cal.startOfDay(for: day)
-      let end = cal.date(byAdding: .day, value: 1, to: start)!
-      let span = end.timeIntervalSince(start)
-      ForEach(Array(stride(from: 0, through: 24, by: 3)), id: \.self) { h in
-        // Wall-clock hours, so labels stay put on DST days; 24 is the next midnight.
-        if let t = h == 24 ? end : cal.date(bySettingHour: h, minute: 0, second: 0, of: start), t <= end {
-          let x = CGFloat(t.timeIntervalSince(start) / span) * geo.size.width
-          Text(label(h))
-            .font(.system(size: 10).monospacedDigit())
-            .foregroundStyle(.tertiary)
-            .fixedSize()
-            .position(x: min(max(x, 14), geo.size.width - 14), y: 6)
-        }
+      let span = PlaybackModel.timelineSpan
+      let lo = center.timeIntervalSince1970 - span / 2
+      ForEach(Self.marks(in: lo...(lo + span), every: 600), id: \.self) { m in
+        let x = CGFloat((m - lo) / span) * geo.size.width
+        Text(label(Date(timeIntervalSince1970: m)))
+          .font(.system(size: 10, weight: isHour(m) ? .medium : .regular).monospacedDigit())
+          .foregroundStyle(isHour(m) ? .secondary : .tertiary)
+          .fixedSize()
+          .position(x: x, y: 6)
+          // Fade out toward the ends instead of piling up there.
+          .opacity(min(1, min(x, geo.size.width - x) / 24))
       }
     }
+    .clipped()
   }
 
-  private func label(_ h: Int) -> String {
-    switch h % 24 {
-    case 0: return "12 AM"
-    case 12: return "12 PM"
-    case let x where x < 12: return "\(x) AM"
-    case let x: return "\(x - 12) PM"
-    }
+  private func isHour(_ t: TimeInterval) -> Bool {
+    Calendar.current.component(.minute, from: Date(timeIntervalSince1970: t)) == 0
   }
+
+  private func label(_ d: Date) -> String {
+    let cal = Calendar.current
+    if cal.component(.hour, from: d) == 0 && cal.component(.minute, from: d) == 0 {
+      return Self.dayFormat.string(from: d)
+    }
+    return (isHour(d.timeIntervalSince1970) ? Self.hourFormat : Self.minuteFormat).string(from: d)
+  }
+
+  private static let hourFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h a"; return f }()
+  private static let minuteFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm"; return f }()
+  private static let dayFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "EEE MMM d"; return f }()
 }
 
-/// Positive = back in time. Vertical: scroll up goes back. Horizontal trackpad swipes are
-/// flipped so swiping left moves back in time. A plain mouse wheel with ⇧ held arrives as
-/// horizontal but should behave like the vertical wheel, so it isn't flipped.
+/// Positive = back in time. Vertical: scroll up goes back. A horizontal trackpad swipe drags the
+/// timeline strip under the fixed playhead: swiping right pulls earlier time into the middle.
+/// A plain mouse wheel with ⇧ held arrives as horizontal but should behave like the vertical
+/// wheel, so it's left as is.
 func playbackDelta(dy: CGFloat, dx: CGFloat, precise: Bool) -> CGFloat {
   if abs(dy) >= abs(dx) { return dy }
-  return precise ? -dx : dx
+  return dx
 }
 
 /// App icons by bundle ID, looked up once each (nil for apps that aren't installed).
