@@ -96,8 +96,8 @@ enum ClipExporter {
   static let historyFPS: Int32 = 30
   static let historyMaxSeconds = 180.0
 
-  static func historyFrameCount(_ range: ClosedRange<Double>) -> Int {
-    let seconds = min(historyMaxSeconds, (range.upperBound - range.lowerBound) / historyUnitsPerSecond)
+  static func historyFrameCount(_ range: ClosedRange<Double>, maxSeconds: Double = historyMaxSeconds) -> Int {
+    let seconds = min(maxSeconds, (range.upperBound - range.lowerBound) / historyUnitsPerSecond)
     return max(1, Int(seconds * Double(historyFPS)))
   }
 
@@ -105,8 +105,9 @@ enum ClipExporter {
   /// frame by frame into an HEVC .mp4. `progress` gets 0…1 along the way.
   @MainActor
   static func exportHistory(_ range: ClosedRange<Double>, size: CGSize, crop: CGRect?, to url: URL,
+                            maxSeconds: Double = historyMaxSeconds,
                             progress: @escaping (Double) -> Void) async throws {
-    let n = historyFrameCount(range)
+    let n = historyFrameCount(range, maxSeconds: maxSeconds)
     // At most ~1920 wide (the scene is drawn, so it's sharp at any size).
     let scale = min(2, 1920 / max(1, size.width))
     var px = CGRect(origin: .zero, size: CGSize(width: size.width * scale, height: size.height * scale))

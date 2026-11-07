@@ -356,6 +356,21 @@ final class RenderTests: XCTestCase {
     }
   }
 
+  /// The whole history, Big Bang to the welcome card, as one video: build/Opticon-history.mp4.
+  @MainActor
+  func testExportPrologueVideo() async throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_EXPORT_PROLOGUE"] == "1" else { throw XCTSkip("set OPTICON_EXPORT_PROLOGUE=1") }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/Opticon-history.mp4").standardizedFileURL
+    let range = 0...CosmicPrologue.epoch
+    let n = ClipExporter.historyFrameCount(range, maxSeconds: .infinity)
+    print("Exporting \(n) frames (\(n / Int(ClipExporter.historyFPS)) s) to \(url.path)")
+    var last = -1
+    try await ClipExporter.exportHistory(range, size: CGSize(width: 1440, height: 900), crop: nil, to: url, maxSeconds: .infinity) { done in
+      let pct = Int(done * 100)
+      if pct / 5 != last / 5 { print("… \(pct)%"); last = pct }
+    }
+  }
+
   /// The history of everything before the first recording: the middle of each chapter, the gap,
   /// and the welcome card, to build/shots/prologue-*.png.
   @MainActor
