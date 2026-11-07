@@ -2384,7 +2384,9 @@ private struct SearchPanel: View {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           .contentShape(Rectangle())
           .gesture(move)
-        TextField(model.bookmarks == nil ? "Search everything you've seen" : "Search bookmarks", text: $model.query)
+        TextField(model.bookmarks != nil ? "Search bookmarks"
+                    : model.prologue != nil ? "Search the history of the universe" : "Search everything you've seen",
+                  text: $model.query)
           .disabled(model.deleting)
           .textFieldStyle(.plain)
           .font(.system(size: 15))
