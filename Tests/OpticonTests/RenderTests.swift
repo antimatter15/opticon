@@ -356,6 +356,27 @@ final class RenderTests: XCTestCase {
     }
   }
 
+  /// The history of everything before the first recording: the middle of each chapter, the gap,
+  /// and the welcome card, to build/shots/prologue-*.png.
+  @MainActor
+  func testRenderPrologue() async throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    let model = PlaybackModel()
+    let only = ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_AT"].flatMap(Double.init)
+    var stops: [(String, Double)] = CosmicPrologue.chapters.indices.map { i in
+      ("\(i)", CosmicPrologue.starts[i] + CosmicPrologue.chapters[i].length * 0.5)
+    }
+    stops.append(("epoch", CosmicPrologue.epoch))
+    if let only { stops = [("at", only)] }
+    for (name, p) in stops {
+      model.setPrologue(p)
+      try await Task.sleep(nanoseconds: 300_000_000)
+      try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                   to: out.appendingPathComponent("prologue-\(name).png"))
+    }
+  }
+
   private func snapshot<V: View>(_ view: V, size: NSSize, to url: URL, light: Bool = true) throws {
     // build/shots may not exist yet (a fresh checkout); writing there then fails with an unhelpful
     // "InvalidTransition … failed(deinit)" error rather than "no such directory".

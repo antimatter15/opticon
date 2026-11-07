@@ -207,6 +207,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         self.settings.onboardingComplete = true
         self.settings.onboardingStep = 0  // a later "Run Setup Again" starts at the beginning
         self.onboardingWindow?.close()
+        // Show Playback where the recordings begin: the welcome card (how to get in and out of
+        // Playback), with the history of everything before it to scroll back through.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+          self?.playback.show(atBeginning: true)
+        }
       }
       onboardingWindow = makeWindow(title: "Set up Opticon", view: view, resizable: false)
       onboardingWindow?.titlebarAppearsTransparent = true

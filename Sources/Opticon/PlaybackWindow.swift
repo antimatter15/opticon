@@ -216,6 +216,50 @@ final class PlaybackModel: ObservableObject {
     return dayBookmarks.filter { $0.segmentPath == path && abs($0.time - ref.time) < 0.05 }.map(\.region)
   }
 
+  /// Before the first recording: where Playback is in the history of everything (a position on
+  /// `CosmicPrologue`'s axis), or nil while showing recordings. Scrolling back past the first frame
+  /// goes here; scrolling forward past its end comes back to the first frame.
+  @Published private(set) var prologue: Double?
+  private var prologueTask: Task<Void, Never>?
+
+  func setPrologue(_ p: Double) {
+    if p > CosmicPrologue.end {
+      guard !frames.isEmpty else { prologue = CosmicPrologue.end; return }
+      stopPrologue()
+      prologue = nil
+      seek(to: 0)
+    } else {
+      prologue = max(0, p)
+    }
+  }
+
+  /// Plays the prologue from the Big Bang to the welcome card, about a minute; any scrolling stops it.
+  func playPrologue() {
+    stopPrologue()
+    prologue = 0
+    prologueTask = Task { [weak self] in
+      var last = Date()
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 16_000_000)
+        guard let self, let p = self.prologue else { return }
+        let now = Date()
+        let dt = now.timeIntervalSince(last)
+        last = now
+        // Faster through the gap of 4.6 billion years with nothing in it.
+        let (i, _) = CosmicPrologue.locate(p)
+        let speed = CosmicPrologue.chapters[i].isGap ? 3.0 : 1.7
+        let next = min(CosmicPrologue.epoch, p + dt * speed)
+        self.prologue = next
+        if next >= CosmicPrologue.epoch { return }
+      }
+    }
+  }
+
+  func stopPrologue() {
+    prologueTask?.cancel()
+    prologueTask = nil
+  }
+
   /// Fully zoomed out, the timeline spans about a week of active time (the week up to the shown day).
   var maxTimelineSpan: TimeInterval {
     let cal = Calendar.current
@@ -292,7 +336,13 @@ final class PlaybackModel: ObservableObject {
     segmentByPath = Dictionary(relativePaths.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
     loading = false
     if frs.isEmpty { image = nil }
-    seek(to: max(0, frs.count - 1))
+    if prologue == nil {
+      seek(to: max(0, frs.count - 1))
+    } else if !frs.isEmpty {
+      // Opening on the prologue: the first frame comes next.
+      position = 0
+      requestDecode(0)
+    }
     // The timeline's runs, without waiting for the first frame to decode.
     refreshRuns()
     refreshSuggestions()
@@ -300,6 +350,10 @@ final class PlaybackModel: ObservableObject {
 
   func seek(to index: Int) {
     guard !frames.isEmpty else { return }
+    if prologue != nil {
+      stopPrologue()
+      prologue = nil
+    }
     let clamped = min(max(0, index), frames.count - 1)
     // A selection belongs to the frame it was drawn on.
     if clamped != position { selection = nil }
@@ -336,6 +390,21 @@ final class PlaybackModel: ObservableObject {
 
   /// Positive delta moves back in time.
   func scroll(delta: CGFloat, precise: Bool) {
+    if let p = prologue {
+      stopPrologue()
+      scrollAccumulator = 0
+      setPrologue(p - Double(delta) * (precise ? 0.025 : 0.5))
+      return
+    }
+    // Back past the first frame (or with nothing recorded yet): into the prologue.
+    if delta > 0, frames.isEmpty || position == 0 {
+      scrollAccumulator += delta
+      if scrollAccumulator > (precise ? 24 : 3) {
+        scrollAccumulator = 0
+        setPrologue(CosmicPrologue.end)
+      }
+      return
+    }
     // Zoomed out, each point of scrolling covers proportionally more frames.
     let zoom = CGFloat(min(1, Self.defaultTimelineSpan / timelineSpan))
     let pointsPerFrame: CGFloat = (precise ? 4 : 0.5) * zoom
@@ -1193,8 +1262,11 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     model.deleting = true
   }
 
-  func show(initialScroll: CGFloat = 0) {
+  /// `atBeginning`: open on the welcome card where the recordings begin (just after setup), with the
+  /// history of everything before it.
+  func show(initialScroll: CGFloat = 0, atBeginning: Bool = false) {
     if isVisible {
+      if atBeginning { model?.setPrologue(CosmicPrologue.epoch) }
       if initialScroll != 0 { model?.scroll(delta: initialScroll, precise: true) }
       return
     }
@@ -1209,6 +1281,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     model.bookmarkCopies = Settings.shared.bookmarkCopies
     model.dismiss = { [weak self] in self?.close() }
     model.startIndexPolling()
+    if atBeginning { model.setPrologue(CosmicPrologue.epoch) }
     self.model = model
     let panel = PlaybackPanel(
       contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -1398,6 +1471,20 @@ struct PlaybackView: View {
       }
       .animation(.easeOut(duration: 0.12), value: model.hasShownFrame)
 
+      // Before the first recording: the history of everything, and the welcome card where your
+      // recordings begin.
+      if let p = model.prologue {
+        CosmicScene(position: p)
+          .transition(.opacity)
+        let card = CosmicPrologue.cardOpacity(p)
+        if card > 0 {
+          PrologueWelcomeCard(play: { model.playPrologue() }, close: close)
+            .scaleEffect(0.96 + 0.04 * card)
+            .opacity(card)
+            .offset(y: -40)
+        }
+      }
+
       // A dark vignette around the recording's edges: you're in Playback, not looking at the live
       // screen. Under the controls, so it doesn't dim the timeline along the bottom.
       PlaybackEdgeGlow()
@@ -1430,7 +1517,7 @@ struct PlaybackView: View {
             .transition(.opacity)
         }
         Spacer(minLength: 0)
-        if !model.frames.isEmpty {
+        if !model.frames.isEmpty || model.prologue != nil {
           if model.chromeCollapsed {
             ChromeNub(model: model)
               .padding(.bottom, 10)
@@ -1440,7 +1527,7 @@ struct PlaybackView: View {
             ZStack(alignment: .bottom) {
               VStack(spacing: 10) {
                 // Speech from the Mac's audio at this moment, subtitle style (not over search results).
-                if model.bookmarks == nil, !model.captionsNow.isEmpty,
+                if model.bookmarks == nil, model.prologue == nil, !model.captionsNow.isEmpty,
                   model.hits.isEmpty || model.query.isEmpty
                     || model.selectedHit.map { model.hits.indices.contains($0) && model.hits[$0].fromCaption } == true
                 {
@@ -1457,7 +1544,13 @@ struct PlaybackView: View {
               .padding(.horizontal, 40)
               .padding(.bottom, model.bookmarks == nil ? hudHeight + 16 : 28)
               if !model.timelineHidden && model.bookmarks == nil {
-                PlaybackHUD(model: model, showCalendar: showCalendar)
+                Group {
+                  if model.prologue != nil {
+                    PrologueTimeline(model: model)
+                  } else {
+                    PlaybackHUD(model: model, showCalendar: showCalendar)
+                  }
+                }
                   .background(GeometryReader { g in
                     Color.clear
                       .onAppear { hudHeight = g.size.height }
@@ -2961,6 +3054,19 @@ private struct DayTimeline: View {
           .buttonStyle(.plain)
           .help(bookmarkHelp(b))
           .offset(x: x(b.time) - 5, y: -15)
+        }
+
+        // Just before the first recording: the way into the history of everything before it.
+        if let first = model.frames.first?.time, x(first) > 150, x(first) < geo.size.width + 150 {
+          Button { model.setPrologue(CosmicPrologue.end) } label: {
+            Label("Before your recordings", systemImage: "chevron.left")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+              .fixedSize()
+          }
+          .buttonStyle(.plain)
+          .help("Scroll back past the first recording for the history of everything")
+          .position(x: x(first) - 80, y: 17)
         }
 
         if let t = model.currentTime?.timeIntervalSince1970 {
