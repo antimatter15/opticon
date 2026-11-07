@@ -117,7 +117,7 @@ enum Artifact {
     case .textEdit: return CGSize(width: 540, height: 360)
     case .music: return CGSize(width: 520, height: 300)
     case .voiceMemo: return CGSize(width: 440, height: 260)
-    case .diff: return CGSize(width: 620, height: 340)
+    case .diff: return CGSize(width: 640, height: 400)
     case .reminders: return CGSize(width: 360, height: 360)
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
@@ -707,27 +707,102 @@ private struct WeatherApp: View {
 private struct MapsApp: View {
   let from, to, mode, eta: String
   let t: Double
+
+  /// Each journey's way, as (longitude, latitude) waypoints, unwrapped across the date line.
+  static func route(_ from: String, _ to: String) -> [(Double, Double)] {
+    switch (from, to) {
+    case ("East Africa", "Java"):
+      return [(38, 4), (41, 10), (43.4, 12.8), (46, 14), (50, 15.8), (54, 17.5), (57, 20), (58.5, 23), (60, 25.5), (64, 25.8), (67.5, 25),
+              (70.5, 22.5), (73, 19), (75, 15), (77, 11), (79, 10), (80.5, 14), (82.5, 17), (86, 20.5), (89, 22.5), (92, 22), (94.5, 18),
+              (97, 16), (98.5, 12), (99.5, 8), (101, 5), (103, 2), (104, -1), (106, -4.5), (108, -6.8), (110.5, -7.3)]
+    case ("Sunda", "Sahul (Australia)"):
+      return [(110, -7.4), (116, -8.6), (120, -9.5), (124.5, -9.8), (128, -12.5), (131, -15)]
+    case ("East Africa", "Asia"):
+      return [(38, 7), (41, 10.5), (43.4, 12.8), (46, 14), (50, 15.8), (54, 17.5), (57, 20), (58.5, 23), (60, 25.5), (64, 25.8), (67.5, 25.5),
+              (72, 25), (77, 25), (83, 25.5), (88, 25), (93, 24.5), (97, 24), (100, 23)]
+    case ("Siberia", "the Americas"):
+      return [(135, 63), (155, 65), (172, 66), (191, 66), (203, 64), (212, 60), (225, 57), (233, 51), (237, 45), (244, 39)]
+    case ("New Guinea", "Samoa"):
+      return [(147, -6), (155, -6), (160, -9), (167, -15), (178, -18), (184.5, -21), (188.3, -13.8)]
+    case ("Chang'an", "Rome"):
+      return [(108.9, 34.3), (103.8, 36.1), (94.7, 40.1), (82, 41.5), (75.9, 39.5), (67, 39.7), (59.6, 36.3), (51.4, 35.7), (44.4, 33.3),
+              (38, 35), (35.8, 34.5), (28, 35), (20, 37.5), (15.6, 38.2), (12.5, 41.9)]
+    case ("Tahiti", "Hawaii"):
+      return [(-149.4, -17.6), (-150.5, -8), (-152.5, 2), (-154.5, 12), (-155.5, 19.6)]
+    case ("Palos, Spain", "the Bahamas"):
+      return [(-6.9, 37.2), (-12, 32), (-17.2, 28.1), (-30, 27), (-50, 26.5), (-66, 25.5), (-74.5, 24.1)]
+    case ("Seville", _):  // westward around the world, home from the east (same place, a world over)
+      return [(-6, 37.4), (-17, 28), (-25, 10), (-35, -8), (-40, -23), (-55, -38), (-66, -52.5), (-75, -53), (-82, -40), (-100, -20), (-140, -5),
+              (-180, 10), (-215.2, 13.4), (-236, 10.3), (-232.6, 0.8), (-236, -9), (-250, -12), (-280, -22), (-320, -36), (-341.5, -35.5),
+              (-352, -22), (-365, -2), (-382, 12), (-380, 28), (-366, 37.4)]
+    default:
+      return [(0, 0), (20, 10)]
+    }
+  }
   var body: some View {
     let go = ease(t, 0.1, 0.85)
     ZStack(alignment: .bottom) {
       Canvas { ctx, size in
-        ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.62, green: 0.78, blue: 0.9)))
-        for k in 0..<5 {
-          let r = CGRect(x: size.width * [0.0, 0.62, 0.3, 0.75, 0.05][k], y: size.height * [0.1, 0.05, 0.55, 0.6, 0.6][k], width: size.width * [0.4, 0.4, 0.25, 0.3, 0.2][k], height: size.height * [0.45, 0.35, 0.3, 0.3, 0.3][k])
-          ctx.fill(Path(roundedRect: r, cornerRadius: 40), with: .color(Color(red: 0.93, green: 0.9, blue: 0.8)))
+        ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.66, green: 0.81, blue: 0.93)))
+        // Mercator, fitted around the route (above the card at the bottom).
+        let way = Self.route(from, to)
+        let merc = { (lat: Double) in log(tan(.pi / 4 + max(-80, min(80, lat)) * .pi / 360)) * 180 / .pi }
+        var lo = (x: way.map(\.0).min()!, y: way.map { merc($0.1) }.min()!)
+        var hi = (x: way.map(\.0).max()!, y: way.map { merc($0.1) }.max()!)
+        let minSpan = 24.0
+        if hi.x - lo.x < minSpan { let c = (lo.x + hi.x) / 2; lo.x = c - minSpan / 2; hi.x = c + minSpan / 2 }
+        if hi.y - lo.y < minSpan * 0.6 { let c = (lo.y + hi.y) / 2; lo.y = c - minSpan * 0.3; hi.y = c + minSpan * 0.3 }
+        let view = CGRect(x: 30, y: 36, width: size.width - 60, height: size.height - 36 - 96)
+        let k = min(Double(view.width) / (hi.x - lo.x), Double(view.height) / (hi.y - lo.y))
+        let cx = (lo.x + hi.x) / 2, cy = (lo.y + hi.y) / 2
+        let pt = { (lon: Double, lat: Double) in
+          CGPoint(x: Double(view.midX) + (lon - cx) * k, y: Double(view.midY) - (merc(lat) - cy) * k)
         }
-        let a = CGPoint(x: size.width * 0.2, y: size.height * 0.3), b = CGPoint(x: size.width * 0.82, y: size.height * 0.42)
-        var route = Path(); route.move(to: a); route.addQuadCurve(to: b, control: CGPoint(x: size.width * 0.5, y: size.height * 0.85))
-        ctx.stroke(route, with: .color(.white), style: StrokeStyle(lineWidth: 9, lineCap: .round))
-        ctx.stroke(route.trimmedPath(from: 0, to: go), with: .color(.blue), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+        // Visible longitudes and latitudes, to skip land far off screen (drawn again a world
+        // away when the route crosses the date line).
+        let lonLo = cx - Double(size.width) / 2 / k - 2, lonHi = cx + Double(size.width) / 2 / k + 2
+        var land = Path()
+        for shift in [-720.0, -360, 0, 360] where lonHi > -180 + shift && lonLo < 180 + shift {
+          for poly in WorldLand.polygons {
+            guard let first = poly.points.first, first.0 + shift > lonLo - 20, first.0 + shift < lonHi + 20 else { continue }
+            land.addLines(poly.points.map { pt($0.0 + shift, $0.1) })
+            land.closeSubpath()
+          }
+        }
+        ctx.fill(land, with: .color(Color(red: 0.94, green: 0.92, blue: 0.86)))
+        ctx.stroke(land, with: .color(Color(red: 0.82, green: 0.8, blue: 0.72).opacity(0.0)), lineWidth: 0.5)
+        // The route, smoothed through its waypoints.
+        let ps = way.map { pt($0.0, $0.1) }
+        var route = Path()
+        route.move(to: ps[0])
+        for n in 1..<ps.count {
+          if n == ps.count - 1 { route.addQuadCurve(to: ps[n], control: n > 1 ? ps[n - 1] : ps[n]) ; break }
+          let mid = CGPoint(x: (ps[n].x + ps[n + 1].x) / 2, y: (ps[n].y + ps[n + 1].y) / 2)
+          if n == 1 { route.addLine(to: CGPoint(x: (ps[0].x + ps[1].x) / 2, y: (ps[0].y + ps[1].y) / 2)) }
+          route.addQuadCurve(to: mid, control: ps[n])
+        }
+        let sea = mode != "Walking" && mode != "Caravan"
+        ctx.stroke(route, with: .color(.white), style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round))
+        ctx.stroke(route, with: .color(Color.blue.opacity(0.18)), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round, dash: sea ? [2, 9] : []))
+        ctx.stroke(route.trimmedPath(from: 0, to: go), with: .color(.blue), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+        let a = ps.first!, b = ps.last!
         ctx.fill(Path(ellipseIn: CGRect(x: a.x - 7, y: a.y - 7, width: 14, height: 14)), with: .color(.green))
         ctx.fill(Path(ellipseIn: CGRect(x: b.x - 7, y: b.y - 7, width: 14, height: 14)), with: .color(.red))
         if let tip = route.trimmedPath(from: 0, to: max(0.001, go)).currentPoint {
           ctx.fill(Path(ellipseIn: CGRect(x: tip.x - 9, y: tip.y - 9, width: 18, height: 18)), with: .color(.white))
           ctx.fill(Path(ellipseIn: CGRect(x: tip.x - 6, y: tip.y - 6, width: 12, height: 12)), with: .color(.blue))
         }
-        ctx.draw(Text(from).font(.system(size: 12, weight: .semibold)).foregroundColor(.black), at: CGPoint(x: a.x, y: a.y - 18))
-        ctx.draw(Text(to).font(.system(size: 12, weight: .semibold)).foregroundColor(.black), at: CGPoint(x: b.x, y: b.y - 18))
+        func label(_ text: String, at p: CGPoint, below: Bool) {
+          let t = ctx.resolve(Text(text).font(.system(size: 12, weight: .semibold)).foregroundColor(.black))
+          let m = t.measure(in: CGSize(width: 300, height: 40))
+          let c = CGPoint(x: min(max(p.x, m.width / 2 + 8), size.width - m.width / 2 - 8), y: p.y + (below ? 20 : -20))
+          ctx.fill(Path(roundedRect: CGRect(x: c.x - m.width / 2 - 6, y: c.y - m.height / 2 - 2, width: m.width + 12, height: m.height + 4), cornerRadius: 6),
+                   with: .color(.white.opacity(0.85)))
+          ctx.draw(t, at: c)
+        }
+        let loop = hypot(a.x - b.x, a.y - b.y) < 30
+        label(from, at: a, below: false)
+        if !loop { label(to, at: b, below: b.y > a.y) }
       }
       HStack(spacing: 12) {
         Image(systemName: mode == "Walking" ? "figure.walk" : mode == "Caravan" ? "shippingbox.fill" : mode == "Around the world" ? "globe" : "sailboat.fill")
@@ -1064,34 +1139,104 @@ private struct VoiceMemoApp: View {
 private struct DiffApp: View {
   let a, b, verdict: String
   let t: Double
+
+  /// Runs of lines: the same on both sides, or a difference (changed, deleted from the left, or
+  /// inserted on the right) with how many lines it takes on each side.
+  private enum Run { case same(Int), change(Int, Int) }
+  private static let runs: [Run] = [.same(3), .change(1, 1), .same(2), .change(2, 0), .same(3), .change(0, 1), .same(2), .change(1, 1), .same(2)]
+  private static let bases = Array("ACGT")
+  /// A line of sequence, the same on both sides for a given seed.
+  private static func line(_ seed: Int) -> [Character] {
+    (0..<34).map { k in
+      var h = UInt64(seed * 1000 + k + 1) &* 0x9E37_79B9_7F4A_7C15
+      h ^= h >> 29; h = h &* 0xBF58_476D_1CE4_E5B9; h ^= h >> 32
+      return bases[Int(h % 4)]
+    }
+  }
+
   var body: some View {
-    let bases = Array("ACGT")
     VStack(spacing: 0) {
-      HStack(spacing: 1) {
-        Text(a).frame(maxWidth: .infinity); Text(b).frame(maxWidth: .infinity)
+      HStack {
+        Label("4 differences", systemImage: "arrow.left.arrow.right").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+        Spacer()
+        Text("Actions: Choose left").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
       }
-      .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white).padding(6).background(Color(white: 0.22))
-      HStack(spacing: 1) {
-        ForEach(0..<2, id: \.self) { side in
-          VStack(alignment: .leading, spacing: 2) {
-            ForEach(0..<12, id: \.self) { row in
-              let differs = row == 4 || row == 9
-              let line = (0..<36).map { k -> Character in
-                let i = (row * 37 + k * 13) % 4
-                return differs && side == 1 && k % 9 == 3 ? bases[(i + 1) % 4] : bases[i]
-              }
-              Text(String(line)).font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(differs ? Color.orange : .white.opacity(0.8))
-                .background(differs ? Color.orange.opacity(0.15) : .clear)
-                .opacity(ease(t, 0.03 * Double(row), 0.03 * Double(row) + 0.1))
-            }
-          }
-          .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 10).padding(.vertical, 6).background(Color(white: 0.2))
+      HStack(spacing: 0) {
+        Text(a).frame(maxWidth: .infinity)
+        Color.clear.frame(width: 44, height: 1)
+        Text(b).frame(maxWidth: .infinity)
+      }
+      .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).padding(.vertical, 4).background(Color(white: 0.16))
+      Canvas { ctx, size in draw(&ctx, size) }
+        .background(Color(white: 0.1))
+      Text(verdict).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).padding(10)
+        .frame(maxWidth: .infinity).background(Color(white: 0.18)).opacity(ease(t, 0.7, 0.8))
+    }
+  }
+
+  private func draw(_ ctx: inout GraphicsContext, _ size: CGSize) {
+    let gutter: CGFloat = 44, rowH: CGFloat = 15, top: CGFloat = 8
+    let pane = (size.width - gutter) / 2
+    let leftX: CGFloat = 0, rightX = pane + gutter
+    let font = Font.system(size: 10.5, design: .monospaced)
+    let charW = ctx.resolve(Text("A").font(font)).measure(in: CGSize(width: 50, height: 50)).width
+    let numW: CGFloat = 26
+    let blue = Color(red: 0.35, green: 0.55, blue: 1), red = Color(red: 1, green: 0.35, blue: 0.35), green = Color(red: 0.3, green: 0.8, blue: 0.4)
+    ctx.fill(Path(CGRect(x: pane, y: 0, width: gutter, height: size.height)), with: .color(Color(white: 0.16)))
+    func text(_ chars: [Character], x: CGFloat, y: CGFloat, number: Int, color: Color, marks: Set<Int> = [], mark: Color = .clear) {
+      ctx.draw(Text("\(number)").font(.system(size: 9).monospacedDigit()).foregroundColor(.white.opacity(0.3)),
+               at: CGPoint(x: x + numW - 4, y: y + rowH / 2), anchor: .trailing)
+      for m in marks {
+        ctx.fill(Path(roundedRect: CGRect(x: x + numW + 4 + CGFloat(m) * charW - 0.5, y: y + 1, width: charW + 1, height: rowH - 2), cornerRadius: 2), with: .color(mark))
+      }
+      ctx.draw(Text(String(chars)).font(font).foregroundColor(color), at: CGPoint(x: x + numW + 4, y: y + rowH / 2), anchor: .leading)
+    }
+    var l = 0, r = 0, seed = 0, diff = 0
+    for run in Self.runs {
+      switch run {
+      case .same(let n):
+        for _ in 0..<n {
+          let chars = Self.line(seed)
+          text(chars, x: leftX, y: top + CGFloat(l) * rowH, number: l + 1, color: .white.opacity(0.75))
+          text(chars, x: rightX, y: top + CGFloat(r) * rowH, number: r + 1, color: .white.opacity(0.75))
+          l += 1; r += 1; seed += 1
         }
+      case let .change(nl, nr):
+        // Each difference lights up in turn.
+        let shown = ease(t, 0.08 + 0.14 * Double(diff), 0.16 + 0.14 * Double(diff))
+        diff += 1
+        let color = nl == 0 ? green : nr == 0 ? red : blue
+        let ly0 = top + CGFloat(l) * rowH, ly1 = ly0 + CGFloat(nl) * rowH
+        let ry0 = top + CGFloat(r) * rowH, ry1 = ry0 + CGFloat(nr) * rowH
+        if nl > 0 { ctx.fill(Path(CGRect(x: leftX, y: ly0, width: pane, height: ly1 - ly0)), with: .color(color.opacity(0.22 * shown))) }
+        if nr > 0 { ctx.fill(Path(CGRect(x: rightX, y: ry0, width: pane, height: ry1 - ry0)), with: .color(color.opacity(0.22 * shown))) }
+        // Where one side has nothing, a line marks where the lines would go.
+        if nl == 0 { ctx.fill(Path(CGRect(x: leftX, y: ly0 - 1, width: pane, height: 2)), with: .color(color.opacity(shown))) }
+        if nr == 0 { ctx.fill(Path(CGRect(x: rightX, y: ry0 - 1, width: pane, height: 2)), with: .color(color.opacity(shown))) }
+        // The connector across the gutter: the left side's span curving into the right's.
+        var band = Path()
+        let gl = pane, gr = pane + gutter, mid = pane + gutter / 2
+        band.move(to: CGPoint(x: gl, y: ly0 - (nl == 0 ? 1 : 0)))
+        band.addCurve(to: CGPoint(x: gr, y: ry0 - (nr == 0 ? 1 : 0)), control1: CGPoint(x: mid, y: ly0), control2: CGPoint(x: mid, y: ry0))
+        band.addLine(to: CGPoint(x: gr, y: ry1 + (nr == 0 ? 1 : 0)))
+        band.addCurve(to: CGPoint(x: gl, y: ly1 + (nl == 0 ? 1 : 0)), control1: CGPoint(x: mid, y: ry1), control2: CGPoint(x: mid, y: ly1))
+        band.closeSubpath()
+        ctx.fill(band, with: .color(color.opacity(0.35 * shown)))
+        ctx.stroke(band, with: .color(color.opacity(0.9 * shown)), lineWidth: 1)
+        // Changed lines differ by a letter or two (a point mutation); deleted and inserted ones
+        // are whole stretches.
+        for n in 0..<max(nl, nr) {
+          let chars = Self.line(seed)
+          var other = chars
+          let marks: Set<Int> = nl > 0 && nr > 0 ? [(seed * 7) % 30 + 2, (seed * 11) % 30 + 3] : []
+          for m in marks { other[m] = Self.bases[(Self.bases.firstIndex(of: chars[m])! + 2) % 4] }
+          if n < nl { text(chars, x: leftX, y: ly0 + CGFloat(n) * rowH, number: l + n + 1, color: .white.opacity(0.9), marks: marks, mark: color.opacity(0.55 * shown)) }
+          if n < nr { text(nl > 0 ? other : chars, x: rightX, y: ry0 + CGFloat(n) * rowH, number: r + n + 1, color: .white.opacity(0.9), marks: marks, mark: color.opacity(0.55 * shown)) }
+          seed += 1
+        }
+        l += nl; r += nr
       }
-      .background(Color(white: 0.12))
-      Text(verdict).font(.system(size: 18, weight: .semibold)).foregroundStyle(.white).padding(12)
-        .frame(maxWidth: .infinity).background(Color(white: 0.18)).opacity(ease(t, 0.5, 0.65))
     }
   }
 }
