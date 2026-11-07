@@ -29,6 +29,10 @@ enum Artifact {
   case diff(String, String, String)
   case reminders(String, [String])
   case preview(String, photo: String)
+  /// A video call: participants (symbol, name), and a chat line.
+  case call(String, [(String, String)], String)
+  /// Mail: from, subject, body.
+  case mail(String, String, String)
 
   var title: String {
     switch self {
@@ -52,6 +56,8 @@ enum Artifact {
     case .diff: return "FileMerge"
     case .reminders: return "Reminders"
     case .preview(let t, _): return t
+    case .call(let t, _, _): return t
+    case .mail: return "Mail"
     }
   }
 
@@ -76,6 +82,8 @@ enum Artifact {
     case .voiceMemo: return CGSize(width: 440, height: 260)
     case .diff: return CGSize(width: 620, height: 340)
     case .reminders: return CGSize(width: 360, height: 360)
+    case .call: return CGSize(width: 600, height: 420)
+    case .mail: return CGSize(width: 620, height: 380)
     }
   }
 }
@@ -100,7 +108,6 @@ enum Artifacts {
       7: .photo("stromatolites", title: "Stromatolites", date: "Living today; the oldest fossils 3.48 billion years old", place: "Shark Bay, Western Australia"),
       11: .update("Photosynthesis", "2.0 (oxygenic)", ["Splits water to get electrons", "Releases oxygen as a by-product", "Known issue: oxygen may poison most existing life"]),
       13: .photo("bif", title: "Banded iron", date: "Laid down ~2.4 billion years ago", place: "Iron rusted out of the oceans"),
-      14: .weather("Earth", from: 15, to: -40, cold: true, "Huronian glaciation: ice reaches the tropics"),
     ],
     12: [
       0: .update("Cell", "2.0 (eukaryote)", ["Adds mitochondria for power", "Adds a nucleus to hold the DNA", "Supports cells up to 10,000× larger"]),
@@ -143,7 +150,7 @@ enum Artifacts {
       10: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
       11: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
       12: .finder("Tools", tools17b, preview: "handaxe"),
-      14: .diff("you.genome (non-African ancestry)", "neanderthal.genome", "~2% inherited from Neanderthals"),
+      14: .call("Eurasia, ~50,000 years ago", [("figure.stand", "Homo sapiens"), ("figure.stand", "Neanderthal"), ("figure.stand", "Denisovan"), ("figure.child", "Their children")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
       15: .finder("Tools", tools17c, preview: "handaxe"),
       18: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
       19: .photo("chauvet", title: "Chauvet Cave paintings (replica)", date: "~36,000 years old", place: "Ardèche, France"),
@@ -202,6 +209,7 @@ enum Artifacts {
       7: .textEdit("relativity", "E = mc²"),
       13: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
       15: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
+      17: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
       18: .voiceMemo("Sputnik 1"),
       20: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
       21: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
@@ -313,6 +321,8 @@ struct ArtifactView: View {
     case let .diff(a, b, verdict): DiffApp(a: a, b: b, verdict: verdict, t: t)
     case let .reminders(list, items): RemindersApp(list: list, items: items, t: t)
     case let .preview(doc, photo): PreviewApp(doc: doc, photo: photo, t: t)
+    case let .call(_, people, chat): CallApp(people: people, chat: chat, t: t)
+    case let .mail(from, subject, body): MailApp(from: from, subject: subject, text: body, t: t)
     }
   }
 }
@@ -1039,6 +1049,157 @@ private struct PreviewApp: View {
   }
 }
 
+private struct CallApp: View {
+  let people: [(String, String)]
+  let chat: String
+  let t: Double
+  var body: some View {
+    let speaker = Int(t * 8) % max(1, people.count)
+    VStack(spacing: 8) {
+      LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+        ForEach(Array(people.enumerated()), id: \.offset) { k, p in
+          let joined = t > 0.05 + 0.12 * Double(k)
+          ZStack(alignment: .bottomLeading) {
+            RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.2))
+            if joined {
+              Image(systemName: p.0).font(.system(size: 60)).foregroundStyle([Color(red: 0.75, green: 0.55, blue: 0.4), Color(red: 0.6, green: 0.55, blue: 0.5), Color(red: 0.55, green: 0.5, blue: 0.6), Color(red: 0.7, green: 0.55, blue: 0.48)][k % 4])
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+              Text("Joining…").font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            HStack(spacing: 4) {
+              Image(systemName: k == speaker && joined ? "mic.fill" : "mic.slash.fill").font(.system(size: 9))
+              Text(p.1).font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 3).background(Capsule().fill(.black.opacity(0.5))).padding(6)
+          }
+          .overlay(RoundedRectangle(cornerRadius: 8).stroke(k == speaker && joined ? Color.green : .clear, lineWidth: 2))
+          .frame(height: 140)
+        }
+      }
+      HStack {
+        Text(chat).font(.system(size: 12)).foregroundStyle(.white)
+          .padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.8)))
+          .opacity(smooth(t, 0.6, 0.75))
+        Spacer()
+      }
+      HStack(spacing: 16) {
+        ForEach(["mic.fill", "video.fill", "rectangle.on.rectangle", "message.fill"], id: \.self) { s in
+          Image(systemName: s).font(.system(size: 14)).foregroundStyle(.white).frame(width: 34, height: 34).background(Circle().fill(Color(white: 0.25)))
+        }
+        Text("Leave").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(Capsule().fill(.red))
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(white: 0.1))
+  }
+}
+
+private struct MailApp: View {
+  let from, subject, text: String
+  let t: Double
+  var body: some View {
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array([(from, subject, true), ("Caltech", "Lab budget", false), ("Ethyl Corp.", "Re: your lead claims", false)].enumerated()), id: \.offset) { k, m in
+          VStack(alignment: .leading, spacing: 2) {
+            HStack {
+              if m.2 && t < 0.2 { Circle().fill(.blue).frame(width: 7, height: 7) }
+              Text(m.0).font(.system(size: 12, weight: .semibold))
+              Spacer()
+              Text("1956").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            Text(m.1).font(.system(size: 11)).foregroundStyle(.secondary)
+          }
+          .foregroundStyle(.white)
+          .padding(10)
+          .background(k == 0 && t >= 0.2 ? Color.accentColor.opacity(0.6) : Color.clear)
+        }
+        Spacer()
+      }
+      .frame(width: 220)
+      .background(Color(white: 0.15))
+      VStack(alignment: .leading, spacing: 10) {
+        Text(subject).font(.system(size: 18, weight: .bold))
+        Text("From: \(from)").font(.system(size: 11)).foregroundStyle(.secondary)
+        Divider()
+        Text(text).font(.system(size: 14)).lineSpacing(4)
+        Spacer()
+      }
+      .foregroundStyle(.white)
+      .padding(16)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(Color(white: 0.11))
+      .opacity(smooth(t, 0.2, 0.35))
+    }
+  }
+}
+
+/// Earth's conditions through Microbial Earth, in a Weather window that stays open the whole chapter:
+/// temperature, sky, oxygen, UV and the young Sun, changing event by event.
+struct EarlyWeatherView: View {
+  let event: Int
+  let lu: Double
+
+  /// Per event of Microbial Earth: mean temperature (°C, rough), sky, O₂, UV index.
+  private static let states: [(temp: Double, sky: String, symbol: String, o2: String, uv: String)] = [
+    (40, "Hazy", "sun.haze.fill", "none", "Extreme"),           // origin of life
+    (40, "Hazy", "sun.haze.fill", "none", "Extreme"),           // LUCA
+    (38, "Hazy", "sun.haze.fill", "none", "Extreme"),
+    (38, "Hazy", "sun.haze.fill", "none", "Extreme"),
+    (45, "Meteor showers", "sparkles", "none", "Extreme"),      // bombardment
+    (35, "Hazy", "sun.haze.fill", "none", "Extreme"),
+    (35, "Hazy", "sun.haze.fill", "none", "Extreme"),
+    (32, "Hazy", "sun.haze.fill", "none", "Extreme"),
+    (32, "Methane haze", "smoke.fill", "none", "Extreme"),      // anoxygenic photosynthesis
+    (30, "Methane haze", "smoke.fill", "none", "Extreme"),
+    (28, "Methane haze", "smoke.fill", "none", "Extreme"),
+    (26, "Methane haze", "smoke.fill", "trace", "Extreme"),     // cyanobacteria
+    (25, "Methane haze", "smoke.fill", "trace", "Extreme"),
+    (20, "Clearing", "sun.max.fill", "~1%", "Very high"),       // Great Oxidation
+    (-40, "Snow", "snowflake", "~1%", "High"),                  // Huronian
+    (15, "Clear", "sun.max.fill", "~1%", "Low"),                // ozone layer
+  ]
+
+  var body: some View {
+    let s = Self.states
+    let a = s[min(event, s.count - 1)]
+    let prev = s[max(0, min(event, s.count - 1) - 1)]
+    let temp = Int((prev.temp + (a.temp - prev.temp) * smooth(lu, 0.05, 0.6)).rounded())
+    let cold = a.temp < 0
+    VStack(spacing: 4) {
+      Text("Earth").font(.system(size: 20, weight: .medium))
+      Text("\(temp)°").font(.system(size: 60, weight: .thin)).monospacedDigit()
+      Label(a.sky, systemImage: a.symbol).font(.system(size: 13, weight: .medium))
+      Spacer(minLength: 6)
+      VStack(spacing: 8) {
+        row("aqi.medium", "Oxygen", a.o2)
+        row("sun.max.trianglebadge.exclamationmark", "UV index", a.uv)
+        row("sun.min.fill", "Sun", "~80% of today's brightness")
+        row("drop.fill", "Oceans", "global, iron-rich" + (event >= 13 ? ", rusting" : ""))
+      }
+      .padding(12)
+      .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.15)))
+    }
+    .foregroundStyle(.white)
+    .padding(16)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(LinearGradient(colors: cold ? [Color(red: 0.45, green: 0.6, blue: 0.85), Color(red: 0.75, green: 0.85, blue: 0.95)]
+                                             : event >= 13 ? [Color(red: 0.3, green: 0.55, blue: 0.9), Color(red: 0.55, green: 0.75, blue: 0.95)]
+                                             : [Color(red: 0.8, green: 0.55, blue: 0.35), Color(red: 0.9, green: 0.72, blue: 0.5)],
+                               startPoint: .top, endPoint: .bottom))
+  }
+
+  private func row(_ symbol: String, _ label: String, _ value: String) -> some View {
+    HStack {
+      Label(label, systemImage: symbol).font(.system(size: 11)).opacity(0.85)
+      Spacer()
+      Text(value).font(.system(size: 12, weight: .semibold))
+    }
+  }
+}
+
 // MARK: - Earth and Moon
 
 /// The young Earth through the Earth and Moon chapter (`u` from 0 to 1): it grows from colliding
@@ -1059,23 +1220,31 @@ struct EarthBirthView: View {
     TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
       Canvas { ctx, size in
         let time = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 10_000)
-        draw(ctx, size, time)
+        Self.paint(ctx, size, u: u, time: time)
       }
     }
-    .background(Color(red: 0.01, green: 0.02, blue: 0.05))
+    .background(Color(red: 0.03, green: 0.05, blue: 0.12))
+  }
+
+  /// Draws the young Earth at `u` (1 = oceans, as the globe shows it until the reconstructions begin).
+  static func paint(_ ctx: GraphicsContext, _ size: CGSize, u: Double, time: Double, stars: Bool = true) {
+    EarthBirthView(u: u).draw(ctx, size, time, stars: stars)
   }
 
   private func disc(_ ctx: GraphicsContext, _ c: CGPoint, _ r: CGFloat, _ shading: GraphicsContext.Shading) {
     ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: shading)
   }
 
-  private func draw(_ ctx: GraphicsContext, _ size: CGSize, _ time: Double) {
+  private func draw(_ ctx: GraphicsContext, _ size: CGSize, _ time: Double, stars: Bool) {
     let w = size.width, h = size.height
-    for k in 0..<80 {
+    for k in 0..<(stars ? 80 : 0) {
       disc(ctx, CGPoint(x: w * Self.noise(k, 1), y: h * Self.noise(k, 2)), 0.6 + CGFloat(Self.noise(k, 3)), .color(.white.opacity(0.25 + 0.5 * Self.noise(k, 4))))
     }
-    let c = CGPoint(x: w * 0.5, y: h * 0.5)
-    let R0 = min(w, h) * 0.3
+    // Once the window has shrunk into the corner, the planet grows to just the size and place of the
+    // globe that takes over in the next chapter, so the hand-off is seamless.
+    let shrunk = smooth(u, 0.4, 0.5)
+    let c = CGPoint(x: w * 0.5, y: h * 0.5 - 2 * CGFloat(shrunk))
+    let R0 = min(w, h) * CGFloat(0.3 + 0.11 * shrunk)
     let grow = smooth(u, 0, 0.18)
     let R = R0 * CGFloat(0.65 + 0.35 * grow)
     let cool = smooth(u, 0.45, 0.75), oceans = smooth(u, 0.78, 0.96)
@@ -1096,7 +1265,7 @@ struct EarthBirthView: View {
 
     // The Moon, when it's behind the Earth.
     let moonAngle = 2.3 + (u - 0.4) * 9
-    let moonDist = R0 * CGFloat(1.75 + 0.6 * smooth(u, 0.45, 1))
+    let moonDist = R0 * CGFloat(1.75 + 0.6 * smooth(u, 0.45, 1)) * CGFloat(1 - 0.38 * shrunk)
     let moonPos = CGPoint(x: c.x + CGFloat(cos(moonAngle)) * moonDist, y: c.y + CGFloat(sin(moonAngle)) * moonDist * 0.35)
     let moonR = R0 * 0.27 * CGFloat(smooth(u, 0.38, 0.44))
     let moonBehind = sin(moonAngle) < 0

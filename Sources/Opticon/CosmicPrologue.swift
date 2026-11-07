@@ -36,6 +36,7 @@ enum CosmicPrologue {
     var fixedLength: Double?
 
     var isGap: Bool { if case .gap = scene { return true } else { return false } }
+    var isEarth: Bool { if case .earth = scene { return true } else { return false } }
     var length: Double { fixedLength ?? events.reduce(0) { $0 + $1.weight } * CosmicPrologue.unit }
   }
 
@@ -428,6 +429,8 @@ private enum WinContent {
   case artifact(Artifact, Double)
   /// The Earth and Moon chapter's globe, `u` of the way through it.
   case earthBirth(Double)
+  /// Microbial Earth's Weather window: event, how far through it.
+  case weather11(Int, Double)
   case map(Int, Int, Double)
   case gadget(Int, Int, Double)
 }
@@ -482,6 +485,7 @@ private struct SceneFrame {
   var note: Note?
   /// A wallpaper gradient (top-left to bottom-right) and a big faint emblem on it.
   var gradient: [Color]?
+  var gradientAlpha = 1.0
   var emblem: String?
   /// Frost over everything (ice ages), a red flash (extinctions), an incoming asteroid (0...1).
   var frost = 0.0
@@ -613,6 +617,19 @@ private enum Scenes {
     if case .events(let colors) = chapter.scene { f.gradient = colors }
     f.emblem = chapter.symbol
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
+    if i > 0, CosmicPrologue.chapters[i - 1].isEarth {
+      // Straight on from the Earth and Moon (no crossfade): space gives way to this chapter's
+      // backdrop, and the last chapter's windows fade out.
+      let u = (p - CosmicPrologue.starts[i]) / CosmicPrologue.chapters[i].length
+      f.gradientAlpha = smooth(u, 0, 0.06)
+      f.stars = 0.8 * (1 - f.gradientAlpha)
+      let fade = 1 - smooth(u, 0, 0.03)
+      if fade > 0 {
+        var previous = SceneFrame()
+        addArtifact(&previous, i - 1, CosmicPrologue.chapters[i - 1].events.count - 1, 1, s)
+        f.windows += previous.windows.map { var w = $0; w.opacity *= fade; return w }
+      }
+    }
     addArtifact(&f, i, k, lu, s)
     if Diorama.hasMap(i) {
       let mr = s.map
@@ -626,15 +643,35 @@ private enum Scenes {
     return f
   }
 
-  /// The current event's app window (if it has one), opening in the middle of the scene, and its
-  /// desktop notification (if it has one).
+  /// The chapter's app windows so far, stacked on the desktop with some overlap (the newest on top,
+  /// opening as its event begins; up to four, the oldest fading as new ones arrive), and the current
+  /// event's notification. In Microbial Earth a Weather window stays open the whole time.
   static func addArtifact(_ f: inout SceneFrame, _ i: Int, _ k: Int, _ lu: Double, _ s: Stage) {
-    if let a = Artifacts.table[i]?[k] {
-      let wr = s.world
-      let scale = min(1, min(wr.width / a.size.width, wr.height / a.size.height))
-      let open = smooth(lu, 0, 0.1)
-      f.windows.append(Win(id: "artifact\(i)-\(k)", title: a.title, center: CGPoint(x: wr.midX, y: wr.midY), size: a.size,
-                           content: .artifact(a, lu), opacity: open, scale: scale * (0.94 + 0.06 * open)))
+    let wr = s.world
+    var left = wr.minX
+    if i == 11 {
+      let size = CGSize(width: 260, height: 400)
+      let scale = min(1, (wr.height - 20) / size.height)
+      f.windows.append(Win(id: "weather11", title: "Weather", center: CGPoint(x: wr.minX + size.width * scale / 2 + 6, y: wr.minY + size.height * scale / 2 + 10),
+                           size: size, content: .weather11(k, lu), scale: scale))
+      left = wr.minX + size.width * scale + 24
+    }
+    let events = (Artifacts.table[i] ?? [:]).keys.filter { $0 <= k }.sorted()
+    let shown = Array(events.suffix(5))
+    for (n, e) in shown.enumerated() {
+      guard let a = Artifacts.table[i]?[e] else { continue }
+      let current = e == k
+      let t = current ? lu : 1
+      // Cascade by its place in the chapter, so each window keeps its spot as new ones pile on.
+      let slot = (Artifacts.table[i]?.keys.filter { $0 < e }.count ?? 0) % 5
+      let x0 = left + 18 + CGFloat(slot) * 30, y0 = wr.minY + 14 + CGFloat(slot) * 34
+      let scale = min(1, min((wr.maxX - x0 - 6) / a.size.width, (wr.maxY - y0 - 6) / a.size.height))
+      let open = current ? smooth(lu, 0, 0.1) : 1
+      // The oldest of five fades away as the newest opens.
+      let fading = shown.count == 5 && n == 0 ? 1 - smooth(lu, 0, 0.15) : 1
+      let w = a.size.width * scale, h = a.size.height * scale
+      f.windows.append(Win(id: "artifact\(i)-\(e)", title: a.title, center: CGPoint(x: x0 + w / 2, y: y0 + h / 2), size: a.size,
+                           content: .artifact(a, t), opacity: open * fading, scale: scale * (0.94 + 0.06 * open)))
     }
     if let n = Artifacts.notifications[i]?[k] {
       f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.9, 1)))
@@ -1101,7 +1138,8 @@ struct CosmicScene: View {
           SceneLayer(frame: Scenes.frame(i, u, position, stage), stage: stage, clock: clock)
           // A quick crossfade from the end of the chapter before.
           let fade = min(0.05, 1.2 / CosmicPrologue.chapters[i].length)
-          if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap {
+          // (Not from the Earth and Moon: its globe carries straight on into the next chapter.)
+          if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap, !CosmicPrologue.chapters[i - 1].isEarth {
             SceneLayer(frame: Scenes.frame(i - 1, 1, CosmicPrologue.starts[i] - 0.001, stage), stage: stage, clock: clock)
               .opacity(1 - u / fade)
           }
@@ -1150,7 +1188,7 @@ private struct SceneLayer: View {
         .compositingGroup()
       }
       if let g = frame.gradient {
-        LinearGradient(colors: g, startPoint: .topLeading, endPoint: .bottomTrailing)
+        LinearGradient(colors: g, startPoint: .topLeading, endPoint: .bottomTrailing).opacity(frame.gradientAlpha)
       }
       if let e = frame.emblem {
         Image(systemName: e).font(.system(size: 300)).foregroundStyle(.white.opacity(0.05))
@@ -1413,6 +1451,8 @@ private struct WindowContentView: View {
       ArtifactView(artifact: a, t: t)
     case .earthBirth(let u):
       EarthBirthView(u: u)
+    case let .weather11(k, lu):
+      EarlyWeatherView(event: k, lu: lu)
     case .map(let chapter, let event, let lu):
       DioramaMap(chapter: chapter, event: event, lu: lu)
     case .gadget(let chapter, let event, let lu):

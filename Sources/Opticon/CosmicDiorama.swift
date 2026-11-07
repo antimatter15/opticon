@@ -600,16 +600,28 @@ struct DioramaMap: View {
     }
 
     // Land: today's, or reconstructed for the time, crossfading between 10-million-year slices.
-    let land = Color(red: 0.5, green: 0.55, blue: 0.35)
+    // Bare rock until plants reach land (~470 Ma), green once forests have spread (~380 Ma).
+    let green = 1 - smooth(ma, 380, 480)
+    let rgb = (0.55 - 0.05 * green, 0.45 + 0.1 * green, 0.35)
+    let land = Color(red: rgb.0, green: rgb.1, blue: rgb.2)
     if human {
       ctx.fill(g.path(Self.present), with: .color(land))
     } else if slices != nil {
       // Sampled from the reconstructed land masks, blending between slices as time moves.
       let px = Int(r * 2)
       if let img = PaleoCoastlines.globeImage(ma: ma, view: g.view, east: g.east, north: g.north, size: px,
-                                              color: (0.5, 0.55, 0.35), opacity: known ? 1 : 0.3) {
+                                              color: rgb, opacity: known ? 1 : 0.3) {
         ctx.draw(Image(decorative: img, scale: 1), in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
       }
+    }
+
+    // Before the reconstructions begin (1 billion years ago): the same young, ocean-covered Earth the
+    // Earth and Moon chapter ended on (Moon and all), blending into the reconstructed continents.
+    let early = human ? 0 : smooth(ma, Double(PaleoCoastlines.oldest), Double(PaleoCoastlines.oldest) + 150)
+    if early > 0 {
+      var layer = ctx
+      layer.opacity = early
+      EarthBirthView.paint(layer, size, u: 1, time: time, stars: false)
     }
 
     // Ice, impacts, routes, empires, plagues, places.
@@ -679,7 +691,9 @@ struct DioramaMap: View {
     // Caption: the time and, in deep time, the supercontinent of the day.
     var caption: String?
     if !human {
-      if !known {
+      if early >= 1 {
+        caption = nil
+      } else if !known {
         caption = "Before 1 billion years ago: not reconstructed"
       } else {
         let name = ma >= 750 ? "Rodinia" : ma >= 600 ? "Rodinia breaking up" : ma > 335 ? "Gondwana" : ma >= 175 ? "Pangaea" : ma >= 100 ? "Pangaea breaking up" : nil
