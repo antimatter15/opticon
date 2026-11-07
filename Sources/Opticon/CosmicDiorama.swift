@@ -500,7 +500,7 @@ struct DioramaState {
               st.focus = (-15, max(st.focus?.weight ?? 0, smooth(lu, 0, 0.2)))
             }
           case .bombard: if current { st.bombard = lu }
-          case .core: st.core = prog
+          case .core: st.core = current ? smooth(lu, 0.05, 0.3) * (1 - smooth(lu, 0.85, 1)) : 0
           case .iceCaps: st.iceCaps = current ? bump : 0
           case .collide(let name):
             st.collide = (name, prog)
@@ -1323,63 +1323,40 @@ private extension Diorama.Thing {
 
 // MARK: - The map
 
-/// Drifting continents (up to the age of mammals), or the world map with routes, empires and plagues.
+/// The Earth as a globe beside each world. Up to the age of mammals it shows the continents where
+/// they were at the moment shown (reconstructed coastlines, drifting as time moves); in the human
+/// era, today's coastlines with routes, empires and plagues drawn on it. It turns to face what's
+/// happening.
 struct DioramaMap: View {
   let chapter: Int
   let event: Int
   let lu: Double
+
+  /// Today's coastlines as unit vectors.
+  private static let present: [[SIMD3<Double>]] = WorldLand.polygons.map { $0.points.map { PaleoCoastlines.vector($0.0, $0.1) } }
 
   var body: some View {
     TimelineView(.animation(minimumInterval: 1.0 / 20)) { tl in
       Canvas { ctx, size in
         let st = DioramaState.build(chapter, event, lu)
         let time = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 10_000)
-        if Diorama.geologic(chapter) { globe(ctx, size, st, time) } else { world(ctx, size, st, time) }
+        draw(ctx, size, st, time)
       }
     }
-    .background(Color(red: 0.05, green: 0.12, blue: 0.25))
+    .background(Color(red: 0.03, green: 0.05, blue: 0.12))
   }
 
-  /// How far each plate has drifted toward a supercontinent (0 today's map … 1 assembled), as a
-  /// rotation that carries a point on the plate to where it sat against Africa: the Atlantic closes,
-  /// Antarctica and Australia tuck in against southern Africa. A rough Pangaea fit, not a reconstruction.
-  private static let drift: [WorldLand.Plate: (from: (Double, Double), to: (Double, Double))] = [
-    .americas: ((-45, 0), (-7, 3)),
-    .greenland: ((-40, 72), (-8, 66)),
-    .antarctica: ((0, -90), (40, -62)),
-    .australia: ((134, -25), (95, -48)),
-  ]
-
-  private static func vector(_ lon: Double, _ lat: Double) -> SIMD3<Double> {
-    let l = lon * .pi / 180, p = lat * .pi / 180
-    return SIMD3(cos(p) * cos(l), cos(p) * sin(l), sin(p))
+  /// Millions of years ago at this moment.
+  private var ma: Double {
+    let p = CosmicPrologue.position(chapter: chapter, event: event, lu: lu)
+    return CosmicPrologue.yearsAgo(at: p) / 1e6
   }
 
-  /// Rotates `v` about `axis` (unit) by `angle` (Rodrigues).
-  private static func rotate(_ v: SIMD3<Double>, _ axis: SIMD3<Double>, _ angle: Double) -> SIMD3<Double> {
-    let c = cos(angle), s = sin(angle)
-    let cross = SIMD3(axis.y * v.z - axis.z * v.y, axis.z * v.x - axis.x * v.z, axis.x * v.y - axis.y * v.x)
-    let dot = axis.x * v.x + axis.y * v.y + axis.z * v.z
-    return v * c + cross * s + axis * dot * (1 - c)
-  }
+  private struct Globe {
+    let c: CGPoint, r: CGFloat
+    let view: SIMD3<Double>, east: SIMD3<Double>, north: SIMD3<Double>
 
-  private func globe(_ ctx: GraphicsContext, _ size: CGSize, _ st: DioramaState, _ time: Double) {
-    let c = CGPoint(x: size.width / 2, y: size.height / 2 + 4)
-    let r = min(size.width, size.height) * 0.4
-    // Turning slowly west to east, seen from a little north of the equator.
-    var lonDeg = 10 - time * 6
-    if let f = st.focus {
-      // Ease from wherever it's spun to toward the focus, swaying a little around it.
-      let target = f.lon + 20 * sin(time * 0.25)
-      var diff = (target - lonDeg).truncatingRemainder(dividingBy: 360)
-      if diff > 180 { diff -= 360 } else if diff < -180 { diff += 360 }
-      lonDeg += diff * f.weight
-    }
-    let lon0 = lonDeg * .pi / 180, lat0 = 15.0 * .pi / 180
-    let view = SIMD3(cos(lat0) * cos(lon0), cos(lat0) * sin(lon0), sin(lat0))
-    let east = SIMD3(-sin(lon0), cos(lon0), 0)
-    let north = SIMD3(-sin(lat0) * cos(lon0), -sin(lat0) * sin(lon0), cos(lat0))
-    // Projects a point on the sphere; points on the far side are pulled onto the rim.
+    /// Projects a point on the sphere; points on the far side are pulled onto the rim.
     func project(_ v: SIMD3<Double>) -> (CGPoint, Bool) {
       let x = (v * east).sum(), y = (v * north).sum(), z = (v * view).sum()
       if z >= 0 { return (CGPoint(x: c.x + CGFloat(x) * r, y: c.y - CGFloat(y) * r), true) }
@@ -1387,159 +1364,215 @@ struct DioramaMap: View {
       return (CGPoint(x: c.x + CGFloat(x / len) * r, y: c.y - CGFloat(y / len) * r), false)
     }
 
-    // Space glow, then the ocean, lit from the left.
+    /// The pieces as one path (so tiles' shared edges don't show as seams).
+    func path(_ pieces: [[SIMD3<Double>]]) -> Path {
+      var path = Path()
+      for piece in pieces {
+        var any = false
+        var sub = Path()
+        for (k, v) in piece.enumerated() {
+          let (pt, vis) = project(v)
+          any = any || vis
+          if k == 0 { sub.move(to: pt) } else { sub.addLine(to: pt) }
+        }
+        if any { sub.closeSubpath(); path.addPath(sub) }
+      }
+      return path
+    }
+
+    /// A line along great circles through `points`, `progress` of the way; hidden stretches skipped.
+    func line(_ points: [SIMD3<Double>], progress: Double) -> (Path, CGPoint?) {
+      var all: [SIMD3<Double>] = []
+      for k in 1..<max(1, points.count) {
+        let a = points[k - 1], b = points[k]
+        let angle = acos(max(-1, min(1, (a * b).sum())))
+        let n = max(2, Int(angle / 0.03))
+        for s in 0..<n {
+          let t = Double(s) / Double(n)
+          if angle < 1e-6 { all.append(a); continue }
+          all.append((a * sin((1 - t) * angle) + b * sin(t * angle)) / sin(angle))
+        }
+      }
+      if let last = points.last { all.append(last) }
+      let upto = Int(Double(all.count - 1) * progress)
+      var path = Path(), started = false, tip: CGPoint?
+      for (k, v) in all.enumerated() where k <= upto {
+        let (pt, vis) = project(v)
+        if vis { if started { path.addLine(to: pt) } else { path.move(to: pt); started = true } } else { started = false }
+        if k == upto { tip = vis ? pt : nil }
+      }
+      return (path, tip)
+    }
+
+    /// A circle on the sphere around `center`, `radius` radians across.
+    func cap(_ center: SIMD3<Double>, _ radius: Double) -> Path {
+      let up = abs(center.z) < 0.9 ? SIMD3<Double>(0, 0, 1) : SIMD3<Double>(1, 0, 0)
+      var u = SIMD3(center.y * up.z - center.z * up.y, center.z * up.x - center.x * up.z, center.x * up.y - center.y * up.x)
+      u /= max(1e-9, (u * u).sum().squareRoot())
+      let w = SIMD3(center.y * u.z - center.z * u.y, center.z * u.x - center.x * u.z, center.x * u.y - center.y * u.x)
+      var path = Path()
+      for k in 0...36 {
+        let a = Double(k) / 36 * 2 * .pi
+        let (pt, _) = project(center * cos(radius) + (u * cos(a) + w * sin(a)) * sin(radius))
+        if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+      }
+      path.closeSubpath()
+      return path
+    }
+  }
+
+  private func place(_ name: String) -> SIMD3<Double>? {
+    Diorama.places[name].map { PaleoCoastlines.vector($0.0, $0.1) }
+  }
+
+  private static func lonLat(_ v: SIMD3<Double>) -> (Double, Double) {
+    (atan2(v.y, v.x) * 180 / .pi, asin(max(-1, min(1, v.z))) * 180 / .pi)
+  }
+
+  /// What to face: the current event's place in the human era; the gathered land in deep time.
+  private func focus(_ st: DioramaState, human: Bool, slices: (PaleoCoastlines.Slice, PaleoCoastlines.Slice, Double)?, known: Bool) -> (lon: Double, lat: Double, weight: Double)? {
+    if let f = st.focus, f.lon == 80 { return (80, 20, f.weight) }
+    let ramp = smooth(lu, 0, 0.2)
+    if human {
+      if let route = st.routes.last(where: \.current) {
+        let i = min(route.points.count - 1, Int(Double(route.points.count - 1) * route.progress + 0.5))
+        if let v = place(route.points[i]) { let ll = Self.lonLat(v); return (ll.0, ll.1, ramp) }
+      }
+      if let sp = st.spreads.last(where: \.current), let v = place(sp.place) { let ll = Self.lonLat(v); return (ll.0, ll.1, ramp) }
+      if let pl = st.plagues.last, let v = place(pl.0) { let ll = Self.lonLat(v); return (ll.0, ll.1, ramp) }
+      if let dot = st.dots.last, let v = place(dot.0) { let ll = Self.lonLat(v); return (ll.0, ll.1, 0.6) }
+      return nil
+    }
+    guard let (a, b, f) = slices, known else { return nil }
+    var v = a.centroid * (1 - f) + b.centroid * f
+    v /= max(1e-9, (v * v).sum().squareRoot())
+    let ll = Self.lonLat(v)
+    return (ll.0, ll.1, 1)
+  }
+
+  private func draw(_ ctx: GraphicsContext, _ size: CGSize, _ st: DioramaState, _ time: Double) {
+    let human = !Diorama.geologic(chapter)
+    let ma = human ? 0 : self.ma
+    let slices = human ? nil : PaleoCoastlines.around(ma)
+    let known = ma <= Double(PaleoCoastlines.oldest)
+
+    var lonDeg = 10 - time * 6, latDeg = 15.0
+    if let f = focus(st, human: human, slices: slices, known: known) {
+      let target = f.lon + 15 * sin(time * 0.25)
+      var diff = (target - lonDeg).truncatingRemainder(dividingBy: 360)
+      if diff > 180 { diff -= 360 } else if diff < -180 { diff += 360 }
+      lonDeg += diff * f.weight
+      latDeg += (max(-35, min(45, f.lat)) - latDeg) * f.weight
+    }
+    let lon0 = lonDeg * .pi / 180, lat0 = latDeg * .pi / 180
+    let g = Globe(c: CGPoint(x: size.width / 2, y: size.height / 2 - 2), r: min(size.width, size.height) * 0.41,
+                  view: SIMD3(cos(lat0) * cos(lon0), cos(lat0) * sin(lon0), sin(lat0)),
+                  east: SIMD3(-sin(lon0), cos(lon0), 0),
+                  north: SIMD3(-sin(lat0) * cos(lon0), -sin(lat0) * sin(lon0), cos(lat0)))
+    let c = g.c, r = g.r
+
+    // Space glow, then the ocean, lit from the upper left.
     ctx.circle(c, r + 6, Color(red: 0.4, green: 0.6, blue: 1).opacity(0.25))
     ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
              with: .radialGradient(Gradient(colors: [Color(red: 0.2, green: 0.45, blue: 0.8), Color(red: 0.05, green: 0.18, blue: 0.42)]),
                                    center: CGPoint(x: c.x - r * 0.35, y: c.y - r * 0.35), startRadius: 0, endRadius: r * 1.4))
-    // Latitude and longitude lines.
     for lat in stride(from: -60.0, through: 60, by: 30) {
       var path = Path(); var started = false
       for lon in stride(from: -180.0, through: 180, by: 6) {
-        let (pt, vis) = project(Self.vector(lon, lat))
+        let (pt, vis) = g.project(PaleoCoastlines.vector(lon, lat))
         if vis { if started { path.addLine(to: pt) } else { path.move(to: pt); started = true } } else { started = false }
       }
       ctx.stroke(path, with: .color(.white.opacity(0.08)), lineWidth: 0.5)
     }
 
-    // Continents: today's coastlines, carried toward a supercontinent as the plates drift.
-    let d = smooth(st.together, 0.3, 1)
-    let early = chapter == 11 && event < 10  // before modern-style plate tectonics: little continental crust
+    // Land: today's, or reconstructed for the time, crossfading between 10-million-year slices.
     let land = Color(red: 0.5, green: 0.55, blue: 0.35)
-    // One path per kind of land, filled once, so the tiles' shared edges don't show as seams.
-    var landPath = Path(), icePath = Path()
-    for poly in WorldLand.polygons {
-      var rotation: (SIMD3<Double>, Double)?
-      if d > 0, let m = Self.drift[poly.plate] {
-        let a = Self.vector(m.from.0, m.from.1), b = Self.vector(m.to.0, m.to.1)
-        var axis = SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
-        let len = (axis * axis).sum().squareRoot()
-        if len > 1e-9 {
-          axis /= len
-          rotation = (axis, atan2(len, (a * b).sum()) * d)
-        }
-      }
-      var path = Path()
-      var anyVisible = false
-      for (k, ll) in poly.points.enumerated() {
-        var v = Self.vector(ll.0, ll.1)
-        if let rot = rotation { v = Self.rotate(v, rot.0, rot.1) }
-        let (pt, vis) = project(v)
-        anyVisible = anyVisible || vis
-        if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-      }
-      guard anyVisible else { continue }
-      path.closeSubpath()
-      if poly.plate == .antarctica { icePath.addPath(path) } else { landPath.addPath(path) }
-    }
-    ctx.fill(landPath, with: .color(land.opacity(early ? 0.3 : 1)))
-    ctx.fill(icePath, with: .color(Color(white: 0.92).opacity(early ? 0.3 : 1)))
-    if let name = st.supercontinent, d > 0.4 {
-      ctx.text(name, at: CGPoint(x: c.x, y: c.y + r + 12), size: 11, opacity: (d - 0.4) / 0.6)
-    } else if early {
-      ctx.text("little continental crust yet", at: CGPoint(x: c.x, y: c.y + r + 12), size: 10, opacity: 0.7)
+    if human {
+      ctx.fill(g.path(Self.present), with: .color(land))
+    } else if let (a, b, f) = slices {
+      var layer = ctx
+      layer.opacity = known ? 1 : 0.3
+      layer.fill(g.path(a.pieces), with: .color(land.opacity(1 - f * 0.85)))
+      if f > 0.02 { layer.fill(g.path(b.pieces), with: .color(land.opacity(f))) }
     }
 
-    // Ice ages: polar caps reaching toward the equator.
+    // Ice, impacts, routes, empires, plagues, places.
     if st.iceCaps > 0 {
-      for pole in [1.0, -1.0] {
-        var cap = Path(); var started = false
-        let edge = 90 - 50 * st.iceCaps
-        for lon in stride(from: -180.0, through: 180, by: 6) {
-          let (pt, _) = project(Self.vector(lon, pole * edge))
-          if started { cap.addLine(to: pt) } else { cap.move(to: pt); started = true }
-        }
-        cap.closeSubpath()
-        ctx.fill(cap, with: .color(.white.opacity(0.75 * st.iceCaps)))
+      for pole in [SIMD3<Double>(0, 0, 1), SIMD3<Double>(0, 0, -1)] {
+        ctx.fill(g.cap(pole, (20 + 45 * st.iceCaps) * .pi / 180), with: .color(.white.opacity(0.75 * st.iceCaps)))
       }
     }
     if let b = st.bombard {
       for k in 0..<14 where seeded(k, 52) < b * 1.4 {
-        let (pt, vis) = project(Self.vector(seeded(k, 53) * 360 - 180, seeded(k, 54) * 120 - 60))
+        let (pt, vis) = g.project(PaleoCoastlines.vector(seeded(k, 53) * 360 - 180, seeded(k, 54) * 120 - 60))
         if vis { ctx.circle(pt, 3 + 3 * CGFloat(seeded(k, 55)), .orange); ctx.ring(pt, 8, .orange.opacity(0.5), 1) }
       }
     }
     if let hit = st.collide {
       let (name, prog) = hit
-      let (pt, vis) = project(Self.vector(78, 14 - 12 * (1 - prog)))
-      if vis {
-        ctx.ring(pt, 10, .yellow.opacity(0.8), 2)
-        ctx.text("\(name) meets Asia", at: CGPoint(x: pt.x, y: pt.y + 18), size: 9)
+      let (pt, vis) = g.project(PaleoCoastlines.vector(78, 14 - 12 * (1 - prog)))
+      if vis { ctx.ring(pt, 10, .yellow.opacity(0.8), 2); ctx.text("\(name) meets Asia", at: CGPoint(x: pt.x, y: pt.y + 18), size: 9) }
+    }
+    for sp in st.spreads {
+      guard let v = place(sp.place) else { continue }
+      ctx.fill(g.cap(v, max(0.005, sp.radius * 2 * .pi * sp.progress)), with: .color(sp.color.opacity(sp.current ? 0.45 : 0.22)))
+      let (pt, vis) = g.project(v)
+      if vis && (sp.current || sp.progress >= 1) { ctx.text(sp.label, at: CGPoint(x: pt.x, y: pt.y - 10), size: 9, opacity: sp.current ? 1 : 0.6) }
+    }
+    for route in st.routes {
+      let pts = route.points.compactMap(place)
+      guard pts.count > 1 else { continue }
+      let (path, tip) = g.line(pts, progress: route.progress)
+      ctx.stroke(path, with: .color(route.color.opacity(route.current ? 1 : 0.4)),
+                 style: StrokeStyle(lineWidth: route.current ? 2.5 : 1.5, lineCap: .round, dash: route.current ? [] : [3, 3]))
+      if route.current, route.progress < 1, let tip { ctx.circle(tip, 4, route.color) }
+    }
+    for (name, label, prog) in st.dots {
+      guard let v = place(name) else { continue }
+      let (pt, vis) = g.project(v)
+      guard vis else { continue }
+      ctx.circle(pt, 3.5, Color.yellow.opacity(prog))
+      ctx.text(label, at: CGPoint(x: pt.x, y: pt.y - 9), size: 8, opacity: prog)
+    }
+    for (name, u) in st.plagues {
+      guard let v = place(name) else { continue }
+      let (pt, vis) = g.project(v)
+      guard vis else { continue }
+      for k in 0..<3 {
+        let ph = (time * 0.6 + Double(k) / 3).truncatingRemainder(dividingBy: 1)
+        ctx.ring(pt, CGFloat(ph) * 30 * CGFloat(0.5 + u), Color.red.opacity(1 - ph), 2)
       }
     }
+    if let j = st.join, let v = place("panama") {
+      let (pt, vis) = g.project(v)
+      if vis { ctx.ring(pt, 10 * CGFloat(j.1), .yellow, 2) }
+    }
+
     // Night on the right-hand side.
     ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-             with: .linearGradient(Gradient(colors: [.clear, .clear, .black.opacity(0.55)]), startPoint: CGPoint(x: c.x - r, y: c.y), endPoint: CGPoint(x: c.x + r, y: c.y)))
+             with: .linearGradient(Gradient(colors: [.clear, .clear, .black.opacity(0.5)]), startPoint: CGPoint(x: c.x - r, y: c.y), endPoint: CGPoint(x: c.x + r, y: c.y)))
     if st.core > 0 {
       ctx.circle(c, r * 0.2 * CGFloat(st.core), Color(red: 1, green: 0.8, blue: 0.4).opacity(0.9))
       for k in 0..<4 {
         ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r * (0.6 + 0.15 * CGFloat(k)), y: c.y - r * 1.2, width: r * (1.2 + 0.3 * CGFloat(k)), height: r * 2.4)),
                    with: .color(.cyan.opacity(0.35 * st.core)), lineWidth: 1)
       }
-      ctx.text("inner core & magnetic field", at: CGPoint(x: c.x, y: 10), size: 10, opacity: st.core)
     }
-    if let j = st.join { ctx.text(j.0, at: CGPoint(x: c.x, y: 10), size: 10, opacity: min(1, j.1 * 3)) }
     ctx.ring(c, r, .white.opacity(0.2), 1)
-  }
 
-  private func project(_ lonlat: (Double, Double), _ size: CGSize) -> CGPoint {
-    CGPoint(x: CGFloat((lonlat.0 + 180) / 360) * size.width, y: CGFloat((80 - lonlat.1) / 140) * size.height)
-  }
-
-  private func world(_ ctx: GraphicsContext, _ size: CGSize, _ st: DioramaState, _ time: Double) {
-    var landPath = Path()
-    for poly in WorldLand.polygons where poly.plate != .antarctica {
-      for (k, ll) in poly.points.enumerated() { let pt = project(ll, size); if k == 0 { landPath.move(to: pt) } else { landPath.addLine(to: pt) } }
-      landPath.closeSubpath()
-    }
-    ctx.fill(landPath, with: .color(Color(red: 0.45, green: 0.5, blue: 0.35)))
-    for s in st.spreads {
-      guard let ll = Diorama.places[s.place] else { continue }
-      let pt = project(ll, size)
-      let r = CGFloat(s.radius) * size.width * CGFloat(s.progress)
-      ctx.circle(pt, r, s.color.opacity(s.current ? 0.45 : 0.22))
-      if s.current || s.progress >= 1 { ctx.text(s.label, at: CGPoint(x: pt.x, y: pt.y - r - 6), size: 9, opacity: s.current ? 1 : 0.6) }
-    }
-    for route in st.routes {
-      let pts = route.points.compactMap { Diorama.places[$0] }.map { project($0, size) }
-      guard pts.count > 1 else { continue }
-      var path = Path()
-      path.move(to: pts[0])
-      for k in 1..<pts.count {
-        // Across the Pacific edge: wrap around rather than crossing the whole map.
-        if abs(pts[k].x - pts[k - 1].x) > size.width / 2 { path.move(to: pts[k]) } else { path.addLine(to: pts[k]) }
-      }
-      ctx.stroke(path.trimmedPath(from: 0, to: route.progress), with: .color(route.color.opacity(route.current ? 1 : 0.4)),
-                 style: StrokeStyle(lineWidth: route.current ? 2.5 : 1.5, lineCap: .round, dash: route.current ? [] : [3, 3]))
-      if route.current, route.progress < 1, let tip = path.trimmedPath(from: 0, to: route.progress).currentPoint {
-        ctx.circle(tip, 4, route.color)
+    // Caption: the time and, in deep time, the supercontinent of the day.
+    var caption: String?
+    if !human {
+      if !known {
+        caption = "Before 1 billion years ago: not reconstructed"
+      } else {
+        let name = ma >= 750 ? "Rodinia" : ma >= 600 ? "Rodinia breaking up" : ma > 335 ? "Gondwana" : ma >= 175 ? "Pangaea" : ma >= 100 ? "Pangaea breaking up" : nil
+        caption = (name.map { "\($0) · " } ?? "") + "\(Int(ma.rounded())) million years ago"
       }
     }
-    for (place, label, prog) in st.dots {
-      guard let ll = Diorama.places[place] else { continue }
-      let pt = project(ll, size)
-      ctx.circle(pt, 3.5, Color.yellow.opacity(prog))
-      ctx.text(label, at: CGPoint(x: pt.x, y: pt.y - 9), size: 8, opacity: prog)
-    }
-    for (place, u) in st.plagues {
-      guard let ll = Diorama.places[place] else { continue }
-      let pt = project(ll, size)
-      for k in 0..<3 {
-        let ph = (time * 0.6 + Double(k) / 3).truncatingRemainder(dividingBy: 1)
-        ctx.ring(pt, CGFloat(ph) * 40 * CGFloat(0.5 + u), Color.red.opacity(1 - ph), 2)
-      }
-    }
-    if st.iceCaps > 0 {
-      ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: size.height * 0.2 * CGFloat(st.iceCaps))), with: .color(.white.opacity(0.7 * st.iceCaps)))
-    }
-    if let j = st.join {
-      let (name, prog) = j
-      if let ll = Diorama.places["panama"] {
-        let pt = project(ll, size)
-        ctx.ring(pt, 10 * CGFloat(prog), .yellow, 2)
-        ctx.text(name, at: CGPoint(x: pt.x + 20, y: pt.y + 14), size: 9, opacity: prog)
-      }
-    }
+    if st.core > 0 { caption = "inner core & magnetic field" }
+    if let j = st.join { caption = j.0 }
+    if let caption { ctx.text(caption, at: CGPoint(x: c.x, y: size.height - 9), size: 10, opacity: 0.9) }
   }
 }
 

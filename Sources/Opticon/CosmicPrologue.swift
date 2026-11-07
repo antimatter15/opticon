@@ -194,6 +194,14 @@ enum CosmicPrologue {
 
   static func yearsAgo(at p: Double) -> Double { max(0, ageYears - time(at: p) / yr) }
 
+  /// The prologue position of chapter `i`'s event `k`, `lu` of the way through it.
+  static func position(chapter i: Int, event k: Int, lu: Double) -> Double {
+    let events = chapters[i].events
+    guard events.indices.contains(k) else { return starts[i] }
+    let before = events[..<k].reduce(0) { $0 + $1.weight } * unit
+    return starts[i] + before + lu * events[k].weight * unit
+  }
+
   /// How visible the welcome card is at `p` (it comes in at the start of the last stop).
   static func cardOpacity(_ p: Double) -> Double { smooth(p, epochStart - 0.6, epochStart + 0.8) }
 
