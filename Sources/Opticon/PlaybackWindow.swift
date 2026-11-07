@@ -20,6 +20,7 @@ final class PlaybackModel: ObservableObject {
     didSet {
       guard query != oldValue else { return }
       bookmarks?.filter = query  // in bookmarks mode the search bar filters the grid
+      resultsDismissed = false
       scheduleSearch()
     }
   }
@@ -28,6 +29,8 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var matchRanges: [ClosedRange<TimeInterval>] = []
   @Published private(set) var searching = false
   @Published var selectedHit: Int?
+  /// Return on a highlighted result put the list away (the query stays); typing or ↑/↓ bring it back.
+  @Published var resultsDismissed = false
   /// Normalized, top-left-origin rects of query matches on the current frame.
   @Published private(set) var highlights: [CGRect] = []
   @Published private(set) var context: AppContext?
@@ -493,9 +496,14 @@ final class PlaybackModel: ObservableObject {
     selectHit(0)
   }
 
-  /// Return in search: asks the agent picked next to the search bar, if one is installed (not while
-  /// filtering bookmarks); otherwise picks the first result. Returns whether an agent was asked.
+  /// Return in search: with a result highlighted, puts the results away (keeping the query);
+  /// otherwise asks the agent picked next to the search bar, if one is installed (not while
+  /// filtering bookmarks), or else picks the first result.
   func submitSearchOrAsk() {
+    if selectedHit != nil {
+      resultsDismissed = true
+      return
+    }
     if !askAgent() { submitSearch() }
   }
 
@@ -652,11 +660,20 @@ final class PlaybackModel: ObservableObject {
     return ctx.makeImage() ?? img
   }
 
-  /// The next older match (↑), or newer with `backwards` (↓).
+  /// The next older match (↑), or newer with `backwards` (↓); ↓ from the newest (next to the field)
+  /// un-highlights it, so Return asks the agent again.
   func nextHit(backwards: Bool = false) {
     guard !hits.isEmpty else { return }
-    let cur = selectedHit ?? -1
-    selectHit(backwards ? max(0, cur - 1) : min(hits.count - 1, cur + 1))
+    resultsDismissed = false
+    guard let cur = selectedHit else {
+      if !backwards { selectHit(0) }
+      return
+    }
+    if backwards {
+      if cur == 0 { selectedHit = nil } else { selectHit(cur - 1) }
+    } else {
+      selectHit(min(hits.count - 1, cur + 1))
+    }
   }
 
   func focusSearch() {
@@ -2323,7 +2340,9 @@ private struct SearchPanel: View {
 
   /// Matching moments, above the field; the newest is next to it.
   @ViewBuilder private var results: some View {
-    if !model.hits.isEmpty && !model.query.isEmpty && model.bookmarks == nil {
+    if model.resultsDismissed {
+      EmptyView()
+    } else if !model.hits.isEmpty && !model.query.isEmpty && model.bookmarks == nil {
         ScrollViewReader { proxy in
           ScrollView {
             LazyVStack(spacing: 0) {
@@ -2411,9 +2430,12 @@ private struct SearchPanel: View {
         // clicking it puts the cursor in the field.
         if model.bookmarks == nil, runner.activeAgent != nil {
           let empty = model.query.trimmingCharacters(in: .whitespaces).isEmpty
-          AgentAskButton(runner: runner, dimmed: empty) {
-            if empty { focused = true } else { model.askAgent() }
+          // With a result highlighted, Return is for the result, not a question: grayed out.
+          let onResult = model.selectedHit != nil && !model.hits.isEmpty
+          AgentAskButton(runner: runner, dimmed: empty || onResult) {
+            if empty { focused = true } else if !onResult { model.askAgent() }
           }
+          .disabled(onResult)
         }
       }
       .padding(.horizontal, 14).padding(.vertical, 10)

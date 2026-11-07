@@ -235,6 +235,18 @@ final class SegmentTests: XCTestCase {
     XCTAssertEqual(model.selectedHit, 0, "Return again doesn't move on")
     model.nextHit()
     XCTAssertEqual(model.selectedHit, 1, "↑ still does")
+    model.nextHit(backwards: true)
+    XCTAssertEqual(model.selectedHit, 0, "↓ comes back")
+    model.nextHit(backwards: true)
+    XCTAssertNil(model.selectedHit, "↓ from the first result un-highlights it")
+    model.nextHit()
+    XCTAssertEqual(model.selectedHit, 0, "↑ from nothing highlights the first")
+    // Return on a highlighted result puts the list away, keeping the query.
+    model.submitSearchOrAsk()
+    XCTAssertTrue(model.resultsDismissed)
+    XCTAssertEqual(model.query, "budget")
+    model.query = "budget r"
+    XCTAssertFalse(model.resultsDismissed, "typing brings the results back")
   }
 
   /// A clip across two segments has exactly the frames in the range, in order; cropping gives the
