@@ -673,6 +673,18 @@ private enum Scenes {
   /// together at the end. (The Earth and Moon runs straight into Microbial Earth.)
   static func section(_ i: Int) -> [Int] { i == 10 || i == 11 ? [10, 11] : [i] }
 
+  private static var placeCache: [String: [String: CGRect]] = [:]
+  private static let placeLock = NSLock()
+  /// Where each of a section's apps goes, worked out once per section and screen size.
+  static func places(section: [Int], stage: Stage, _ make: () -> [String: CGRect]) -> [String: CGRect] {
+    let key = "\(section)-\(Int(stage.size.width))x\(Int(stage.size.height))"
+    placeLock.lock(); defer { placeLock.unlock() }
+    if let p = placeCache[key] { return p }
+    let p = make()
+    placeCache[key] = p
+    return p
+  }
+
   /// The section's apps, each in its own window in a fixed, non-overlapping layout (worked out
   /// for the whole section, so nothing moves as apps open): when an event uses an app that's
   /// already open, that window moves on to the new thing rather than opening another. Maps windows
@@ -715,20 +727,51 @@ private enum Scenes {
       recent = Array(recent.prefix(4)).sorted { firstUse[$0]! < firstUse[$1]! }
       return recent
     }
-    // Each app's spot: given by the order it first opens in the section, and kept from then on,
-    // so nothing rearranges when something new comes in. Spots are spread around the scene (windows
-    // at full size overlap where they meet).
-    let spots: [(CGFloat, CGFloat)] = [(0, 0), (1, 0), (0.15, 1), (0.9, 0.85), (0.5, 0.35), (0.05, 0.5), (0.65, 0.05), (0.35, 0.8)]
+    // Each app's place: picked when it first opens in the section and kept from then on, so
+    // nothing rearranges when something new comes in. It goes where it covers least of what's on
+    // screen at that moment (the globe and its gadget, the other apps, a journey on the map), so
+    // windows spread into whatever space is free.
     var firstOrder: [String] = []
     for u in uses where u.artifact.app != "maps" && !modal.contains(u.artifact.app) && !firstOrder.contains(u.artifact.app) { firstOrder.append(u.artifact.app) }
-    // Left of the globe and its gadgets, above the journeys.
-    let room = CGRect(x: wr.minX, y: wr.minY, width: wr.width, height: wr.height - stripHeight)
-    func spot(_ app: String, _ size: CGSize) -> CGRect {
-      let n = (firstOrder.firstIndex(of: app) ?? 0) % spots.count
-      let scale = min(room.width / size.width, room.height / size.height, 1)
-      let w = size.width * scale, h = size.height * scale
-      return CGRect(x: room.minX + spots[n].0 * (room.width - w), y: room.minY + spots[n].1 * (room.height - h), width: w, height: h)
+    let room = s.area
+    let places = Self.places(section: chapters, stage: s) {
+      var fixed: [CGRect] = [s.map]
+      if chapters.contains(where: { Diorama.gadget($0) != nil }) { fixed.append(s.gadget) }
+      if early { fixed.append(CGRect(x: s.map.minX, y: s.map.maxY + 14, width: s.map.width, height: s.area.maxY - s.map.maxY - 14)) }
+      var placed: [String: CGRect] = [:]
+      for app in firstOrder {
+        guard let first = uses.firstIndex(where: { $0.artifact.app == app }) else { continue }
+        let use = uses[first]
+        let size = uses.filter { $0.artifact.app == app }.map(\.artifact.size).max { $0.width * $0.height < $1.width * $1.height } ?? .zero
+        let scale = min(room.width / size.width, room.height / size.height, 1)
+        let w = size.width * scale, h = size.height * scale
+        // On screen just before it opens.
+        let open = use.event > 0 ? onScreen(through: use.chapter, use.event - 1) : use.chapter > chapters.first! ? onScreen(through: use.chapter - 1, Int.max) : []
+        var busy = fixed.map { ($0, 3.0) } + open.compactMap { placed[$0] }.map { ($0, 1.0) }
+        if let j = uses[..<first].last(where: { $0.artifact.app == "maps" }) {
+          let ms = j.artifact.size, mk = min(1, room.width / ms.width)
+          busy.append((CGRect(x: wr.minX, y: wr.maxY - ms.height * mk, width: ms.width * mk, height: ms.height * mk), 1.0))
+        }
+        var best = CGRect(x: room.minX, y: room.minY, width: w, height: h), bestCost = Double.infinity
+        let steps = 12
+        for yi in 0...steps {
+          for xi in 0...steps {
+            let r = CGRect(x: room.minX + (room.width - w) * CGFloat(xi) / CGFloat(steps),
+                           y: room.minY + (room.height - h) * CGFloat(yi) / CGFloat(steps), width: w, height: h)
+            var cost = 0.0
+            for (o, weight) in busy {
+              let x = r.intersection(o)
+              if !x.isNull { cost += weight * Double(x.width * x.height) }
+            }
+            cost += Double(xi + yi) * 0.001  // ties: toward the top left
+            if cost < bestCost { bestCost = cost; best = r }
+          }
+        }
+        placed[app] = best
+      }
+      return placed
     }
+    func spot(_ app: String, _ size: CGSize) -> CGRect { places[app] ?? CGRect(origin: room.origin, size: size) }
     // Before this event and after it: apps opening fade in at their spot, the one closing (used
     // longest ago) fades out at its own.
     let before = k > 0 ? onScreen(through: i, k - 1) : (i > chapters.first! ? onScreen(through: i - 1, Int.max) : [])
