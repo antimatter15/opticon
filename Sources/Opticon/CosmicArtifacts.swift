@@ -1407,7 +1407,10 @@ struct EarlyWeatherView: View {
   let event: Int
   let lu: Double
 
-  /// The oceans forming (the last event of Earth and Moon), when the window first opens.
+  /// Earth and Moon, after its window has shrunk into the globe: the magma ocean cooling (event −3),
+  /// steam and the first water (−2), rain filling the oceans (−1).
+  private static let magma = (temp: 230.0, sky: "Magma ocean, cooling", symbol: "flame.fill", o2: "none", uv: "Extreme")
+  private static let steam = (temp: 150.0, sky: "Steam", symbol: "cloud.fog.fill", o2: "none", uv: "Extreme")
   private static let rain = (temp: 90.0, sky: "Rain for millions of years", symbol: "cloud.heavyrain.fill", o2: "none", uv: "Extreme")
 
   /// Per event of Microbial Earth: mean temperature (°C, rough), sky, O₂, UV index.
@@ -1433,8 +1436,9 @@ struct EarlyWeatherView: View {
   var body: some View {
     // Event −1: the oceans forming, cooling from steam to rain.
     let s = Self.states
-    let a = event < 0 ? Self.rain : s[min(event, s.count - 1)]
-    let prev = event < 0 ? (temp: 230.0, sky: "", symbol: "", o2: "", uv: "") : event == 0 ? Self.rain : s[min(event, s.count - 1) - 1]
+    let early = [Self.magma, Self.steam, Self.rain]
+    let a = event < 0 ? early[max(0, 3 + event)] : s[min(event, s.count - 1)]
+    let prev = event <= -3 ? (temp: 1200.0, sky: "", symbol: "", o2: "", uv: "") : event < 0 ? early[2 + event] : event == 0 ? Self.rain : s[min(event, s.count - 1) - 1]
     let temp = Int((prev.temp + (a.temp - prev.temp) * smooth(lu, 0.05, 0.6)).rounded())
     let cold = a.temp < 0
     VStack(spacing: 4) {
@@ -1446,7 +1450,7 @@ struct EarlyWeatherView: View {
         row("aqi.medium", "Oxygen", a.o2)
         row("sun.max.trianglebadge.exclamationmark", "UV index", a.uv)
         row("sun.min.fill", "Sun", "~80% of today's brightness")
-        row("drop.fill", "Oceans", event < 0 ? "filling" : "global, iron-rich" + (event >= 13 ? ", rusting" : ""))
+        row("drop.fill", "Oceans", event == -3 ? "none yet" : event == -2 ? "the first water" : event == -1 ? "filling" : "global, iron-rich" + (event >= 13 ? ", rusting" : ""))
       }
       .padding(12)
       .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.15)))
@@ -1454,7 +1458,8 @@ struct EarlyWeatherView: View {
     .foregroundStyle(.white)
     .padding(16)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(LinearGradient(colors: cold ? [Color(red: 0.45, green: 0.6, blue: 0.85), Color(red: 0.75, green: 0.85, blue: 0.95)]
+    .background(LinearGradient(colors: event == -3 ? [Color(red: 0.75, green: 0.25, blue: 0.1), Color(red: 0.95, green: 0.55, blue: 0.2)]
+                                             : cold ? [Color(red: 0.45, green: 0.6, blue: 0.85), Color(red: 0.75, green: 0.85, blue: 0.95)]
                                              : event >= 13 ? [Color(red: 0.3, green: 0.55, blue: 0.9), Color(red: 0.55, green: 0.75, blue: 0.95)]
                                              : [Color(red: 0.8, green: 0.55, blue: 0.35), Color(red: 0.9, green: 0.72, blue: 0.5)],
                                startPoint: .top, endPoint: .bottom))

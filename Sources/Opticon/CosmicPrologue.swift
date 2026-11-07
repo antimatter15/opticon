@@ -680,16 +680,14 @@ private enum Scenes {
       var lastUse: [String: Int] = [:], firstUse: [String: Int] = [:]
       for (n, u) in done.enumerated() { lastUse[u.artifact.app] = n; firstUse[u.artifact.app] = firstUse[u.artifact.app] ?? n }
       var recent = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
-      // The early Earth's weather is always open once the oceans have formed.
-      let weather = early && (c == 11 || (c == 10 && e >= lastEarth))
-      recent = Array(recent.prefix(weather ? 3 : 4)).sorted { firstUse[$0]! < firstUse[$1]! }
-      return weather ? ["weather-early"] + recent : recent
+      recent = Array(recent.prefix(4)).sorted { firstUse[$0]! < firstUse[$1]! }
+      return recent
     }
     // Each app's spot: given by the order it first opens in the section, and kept from then on,
     // so nothing rearranges when something new comes in. Spots are spread around the scene (windows
     // at full size overlap where they meet).
     let spots: [(CGFloat, CGFloat)] = [(0, 0), (1, 0), (0.15, 1), (0.9, 0.85), (0.5, 0.35), (0.05, 0.5), (0.65, 0.05), (0.35, 0.8)]
-    var firstOrder: [String] = early ? ["weather-early"] : []
+    var firstOrder: [String] = []
     for u in uses where u.artifact.app != "maps" && !modal.contains(u.artifact.app) && !firstOrder.contains(u.artifact.app) { firstOrder.append(u.artifact.app) }
     // Left of the globe and its gadgets, above the journeys.
     let room = CGRect(x: wr.minX, y: wr.minY, width: wr.width, height: wr.height - stripHeight)
@@ -717,13 +715,8 @@ private enum Scenes {
     var onTop: [Win] = []
     for app in before.filter({ !after.contains($0) }) + after {
       let opacity: Double = !before.contains(app) ? glide : !after.contains(app) ? 1 - glide : 1
-      let size = app == "weather-early" ? CGSize(width: 260, height: 400)
-        : (uses.last { $0.artifact.app == app && happened($0) } ?? uses.first { $0.artifact.app == app })?.artifact.size ?? .zero
+      let size = (uses.last { $0.artifact.app == app && happened($0) } ?? uses.first { $0.artifact.app == app })?.artifact.size ?? .zero
       let r = spot(app, size)
-      if app == "weather-early" {
-        put(app, "Weather", CGSize(width: 260, height: 400), .weather11(i == 11 ? k : -1, lu), in: r, opacity: opacity, current: false)
-        continue
-      }
       let mine = uses.filter { $0.artifact.app == app && happened($0) }
       guard let latest = mine.last else { continue }
       let current = latest.chapter == i && latest.event == k
@@ -731,6 +724,17 @@ private enum Scenes {
       put("app-\(app)", latest.artifact.title, latest.artifact.size,
           .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil), in: r, opacity: opacity, current: current)
       if let p = previousUse, p.artifact.app == app { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
+    }
+    // The early Earth's weather, just below the globe: from when the Earth and Moon's window has
+    // shrunk into place, through all of Microbial Earth.
+    if early && (i == 11 || k >= 2) {
+      let size = CGSize(width: 260, height: 400)
+      let top = s.map.maxY + 14
+      let fit = min(s.map.width / size.width, (s.area.maxY - top) / size.height, 1)
+      let event = i == 11 ? k : k - 5  // −3 magma, −2 steam, −1 rain
+      let open = i == 10 && k == 2 ? smooth(lu, 0.5, 0.6) : 1  // once the shrinking has settled
+      f.windows.append(Win(id: "weather-early", title: "Weather", center: CGPoint(x: s.map.midX, y: top + size.height * fit / 2), size: size,
+                           content: .weather11(event, lu), opacity: open, scale: fit * (0.94 + 0.06 * open)))
     }
     // Journeys side by side along the bottom, each in a fixed place (overlapping a little at full size).
     let shown = journeys.filter(happened)
@@ -779,7 +783,7 @@ private enum Scenes {
                       width: mix(Double(big.width), Double(small.width), shrink), height: mix(Double(big.height), Double(small.height), shrink))
     f.windows.append(Win(id: "map", title: u < 0.4 ? "Proto-Earth" : "Earth", center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size,
                          content: .earthBirth(u)))
-    if shrink >= 1 { addArtifact(&f, i, k, lu, s) } else if let n = Artifacts.notifications[i]?[k] {
+    if shrink >= 1 || k >= 2 { addArtifact(&f, i, k, lu, s) } else if let n = Artifacts.notifications[i]?[k] {
       f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.6, 0.8)))
     }
     return f
@@ -1404,13 +1408,30 @@ private struct FakeCursor: View {
 private struct NoteBanner: View {
   let note: Note
 
+  /// Each app's icon color, as on a Mac.
+  static func colors(_ app: String) -> [Color] {
+    switch app {
+    case "Health": return [Color(red: 1, green: 0.35, blue: 0.45), Color(red: 0.95, green: 0.2, blue: 0.35)]
+    case "Maps", "Find My", "Messages", "Fitness", "Nitrogen", "Moving": return [Color(red: 0.4, green: 0.85, blue: 0.45), Color(red: 0.15, green: 0.65, blue: 0.3)]
+    case "Weather", "Air Quality", "Air Traffic", "Family Sharing", "Transport", "Space": return [Color(red: 0.35, green: 0.7, blue: 1), Color(red: 0.15, green: 0.45, blue: 0.9)]
+    case "Calendar", "News": return [Color(red: 1, green: 0.4, blue: 0.35), Color(red: 0.85, green: 0.15, blue: 0.15)]
+    case "Compass", "Hardware", "Security Update", "Trash": return [Color(white: 0.6), Color(white: 0.35)]
+    case "Contacts", "Pets": return [Color(red: 0.75, green: 0.6, blue: 0.45), Color(red: 0.55, green: 0.4, blue: 0.3)]
+    case "Volcano Alert", "Collision Alert", "Supply Chain Alert", "Meteor Shower": return [Color(red: 1, green: 0.8, blue: 0.2), Color(red: 0.95, green: 0.5, blue: 0.1)]
+    case "Population", "Athens", "Matter": return [Color(red: 0.7, green: 0.5, blue: 1), Color(red: 0.45, green: 0.3, blue: 0.85)]
+    case "Activity", "Home": return [Color(red: 1, green: 0.6, blue: 0.2), Color(red: 0.95, green: 0.4, blue: 0.1)]
+    case "Photos": return [Color(red: 1, green: 0.7, blue: 0.3), Color(red: 0.9, green: 0.35, blue: 0.6)]
+    default: return [Color(red: 0.4, green: 0.45, blue: 0.95), Color(red: 0.6, green: 0.3, blue: 0.85)]
+    }
+  }
+
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: note.symbol)
         .font(.system(size: 16))
         .foregroundStyle(.white)
         .frame(width: 34, height: 34)
-        .background(RoundedRectangle(cornerRadius: 8).fill(LinearGradient(colors: [.orange, .pink], startPoint: .top, endPoint: .bottom)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(LinearGradient(colors: NoteBanner.colors(note.title), startPoint: .top, endPoint: .bottom)))
       VStack(alignment: .leading, spacing: 2) {
         Text(note.title).font(.system(size: 13, weight: .semibold))
         Text(note.body).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
