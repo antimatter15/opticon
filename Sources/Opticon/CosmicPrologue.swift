@@ -1505,6 +1505,7 @@ private struct NoteBanner: View {
     case "Population", "Athens", "Matter": return [Color(red: 0.7, green: 0.5, blue: 1), Color(red: 0.45, green: 0.3, blue: 0.85)]
     case "Activity", "Home": return [Color(red: 1, green: 0.6, blue: 0.2), Color(red: 0.95, green: 0.4, blue: 0.1)]
     case "Photos": return [Color(red: 1, green: 0.7, blue: 0.3), Color(red: 0.9, green: 0.35, blue: 0.6)]
+    case "Xtinction": return [Color(white: 0.25), Color.black]
     default: return [Color(red: 0.4, green: 0.45, blue: 0.95), Color(red: 0.6, green: 0.3, blue: 0.85)]
     }
   }

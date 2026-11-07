@@ -106,6 +106,9 @@ final class CosmicPrologueTests: XCTestCase {
         case .photo(let key, _, _, _), .contact(_, _, _, let key), .music(_, _, let key), .preview(_, let key), .finder(_, _, .some(let key)):
           XCTAssertNotNil(ProloguePhotos.image(key), key)
           XCTAssertNotNil(ProloguePhotos.credits[key], key)
+        case .xtinction:
+          // Generated for the app (no Commons credit needed).
+          for key in XtinctionApp.following.map(\.image) + ["x-asteroid", "x-post"] { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         default: break
         }
       }

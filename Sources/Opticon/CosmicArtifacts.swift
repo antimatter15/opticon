@@ -26,6 +26,8 @@ enum Artifact {
   case calculator(String, String, String)
   case textEdit(String, String)
   case music(String, String, photo: String)
+  /// xtinction.com in a browser: the feed (0), then the asteroid's DM and the great unfollowing (1).
+  case xtinction(Int)
   case voiceMemo(String)
   case diff(String, String, String)
   case reminders(String, [String])
@@ -66,6 +68,7 @@ enum Artifact {
     case .mail: return "mail"
     case .latex: return "latex"
     case .code: return "code"
+    case .xtinction: return "xtinction"
     }
   }
 
@@ -95,6 +98,7 @@ enum Artifact {
     case .mail: return "Mail"
     case .latex(let file, _, _, _, _): return "TeX — \(file)"
     case .code(let file, _, _): return "\(file) — Code"
+    case .xtinction: return "Xtinction — the everything app"
     }
   }
 
@@ -118,6 +122,7 @@ enum Artifact {
     case .music: return CGSize(width: 520, height: 300)
     case .voiceMemo: return CGSize(width: 440, height: 260)
     case .diff: return CGSize(width: 640, height: 400)
+    case .xtinction: return CGSize(width: 560, height: 560)
     case .reminders: return CGSize(width: 360, height: 360)
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
@@ -167,7 +172,8 @@ enum Artifacts {
       6: .photo("brachiosaurus", title: "Giraffatitan (Brachiosaurus)", date: "~150 million years old", place: "Museum für Naturkunde, Berlin"),
       9: .photo("archaeopteryx", title: "Archaeopteryx (Berlin specimen)", date: "~150 million years old", place: "Solnhofen, Germany"),
       14: .photo("trex", title: "Sue the T. rex", date: "~67 million years old", place: "Field Museum, Chicago"),
-      16: .trash("About 75% of species will be deleted permanently, including every non-avian dinosaur.", ["Non-avian dinosaurs", "Pterosaurs", "Mosasaurs", "Plesiosaurs", "Ammonites"]),
+      15: .xtinction(0),
+      16: .xtinction(1),
     ],
     15: [
       2: .weather("Arctic Ocean", from: 10, to: 23, cold: false, "Paleocene–Eocene Thermal Maximum: +5 to 8 °C"),
@@ -320,7 +326,8 @@ enum Artifacts {
          20: ("Find My", "location.fill", "An egg was found on dry land.")],
     14: [4: ("Maps", "map.fill", "Pangaea is breaking up. The Atlantic is opening."),
          10: ("Photos", "camera.macro", "New in your garden: flowers."),
-         11: ("Contacts", "ladybug.fill", "Bees have evolved from wasps.")],
+         11: ("Contacts", "ladybug.fill", "Bees have evolved from wasps."),
+         16: ("Xtinction", "envelope.fill", "@10km_rock: meet at Chicxulub? ☄️")],
     15: [3: ("Air Traffic", "airplane", "Bats: flight evolves for the fourth and last time."),
          4: ("Maps", "map.fill", "India has arrived in Asia. The Himalaya are rising.")],
     16: [7: ("Maps", "map.fill", "Panama: North and South America are now connected."),
@@ -407,6 +414,7 @@ struct ArtifactView: View {
     case let .calculator(keys, result, note): CalculatorApp(keys: keys, result: result, note: note, t: t)
     case let .textEdit(title, text): TextEditApp(title: title, text: text, t: t)
     case let .music(track, artist, photo): MusicApp(track: track, artist: artist, photo: photo, t: t)
+    case .xtinction(let stage): XtinctionApp(stage: stage, t: t)
     case .voiceMemo(let title): VoiceMemoApp(title: title, t: t)
     case let .diff(a, b, verdict): DiffApp(a: a, b: b, verdict: verdict, t: t)
     case let .reminders(list, items): RemindersApp(list: list, items: items, t: t)
@@ -818,6 +826,199 @@ private struct MapsApp: View {
       .padding(12)
       .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.15)))
       .padding(12)
+    }
+  }
+}
+
+/// xtinction.com, the everything app, late in the Cretaceous: the dinosaurs posting away (while
+/// the Deccan Traps erupt), then a DM from an asteroid, and unfollowing everyone who won't make it.
+/// (The birds stay: they're the dinosaurs that survive.)
+struct XtinctionApp: View {
+  let stage: Int
+  let t: Double
+
+  struct Account { let name, handle, image: String; var survives = false }
+  static let following: [Account] = [
+    Account(name: "T. rex", handle: "@apex_rex", image: "x-trex"),
+    Account(name: "Triceratops", handle: "@trike_life", image: "x-triceratops"),
+    Account(name: "Velociraptor", handle: "@raptor_ceo", image: "x-velociraptor"),
+    Account(name: "Pteranodon", handle: "@wingspan7m", image: "x-pteranodon"),
+    Account(name: "Mosasaurus", handle: "@deep_end", image: "x-mosasaurus"),
+    Account(name: "Ammonite", handle: "@coiled", image: "x-ammonite"),
+    Account(name: "Little Bird", handle: "@tiny_dino", image: "x-bird", survives: true),
+  ]
+
+  var body: some View {
+    let load = ease(t, 0.02, 0.2)
+    VStack(spacing: 0) {
+      // The browser.
+      HStack(spacing: 10) {
+        Image(systemName: "chevron.left").foregroundStyle(.secondary)
+        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        HStack(spacing: 5) {
+          Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.secondary)
+          Text(stage == 0 ? "xtinction.com/home" : t < 0.5 ? "xtinction.com/messages/10km_rock" : "xtinction.com/following")
+            .font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.25)))
+        Image(systemName: "square.and.arrow.up").foregroundStyle(.secondary)
+      }
+      .font(.system(size: 12)).padding(8).background(Color(white: 0.18))
+      GeometryReader { g in Rectangle().fill(Color.blue).frame(width: g.size.width * load, height: 2).opacity(load < 1 ? 1 : 0) }.frame(height: 2)
+      HStack(spacing: 0) {
+        sidebar
+        Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
+        // (Pinned to the top and cut off at the bottom, however long the page.)
+        Color.black.overlay(alignment: .top) {
+          if stage == 0 { feed } else if t < 0.5 { dm } else { unfollowing }
+        }
+        .clipped()
+      }
+      .background(Color.black)
+    }
+    .foregroundStyle(.white)
+  }
+
+  private var sidebar: some View {
+    VStack(spacing: 22) {
+      Text("𝕏").font(.system(size: 24, weight: .black))
+      ForEach(Array(["house.fill", "magnifyingglass", "bell", "envelope", "person"].enumerated()), id: \.offset) { k, icon in
+        Image(systemName: icon).font(.system(size: 17))
+          .foregroundStyle(stage == 1 && ((k == 3 && t < 0.5) || (k == 4 && t >= 0.5)) ? Color.blue : .white)
+          .overlay(alignment: .topTrailing) {
+            if k == 3 && stage == 0 && t > 0.85 {
+              Circle().fill(Color.blue).frame(width: 9, height: 9).offset(x: 4, y: -3)
+            }
+          }
+      }
+      Spacer()
+    }
+    .padding(.top, 12).frame(width: 52)
+  }
+
+  private func avatar(_ image: String, _ size: CGFloat) -> some View {
+    Group {
+      if let img = ProloguePhotos.image(image) { Image(nsImage: img).resizable().aspectRatio(contentMode: .fill) } else { Color.gray }
+    }
+    .frame(width: size, height: size).clipShape(Circle())
+  }
+
+  private func post(_ who: Account?, name: String, handle: String, symbol: String? = nil, _ text: String, photo: String? = nil, stats: String, shown: Double) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+      if let who { avatar(who.image, 36) } else {
+        Image(systemName: symbol ?? "flame.fill").font(.system(size: 16)).foregroundStyle(.white)
+          .frame(width: 36, height: 36).background(Circle().fill(LinearGradient(colors: [.orange, .red], startPoint: .top, endPoint: .bottom)))
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 4) {
+          Text(name).font(.system(size: 12, weight: .bold))
+          Image(systemName: "checkmark.seal.fill").font(.system(size: 10)).foregroundStyle(.blue)
+          Text("\(handle) · 66 Ma").font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+        }
+        Text(text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+        if let photo, let img = ProloguePhotos.image(photo) {
+          Image(nsImage: img).resizable().aspectRatio(contentMode: .fill).frame(height: 130).frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        HStack(spacing: 22) {
+          Label("", systemImage: "bubble.left"); Label("", systemImage: "arrow.2.squarepath"); Label(stats, systemImage: "heart")
+        }
+        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45)).labelStyle(.titleAndIcon)
+      }
+    }
+    .padding(.horizontal, 12).padding(.vertical, 9)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
+    .opacity(shown).offset(y: 10 * (1 - shown))
+  }
+
+  private var feed: some View {
+    let a = Self.following
+    let scroll = 150 * ease(t, 0.55, 0.85)
+    return VStack(spacing: 0) {
+      HStack(spacing: 0) {
+        Text("For you").font(.system(size: 12, weight: .bold)).frame(maxWidth: .infinity)
+        Text("Following").font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).frame(maxWidth: .infinity)
+      }
+      .padding(.vertical, 10).overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
+      VStack(spacing: 0) {
+        post(a[0], name: a[0].name, handle: a[0].handle, "arms day 💪 (it's every day)", stats: "41K", shown: ease(t, 0.15, 0.25))
+        post(a[1], name: a[1].name, handle: a[1].handle, "golden hour with the herd 🌿 #LateCretaceous", photo: "x-post", stats: "88K", shown: ease(t, 0.25, 0.35))
+        post(a[2], name: a[2].name, handle: a[2].handle, "Feathers are the future. A thread 🧵 1/47", stats: "2.1K", shown: ease(t, 0.35, 0.45))
+        post(nil, name: "Deccan Traps", handle: "@deccan_traps", "erupting in India for the next ~700,000 years. sorry about the air 🌋", stats: "666", shown: ease(t, 0.5, 0.6))
+        post(a[3], name: a[3].name, handle: a[3].handle, "anyone else seeing a really bright star lately?? ✨", stats: "12K", shown: ease(t, 0.65, 0.75))
+      }
+      .offset(y: -scroll)
+    }
+    .clipped()
+  }
+
+  private var dm: some View {
+    let lines: [(mine: Bool, text: String)] = [(false, "hey 👋"), (false, "u up?"), (false, "meet at Chicxulub? ☄️"), (true, "where's that??"), (false, "you'll know when you see me")]
+    return VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        avatar("x-asteroid", 34)
+        VStack(alignment: .leading, spacing: 1) {
+          HStack(spacing: 4) {
+            Text("Asteroid").font(.system(size: 13, weight: .bold))
+            Image(systemName: "checkmark.seal.fill").font(.system(size: 10)).foregroundStyle(.blue)
+          }
+          Text("@10km_rock · 20 km/s and closing").font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+        }
+        Spacer()
+      }
+      .padding(12).overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
+      VStack(spacing: 8) {
+        ForEach(Array(lines.enumerated()), id: \.offset) { k, line in
+          let shown = ease(t, 0.04 + 0.075 * Double(k), 0.07 + 0.075 * Double(k))
+          HStack {
+            if line.mine { Spacer() }
+            Text(line.text).font(.system(size: 13)).padding(.horizontal, 12).padding(.vertical, 7)
+              .background(RoundedRectangle(cornerRadius: 16).fill(line.mine ? Color.blue : Color(white: 0.2)))
+            if !line.mine { Spacer() }
+          }
+          .opacity(shown).offset(y: 6 * (1 - shown))
+        }
+        Spacer()
+      }
+      .padding(14)
+    }
+  }
+
+  private var unfollowing: some View {
+    let a = Self.following
+    let goners = a.filter { !$0.survives }
+    // One by one, everyone who won't make it.
+    func gone(_ k: Int) -> Bool { t > 0.56 + 0.055 * Double(k) }
+    let left = a.count - (0..<goners.count).filter(gone).count
+    return VStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("You").font(.system(size: 13, weight: .bold))
+        Text("Following \(left)").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).monospacedDigit()
+      }
+      .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+      .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
+      ForEach(Array(a.enumerated()), id: \.offset) { k, who in
+        let off = !who.survives && gone(k)
+        HStack(spacing: 10) {
+          avatar(who.image, 34).saturation(off ? 0 : 1)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(who.name).font(.system(size: 12, weight: .bold))
+            Text(who.survives ? "\(who.handle) · birds are dinosaurs too 🐦" : who.handle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+          }
+          Spacer()
+          Text(off ? "Follow" : "Following").font(.system(size: 11, weight: .bold))
+            .foregroundStyle(off ? Color.black : .white)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(Capsule().fill(off ? Color.white : .clear))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(off ? 0 : 0.35)))
+            .frame(width: 92)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .opacity(off ? 0.45 : 1)
+      }
+      Spacer()
     }
   }
 }
