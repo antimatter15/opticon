@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import Foundation
+import SwiftUI
 
 /// Exports a stretch of the recording as one video: the frames captured between two times, taken
 /// from however many segment files they span, optionally cropped to a region of the screen. The
@@ -84,6 +85,79 @@ enum ClipExporter {
     }
     if session.status != .completed {
       throw ExportError.cannotExport(session.error?.localizedDescription ?? "status \(session.status.rawValue)")
+    }
+  }
+
+  // MARK: The history
+
+  /// The history plays at about this many axis units a second (an event in ~1.5 s), at this many
+  /// frames a second, at most this long.
+  static let historyUnitsPerSecond = 1.5
+  static let historyFPS: Int32 = 30
+  static let historyMaxSeconds = 180.0
+
+  static func historyFrameCount(_ range: ClosedRange<Double>) -> Int {
+    let seconds = min(historyMaxSeconds, (range.upperBound - range.lowerBound) / historyUnitsPerSecond)
+    return max(1, Int(seconds * Double(historyFPS)))
+  }
+
+  /// Draws the history from `range.lowerBound` to `range.upperBound` (at `size`, cropped to `crop`)
+  /// frame by frame into an HEVC .mp4. `progress` gets 0…1 along the way.
+  @MainActor
+  static func exportHistory(_ range: ClosedRange<Double>, size: CGSize, crop: CGRect?, to url: URL,
+                            progress: @escaping (Double) -> Void) async throws {
+    let n = historyFrameCount(range)
+    // At most ~1920 wide (the scene is drawn, so it's sharp at any size).
+    let scale = min(2, 1920 / max(1, size.width))
+    var px = CGRect(origin: .zero, size: CGSize(width: size.width * scale, height: size.height * scale))
+    if let crop, crop.width > 0, crop.height > 0 {
+      px = CGRect(x: crop.minX * px.width, y: crop.minY * px.height, width: crop.width * px.width, height: crop.height * px.height).integral
+    }
+    let w = max(2, Int(px.width / 2) * 2), h = max(2, Int(px.height / 2) * 2)
+
+    try? FileManager.default.removeItem(at: url)
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+      AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: w, AVVideoHeightKey: h,
+    ])
+    input.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+      kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: w,
+      kCVPixelBufferHeightKey as String: h,
+    ])
+    guard writer.canAdd(input) else { throw ExportError.cannotExport("no video input") }
+    writer.add(input)
+    guard writer.startWriting() else { throw ExportError.cannotExport(writer.error?.localizedDescription ?? "can't write") }
+    writer.startSession(atSourceTime: .zero)
+
+    for k in 0..<n {
+      let p = range.lowerBound + (range.upperBound - range.lowerBound) * Double(k) / Double(max(1, n - 1))
+      let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: size.width, height: size.height)
+        .environment(\.colorScheme, .dark))
+      renderer.scale = scale
+      guard let full = renderer.cgImage, let img = full.cropping(to: px) else { continue }
+      while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+      guard let pool = adaptor.pixelBufferPool else { throw ExportError.cannotExport("no buffers") }
+      var buffer: CVPixelBuffer?
+      CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+      guard let buffer else { continue }
+      CVPixelBufferLockBaseAddress(buffer, [])
+      if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: w, height: h, bitsPerComponent: 8,
+                             bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
+                             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+      }
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+      adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(k), timescale: historyFPS))
+      if k % 10 == 0 {
+        progress(Double(k) / Double(n))
+        await Task.yield()  // keep Playback responsive while drawing
+      }
+    }
+    input.markAsFinished()
+    await writer.finishWriting()
+    if writer.status != .completed {
+      throw ExportError.cannotExport(writer.error?.localizedDescription ?? "status \(writer.status.rawValue)")
     }
   }
 

@@ -2048,6 +2048,8 @@ struct PrologueTimeline: View {
   @State private var hoverX: CGFloat?
   @State private var dragStart: Double?
   @State private var panned = false
+  /// This drag picks a range (shift held when it began) rather than panning.
+  @State private var pickingRange: Bool?
   /// Axis units across the screen (pinch to zoom).
   private var span: Double { model.prologueSpan }
 
@@ -2150,6 +2152,17 @@ struct PrologueTimeline: View {
         }
       }
       .allowsHitTesting(false)
+      // The range picked for a video.
+      if let r = model.prologueClip {
+        let x0 = max(0, x(r.lowerBound, p, w)), x1 = min(w, x(r.upperBound, p, w))
+        if x1 > x0 {
+          Rectangle().fill(Color.accentColor.opacity(0.4))
+            .overlay(Rectangle().strokeBorder(Color.accentColor, lineWidth: 1.5))
+            .frame(width: max(2, x1 - x0), height: size.height)
+            .offset(x: x0)
+            .allowsHitTesting(false)
+        }
+      }
       Capsule().fill(Color.white).frame(width: 3, height: 30).shadow(radius: 2)
         .offset(x: w / 2 - 1.5, y: 2)
         .allowsHitTesting(false)
@@ -2168,14 +2181,24 @@ struct PrologueTimeline: View {
     .gesture(DragGesture(minimumDistance: 0)
       .onChanged { v in
         if dragStart == nil { dragStart = p }
+        if pickingRange == nil { pickingRange = NSEvent.modifierFlags.contains(.shift) }
+        if pickingRange == true {
+          // Shift-drag: the range dragged over. Shift-click: from the playhead to the click.
+          let at = { (x: CGFloat) in min(CosmicPrologue.end, max(0, p - span / 2 + Double(min(max(0, x), w) / max(1, w)) * span)) }
+          let end = at(v.location.x)
+          let start = abs(v.translation.width) < 3 ? p : at(v.startLocation.x)
+          model.prologueClip = abs(start - end) < 0.05 ? nil : min(start, end)...max(start, end)
+          return
+        }
         guard panned || abs(v.translation.width) >= 3, let p0 = dragStart else { return }
         panned = true
         model.setPrologue(p0 - Double(v.translation.width / max(1, w)) * span)
       }
       .onEnded { v in
-        if !panned { model.setPrologue(p - span / 2 + Double(v.location.x / max(1, w)) * span) }
+        if pickingRange != true, !panned { model.setPrologue(p - span / 2 + Double(v.location.x / max(1, w)) * span) }
         dragStart = nil
         panned = false
+        pickingRange = nil
       })
   }
 

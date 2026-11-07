@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import XCTest
 @testable import Opticon
@@ -142,5 +143,21 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertEqual(img.width, 2880)
     let text = SelectionText.read(img, region: CGRect(x: 0, y: 0, width: 1, height: 1))
     XCTAssertTrue(text.contains("industrial revolution"), text)
+  }
+
+  /// A range of the history exports as video: drawn frame by frame, cropped to a region.
+  @MainActor
+  func testHistoryExportsAsVideo() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-history-test.mp4")
+    let start = CosmicPrologue.starts[14]
+    let range = start...(start + 0.3)
+    XCTAssertEqual(ClipExporter.historyFrameCount(range), 6)
+    try await ClipExporter.exportHistory(range, size: CGSize(width: 720, height: 450),
+                                         crop: CGRect(x: 0, y: 0, width: 0.5, height: 0.5), to: url) { _ in }
+    let asset = AVURLAsset(url: url)
+    let track = try await asset.loadTracks(withMediaType: .video).first
+    let size = try await XCTUnwrap(track).load(.naturalSize)
+    XCTAssertEqual(size.width, 720, accuracy: 2)  // half of 1440 (drawn at 2×)
+    try? FileManager.default.removeItem(at: url)
   }
 }

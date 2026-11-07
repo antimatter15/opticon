@@ -219,11 +219,21 @@ final class PlaybackModel: ObservableObject {
   /// Before the first recording: where Playback is in the history of everything (a position on
   /// `CosmicPrologue`'s axis), or nil while showing recordings. Scrolling back past the first frame
   /// goes here; scrolling forward past its end comes back to the first frame.
-  @Published private(set) var prologue: Double?
+  @Published private(set) var prologue: Double? {
+    didSet {
+      // Into or out of the history: search what's there instead (and drop a range from the other side).
+      if (oldValue == nil) != (prologue == nil) {
+        if !query.isEmpty { scheduleSearch() }
+        if prologue == nil { prologueClip = nil } else { clipRange = nil }
+      }
+    }
+  }
   /// How much of the history the prologue's timeline shows (axis units across the screen), set by
   /// pinching while in it.
   @Published var prologueSpan: Double = PlaybackModel.defaultPrologueSpan
-  nonisolated static let defaultPrologueSpan: Double = 30
+  /// (Wide enough that a chapter is a fraction of the screen; scrolling at this zoom goes as far as it
+  /// always has.)
+  nonisolated static let defaultPrologueSpan: Double = 90
 
   func setPrologue(_ p: Double) {
     // A selection belongs to the moment it was drawn on.
@@ -439,7 +449,8 @@ final class PlaybackModel: ObservableObject {
     // Single letters match nearly everything: wait for something more specific.
     // The history before your recordings is searchable too (instantly: it's all in memory).
     let history = TextDatabase.isSearchable(q) ? CosmicPrologue.search(q) : []
-    guard !q.isEmpty, TextDatabase.isSearchable(q), let db = database else {
+    // In the history, only the history.
+    guard !q.isEmpty, TextDatabase.isSearchable(q), prologue == nil, let db = database else {
       hits = history
       matchRanges = []
       makeRoom(forMatches: [], in: .zero)
@@ -453,7 +464,7 @@ final class PlaybackModel: ObservableObject {
       try? await Task.sleep(nanoseconds: 220_000_000)
       if Task.isCancelled { return }
       let (h, t) = await Task.detached(priority: .userInitiated) { db.searchAll(q) }.value
-      guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q else { return }
+      guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
       let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
       // Newest first: the history's matches go after your recordings'.
       self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil } + history
@@ -906,10 +917,26 @@ final class PlaybackModel: ObservableObject {
   }
   @Published private(set) var exportingClip = false
 
-  var clipFrameCount: Int { clipRange.map { ClipExporter.frameCount(frames, in: $0) } ?? 0 }
+  /// A stretch of the history picked on its timeline (shift-click or shift-drag), in its axis units.
+  @Published var prologueClip: ClosedRange<Double>?
+  /// A range is picked (of recordings or of the history), with video to save or copy.
+  var hasClip: Bool { clipRange != nil || prologueClip != nil }
+  func clearClip() {
+    clipRange = nil
+    prologueClip = nil
+  }
 
-  /// "2:09:00 PM – 2:39:00 PM · 30 frames"
+  var clipFrameCount: Int {
+    if let r = prologueClip { return ClipExporter.historyFrameCount(r) }
+    return clipRange.map { ClipExporter.frameCount(frames, in: $0) } ?? 0
+  }
+
+  /// "2:09:00 PM – 2:39:00 PM · 30 frames"; in the history "1844 – 1903 · 12 s"
   var clipSummary: String {
+    if let r = prologueClip {
+      let year = { CosmicPrologue.yearText(at: $0, epochDate: self.frames.first.map { Date(timeIntervalSince1970: $0.time) } ?? Date()) }
+      return "\(year(r.lowerBound)) – \(year(r.upperBound)) · \(Int((Double(clipFrameCount) / Double(ClipExporter.historyFPS)).rounded())) s"
+    }
     guard let r = clipRange else { return "" }
     let f = DateFormatter()
     f.dateFormat = "h:mm:ss a"
@@ -919,36 +946,54 @@ final class PlaybackModel: ObservableObject {
 
   /// Save the clip (cropped to the selection, if there is one) where the user picks.
   func saveClip() {
-    guard let range = clipRange, !exportingClip, clipFrameCount > 0 else { return }
+    guard hasClip, !exportingClip, clipFrameCount > 0 else { return }
     let crop = selection
+    let range = clipRange, history = prologueClip
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.mpeg4Movie]
-    panel.nameFieldStringValue = ClipExporter.name(for: range) + ".mp4"
+    panel.nameFieldStringValue = clipName + ".mp4"
     panel.canCreateDirectories = true
     // Above Playback, which covers the screen at screen-saver level.
     panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
     panel.begin { [weak self] response in
       guard response == .OK, let url = panel.url else { return }
-      Task { @MainActor in await self?.exportClip(range, crop: crop, to: url, copy: false) }
+      Task { @MainActor in await self?.exportClip(range, history: history, crop: crop, to: url, copy: false) }
     }
   }
 
   /// Export the clip to a temporary file and put that file on the clipboard (paste into Finder,
   /// Messages, Slack…).
   func copyClip() {
-    guard let range = clipRange, !exportingClip, clipFrameCount > 0 else { return }
+    guard hasClip, !exportingClip, clipFrameCount > 0 else { return }
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Opticon Clips", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let url = dir.appendingPathComponent(ClipExporter.name(for: range) + ".mp4")
-    Task { await exportClip(range, crop: selection, to: url, copy: true) }
+    let url = dir.appendingPathComponent(clipName + ".mp4")
+    let range = clipRange, history = prologueClip
+    Task { await exportClip(range, history: history, crop: selection, to: url, copy: true) }
   }
 
-  private func exportClip(_ range: ClosedRange<TimeInterval>, crop: CGRect?, to url: URL, copy: Bool) async {
+  private var clipName: String {
+    if let r = prologueClip {
+      let year = { CosmicPrologue.yearText(at: $0, epochDate: Date()).replacingOccurrences(of: ",", with: "") }
+      return "Opticon history \(year(r.lowerBound))–\(year(r.upperBound))"
+    }
+    return clipRange.map(ClipExporter.name(for:)) ?? "Opticon"
+  }
+
+  private func exportClip(_ range: ClosedRange<TimeInterval>?, history: ClosedRange<Double>?, crop: CGRect?, to url: URL, copy: Bool) async {
     exportingClip = true
     showFeedback("Exporting video…", sticky: true)
     defer { exportingClip = false }
     do {
-      try await ClipExporter.export(segments: segments, frames: frames, range: range, crop: crop, to: url)
+      if let history {
+        // The history isn't recorded: each frame is drawn, the way it's shown.
+        let size = prologueSceneSize.width > 0 ? prologueSceneSize : (NSScreen.main?.frame.size ?? CGSize(width: 1440, height: 900))
+        try await ClipExporter.exportHistory(history, size: size, crop: crop, to: url) { [weak self] done in
+          self?.showFeedback("Exporting video… \(Int(done * 100))%", sticky: true)
+        }
+      } else if let range {
+        try await ClipExporter.export(segments: segments, frames: frames, range: range, crop: crop, to: url)
+      }
       if copy {
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -1358,7 +1403,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         return true
       }
       // A time range is picked: ⌘S saves it as video, ⌘C copies the video (cropped to any selection).
-      if model.clipRange != nil, e.modifierFlags.contains(.command), !e.modifierFlags.contains(.shift) {
+      if model.hasClip, e.modifierFlags.contains(.command), !e.modifierFlags.contains(.shift) {
         switch e.charactersIgnoringModifiers?.lowercased() {
         case "s": model.saveClip(); return true
         case "c": model.copyClip(); return true
@@ -1380,8 +1425,8 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       case 53:  // esc: selection, then the delete panel, then search, then close Playback
         if model.selection != nil {
           model.selection = nil
-        } else if model.clipRange != nil {
-          model.clipRange = nil
+        } else if model.hasClip {
+          model.clearClip()
         } else if model.deleting {
           model.deleting = false
           model.pendingDeleteRange = nil
@@ -1827,6 +1872,9 @@ private struct PrologueSelectionLayer: View {
         Color.clear.contentShape(Rectangle())
           .onTapGesture { model.selection = nil }
         SelectionOverlay(model: model, frameRect: CGRect(origin: .zero, size: size), containerSize: size)
+        // A range of the history but no region: the whole screen is what gets saved.
+        ClipToolbar(model: model)
+          .frame(width: size.width, height: size.height)
       }
       .onAppear { model.prologueSceneSize = size }
       .onChange(of: size) { _, s in model.prologueSceneSize = s }
@@ -1900,10 +1948,10 @@ private struct SelectionOverlay: View {
 
   private var toolbar: some View {
     HStack(spacing: 6) {
-      if model.clipRange == nil, let fb = model.copyFeedback, model.selectionCorner.isRight {
+      if !model.hasClip, let fb = model.copyFeedback, model.selectionCorner.isRight {
         Text(fb).font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
       }
-      if model.clipRange != nil {
+      if model.hasClip {
         // The time range being exported (or how the export went).
         Text(model.copyFeedback ?? model.clipSummary)
           .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
@@ -1921,7 +1969,7 @@ private struct SelectionOverlay: View {
       }
       .buttonStyle(.plain)
       .help("Clear selection (Esc)")
-      if model.clipRange == nil, let fb = model.copyFeedback, !model.selectionCorner.isRight {
+      if !model.hasClip, let fb = model.copyFeedback, !model.selectionCorner.isRight {
         Text(fb).font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
       }
     }
@@ -1998,7 +2046,7 @@ private struct ClipToolbar: View {
 
   var body: some View {
     // Only for the whole screen: with a region selected, its own toolbar has the video buttons.
-    if model.clipRange != nil, model.selection == nil { bar }
+    if model.hasClip, model.selection == nil { bar }
   }
 
   private var bar: some View {
@@ -2007,7 +2055,7 @@ private struct ClipToolbar: View {
         .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
         .padding(.horizontal, 6)
       ClipButtons(model: model)
-      Button { model.clipRange = nil } label: {
+      Button { model.clearClip() } label: {
         Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26)
       }
       .buttonStyle(.plain)

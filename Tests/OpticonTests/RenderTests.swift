@@ -384,6 +384,7 @@ final class RenderTests: XCTestCase {
       model.setPrologue(p)
       // Optionally a search and a selection, to see them over the history.
       if let q = ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_QUERY"] { model.query = q; try await Task.sleep(nanoseconds: 400_000_000) }
+      if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_CLIP"] != nil { model.prologueClip = (p - 6)...(p + 4) }
       if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_SELECT"] != nil { model.selection = CGRect(x: 0.1, y: 0.15, width: 0.3, height: 0.35) }
       try await Task.sleep(nanoseconds: 300_000_000)
       try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
