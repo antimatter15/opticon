@@ -369,6 +369,16 @@ final class RenderTests: XCTestCase {
     }
     stops.append(("epoch", CosmicPrologue.epoch))
     if let only { stops = [("at", only)] }
+    // "chapter:event:fraction,…" to render particular events.
+    if let spec = ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_EVENTS"] {
+      stops = spec.split(separator: ",").map { item in
+        let f = item.split(separator: ":").map { Double($0)! }
+        let i = Int(f[0]), k = Int(f[1])
+        let events = CosmicPrologue.chapters[i].events
+        let before = events[..<k].reduce(0) { $0 + $1.weight } * CosmicPrologue.unit
+        return ("e\(i)-\(k)", CosmicPrologue.starts[i] + before + f[2] * events[k].weight * CosmicPrologue.unit)
+      }
+    }
     for (name, p) in stops {
       model.setPrologue(p)
       try await Task.sleep(nanoseconds: 300_000_000)

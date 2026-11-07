@@ -7,13 +7,21 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertEqual(CosmicPrologue.locate(0).index, 0)
     XCTAssertEqual(CosmicPrologue.locate(CosmicPrologue.epoch).index, CosmicPrologue.chapters.count - 1)
     XCTAssertEqual(CosmicPrologue.elapsedText(at: CosmicPrologue.epoch), "The beginning of your recordings")
-    // Time only moves forward along the axis.
+    // Time only moves forward along the axis, through every event.
     var last = -1.0
-    for p in stride(from: 0.0, through: CosmicPrologue.end, by: 0.25) {
+    for p in stride(from: 0.0, through: CosmicPrologue.end, by: 0.05) {
       let t = CosmicPrologue.time(at: p)
-      XCTAssertGreaterThanOrEqual(t, last, "at \(p)")
+      XCTAssertGreaterThanOrEqual(t, last, "at \(p): \(CosmicPrologue.yearText(at: p, epochDate: Date()))")
       last = t
     }
+    var lastEvent = -1.0
+    for c in CosmicHistory.chapters {
+      for e in c {
+        XCTAssertGreaterThanOrEqual(e.t, lastEvent, e.text)
+        lastEvent = e.t
+      }
+    }
+    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[CosmicPrologue.lastHistoryChapter], epochDate: Date()), "1760")
   }
 
   func testDurations() {
@@ -32,9 +40,9 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertEqual(model.prologue, CosmicPrologue.end)
     model.scroll(delta: 400, precise: true)
     XCTAssertLessThan(model.prologue!, CosmicPrologue.end)
-    model.scroll(delta: -100_000, precise: true)
+    model.scroll(delta: -1_000_000, precise: true)
     XCTAssertEqual(model.prologue, CosmicPrologue.end)
-    model.scroll(delta: 100_000, precise: true)
+    model.scroll(delta: 1_000_000, precise: true)
     XCTAssertEqual(model.prologue, 0)
   }
 }

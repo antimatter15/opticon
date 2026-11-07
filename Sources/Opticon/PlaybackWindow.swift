@@ -360,7 +360,7 @@ final class PlaybackModel: ObservableObject {
   func scroll(delta: CGFloat, precise: Bool) {
     if let p = prologue {
       scrollAccumulator = 0
-      setPrologue(p - Double(delta) * (precise ? 0.025 : 0.5))
+      setPrologue(p - Double(delta) * (precise ? 0.04 : 0.6))
       return
     }
     // Back past the first frame (or with nothing recorded yet): into the prologue.

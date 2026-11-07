@@ -6,88 +6,126 @@ import SwiftUI
 /// What comes before the first recording: the history of everything up to it, played out on a
 /// make-believe desktop. Scrolling back past the first frame in Playback lands here; its last stop
 /// (the "epoch") is the start of your recordings, with a welcome card. Positions are axis units:
-/// each chapter takes `length` of them, whatever span of cosmic time it covers.
+/// every event in `CosmicHistory` gets the same stretch (times its weight), whatever span of time
+/// it covers.
 enum CosmicPrologue {
   static let yr = 3.15576e7
   static let ageYears = 13.787e9
   static var ageSeconds: Double { ageYears * yr }
+  /// Axis units per event.
+  static let unit = 2.2
+
+  enum SceneKind {
+    case bigBang, firstSecond, nucleosynthesis, recombination, darkAges, firstStars, reionization, milkyWay, recycling, sun, earth
+    /// Each event opens a window on this wallpaper (top-left to bottom-right colors).
+    case events([Color])
+    case gap, today
+  }
 
   struct Chapter {
     let title: String
-    /// Label on the timeline at its start.
-    let mark: String
     let color: Color
-    let length: Double
-    /// Seconds after the Big Bang, at its start and end.
-    let from: Double
-    let to: Double
-    var isGap = false
+    let scene: SceneKind
+    /// What the notepad says, above the chapter's list of events.
+    var article = ""
+    var events: [CosmicEvent] = []
+    /// Icon for event windows that don't match anything more specific.
+    var symbol = "sparkle"
+    /// Show the population and energy charts (the human era).
+    var charts = false
+    var fixedLength: Double?
+
+    var isGap: Bool { if case .gap = scene { return true } else { return false } }
+    var length: Double { fixedLength ?? events.reduce(0) { $0 + $1.weight } * CosmicPrologue.unit }
   }
 
-  static let chapters: [Chapter] = [
-    Chapter(title: "The Big Bang", mark: "Big Bang", color: Color(red: 1, green: 0.86, blue: 0.55), length: 8, from: 0, to: 1e-6),
-    Chapter(title: "Quarks bind into protons and neutrons", mark: "1 µs", color: Color(red: 0.96, green: 0.45, blue: 0.3), length: 10, from: 1e-6, to: 1),
-    Chapter(title: "Big Bang nucleosynthesis", mark: "10 s", color: Color(red: 0.95, green: 0.66, blue: 0.25), length: 10, from: 10, to: 1200),
-    Chapter(title: "Recombination", mark: "370,000 yr", color: Color(red: 0.9, green: 0.52, blue: 0.55), length: 10, from: 3.7e5 * yr, to: 3.8e5 * yr),
-    Chapter(title: "The Dark Ages", mark: "380,000 yr", color: Color(white: 0.4), length: 8, from: 3.8e5 * yr, to: 1e8 * yr),
-    Chapter(title: "The first stars (Population III)", mark: "100 Myr", color: Color(red: 0.55, green: 0.76, blue: 1), length: 10, from: 1e8 * yr, to: 2e8 * yr),
-    Chapter(title: "Reionization", mark: "200 Myr", color: Color(red: 0.42, green: 0.52, blue: 0.95), length: 9, from: 2e8 * yr, to: 1e9 * yr),
-    Chapter(title: "The Milky Way forms", mark: "1 Gyr", color: Color(red: 0.66, green: 0.5, blue: 0.95), length: 10, from: 1e9 * yr, to: 5e9 * yr),
-    Chapter(title: "Stellar recycling", mark: "5 Gyr", color: Color(red: 0.36, green: 0.78, blue: 0.6), length: 10, from: 5e9 * yr, to: 9.2e9 * yr),
-    Chapter(title: "The Sun is born", mark: "9.2 Gyr", color: Color(red: 1, green: 0.78, blue: 0.2), length: 11, from: 9.2e9 * yr, to: 9.219e9 * yr),
-    Chapter(title: "Not recorded", mark: "", color: .clear, length: 3, from: 9.219e9 * yr, to: ageSeconds, isGap: true),
-    Chapter(title: "Opticon is set up", mark: "", color: .accentColor, length: 5, from: ageSeconds, to: ageSeconds),
-  ]
+  static let chapters: [Chapter] = {
+    let h = CosmicHistory.chapters
+    func c(_ i: Int, _ title: String, _ color: Color, _ scene: SceneKind, symbol: String = "sparkle", charts: Bool = false, _ article: String) -> Chapter {
+      Chapter(title: title, color: color, scene: scene, article: article, events: h[i], symbol: symbol, charts: charts)
+    }
+    return [
+      c(0, "The Big Bang", Color(red: 1, green: 0.86, blue: 0.55), .bigBang, ""),
+      c(1, "The first second", Color(red: 0.96, green: 0.45, blue: 0.3), .firstSecond, """
+        In its first instants the universe was too hot for anything we would recognize. As it cooled, the single force it started with split into gravity, the strong and weak nuclear forces and electromagnetism, and a burst of inflation stretched it smooth.
 
-  /// What the notepad on the right says during each chapter (by index; none for the Big Bang).
-  static let articles: [String] = [
-    "",  // The Big Bang: no notepad, just the dot in the dark.
-    """
-    For the first millionth of a second, the universe was a seething soup of quarks and gluons, far too hot for anything to hold together.
+        Matter and antimatter annihilated almost perfectly; the tiny excess of matter left over is everything that exists. Then quarks were bound into threes: two up and one down make a proton, one up and two down a neutron.
+        """),
+      c(2, "Big Bang nucleosynthesis", Color(red: 0.95, green: 0.66, blue: 0.25), .nucleosynthesis, """
+        For a few minutes the whole universe was a nuclear reactor. Protons and neutrons fused into deuterium, and deuterium into helium-4, until expansion cooled things too much to go on.
 
-    As it expanded and cooled, the strong force bound quarks into threes: two up and one down make a proton; one up and two down make a neutron. Each trio carries one of each "color" charge: red, green and blue.
-    """,
-    """
-    Between about ten seconds and twenty minutes after the Big Bang, the whole universe was a nuclear reactor.
+        Almost every neutron ended up in helium: the same mix of hydrogen and helium we find in the oldest stars.
+        """),
+      c(3, "Recombination", Color(red: 0.9, green: 0.52, blue: 0.55), .recombination, """
+        For 380,000 years the universe was a glowing fog of nuclei and free electrons, and light couldn't get far before bouncing off one.
 
-    Protons and neutrons fused into deuterium, and deuterium into helium-4, until expansion cooled things too much to go on. Almost every neutron ended up in helium. The result was about 75% hydrogen and 25% helium by mass, with a trace of lithium: the same mix we find in the oldest stars today.
-    """,
-    """
-    For 380,000 years the universe was a glowing fog of nuclei and free electrons. Light couldn't get far before bouncing off an electron.
+        Once it cooled enough, electrons settled around nuclei as the first atoms, the fog cleared and light streamed free. It is still arriving, stretched into microwaves: the cosmic microwave background.
+        """),
+      c(4, "The Dark Ages", Color(white: 0.4), .darkAges, """
+        With the fog gone there was nothing left to shine. For about a hundred million years the universe was dark, full of cooling hydrogen and helium.
 
-    Once it cooled to about 3,000 degrees, electrons settled around nuclei, forming the first neutral atoms. The fog cleared and light streamed free. That light is still arriving, stretched into microwaves: the cosmic microwave background.
-    """,
-    """
-    With the fog gone, there was nothing left to shine. For about a hundred million years the universe was dark, filled with cooling hydrogen and helium.
+        Dark matter, which doesn't interact with light at all, quietly pulled the slightly denser regions into clumps, dragging the gas with it.
+        """),
+      c(5, "The first stars", Color(red: 0.55, green: 0.76, blue: 1), .firstStars, """
+        Gas in the densest clumps collapsed until it was hot enough to fuse hydrogen, and the first stars switched on.
 
-    But dark matter, which doesn't interact with light at all, was quietly at work. Its gravity pulled the slightly denser regions into clumps, dragging the gas along with it.
-    """,
-    """
-    Around 100 to 200 million years after the Big Bang, gas in the densest clumps collapsed until it was hot enough to fuse hydrogen, and the first stars switched on.
-
-    These Population III stars were made only of hydrogen and helium and were likely enormous, perhaps hundreds of times the mass of the Sun. They lived fast and died in huge supernovae, scattering the first carbon, oxygen, silicon and iron into space.
-    """,
-    """
-    Ultraviolet light from the first stars and galaxies was energetic enough to strip the electrons off the hydrogen around them again.
-
-    Bubbles of ionized gas grew around each galaxy and merged, and by about a billion years after the Big Bang they filled the universe. The last of the neutral hydrogen fog between galaxies was gone.
-    """,
-    """
-    Galaxies grew by drawing in gas and swallowing smaller galaxies. Ours began forming more than 13 billion years ago.
-
-    Its past is written in streams of stars: about 10 billion years ago it merged with a dwarf galaxy astronomers call Gaia–Enceladus, and it is still pulling in the Sagittarius dwarf today. Its thin spiral disk took shape over the billions of years in between.
-    """,
-    """
-    Stars are element factories. They fuse light elements into heavier ones, and when they die, gently as planetary nebulae or violently as supernovae, they give that material back to space.
-
-    New stars form from the enriched gas, and the cycle repeats. Generation after generation (with help from colliding neutron stars, for elements like gold), the galaxy filled up with carbon, oxygen, iron and the rest of the periodic table.
-    """,
-    """
-    About 4.6 billion years ago, a cloud of gas and dust in the Milky Way collapsed, possibly squeezed by the shockwave of a nearby supernova.
-
-    Most of it fell to the center and ignited as the Sun. The rest flattened into a spinning disk, where dust stuck together into pebbles, rocks and eventually planets, including a small rocky one, third from the Sun.
-    """,
-  ]
+        Made only of hydrogen and helium, they were likely enormous, lived fast and died in huge supernovae, scattering the first carbon, oxygen, silicon and iron.
+        """),
+      c(6, "Reionization", Color(red: 0.42, green: 0.52, blue: 0.95), .reionization, """
+        Ultraviolet light from the first stars and galaxies stripped the electrons off the hydrogen around them again. Bubbles of ionized gas grew around each galaxy and merged until they filled the universe.
+        """),
+      c(7, "The Milky Way forms", Color(red: 0.66, green: 0.5, blue: 0.95), .milkyWay, """
+        Galaxies grew by drawing in gas and swallowing smaller galaxies. Ours began more than 13 billion years ago, and its past is written in streams of stars from the dwarf galaxies it absorbed.
+        """),
+      c(8, "Stellar recycling", Color(red: 0.36, green: 0.78, blue: 0.6), .recycling, """
+        Stars are element factories. They fuse light elements into heavier ones and, when they die, give that material back to space, where it becomes new stars. Generation after generation, the galaxy filled up with the periodic table.
+        """),
+      c(9, "The Sun is born", Color(red: 1, green: 0.78, blue: 0.2), .sun, """
+        A cloud of gas and dust in the Milky Way collapsed. Most of it fell to the center and ignited as the Sun; the rest flattened into a spinning disk where dust stuck together into pebbles, rocks and planets.
+        """),
+      c(10, "Earth and Moon", Color(red: 0.95, green: 0.5, blue: 0.3), .earth, symbol: "globe.americas.fill", """
+        Earth grew from colliding rocks, molten through and through. A Mars-sized world smashed into it, and the debris became the Moon, far closer than today. Then the surface cooled into crust, and rain filled the first oceans.
+        """),
+      c(11, "Microbial Earth", Color(red: 0.25, green: 0.7, blue: 0.75), .events([Color(red: 0.02, green: 0.2, blue: 0.28), Color(red: 0.05, green: 0.4, blue: 0.45)]), symbol: "circle.hexagongrid.fill", """
+        For two billion years, life was single cells. Microbes learned to fix nitrogen and to harvest sunlight, and cyanobacteria began releasing oxygen, which eventually rusted the oceans, froze the planet and built the ozone layer.
+        """),
+      c(12, "Complex cells to the first animals", Color(red: 0.4, green: 0.75, blue: 0.5), .events([Color(red: 0.05, green: 0.22, blue: 0.2), Color(red: 0.15, green: 0.4, blue: 0.3)]), symbol: "circle.circle.fill", """
+        One cell swallowed another, and the guest became the mitochondrion: the eukaryotic cell, ancestor of every plant, fungus and animal. After a long, quiet "Boring Billion", oxygen rose, the planet froze over and thawed, and the first large creatures appeared on the sea floor.
+        """),
+      c(13, "Paleozoic: animals and plants take over", Color(red: 0.3, green: 0.6, blue: 0.85), .events([Color(red: 0.05, green: 0.2, blue: 0.4), Color(red: 0.2, green: 0.45, blue: 0.3)]), symbol: "fish.fill", """
+        Animals with eyes, shells and jaws filled the seas; plants, insects and then four-limbed vertebrates moved onto land, and forests changed the air itself. Three of the five great mass extinctions struck, the last, the Great Dying, the worst of all.
+        """),
+      c(14, "Mesozoic: the age of dinosaurs", Color(red: 0.55, green: 0.7, blue: 0.3), .events([Color(red: 0.15, green: 0.25, blue: 0.1), Color(red: 0.4, green: 0.38, blue: 0.18)]), symbol: "lizard.fill", """
+        Dinosaurs ruled the land, pterosaurs the air and marine reptiles the seas, while small mammals scurried underfoot. Pangaea broke apart, flowers and bees appeared, and then an asteroid ended it all in a day.
+        """),
+      c(15, "The age of mammals, to the apes", Color(red: 0.85, green: 0.65, blue: 0.35), .events([Color(red: 0.3, green: 0.3, blue: 0.15), Color(red: 0.6, green: 0.5, blue: 0.25)]), symbol: "hare.fill", """
+        With the dinosaurs gone, mammals and birds radiated into every niche: bats took to the air, whales returned to the sea, and primates took to the trees. The planet cooled, ice gathered at the poles, and our branch split from the chimpanzees'.
+        """),
+      c(16, "Hominins", Color(red: 0.9, green: 0.55, blue: 0.3), .events([Color(red: 0.4, green: 0.25, blue: 0.12), Color(red: 0.75, green: 0.55, blue: 0.3)]), symbol: "figure.walk", """
+        Our ancestors stood up, made stone tools and tamed fire. Homo erectus walked out of Africa as ice ages came and went, and brains kept growing.
+        """),
+      c(17, "Homo sapiens and the late Stone Age", Color(red: 0.8, green: 0.45, blue: 0.35), .events([Color(red: 0.25, green: 0.15, blue: 0.1), Color(red: 0.55, green: 0.35, blue: 0.22)]), symbol: "flame.fill", charts: true, """
+        Our species appeared in Africa, then spread across the whole planet by foot and boat, painting caves, carving figurines and taming dogs. Every other kind of human vanished. (When full language arose is the biggest gap in the record: anywhere from ~50,000 to over 500,000 years ago.)
+        """),
+      c(18, "Farming and the first metal", Color(red: 0.9, green: 0.75, blue: 0.3), .events([Color(red: 0.35, green: 0.3, blue: 0.12), Color(red: 0.7, green: 0.6, blue: 0.25)]), symbol: "leaf.fill", charts: true, """
+        As the Ice Age ended, people in at least seven to eleven places began farming. Villages became towns and the first cities; copper and gold were worked, the wheel rolled, and writing began as bookkeeping.
+        """),
+      c(19, "The Bronze Age", Color(red: 0.8, green: 0.55, blue: 0.3), .events([Color(red: 0.4, green: 0.3, blue: 0.18), Color(red: 0.75, green: 0.62, blue: 0.4)]), symbol: "building.columns.fill", charts: true, """
+        Bronze, writing and kings: Egypt, Mesopotamia, the Indus and China built states, pyramids, law codes and empires on trade networks spanning continents, until drought and raids brought much of it crashing down.
+        """),
+      c(20, "Iron Age and classical antiquity", Color(red: 0.6, green: 0.6, blue: 0.7), .events([Color(red: 0.2, green: 0.22, blue: 0.3), Color(red: 0.5, green: 0.52, blue: 0.6)]), symbol: "building.columns.fill", charts: true, """
+        Cheap iron, alphabets and coins spread widely. Philosophers and prophets asked new questions, and great empires rose from Rome to Han China, linked by the Silk Roads.
+        """),
+      c(21, "Middle Ages to the early modern world", Color(red: 0.75, green: 0.6, blue: 0.4), .events([Color(red: 0.3, green: 0.24, blue: 0.16), Color(red: 0.62, green: 0.52, blue: 0.36)]), symbol: "book.closed.fill", charts: true, """
+        Numerals with zero, printing, gunpowder and the compass spread; plagues and the Mongols swept across Eurasia. Then ships joined the world's four zones into one, with devastating consequences, and science began.
+        """),
+      c(22, "The modern revolution", Color(red: 0.45, green: 0.6, blue: 0.95), .events([Color(red: 0.03, green: 0.05, blue: 0.15), Color(red: 0.12, green: 0.15, blue: 0.35)]), symbol: "bolt.fill", charts: true, """
+        Coal, steam and then oil unlocked hundreds of millions of years of stored sunlight. Population and energy use exploded; we split the atom, walked on the Moon, wired up the planet and, finally, built the web.
+        """),
+      Chapter(title: "Not recorded", color: .clear, scene: .gap, fixedLength: 3),
+      Chapter(title: "Opticon is set up", color: .accentColor, scene: .today, fixedLength: 5),
+    ]
+  }()
 
   static let starts: [Double] = {
     var out: [Double] = [], at = 0.0
@@ -98,6 +136,7 @@ enum CosmicPrologue {
   /// Where the welcome card is: setup finishes here, and scrolling back from the first frame starts here.
   static var epoch: Double { starts.last! + 2.5 }
   static var epochStart: Double { starts.last! }
+  static var lastHistoryChapter: Int { chapters.count - 3 }
 
   /// The chapter at `p`, and how far through it (0...1).
   static func locate(_ p: Double) -> (index: Int, u: Double) {
@@ -105,15 +144,55 @@ enum CosmicPrologue {
     return (i, min(1, max(0, (p - starts[i]) / chapters[i].length)))
   }
 
-  /// Seconds after the Big Bang at `p` (log scale within a chapter: its stretch of time is vast).
+  /// The event at `p` within chapter `i`, and how far through it (0...1).
+  static func event(in i: Int, at p: Double) -> (index: Int, u: Double) {
+    let events = chapters[i].events
+    guard !events.isEmpty else { return (0, 0) }
+    var at = starts[i]
+    for (k, e) in events.enumerated() {
+      let len = e.weight * unit
+      if p < at + len || k == events.count - 1 { return (k, min(1, max(0, (p - at) / len))) }
+      at += len
+    }
+    return (events.count - 1, 1)
+  }
+
+  /// The event after event `k` of chapter `i` (nil after the last one).
+  private static func next(_ i: Int, _ k: Int) -> CosmicEvent? {
+    if k + 1 < chapters[i].events.count { return chapters[i].events[k + 1] }
+    var j = i + 1
+    while j < chapters.count { if let e = chapters[j].events.first { return e }; j += 1 }
+    return nil
+  }
+
+  /// When the recorded history's last event ends and the gap begins (years ago).
+  static var historyEndAgo: Double { 2026 - 1991 }
+
+  /// Seconds after the Big Bang at `p`: between one event and the next, on a log scale of time
+  /// since the Big Bang for the earliest ones and of years ago for the rest.
   static func time(at p: Double) -> Double {
     let (i, u) = locate(p)
-    let c = chapters[i]
-    if c.from == c.to { return c.from }
-    if c.isGap { return c.from + (c.to - c.from) * u }
-    let lo = max(c.from, 1e-43)
-    return lo * pow(c.to / lo, u)
+    switch chapters[i].scene {
+    case .today: return ageSeconds
+    case .gap: return ageSeconds - historyEndAgo * (1 - u) * yr
+    default: break
+    }
+    let (k, lu) = event(in: i, at: p)
+    let e0 = chapters[i].events[k]
+    if let e1 = next(i, k) {
+      if e0.after != nil, e1.after != nil {
+        let a = e0.t, b = e1.t
+        if a <= 0 { return b * lu }
+        return exp(log(a) + (log(b) - log(a)) * lu)
+      }
+      let a = max(e0.ago, 1e-9), b = max(e1.ago, 1e-9)
+      return ageSeconds - exp(log(a) + (log(b) - log(a)) * lu) * yr
+    }
+    let a = e0.ago, b = historyEndAgo
+    return ageSeconds - exp(log(a) + (log(b) - log(a)) * lu) * yr
   }
+
+  static func yearsAgo(at p: Double) -> Double { max(0, ageYears - time(at: p) / yr) }
 
   /// How visible the welcome card is at `p` (it comes in at the start of the last stop).
   static func cardOpacity(_ p: Double) -> Double { smooth(p, epochStart - 0.6, epochStart + 0.8) }
@@ -129,7 +208,7 @@ enum CosmicPrologue {
 
   static func group(_ x: Double) -> String { grouped.string(from: NSNumber(value: x)) ?? "\(Int(x))" }
 
-  /// "13,787,000,000 BC", or the date of the first recording at the last stop.
+  /// "13,787,000,000 BC", "3300 BC", "1492", or the date of the first recording at the last stop.
   static func yearText(at p: Double, epochDate: Date) -> String {
     let (i, _) = locate(p)
     if i == chapters.count - 1 {
@@ -137,25 +216,58 @@ enum CosmicPrologue {
       f.dateFormat = "MMMM d, yyyy"
       return f.string(from: epochDate)
     }
-    let ago = ageYears - time(at: p) / yr
-    let rounded = ago > 1e7 ? (ago / 1000).rounded() * 1000 : ago.rounded()
+    let ago = yearsAgo(at: p)
+    let year = 2026 - ago
+    if year >= 1 { return "\(Int(year))" }
+    let bc = 1 - year
+    let rounded = ago >= 1e9 ? (bc / 1e6).rounded() * 1e6 : ago >= 1e5 ? (bc / 1000).rounded() * 1000 : ago >= 1e4 ? (bc / 100).rounded() * 100 : bc.rounded()
     return "\(group(rounded)) BC"
   }
 
-  private static func superscript(_ n: Int) -> String {
+  static func superscript(_ n: Int) -> String {
     let map: [Character: String] = ["-": "⁻", "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹"]
     return String(n).map { map[$0] ?? String($0) }.joined()
   }
 
-  /// "10⁻³⁶ seconds after the Big Bang", "380,000 years after the Big Bang", …
+  /// "10⁻³⁶ seconds after the Big Bang", "66 million years ago", …
   static func elapsedText(at p: Double) -> String {
     let (i, _) = locate(p)
     if i == chapters.count - 1 { return "The beginning of your recordings" }
-    return duration(time(at: p), short: false) + " after the Big Bang"
+    let t = time(at: p)
+    if t < 1e9 * yr { return duration(t, short: false) + " after the Big Bang" }
+    return agoText(yearsAgo(at: p))
   }
 
-  /// The menu bar clock: "t + 10⁻³⁶ s", "t + 380,000 yr", …
-  static func clock(at p: Double) -> String { "t + " + duration(time(at: p), short: true) }
+  static func agoText(_ ago: Double) -> String {
+    if ago >= 1e9 { return String(format: "%.2f billion years ago", ago / 1e9) }
+    if ago >= 1e7 { return "\(group(ago / 1e6)) million years ago" }
+    if ago >= 1e6 { return String(format: "%.1f million years ago", ago / 1e6) }
+    if ago >= 1e4 { return "\(group((ago / 100).rounded() * 100)) years ago" }
+    return "\(group(ago.rounded())) years ago"
+  }
+
+  /// The menu bar clock: "t + 10⁻³⁶ s", "t + 380,000 yr", "66 Ma", "1492", …
+  static func clock(at p: Double) -> String {
+    let t = time(at: p)
+    if t < 1e9 * yr { return "t + " + duration(t, short: true) }
+    let ago = yearsAgo(at: p)
+    if ago >= 1e9 { return String(format: "%.2f Ga", ago / 1e9) }
+    if ago >= 1e6 { return String(format: "%.1f Ma", ago / 1e6) }
+    if ago >= 1e4 { return "\(group(ago / 1000)) ka" }
+    return yearText(at: p, epochDate: Date())
+  }
+
+  /// A short label for where a chapter starts on the timeline: "1 µs", "3 min", "4.6 Ga", "1760", …
+  static func mark(_ i: Int) -> String {
+    guard let e = chapters[i].events.first else { return "" }
+    if i == 0 { return "Big Bang" }
+    if let a = e.after { return duration(a, short: true) }
+    if e.ago >= 1e9 { return String(format: "%.1f Ga", e.ago / 1e9) }
+    if e.ago >= 1e6 { return "\(group(e.ago / 1e6)) Ma" }
+    if e.ago >= 1e4 { return "\(group(e.ago / 1000)) ka" }
+    let year = 2026 - e.ago
+    return year < 1 ? "\(group(1 - year)) BC" : "\(Int(year))"
+  }
 
   private static func plural(_ n: Double, _ unit: String) -> String {
     let s = group(n)
@@ -165,8 +277,9 @@ enum CosmicPrologue {
   /// Seconds after the Big Bang, written out ("10⁻³⁶ seconds", "3 minutes", "2.24 billion years")
   /// or short ("10⁻³⁶ s", "3 min", "2.24 Gyr").
   static func duration(_ t: Double, short: Bool) -> String {
+    if t <= 0 { return short ? "0 s" : "0 seconds" }
     if t < 1e-3 {
-      let exp = superscript(Int(floor(log10(max(t, 1e-43)))))
+      let exp = superscript(Int(floor(log10(max(t, 1e-45)))))
       return short ? "10\(exp) s" : "10\(exp) seconds"
     }
     if t < 1 { return short ? "\(group(t * 1000)) ms" : plural((t * 1000).rounded(), "millisecond") }
@@ -178,7 +291,85 @@ enum CosmicPrologue {
     return String(format: short ? "%.2f Gyr" : "%.2f billion years", y / 1e9)
   }
 
-  static var gapYears: Double { (chapters[chapters.count - 2].to - chapters[chapters.count - 2].from) / yr }
+  /// The free-energy rate density of the most complex system around `ago` years ago (nil before stars).
+  static func negentropy(ago: Double) -> (system: String, phi: Double)? {
+    CosmicHistory.negentropy.last { $0.ago >= ago }.map { ($0.system, $0.phi) }
+  }
+
+  /// "2", "20,000", "1.6 × 10⁶"
+  static func phiText(_ phi: Double) -> String {
+    if phi >= 1e6 {
+      let e = Int(floor(log10(phi)))
+      return String(format: "%.1f × 10", phi / pow(10, Double(e))) + superscript(e)
+    }
+    return group(phi)
+  }
+
+  /// Short label for an event's window: its text up to the first colon, semicolon or parenthesis.
+  static func label(_ e: CosmicEvent) -> String {
+    var s = e.text
+    for sep in [":", ";", " (", ", "] { if let r = s.range(of: sep) { s = String(s[..<r.lowerBound]) } }
+    return s.count > 44 ? String(s.prefix(42)) + "…" : s
+  }
+
+  /// An icon for an event's window, from what it's about.
+  static func symbol(_ e: CosmicEvent, fallback: String) -> String {
+    let words = Set(e.text.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty })
+    let text = e.text.lowercased()
+    func any(_ w: [String]) -> Bool { w.contains { words.contains($0) } }
+    func has(_ w: [String]) -> Bool { w.contains { text.contains($0) } }
+    switch e.effect {
+    case .extinction: return has(["plague", "death", "influenza", "disease"]) ? "cross.case.fill" : "flame.fill"
+    case .ice: return "snowflake"
+    case .impact: return "sparkle"
+    default: break
+    }
+    if has(["war"]) && any(["war"]) { return "shield.fill" }
+    if has(["nuclear"]) { return "atom" }
+    if has(["web", "arpanet", "internet"]) { return "network" }
+    if has(["transistor"]) { return "cpu" }
+    if has(["moon landing", "sputnik"]) { return "moon.stars.fill" }
+    if has(["flight", "wright"]) && !has(["bat"]) { return "airplane" }
+    if has(["telegraph", "telephone"]) { return "phone.fill" }
+    if has(["steam", "industrial", "oil well", "coal"]) && !has(["forests"]) { return "gearshape.2.fill" }
+    if has(["penicillin", "smallpox", "plague", "pandemic"]) { return "cross.case.fill" }
+    if has(["telescope", "copernicus", "galileo", "hubble", "newton", "relativity", "cosmic microwave", "patterson"]) { return "sparkles" }
+    if has(["population"]) { return "person.3.fill" }
+    if has(["printing", "movable type", "printed"]) { return "book.fill" }
+    if has(["writing", "cuneiform", "hieroglyph", "alphabet", "oracle-bone"]) { return "scroll.fill" }
+    if has(["law code", "code of"]) { return "scroll.fill" }
+    if has(["numerals", "mathematics", "algebra"]) { return "function" }
+    if has(["coins"]) { return "dollarsign.circle.fill" }
+    if has(["islam", "christianity", "reformation", "axial", "buddhism", "enlightenment"]) { return "sun.max.fill" }
+    if has(["empire", "dynasty", "unified", "unifies", "conquest", "revolution", "democracy", "independence"]) { return "crown.fill" }
+    if has(["voyag", "seafar", "fleet", "expedition", "boat", "by sea", "reaches", "settle", "polynesian", "norse", "columbus"]) { return "sailboat.fill" }
+    if has(["city", "town", "village", "jericho", "pyramid", "stonehenge", "göbekli", "rome"]) { return "building.2.fill" }
+    if has(["olympic"]) { return "figure.run" }
+    if has(["silk road", "trade", "slave"]) { return "arrow.left.arrow.right" }
+    if has(["copper", "bronze", "iron", "metal", "gold"]) { return "hammer.fill" }
+    if has(["wheel", "chariot", "horse"]) { return "circle.dashed" }
+    if has(["pottery"]) { return "cup.and.saucer.fill" }
+    if has(["painting", "art", "figurines", "ornament", "beads", "ochre"]) { return "paintbrush.fill" }
+    if has(["clothing"]) { return "tshirt.fill" }
+    if has(["dogs"]) { return "pawprint.fill" }
+    if has(["fire", "cooking", "supereruption", "volcanism", "eruptions", "traps"]) { return "flame.fill" }
+    if has(["tools", "handaxe", "arrowhead", "blades"]) { return "hammer.fill" }
+    if has(["footprints", "trackways", "bipedal", "dispersal", "spread", "leaves africa", "outside africa"]) { return "figure.walk" }
+    if has(["fish", "vertebrates", "fishapod"]) { return "fish.fill" }
+    if has(["bird", "archaeopteryx"]) { return "bird.fill" }
+    if any(["dinosaurs", "reptiles", "ichthyosaurs", "pterosaurs", "tetrapods", "amniotes", "synapsids", "tyrannosaurus", "sauropods", "tiktaalik"]) { return "lizard.fill" }
+    if any(["insects", "ants", "bees", "millipede", "trilobites", "griffinflies"]) { return "ant.fill" }
+    if any(["mammals", "mammaliaforms", "whales", "bats", "primates", "apes", "gorillas", "orangutans", "gibbons", "chimpanzee", "proconsul", "purgatorius", "megafauna"]) { return "hare.fill" }
+    if has(["homo", "hominin", "australopithecus", "ardipithecus", "sahelanthropus", "orrorin", "paranthropus", "neanderthal", "humans", "lineage"]) { return "figure.stand" }
+    if has(["plant", "forest", "alga", "flower", "grass", "cereal", "wheat", "rice", "maize", "farming", "crop", "fertilizer", "domesticated", "chloroplast", "photosynthesis"]) { return "leaf.fill" }
+    if has(["fungi"]) { return "allergens" }
+    if has(["oxygen", "ozone", "atmosphere", "greenhouse"]) { return "wind" }
+    if has(["ocean", "water"]) { return "drop.fill" }
+    if has(["continent", "pangaea", "rodinia", "columbia", "tectonics", "isthmus", "himalaya", "rocks", "crust", "mineral", "zircon", "core"]) { return "mountain.2.fill" }
+    if has(["warming", "interglacial", "holocene", "climate"]) { return "thermometer.sun.fill" }
+    if has(["cell", "bacteri", "archae", "luca", "life", "eukaryote", "mitochond", "stromatolite", "fossils", "sex", "skeletons", "biota", "animals", "sponges", "nitrogen"]) { return "circle.hexagongrid.fill" }
+    return fallback
+  }
 }
 
 /// 0 below `a`, 1 above `b`, eased in between.
@@ -216,7 +407,21 @@ private enum WinContent {
   case periodic(Int)
   case text(String, String)
   case darkMatter
-  case notes(String, String)
+  /// Chapter, event in it, and how far through that event.
+  case notes(Int, Int, Double)
+  /// Prologue position.
+  case monitor(Double)
+  case chart(ChartKind, Double)
+  /// Symbol, label, accent.
+  case event(String, String, Color)
+  /// Cooled (0 molten … 1 crust), oceans (0…1).
+  case earth(Double, Double)
+}
+
+enum ChartKind { case population, energy }
+
+private extension Win {
+  var onTop: Bool { paper || topmost }
 }
 
 private struct Win: Identifiable {
@@ -231,6 +436,8 @@ private struct Win: Identifiable {
   var dashed = false
   /// A light, paper-like window (the notepad).
   var paper = false
+  /// Drawn over fog, flashes and frost (the notepad, monitor and charts).
+  var topmost = false
 }
 
 private struct Note {
@@ -259,6 +466,13 @@ private struct SceneFrame {
   var cursor: CGPoint?
   var waitCursor = false
   var note: Note?
+  /// A wallpaper gradient (top-left to bottom-right) and a big faint emblem on it.
+  var gradient: [Color]?
+  var emblem: String?
+  /// Frost over everything (ice ages), a red flash (extinctions), an incoming asteroid (0...1).
+  var frost = 0.0
+  var redFlash = 0.0
+  var impact: Double?
 }
 
 /// Where things go: normalized coordinates within the part of the screen clear of the menu bar
@@ -267,42 +481,198 @@ private struct Stage {
   let size: CGSize
   static let notesWidth: CGFloat = 340
   var area: CGRect { CGRect(x: 40, y: 56, width: max(200, size.width - 80 - Self.notesWidth - 24), height: max(100, size.height - 56 - 170)) }
-  /// The notepad: down the right side, below where notifications appear.
-  var notes: CGRect {
-    let top: CGFloat = 132
-    return CGRect(x: size.width - Self.notesWidth - 28, y: top, width: Self.notesWidth, height: min(400, max(160, area.maxY - top)))
+  private var column: CGFloat { size.width - Self.notesWidth - 28 }
+  /// The Negentropy Monitor, top right.
+  var monitor: CGRect { CGRect(x: column, y: 50, width: Self.notesWidth, height: 104) }
+  static let chartHeight: CGFloat = 128
+  /// The notepad: down the right side, under the monitor (leaving room for the charts in the human era).
+  func notes(charts: Bool) -> CGRect {
+    let top = monitor.maxY + 10
+    let bottom = charts ? area.maxY - 2 * (Self.chartHeight + 10) : area.maxY
+    return CGRect(x: column, y: top, width: Self.notesWidth, height: max(160, bottom - top))
   }
+  var population: CGRect { CGRect(x: column, y: area.maxY - 2 * Self.chartHeight - 10, width: Self.notesWidth, height: Self.chartHeight) }
+  var energy: CGRect { CGRect(x: column, y: area.maxY - Self.chartHeight, width: Self.notesWidth, height: Self.chartHeight) }
   func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height) }
   var center: CGPoint { p(0.5, 0.5) }
 }
 
 private enum Scenes {
-  static func frame(_ i: Int, _ u: Double, _ s: Stage, clock: String) -> SceneFrame {
-    var f = scene(i, u, s)
-    // Not during the Big Bang itself: just the dot in the dark.
-    if i > 0, i < CosmicPrologue.articles.count {
-      let r = s.notes
-      f.windows.append(Win(id: "notes", title: "Notes — \(CosmicPrologue.chapters[i].title)", center: CGPoint(x: r.midX, y: r.midY),
-                           size: r.size, content: .notes(CosmicPrologue.chapters[i].title, CosmicPrologue.articles[i]),
-                           paper: true))
+  /// Chapter `i` at `u` of the way through (prologue position `p`), with the notepad, the
+  /// Negentropy Monitor and, in the human era, the charts down the right side.
+  static func frame(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
+    let chapter = CosmicPrologue.chapters[i]
+    var f = scene(i, u, p, s)
+    // Not during the Big Bang itself (just the dot in the dark), nor on the welcome card.
+    guard i > 0, !chapter.events.isEmpty else { return f }
+    let (k, lu) = CosmicPrologue.event(in: i, at: p)
+    let r = s.notes(charts: chapter.charts)
+    f.windows.append(Win(id: "notes", title: "Notes — \(chapter.title)", center: CGPoint(x: r.midX, y: r.midY), size: r.size,
+                         content: .notes(i, k, lu), paper: true))
+    let m = s.monitor
+    f.windows.append(Win(id: "monitor", title: "Negentropy Monitor", center: CGPoint(x: m.midX, y: m.midY), size: m.size,
+                         content: .monitor(p), topmost: true))
+    if chapter.charts {
+      let ago = CosmicPrologue.yearsAgo(at: p)
+      f.windows.append(Win(id: "population", title: "World Population", center: CGPoint(x: s.population.midX, y: s.population.midY),
+                           size: s.population.size, content: .chart(.population, ago), topmost: true))
+      f.windows.append(Win(id: "energy", title: "Energy Use per Person", center: CGPoint(x: s.energy.midX, y: s.energy.midY),
+                           size: s.energy.size, content: .chart(.energy, ago), topmost: true))
     }
     return f
   }
 
-  static func scene(_ i: Int, _ u: Double, _ s: Stage) -> SceneFrame {
-    switch i {
-    case 0: return bigBang(u, s)
-    case 1: return hadrons(u, s)
-    case 2: return nucleosynthesis(u, s)
-    case 3: return recombination(u, s)
-    case 4: return darkAges(u, s)
-    case 5: return firstStars(u, s)
-    case 6: return reionization(u, s)
-    case 7: return milkyWay(u, s)
-    case 8: return recycling(u, s)
-    case 9: return sun(u, s)
-    default: return today(s)
+  static func scene(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
+    switch CosmicPrologue.chapters[i].scene {
+    case .bigBang: return bigBang(u, s)
+    case .firstSecond: return firstSecond(u, s)
+    case .nucleosynthesis: return nucleosynthesis(u, s)
+    case .recombination: return recombination(u, s)
+    case .darkAges: return darkAges(u, s)
+    case .firstStars: return firstStars(u, s)
+    case .reionization: return reionization(u, s)
+    case .milkyWay: return milkyWay(u, s)
+    case .recycling: return recycling(u, s)
+    case .sun: return sun(u, s)
+    case .earth: return earth(i, u, p, s)
+    case .events: return events(i, p, s)
+    case .gap, .today: return today(s)
     }
+  }
+
+  // 1. The forces split apart, space inflates, matter and antimatter annihilate, and quarks bind.
+  static func firstSecond(_ u: Double, _ s: Stage) -> SceneFrame {
+    // Events by share of the chapter: forces, inflation, antimatter (1.2 each), quarks (2.4).
+    let forcesEnd = 0.2, inflationEnd = 0.4, antimatterEnd = 0.6
+    if u >= antimatterEnd { return hadrons((u - antimatterEnd) / (1 - antimatterEnd), s) }
+    var f = SceneFrame()
+    f.plasma = 0.7 + 0.3 * smooth(u, 0.2, 0.4)
+    let unified = 1 - smooth(u, 0.03, 0.1)
+    f.windows.append(Win(id: "unified", title: "Unified force", center: s.center, size: CGSize(width: 190, height: 110),
+                         content: .symbol("1", "one force, for now", .white), opacity: unified, scale: 1 + 0.2 * (1 - unified)))
+    let forces: [(String, String, Color)] = [("Gravity", "G", Color(red: 0.7, green: 0.7, blue: 1)), ("Strong force", "S", .red),
+                                             ("Weak force", "W", .green), ("Electromagnetism", "EM", .yellow)]
+    let split = smooth(u, 0.04, 0.17)
+    let inflate = smooth(u, forcesEnd + 0.02, inflationEnd - 0.02)
+    for (k, force) in forces.enumerated() {
+      let a = Double(k) * .pi / 2 + .pi / 4
+      let d = 180 * split
+      f.windows.append(Win(id: "force\(k)", title: force.0, center: CGPoint(x: s.center.x + d * cos(a), y: s.center.y + d * sin(a) * 0.7),
+                           size: CGSize(width: 150, height: 92), content: .symbol(force.1, nil, force.2),
+                           opacity: split * (1 - smooth(u, inflationEnd - 0.08, inflationEnd)), scale: 1 + 5 * inflate * inflate))
+    }
+    if u >= forcesEnd && u < inflationEnd {
+      f.note = Note(title: "Space", body: "Expanded by a factor of 10²⁶ in 10⁻³² seconds.", symbol: "arrow.up.left.and.arrow.down.right",
+                    shown: smooth(u, forcesEnd + 0.03, forcesEnd + 0.07) * (1 - smooth(u, inflationEnd - 0.04, inflationEnd)))
+    }
+    // Matter and antimatter pairs meet and vanish in flashes; one in a billion is left over.
+    if u >= inflationEnd {
+      let lu = (u - inflationEnd) / (antimatterEnd - inflationEnd)
+      for k in 0..<6 {
+        let row = Double(k / 3), col = Double(k % 3)
+        let c = s.p(0.25 + 0.25 * col, 0.3 + 0.4 * row)
+        let meet = smooth(lu, 0.05 + 0.08 * Double(k), 0.35 + 0.08 * Double(k))
+        let gone = k == 4 ? 0 : smooth(meet, 0.9, 1)
+        f.windows.append(Win(id: "m\(k)", title: "matter", center: CGPoint(x: c.x - 90 * (1 - meet), y: c.y), size: CGSize(width: 96, height: 62),
+                             content: .particle("q", .orange), opacity: 1 - gone))
+        if k != 4 {
+          f.windows.append(Win(id: "a\(k)", title: "antimatter", center: CGPoint(x: c.x + 90 * (1 - meet), y: c.y), size: CGSize(width: 96, height: 62),
+                               content: .particle("q̄", .purple), opacity: 1 - gone))
+        }
+        if meet > 0.85 && meet < 1 && k != 4 { f.rings.append((c, CGFloat(20 + 160 * (meet - 0.85) / 0.15), 1 - (meet - 0.85) / 0.15)) }
+      }
+      if lu > 0.75 {
+        f.note = Note(title: "Matter", body: "1 of every billion particles survived. That's everything.", symbol: "checkmark.circle.fill", shown: smooth(lu, 0.75, 0.85))
+      }
+    }
+    f.cursor = s.p(0.5 + 0.2 * sin(u * 9), 0.62)
+    return f
+  }
+
+  /// Places for event windows in chapter `i`: a loose grid over the scene, cascading when full.
+  static func slot(_ j: Int, chapter i: Int, _ s: Stage, avoidCenter: Bool) -> CGPoint {
+    let cols = 4, rows = 5
+    var cells: [(Int, Int)] = []
+    for r in 0..<rows { for c in 0..<cols where !(avoidCenter && r > 0 && r < rows - 1 && c > 0 && c < cols - 1) { cells.append((c, r)) } }
+    let cell = cells[j % cells.count]
+    let lap = Double(j / cells.count)
+    let x = (Double(cell.0) + 0.5) / Double(cols) + (rnd(j, i * 31 + 1) - 0.5) * 0.08 + lap * 0.03
+    let y = (Double(cell.1) + 0.5) / Double(rows) + (rnd(j, i * 31 + 2) - 0.5) * 0.06 + lap * 0.04
+    return s.p(x, y)
+  }
+
+  /// Each event so far in the chapter opens a window; extinctions close some of them, ice ages
+  /// frost the screen, impacts strike.
+  static func events(_ i: Int, _ p: Double, _ s: Stage, avoidCenter: Bool = false) -> SceneFrame {
+    let chapter = CosmicPrologue.chapters[i]
+    var f = SceneFrame()
+    if case .events(let colors) = chapter.scene { f.gradient = colors }
+    f.emblem = chapter.symbol
+    let (k, lu) = CosmicPrologue.event(in: i, at: p)
+    let events = chapter.events
+    for j in 0...k {
+      var opacity = 1.0, scale = 1.0
+      if j == k {
+        let a = smooth(lu, 0, 0.25)
+        opacity = a
+        scale = 0.7 + 0.3 * a
+      }
+      for x in stride(from: j + 1, through: k, by: 1) {
+        if case .extinction(let severity) = events[x].effect, rnd(j + i * 997, x) < severity {
+          let closing = x == k ? smooth(lu, 0.15, 0.55) : 1
+          opacity *= 1 - closing
+          scale *= 1 - 0.4 * closing
+        }
+      }
+      guard opacity > 0.01 else { continue }
+      let e = events[j]
+      f.windows.append(Win(id: "ev\(i)-\(j)", title: e.when, center: slot(j, chapter: i, s, avoidCenter: avoidCenter),
+                           size: CGSize(width: 196, height: 96),
+                           content: .event(CosmicPrologue.symbol(e, fallback: chapter.symbol), CosmicPrologue.label(e), chapter.color),
+                           opacity: opacity, scale: scale, glow: j == k ? chapter.color.opacity(0.45 * opacity) : nil))
+    }
+    let newest = slot(k, chapter: i, s, avoidCenter: avoidCenter)
+    f.cursor = CGPoint(x: newest.x + 40, y: newest.y - 38 + 30 * (1 - smooth(lu, 0, 0.3)))
+    let bump = smooth(lu, 0.05, 0.3) * (1 - smooth(lu, 0.6, 0.95))
+    switch events[k].effect {
+    case .ice: f.frost = 0.6 * bump
+    case .impact: f.impact = lu
+    case .flash: f.flash = 0.6 * smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.15, 0.5))
+    case .extinction:
+      f.redFlash = 0.35 * bump
+      // An extinction by asteroid (K–Pg): the impact first.
+      if events[k].text.contains("impact") { f.impact = lu }
+    case .none: break
+    }
+    return f
+  }
+
+  // 10. Earth, molten; Theia hits it, the Moon forms from the debris and drifts out; it cools and the oceans fill.
+  static func earth(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
+    var f = events(i, p, s, avoidCenter: true)
+    f.gradient = nil
+    f.stars = 0.8
+    let center = s.p(0.5, 0.5)
+    // Five events, a fifth of the chapter each; the impact is the second.
+    let hit = smooth(u, 0.2, 0.3)
+    let cool = smooth(u, 0.4, 0.75), oceans = smooth(u, 0.75, 0.95)
+    f.windows.insert(Win(id: "earth", title: u < 0.4 ? "Proto-Earth" : "Earth", center: CGPoint(x: center.x + 14 * sin(hit * .pi), y: center.y),
+                         size: CGSize(width: 250, height: 210), content: .earth(cool, oceans),
+                         glow: Color.orange.opacity(0.5 * (1 - cool))), at: 0)
+    if u > 0.18 && u < 0.32 {
+      let start = s.p(-0.1, 0.05)
+      f.windows.append(Win(id: "theia", title: "Theia", center: mix(start, center, hit), size: CGSize(width: 130, height: 104),
+                           content: .planet(Color(red: 0.6, green: 0.5, blue: 0.45)), opacity: 1 - smooth(u, 0.29, 0.31)))
+    }
+    f.flash = 0.7 * smooth(u, 0.29, 0.3) * (1 - smooth(u, 0.3, 0.38))
+    if u > 0.3 {
+      let out = smooth(u, 0.3, 1)
+      let a = -0.6 + u * 2.5
+      let d = 150 + 150 * out
+      f.windows.append(Win(id: "moon", title: "Moon", center: CGPoint(x: center.x + d * cos(a), y: center.y + d * sin(a) * 0.5),
+                           size: CGSize(width: 104, height: 78), content: .planet(Color(white: 0.75)), opacity: smooth(u, 0.3, 0.38)))
+    }
+    return f
   }
 
   // 0. A dot appears in the dark and blows up into everything.
@@ -733,11 +1103,12 @@ struct CosmicScene: View {
         Color.black
         if CosmicPrologue.chapters[i].isGap {
           // "4.57 billion years later…": the Sun's scene gives way to today's desktop.
-          SceneLayer(frame: Scenes.frame(9, 1, stage, clock: clock), stage: stage, clock: clock)
+          let last = CosmicPrologue.lastHistoryChapter
+          SceneLayer(frame: Scenes.frame(last, 1, CosmicPrologue.starts[last + 1] - 0.001, stage), stage: stage, clock: clock)
             .opacity(1 - smooth(u, 0.1, 0.6))
           SceneLayer(frame: Scenes.today(stage), stage: stage, clock: clock)
             .opacity(smooth(u, 0.4, 1))
-          Text("\(CosmicPrologue.group((CosmicPrologue.gapYears / 1e6).rounded() * 1e6)) years later…")
+          Text("\(Int(CosmicPrologue.historyEndAgo)) years later…")
             .font(.system(size: 46, weight: .heavy, design: .rounded))
             .foregroundStyle(Color(red: 1, green: 0.85, blue: 0.3))
             .shadow(color: .black.opacity(0.8), radius: 6, y: 3)
@@ -746,11 +1117,12 @@ struct CosmicScene: View {
             .opacity(smooth(u, 0.02, 0.2) * (1 - smooth(u, 0.85, 1)))
             .position(stage.center)
         } else {
-          SceneLayer(frame: Scenes.frame(i, u, stage, clock: clock), stage: stage, clock: clock)
+          SceneLayer(frame: Scenes.frame(i, u, position, stage), stage: stage, clock: clock)
           // A quick crossfade from the end of the chapter before.
-          if i > 0, u < 0.05, !CosmicPrologue.chapters[i - 1].isGap {
-            SceneLayer(frame: Scenes.frame(i - 1, 1, stage, clock: clock), stage: stage, clock: clock)
-              .opacity(1 - u / 0.05)
+          let fade = min(0.05, 1.2 / CosmicPrologue.chapters[i].length)
+          if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap {
+            SceneLayer(frame: Scenes.frame(i - 1, 1, CosmicPrologue.starts[i] - 0.001, stage), stage: stage, clock: clock)
+              .opacity(1 - u / fade)
           }
         }
       }
@@ -796,7 +1168,14 @@ private struct SceneLayer: View {
         }
         .compositingGroup()
       }
-      ForEach(frame.windows.filter { !$0.paper }) { w in
+      if let g = frame.gradient {
+        LinearGradient(colors: g, startPoint: .topLeading, endPoint: .bottomTrailing)
+      }
+      if let e = frame.emblem {
+        Image(systemName: e).font(.system(size: 300)).foregroundStyle(.white.opacity(0.05))
+          .position(stage.p(0.5, 0.5))
+      }
+      ForEach(frame.windows.filter { !$0.onTop }) { w in
         DesktopWindow(win: w).position(w.center)
       }
       if frame.fog > 0 || frame.photons != nil {
@@ -807,12 +1186,19 @@ private struct SceneLayer: View {
           .frame(width: 2 * r.1, height: 2 * r.1).position(r.0)
       }
       if let b = frame.bang { BigBangDot(u: b, size: stage.size) }
+      if let impact = frame.impact { ImpactStreak(u: impact, stage: stage) }
+      if frame.frost > 0 {
+        LinearGradient(colors: [Color(red: 0.85, green: 0.93, blue: 1), .white, Color(red: 0.75, green: 0.88, blue: 1)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+          .opacity(frame.frost)
+      }
+      if frame.redFlash > 0 { Color.red.opacity(frame.redFlash) }
       if frame.flash > 0 { Color.white.opacity(frame.flash) }
-      // The notepad stays readable over the fog and flashes.
-      ForEach(frame.windows.filter(\.paper)) { w in
+      // The notepad, monitor and charts stay readable over the fog, frost and flashes.
+      ForEach(frame.windows.filter(\.onTop)) { w in
         DesktopWindow(win: w).position(w.center)
       }
-      if let n = frame.note { NoteBanner(note: n).position(x: stage.size.width - 200 + (1 - n.shown) * 420, y: 80) }
+      if let n = frame.note { NoteBanner(note: n).position(x: stage.area.maxX - 190 + (1 - n.shown) * 420, y: 80) }
       FakeMenuBar(app: frame.app, clock: clock, width: stage.size.width).opacity(frame.menu)
       if let c = frame.cursor { FakeCursor(wait: frame.waitCursor).position(x: c.x + 8, y: c.y + 10) }
     }
@@ -957,7 +1343,7 @@ private struct DesktopWindow: View {
       .frame(height: 22)
       .background(win.paper ? Color(white: 0.9) : Color(white: 0.22))
       WindowContentView(content: win.content)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: win.size.width, height: max(0, win.size.height - 22), alignment: win.paper ? .top : .center)
         .clipped()
     }
     .background(win.paper ? Color(red: 1, green: 0.99, blue: 0.95) : win.dashed ? Color(white: 0.06).opacity(0.5) : Color(white: 0.12))
@@ -1042,14 +1428,210 @@ private struct WindowContentView: View {
       }
     case .darkMatter:
       Text("(you can't see me)").font(.system(size: 10).italic()).foregroundStyle(.white.opacity(0.3))
-    case .notes(let title, let body):
-      VStack(alignment: .leading, spacing: 12) {
-        Text(title).font(.system(size: 18, weight: .bold, design: .serif))
-        Text(body).font(.system(size: 13.5, design: .serif)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+    case .notes(let chapter, let event, _):
+      NotesContent(chapter: chapter, current: event)
+    case .monitor(let p):
+      MonitorContent(position: p)
+    case .chart(let kind, let ago):
+      ChartContent(kind: kind, ago: ago)
+    case .event(let symbol, let label, let accent):
+      HStack(spacing: 10) {
+        Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(accent).frame(width: 34)
+        Text(label).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+          .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
       }
-      .foregroundStyle(Color(white: 0.13))
-      .padding(18)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .padding(.horizontal, 12)
+    case .earth(let cool, let oceans):
+      ZStack {
+        Circle().fill(RadialGradient(colors: [Color(red: 1, green: 0.85, blue: 0.4), Color(red: 0.95, green: 0.35, blue: 0.1), Color(red: 0.4, green: 0.08, blue: 0.05)],
+                                     center: UnitPoint(x: 0.4, y: 0.4), startRadius: 4, endRadius: 80))
+        Circle().fill(RadialGradient(colors: [Color(red: 0.45, green: 0.38, blue: 0.32), Color(red: 0.22, green: 0.18, blue: 0.16)],
+                                     center: UnitPoint(x: 0.4, y: 0.4), startRadius: 4, endRadius: 80))
+          .opacity(cool)
+        Circle().fill(RadialGradient(colors: [Color(red: 0.3, green: 0.6, blue: 0.95), Color(red: 0.08, green: 0.2, blue: 0.5)],
+                                     center: UnitPoint(x: 0.4, y: 0.4), startRadius: 4, endRadius: 80))
+          .opacity(oceans * 0.9)
+      }
+      .frame(width: 140, height: 140)
+      .shadow(color: Color.orange.opacity(0.6 * (1 - cool)), radius: 16)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color.black)
+    }
+  }
+}
+
+/// The notepad: the chapter's article, then its events with the current one highlighted.
+private struct NotesContent: View {
+  let chapter: Int
+  let current: Int
+
+  var body: some View {
+    let c = CosmicPrologue.chapters[chapter]
+    let lo = max(0, current - 1)
+    let hi = min(c.events.count, lo + 6)
+    VStack(alignment: .leading, spacing: 10) {
+      Text(c.title).font(.system(size: 17, weight: .bold, design: .serif))
+      if !c.article.isEmpty {
+        Text(c.article).font(.system(size: 12, design: .serif)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+      }
+      Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1)
+      ForEach(lo..<hi, id: \.self) { k in
+        let e = c.events[k]
+        VStack(alignment: .leading, spacing: 2) {
+          Text(e.when).font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundStyle(k == current ? c.color : Color.black.opacity(0.45))
+          Text(e.text).font(.system(size: 11.5, weight: k == current ? .semibold : .regular, design: .serif))
+            .lineLimit(k == current ? 6 : 2).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4).padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 5).fill(k == current ? Color.yellow.opacity(0.28) : .clear))
+        .opacity(k > current ? 0.35 : 1)
+      }
+      Spacer(minLength: 0)
+    }
+    .foregroundStyle(Color(white: 0.13))
+    .padding(14)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .clipped()
+  }
+}
+
+/// Free-energy rate density (Chaisson's Φm) of the most complex thing around, and its history so far.
+private struct MonitorContent: View {
+  let position: Double
+
+  var body: some View {
+    let now = CosmicPrologue.negentropy(ago: CosmicPrologue.yearsAgo(at: position))
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(now.map { CosmicPrologue.phiText($0.phi) } ?? "—")
+          .font(.system(size: 22, weight: .bold).monospacedDigit()).foregroundStyle(.green)
+        Text("erg/s/g").font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
+        Text(now?.system ?? "No structure yet").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+      }
+      .frame(width: 118, alignment: .leading)
+      Canvas { ctx, size in
+        // log10 Φm from -1 to 7, against the prologue so far.
+        let y: (Double) -> CGFloat = { size.height - CGFloat((log10($0) + 1) / 8) * size.height }
+        for g in stride(from: 0.0, through: 6, by: 2) {
+          ctx.fill(Path(CGRect(x: 0, y: y(pow(10, g)), width: size.width, height: 0.5)), with: .color(.white.opacity(0.12)))
+        }
+        var path = Path()
+        var started = false
+        let n = 140
+        for k in 0...n {
+          let q = position * Double(k) / Double(n)
+          guard let v = CosmicPrologue.negentropy(ago: CosmicPrologue.yearsAgo(at: q)) else { started = false; continue }
+          let pt = CGPoint(x: CGFloat(k) / CGFloat(n) * size.width, y: y(v.phi))
+          if started { path.addLine(to: pt) } else { path.move(to: pt); started = true }
+        }
+        ctx.stroke(path, with: .color(.green), lineWidth: 1.5)
+      }
+      .background(Color.black.opacity(0.5))
+      .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+    .padding(10)
+  }
+}
+
+/// World population or energy per person, on log scales against years ago (100,000 to 1), drawn up
+/// to the moment shown.
+private struct ChartContent: View {
+  let kind: ChartKind
+  let ago: Double
+
+  private var points: [(ago: Double, value: Double)] {
+    switch kind {
+    case .population: return CosmicHistory.population.map { (2026 - $0.year, $0.people) }
+    case .energy: return CosmicHistory.energy.map { (2026 - $0.year, $0.kcal) }
+    }
+  }
+  private var range: ClosedRange<Double> { kind == .population ? 6...10 : 3...6 }
+
+  /// The value at `a` years ago (log-interpolated), if the data reaches back that far.
+  private func value(at a: Double) -> Double? {
+    let pts = points
+    guard let first = pts.first, a <= first.ago else { return nil }
+    for (p0, p1) in zip(pts, pts.dropFirst()) where a <= p0.ago && a >= p1.ago {
+      let f = (log(p0.ago) - log(max(a, 1))) / max(1e-9, log(p0.ago) - log(max(p1.ago, 1)))
+      return exp(log(p0.value) + (log(p1.value) - log(p0.value)) * min(1, max(0, f)))
+    }
+    return pts.last?.value
+  }
+
+  private func caption(_ v: Double?) -> String {
+    guard let v else { return kind == .population ? "Under 5 million (estimates start ~10,000 BC)" : "~2,000 kcal: food only" }
+    switch kind {
+    case .population:
+      return v >= 1e9 ? String(format: "%.2f billion people", v / 1e9) : "\(CosmicPrologue.group((v / 1e6).rounded())) million people"
+    case .energy:
+      return "\(CosmicPrologue.group((v / 1000).rounded() * 1000)) kcal/day (≈ \(String(format: v >= 20_000 ? "%.0f" : "%.1f", v * 4184 / 86400 / 1000)) kW)"
+    }
+  }
+
+  var body: some View {
+    let current = value(at: ago)
+    VStack(alignment: .leading, spacing: 4) {
+      Text(caption(current)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.9))
+      Canvas { ctx, size in
+        // x: log10(years ago) from 5 (100,000) at the left to 0 at the right.
+        let x: (Double) -> CGFloat = { CGFloat((5 - log10(max(1, min(1e5, $0)))) / 5) * size.width }
+        let lo = range.lowerBound, hi = range.upperBound
+        let y: (Double) -> CGFloat = { size.height - CGFloat((log10($0) - lo) / (hi - lo)) * size.height }
+        for g in stride(from: lo, through: hi, by: 1) {
+          ctx.fill(Path(CGRect(x: 0, y: y(pow(10, g)), width: size.width, height: 0.5)), with: .color(.white.opacity(0.1)))
+        }
+        for (a, label) in [(1e4, "10 ka"), (1e3, "1000 yr"), (1e2, "100 yr"), (1e1, "10 yr")] {
+          ctx.draw(Text(label).font(.system(size: 8)).foregroundColor(.white.opacity(0.4)), at: CGPoint(x: x(a), y: size.height - 5))
+        }
+        // The whole curve faintly, then up to now brightly.
+        var all = Path(), sofar = Path()
+        let pts = points
+        for (k, p) in pts.enumerated() {
+          let pt = CGPoint(x: x(p.ago), y: y(p.value))
+          if k == 0 { all.move(to: pt) } else { all.addLine(to: pt) }
+        }
+        ctx.stroke(all, with: .color(.white.opacity(0.15)), lineWidth: 1)
+        var started = false
+        for p in pts where p.ago >= ago {
+          let pt = CGPoint(x: x(p.ago), y: y(p.value))
+          if started { sofar.addLine(to: pt) } else { sofar.move(to: pt); started = true }
+        }
+        if let v = current, started { sofar.addLine(to: CGPoint(x: x(ago), y: y(v))) }
+        let color: Color = kind == .population ? .cyan : .orange
+        ctx.stroke(sofar, with: .color(color), lineWidth: 2)
+        let nowX = x(ago)
+        ctx.fill(Path(CGRect(x: nowX - 0.5, y: 0, width: 1, height: size.height)), with: .color(.white.opacity(0.5)))
+        if let v = current { ctx.fill(Path(ellipseIn: CGRect(x: nowX - 3, y: y(v) - 3, width: 6, height: 6)), with: .color(color)) }
+      }
+      .background(Color.black.opacity(0.5))
+      .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+    .padding(10)
+  }
+}
+
+/// An asteroid streaking in from the top right, then the flash where it lands.
+private struct ImpactStreak: View {
+  let u: Double
+  let stage: Stage
+
+  var body: some View {
+    let fly = smooth(u, 0, 0.22)
+    let start = CGPoint(x: stage.area.maxX + 100, y: stage.area.minY - 80)
+    let target = stage.p(0.45, 0.55)
+    let pos = mix(start, target, fly)
+    ZStack {
+      if fly < 1 {
+        Path { p in p.move(to: start); p.addLine(to: pos) }
+          .stroke(LinearGradient(colors: [.clear, .orange], startPoint: .topTrailing, endPoint: .bottomLeading), lineWidth: 6)
+          .blur(radius: 2)
+        Circle().fill(RadialGradient(colors: [.white, .orange, .red.opacity(0)], center: .center, startRadius: 0, endRadius: 18))
+          .frame(width: 36, height: 36).position(pos)
+      }
+      Color.white.opacity(0.8 * smooth(u, 0.2, 0.23) * (1 - smooth(u, 0.23, 0.45)))
     }
   }
 }
@@ -1223,7 +1805,7 @@ struct PrologueTimeline: View {
     return ZStack(alignment: .topLeading) {
       ForEach(Array(chapters.enumerated()), id: \.offset) { i, c in
         let lx = x(CosmicPrologue.starts[i], p, width)
-        let text = i == chapters.count - 1 ? Self.dayFormat.string(from: epochDate) : c.mark
+        let text = i == chapters.count - 1 ? Self.dayFormat.string(from: epochDate) : CosmicPrologue.mark(i)
         if !text.isEmpty, lx > -80, lx < width + 80 {
           Text(text)
             .font(.system(size: 10, weight: i == chapters.count - 1 ? .medium : .regular).monospacedDigit())
@@ -1256,10 +1838,16 @@ struct PrologueTimeline: View {
           ctx.fill(Path(CGRect(x: xr, y: (sz.height - 18) / 2, width: w - xr, height: 18)),
                    with: .color(model.frames.isEmpty ? Color.white.opacity(0.12) : Color.white.opacity(0.35)))
         }
-        // Ticks at each chapter's start.
-        for s in CosmicPrologue.starts {
-          let tx = x(s, p, w)
-          ctx.fill(Path(CGRect(x: tx, y: 0, width: 1, height: 8)), with: .color(Color.white.opacity(0.3)))
+        // Ticks at each chapter's start, and smaller ones at each event.
+        for (i, c) in CosmicPrologue.chapters.enumerated() {
+          var at = CosmicPrologue.starts[i]
+          let tx = x(at, p, w)
+          if tx > -2 && tx < w + 2 { ctx.fill(Path(CGRect(x: tx, y: 0, width: 1, height: 9)), with: .color(Color.white.opacity(0.35))) }
+          for e in c.events.dropLast() {
+            at += e.weight * CosmicPrologue.unit
+            let ex = x(at, p, w)
+            if ex > -2 && ex < w + 2 { ctx.fill(Path(CGRect(x: ex, y: 0, width: 1, height: 4)), with: .color(Color.white.opacity(0.2))) }
+          }
         }
       }
       .allowsHitTesting(false)
