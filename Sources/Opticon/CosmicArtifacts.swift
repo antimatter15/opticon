@@ -34,6 +34,8 @@ enum Artifact {
   case call(String, [(String, String)], String)
   /// Mail: from, subject, body.
   case mail(String, String, String)
+  /// A code editor (dark, monospace, syntax-highlighted): file name, language, the code.
+  case code(String, String, String)
   /// A LaTeX editor: file, author line, source lines, how they typeset (with _{…} and ^{…}), a caption.
   case latex(String, String, [String], [String], String)
 
@@ -63,6 +65,7 @@ enum Artifact {
     case .call: return "call"
     case .mail: return "mail"
     case .latex: return "latex"
+    case .code: return "code"
     }
   }
 
@@ -91,6 +94,7 @@ enum Artifact {
     case .call(let t, _, _): return t
     case .mail: return "Mail"
     case .latex(let file, _, _, _, _): return "TeX — \(file)"
+    case .code(let file, _, _): return "\(file) — Code"
     }
   }
 
@@ -118,6 +122,7 @@ enum Artifact {
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
     case .latex: return CGSize(width: 680, height: 400)
+    case .code: return CGSize(width: 660, height: 420)
     }
   }
 }
@@ -205,7 +210,34 @@ enum Artifacts {
       3: .photo("stonehenge", title: "Stonehenge", date: "Begun ~3000 BCE", place: "Wiltshire, England"),
       6: .photo("pyramid", title: "The Great Pyramid", date: "~2560 BCE", place: "Giza, Egypt"),
       12: .calculator("60 × 60", "3,600", "seconds in an hour, thanks to Babylon"),
-      13: .textEdit("Code of Hammurabi", "196. If a man put out the eye of another man, his eye shall be put out.\n\n197. If he break another man's bone, his bone shall be broken."),
+      13: .code("hammurabi.law", "Akkadian · Cuneiform", """
+        // Code of Hammurabi, Babylon, c. 1754 BCE
+        // (laws 196–199, after L. W. King's 1910 translation)
+
+        law 196 {
+          if man.putsOut(eye: of(.man)) {
+            man.eye.putOut()          // an eye for an eye
+          }
+        }
+
+        law 197 {
+          if man.breaks(bone: of(.man)) {
+            man.bone.break()
+          }
+        }
+
+        law 198 {
+          if man.putsOut(eye: of(.freedMan)) || man.breaks(bone: of(.freedMan)) {
+            man.pay(gold: .mina(1))
+          }
+        }
+
+        law 199 {
+          if man.putsOut(eye: of(.slave)) || man.breaks(bone: of(.slave)) {
+            man.pay(half: slave.value)
+          }
+        }
+        """),
       14: .translate("王", "Shang oracle-bone script", "king"),
       16: .maps("New Guinea", "Samoa", "Outrigger canoe", "~3,000 km"),
       17: .photo("olmec", title: "Olmec colossal head", date: "~1200–400 BCE", place: "La Venta, Tabasco, Mexico"),
@@ -382,6 +414,7 @@ struct ArtifactView: View {
     case let .call(_, people, chat): CallApp(people: people, chat: chat, t: t)
     case let .mail(from, subject, body): MailApp(from: from, subject: subject, text: body, t: t)
     case let .latex(file, author, source, typeset, caption): LatexApp(file: file, author: author, source: source, typeset: typeset, caption: caption, t: t)
+    case let .code(file, language, code): CodeApp(file: file, language: language, code: code, t: t)
     }
   }
 }
@@ -1105,6 +1138,105 @@ private struct PreviewApp: View {
       }
       .background(Color(white: 0.3))
     }
+  }
+}
+
+/// A dark code editor: the file is typed out with line numbers and syntax highlighting.
+private struct CodeApp: View {
+  let file, language, code: String
+  let t: Double
+
+  private static let keywords: Set<String> = ["law", "if", "else", "return", "let", "var", "func", "true", "false"]
+
+  /// One line, colored: comments, keywords, numbers, `.cases`, calls and plain words.
+  private func highlight(_ line: String) -> Text {
+    if let r = line.range(of: "//") {
+      return highlight(String(line[..<r.lowerBound])) + Text(String(line[r.lowerBound...])).foregroundColor(Color(red: 0.42, green: 0.6, blue: 0.33))
+    }
+    var out = Text("")
+    var word = ""
+    func flush(next: Character?) {
+      guard !word.isEmpty else { return }
+      let color: Color
+      if Self.keywords.contains(word) { color = Color(red: 0.78, green: 0.47, blue: 0.86) }
+      else if word.first!.isNumber { color = Color(red: 0.71, green: 0.81, blue: 0.66) }
+      else if word.first == "." { color = Color(red: 0.31, green: 0.76, blue: 0.85) }
+      else if next == "(" { color = Color(red: 0.86, green: 0.86, blue: 0.67) }
+      else { color = Color(red: 0.61, green: 0.86, blue: 1) }
+      out = out + Text(word).foregroundColor(color)
+      word = ""
+    }
+    let chars = Array(line)
+    for (n, ch) in chars.enumerated() {
+      if ch.isLetter || ch.isNumber || (ch == "." && word.isEmpty && n + 1 < chars.count && chars[n + 1].isLetter) {
+        word.append(ch)
+      } else {
+        flush(next: ch)
+        out = out + Text(String(ch)).foregroundColor(Color(white: 0.8))
+      }
+    }
+    flush(next: nil)
+    return out
+  }
+
+  var body: some View {
+    let typed = String(code.prefix(Int(Double(code.count) * ease(t, 0.03, 0.85))))
+    let all = typed.components(separatedBy: "\n")
+    // Scrolled to keep the line being typed in view.
+    let first = max(0, all.count - 21)
+    let lines = Array(all[first...])
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 6) {
+        Text("EXPLORER").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.55))
+        Label("babylon", systemImage: "chevron.down").font(.system(size: 11)).foregroundStyle(Color(white: 0.75))
+        Label(file, systemImage: "doc.text").font(.system(size: 11)).foregroundStyle(.white)
+          .padding(.vertical, 3).padding(.horizontal, 4).background(RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.1)))
+        Label("ur-nammu.law", systemImage: "doc.text").font(.system(size: 11)).foregroundStyle(Color(white: 0.6))
+        Spacer()
+      }
+      .padding(10)
+      .frame(width: 150)
+      .frame(maxHeight: .infinity)
+      .background(Color(red: 0.15, green: 0.15, blue: 0.16))
+      VStack(spacing: 0) {
+        HStack(spacing: 0) {
+          Text(file).font(.system(size: 11)).foregroundStyle(.white)
+            .padding(.horizontal, 12).padding(.vertical, 6).background(Color(red: 0.12, green: 0.12, blue: 0.13))
+          Spacer()
+        }
+        .background(Color(red: 0.17, green: 0.17, blue: 0.18))
+        HStack(alignment: .top, spacing: 10) {
+          VStack(alignment: .trailing, spacing: 2) {
+            ForEach(0..<max(1, lines.count), id: \.self) { n in
+              Text("\(first + n + 1)").foregroundStyle(Color(white: n == lines.count - 1 ? 0.8 : 0.4))
+            }
+          }
+          VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { n, line in
+              (highlight(line) + Text(n == lines.count - 1 && Int(t * 20) % 2 == 0 ? "▏" : "").foregroundColor(.white))
+                .lineLimit(1)
+            }
+          }
+          Spacer(minLength: 0)
+        }
+        .font(.system(size: 11.5, design: .monospaced))
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(red: 0.12, green: 0.12, blue: 0.13))
+        .clipped()
+        HStack {
+          Text(language).font(.system(size: 10))
+          Spacer()
+          Text("Ln \(all.count), Col \((all.last?.count ?? 0) + 1)").font(.system(size: 10)).monospacedDigit()
+          Text("UTF-8").font(.system(size: 10))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 3)
+        .background(Color(red: 0.0, green: 0.48, blue: 0.8))
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .clipped()
   }
 }
 
