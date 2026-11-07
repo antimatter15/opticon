@@ -268,7 +268,7 @@ enum Artifacts {
     22: [
       1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
       2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
-      3: .messages("Baltimore", [(false, "What hath God wrought")], "Friday 24 May 1844", app: "iTelegraph"),
+      3: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
       6: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
       7: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
       5: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
@@ -597,7 +597,7 @@ private struct MessagesApp: View {
       VStack(spacing: 10) {
         Text(when).font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 10)
         ForEach(Array(lines.enumerated()), id: \.offset) { k, line in
-          let start = 0.1 + 0.4 * Double(k)
+          let start = 0.1 + min(0.4, 0.68 / Double(max(1, lines.count - 1))) * Double(k)
           let typing = t > start && t < start + 0.15
           let shown = t >= start + 0.15
           if typing || shown {

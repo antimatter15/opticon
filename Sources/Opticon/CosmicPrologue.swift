@@ -487,6 +487,8 @@ private struct SceneFrame {
   /// A wallpaper gradient (top-left to bottom-right) and a big faint emblem on it.
   var gradient: [Color]?
   var gradientAlpha = 1.0
+  /// A desktop picture for the era (in Resources/Prologue), or "circuit" for the drawn circuit board.
+  var wallpaper: String?
   var emblem: String?
   /// Frost over everything (ice ages), a red flash (extinctions), an incoming asteroid (0...1).
   var frost = 0.0
@@ -529,7 +531,11 @@ private enum Scenes {
     // Not during the Big Bang itself (just the dot in the dark), nor on the welcome card.
     guard i > 0, !chapter.events.isEmpty else { return f }
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
-    let r = s.notes(charts: chapter.charts)
+    var r = s.notes(charts: chapter.charts)
+    // As tall as what's written, no taller (easing to the new height as the next event comes in).
+    let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
+    let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
+    r.size.height = h
     f.windows.append(Win(id: "notes", title: "Notes — \(chapter.title)", center: CGPoint(x: r.midX, y: r.midY), size: r.size,
                          content: .notes(i, k, lu), paper: true))
     let m = s.monitor
@@ -617,6 +623,7 @@ private enum Scenes {
     var f = SceneFrame()
     if case .events(let colors) = chapter.scene { f.gradient = colors }
     f.emblem = chapter.symbol
+    f.wallpaper = Self.wallpapers[i]
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
     if i > 0, CosmicPrologue.chapters[i - 1].isEarth {
       // Straight on from the Earth and Moon (no crossfade): space gives way to this chapter's backdrop.
@@ -636,6 +643,13 @@ private enum Scenes {
     }
     return f
   }
+
+  /// Each era's desktop picture: natural places that fit the time, and a circuit board for now.
+  static let wallpapers: [Int: String] = [
+    11: "wall-microbial", 12: "wall-cells", 13: "wall-paleozoic", 14: "wall-mesozoic", 15: "wall-mammals",
+    16: "wall-hominins", 17: "wall-sapiens", 18: "wall-farming", 19: "wall-bronze", 20: "wall-antiquity",
+    21: "wall-middle", 22: "circuit",
+  ]
 
   /// Chapters that share one desktop: their windows carry on from one to the next and close
   /// together at the end. (The Earth and Moon runs straight into Microbial Earth.)
@@ -1279,7 +1293,19 @@ private struct SceneLayer: View {
       if let g = frame.gradient {
         LinearGradient(colors: g, startPoint: .topLeading, endPoint: .bottomTrailing).opacity(frame.gradientAlpha)
       }
-      if let e = frame.emblem {
+      if let w = frame.wallpaper {
+        Group {
+          if w == "circuit" {
+            CircuitBoard()
+          } else if let img = ProloguePhotos.image(w) {
+            Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+              .frame(width: stage.size.width, height: stage.size.height).clipped()
+          }
+        }
+        .overlay(Color.black.opacity(0.18))  // so windows and text stand out
+        .opacity(frame.gradientAlpha)
+      }
+      if let e = frame.emblem, frame.wallpaper == nil {
         Image(systemName: e).font(.system(size: 300)).foregroundStyle(.white.opacity(0.05))
           .position(stage.p(0.5, 0.5))
       }
@@ -1401,6 +1427,56 @@ private struct FakeCursor: View {
         .foregroundStyle(.white)
         .shadow(color: .black, radius: 1)
         .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+    }
+  }
+}
+
+/// A circuit board for the modern era's desktop: copper traces running at right angles and 45°,
+/// vias, and a few chips, on a dark green board.
+private struct CircuitBoard: View {
+  private static func noise(_ i: Int, _ salt: Int) -> Double {
+    var z = UInt64(bitPattern: Int64(i &* 7919 &+ salt &* 104_729 &+ 99)) &+ 0x9E37_79B9_7F4A_7C15
+    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+    z ^= z >> 31
+    return Double(z >> 11) / Double(1 << 53)
+  }
+
+  var body: some View {
+    Canvas { ctx, size in
+      ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(Gradient(colors: [Color(red: 0.02, green: 0.12, blue: 0.1), Color(red: 0.01, green: 0.06, blue: 0.08)]),
+                                                                            startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+      let grid: CGFloat = 22
+      let copper = Color(red: 0.85, green: 0.62, blue: 0.3)
+      for k in 0..<140 {
+        var p = CGPoint(x: (CGFloat(Int(Self.noise(k, 1) * Double(size.width / grid))) * grid), y: CGFloat(Int(Self.noise(k, 2) * Double(size.height / grid))) * grid)
+        var path = Path()
+        path.move(to: p)
+        var dir = Int(Self.noise(k, 3) * 4)
+        for step in 0..<Int(3 + Self.noise(k, 4) * 6) {
+          let len = grid * CGFloat(2 + Int(Self.noise(k * 10 + step, 5) * 6))
+          let d: [(CGFloat, CGFloat)] = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)]
+          let v = d[dir % 8]
+          p = CGPoint(x: p.x + v.0 * len, y: p.y + v.1 * len)
+          path.addLine(to: p)
+          dir += Self.noise(k * 10 + step, 6) < 0.5 ? 4 : 1  // turn 45° now and then
+        }
+        let glow = 0.25 + 0.5 * Self.noise(k, 7)
+        ctx.stroke(path, with: .color(copper.opacity(glow * 0.35)), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+        ctx.stroke(path, with: .color(copper.opacity(glow)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        ctx.fill(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(copper.opacity(glow)))
+        ctx.fill(Path(ellipseIn: CGRect(x: p.x - 1.6, y: p.y - 1.6, width: 3.2, height: 3.2)), with: .color(.black.opacity(0.8)))
+      }
+      for k in 0..<7 {
+        let w = 60 + CGFloat(Self.noise(k, 8)) * 90, h = 40 + CGFloat(Self.noise(k, 9)) * 60
+        let r = CGRect(x: CGFloat(Self.noise(k, 10)) * (size.width - w), y: CGFloat(Self.noise(k, 11)) * (size.height - h), width: w, height: h)
+        ctx.fill(Path(roundedRect: r, cornerRadius: 3), with: .color(Color(white: 0.08)))
+        ctx.stroke(Path(roundedRect: r, cornerRadius: 3), with: .color(Color(white: 0.25)), lineWidth: 1)
+        for pin in stride(from: r.minX + 6, to: r.maxX - 4, by: 8) {
+          ctx.fill(Path(CGRect(x: pin, y: r.minY - 5, width: 3, height: 5)), with: .color(Color(white: 0.7)))
+          ctx.fill(Path(CGRect(x: pin, y: r.maxY, width: 3, height: 5)), with: .color(Color(white: 0.7)))
+        }
+      }
     }
   }
 }
@@ -1601,17 +1677,57 @@ private struct NotesContent: View {
   let chapter: Int
   let current: Int
 
+  /// The events listed: the one before the current one, then up to five more.
+  static func shown(_ c: CosmicPrologue.Chapter, _ current: Int) -> Range<Int> {
+    let lo = max(0, current - 1)
+    return lo..<min(c.events.count, lo + 6)
+  }
+
+  private static var heights: [Int: CGFloat] = [:]
+  private static let lock = NSLock()
+
+  /// The height of the notepad's contents at `width`, measured with the fonts the view uses.
+  static func height(chapter: Int, current: Int, width: CGFloat) -> CGFloat {
+    let key = chapter * 10_000 + current
+    lock.lock(); defer { lock.unlock() }
+    if let h = heights[key] { return h }
+    let c = CosmicPrologue.chapters[chapter]
+    func serif(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+      let f = NSFont.systemFont(ofSize: size, weight: weight)
+      return f.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? f
+    }
+    func text(_ t: String, _ font: NSFont, _ w: CGFloat, spacing: CGFloat = 0, maxLines: Int = 0) -> CGFloat {
+      let para = NSMutableParagraphStyle()
+      para.lineSpacing = spacing
+      let r = NSAttributedString(string: t, attributes: [.font: font, .paragraphStyle: para])
+        .boundingRect(with: CGSize(width: w, height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading])
+      let line = ceil(font.ascender - font.descender + font.leading) + spacing
+      let lines = max(1, Int((r.height + spacing) / line + 0.5))
+      return ceil(min(r.height, maxLines > 0 && lines > maxLines ? CGFloat(maxLines) * line - spacing : r.height))
+    }
+    let inner = width - 28
+    var h: CGFloat = 14 + text(c.title, serif(17, .bold), inner)
+    if !c.article.isEmpty { h += 10 + text(c.article, serif(12, .regular), inner, spacing: 2) }
+    h += 10 + 1
+    for k in shown(c, current) {
+      let e = c.events[k]
+      h += 10 + 8 + 13 + 2
+        + text(e.text, serif(11.5, k == current ? .semibold : .regular), inner - 12, maxLines: k == current ? 6 : 2)
+    }
+    h += 14 + 4
+    heights[key] = h
+    return h
+  }
+
   var body: some View {
     let c = CosmicPrologue.chapters[chapter]
-    let lo = max(0, current - 1)
-    let hi = min(c.events.count, lo + 6)
     VStack(alignment: .leading, spacing: 10) {
       Text(c.title).font(.system(size: 17, weight: .bold, design: .serif))
       if !c.article.isEmpty {
         Text(c.article).font(.system(size: 12, design: .serif)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
       }
       Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1)
-      ForEach(lo..<hi, id: \.self) { k in
+      ForEach(Self.shown(c, current), id: \.self) { k in
         let e = c.events[k]
         VStack(alignment: .leading, spacing: 2) {
           Text(e.when).font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundStyle(k == current ? c.color : Color.black.opacity(0.45))
