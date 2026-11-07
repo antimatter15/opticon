@@ -541,9 +541,9 @@ private enum Scenes {
     // population too in the human era.
     let elements = i >= 1 && i < 10
     let mammals = i >= 15 && i <= CosmicPrologue.lastHistoryChapter
-    // And what the universe is made of (dark energy, dark matter, matter, radiation), from the
-    // first second until the charts of the human era take its place.
-    let cosmos = i >= 1 && !chapter.charts
+    // And what the universe is made of (dark energy, dark matter, matter, radiation), alongside
+    // the elements (until the Earth and Moon).
+    let cosmos = elements
     let bottomTaken = elements || mammals
     var r = s.notes(charts: (chapter.charts ? 1 : 0) + (bottomTaken ? 1 : 0) + (cosmos ? 1 : 0))
     // As tall as what's written, no taller (easing to the new height as the next event comes in).
