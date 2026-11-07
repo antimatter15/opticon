@@ -416,6 +416,10 @@ private enum WinContent {
   case event(String, String, Color)
   /// Cooled (0 molten … 1 crust), oceans (0…1).
   case earth(Double, Double)
+  /// Chapter, event, how far through it.
+  case world(Int, Int, Double)
+  case map(Int, Int, Double)
+  case gadget(Int, Int, Double)
 }
 
 enum ChartKind { case population, energy }
@@ -491,6 +495,10 @@ private struct Stage {
     let bottom = charts ? area.maxY - 2 * (Self.chartHeight + 10) : area.maxY
     return CGRect(x: column, y: top, width: Self.notesWidth, height: max(160, bottom - top))
   }
+  /// The diorama (left), its map (top right of the scene) and gadget (below the map).
+  var world: CGRect { CGRect(x: area.minX, y: area.minY + 4, width: area.width * 0.64, height: area.height * 0.94) }
+  var map: CGRect { CGRect(x: area.minX + area.width * 0.67, y: area.minY + 4, width: area.width * 0.33, height: area.height * 0.44) }
+  var gadget: CGRect { CGRect(x: area.minX + area.width * 0.67, y: map.maxY + 14, width: area.width * 0.33, height: area.height * 0.26) }
   var population: CGRect { CGRect(x: column, y: area.maxY - 2 * Self.chartHeight - 10, width: Self.notesWidth, height: Self.chartHeight) }
   var energy: CGRect { CGRect(x: column, y: area.maxY - Self.chartHeight, width: Self.notesWidth, height: Self.chartHeight) }
   func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height) }
@@ -535,7 +543,7 @@ private enum Scenes {
     case .recycling: return recycling(u, s)
     case .sun: return sun(u, s)
     case .earth: return earth(i, u, p, s)
-    case .events: return events(i, p, s)
+    case .events: return diorama(i, p, s)
     case .gap, .today: return today(s)
     }
   }
@@ -589,69 +597,48 @@ private enum Scenes {
     return f
   }
 
-  /// Places for event windows in chapter `i`: a loose grid over the scene, cascading when full.
-  static func slot(_ j: Int, chapter i: Int, _ s: Stage, avoidCenter: Bool) -> CGPoint {
-    let cols = 4, rows = 5
-    var cells: [(Int, Int)] = []
-    for r in 0..<rows { for c in 0..<cols where !(avoidCenter && r > 0 && r < rows - 1 && c > 0 && c < cols - 1) { cells.append((c, r)) } }
-    let cell = cells[j % cells.count]
-    let lap = Double(j / cells.count)
-    let x = (Double(cell.0) + 0.5) / Double(cols) + (rnd(j, i * 31 + 1) - 0.5) * 0.08 + lap * 0.03
-    let y = (Double(cell.1) + 0.5) / Double(rows) + (rnd(j, i * 31 + 2) - 0.5) * 0.06 + lap * 0.04
-    return s.p(x, y)
-  }
-
-  /// Each event so far in the chapter opens a window; extinctions close some of them, ice ages
-  /// frost the screen, impacts strike.
-  static func events(_ i: Int, _ p: Double, _ s: Stage, avoidCenter: Bool = false) -> SceneFrame {
+  /// A chapter as a little world where each event happens, with a map and maybe a gadget beside it.
+  static func diorama(_ i: Int, _ p: Double, _ s: Stage) -> SceneFrame {
     let chapter = CosmicPrologue.chapters[i]
     var f = SceneFrame()
     if case .events(let colors) = chapter.scene { f.gradient = colors }
     f.emblem = chapter.symbol
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
-    let events = chapter.events
-    for j in 0...k {
-      var opacity = 1.0, scale = 1.0
-      if j == k {
-        let a = smooth(lu, 0, 0.25)
-        opacity = a
-        scale = 0.7 + 0.3 * a
-      }
-      for x in stride(from: j + 1, through: k, by: 1) {
-        if case .extinction(let severity) = events[x].effect, rnd(j + i * 997, x) < severity {
-          let closing = x == k ? smooth(lu, 0.15, 0.55) : 1
-          opacity *= 1 - closing
-          scale *= 1 - 0.4 * closing
-        }
-      }
-      guard opacity > 0.01 else { continue }
-      let e = events[j]
-      f.windows.append(Win(id: "ev\(i)-\(j)", title: e.when, center: slot(j, chapter: i, s, avoidCenter: avoidCenter),
-                           size: CGSize(width: 196, height: 96),
-                           content: .event(CosmicPrologue.symbol(e, fallback: chapter.symbol), CosmicPrologue.label(e), chapter.color),
-                           opacity: opacity, scale: scale, glow: j == k ? chapter.color.opacity(0.45 * opacity) : nil))
+    let e = chapter.events[k]
+    let wr = s.world
+    f.windows.append(Win(id: "world", title: "\(chapter.title) — \(e.when)", center: CGPoint(x: wr.midX, y: wr.midY), size: wr.size,
+                         content: .world(i, k, lu)))
+    if Diorama.hasMap(i) {
+      let mr = s.map
+      f.windows.append(Win(id: "map", title: Diorama.geologic(i) ? "Earth" : "World", center: CGPoint(x: mr.midX, y: mr.midY), size: mr.size,
+                           content: .map(i, k, lu)))
     }
-    let newest = slot(k, chapter: i, s, avoidCenter: avoidCenter)
-    f.cursor = CGPoint(x: newest.x + 40, y: newest.y - 38 + 30 * (1 - smooth(lu, 0, 0.3)))
-    let bump = smooth(lu, 0.05, 0.3) * (1 - smooth(lu, 0.6, 0.95))
-    switch events[k].effect {
-    case .ice: f.frost = 0.6 * bump
-    case .impact: f.impact = lu
-    case .flash: f.flash = 0.6 * smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.15, 0.5))
-    case .extinction:
-      f.redFlash = 0.35 * bump
-      // An extinction by asteroid (K–Pg): the impact first.
-      if events[k].text.contains("impact") { f.impact = lu }
-    case .none: break
+    if let g = Diorama.gadget(i) {
+      let gr = s.gadget
+      f.windows.append(Win(id: "gadget", title: g, center: CGPoint(x: gr.midX, y: gr.midY), size: gr.size, content: .gadget(i, k, lu)))
     }
+    // What's happening, as a caption under the world.
+    f.windows.append(Win(id: "caption", title: e.when, center: CGPoint(x: wr.midX, y: wr.maxY - 34), size: CGSize(width: min(wr.width - 40, 520), height: 50),
+                         content: .event(CosmicPrologue.symbol(e, fallback: chapter.symbol), CosmicPrologue.label(e), chapter.color),
+                         opacity: smooth(lu, 0, 0.15)))
+    f.cursor = CGPoint(x: wr.midX + 120 * CGFloat(sin(lu * 3)), y: wr.midY + 60)
     return f
   }
 
   // 10. Earth, molten; Theia hits it, the Moon forms from the debris and drifts out; it cools and the oceans fill.
   static func earth(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
-    var f = events(i, p, s, avoidCenter: true)
-    f.gradient = nil
+    var f = SceneFrame()
     f.stars = 0.8
+    let (k, lu) = CosmicPrologue.event(in: i, at: p)
+    let e = CosmicPrologue.chapters[i].events[k]
+    // The oldest mineral: a zircon crystal, once that event comes.
+    if k >= 3 {
+      f.windows.append(Win(id: "zircon", title: "Jack Hills zircon", center: s.p(0.16, 0.25), size: CGSize(width: 150, height: 110),
+                           content: .symbol("◆", "4.40 billion years old", Color(red: 0.9, green: 0.55, blue: 0.45)), opacity: k == 3 ? smooth(lu, 0, 0.3) : 1))
+    }
+    f.windows.append(Win(id: "caption", title: e.when, center: s.p(0.5, 0.93), size: CGSize(width: 480, height: 50),
+                         content: .event(CosmicPrologue.symbol(e, fallback: "globe.americas.fill"), CosmicPrologue.label(e), CosmicPrologue.chapters[i].color),
+                         opacity: smooth(lu, 0, 0.15)))
     let center = s.p(0.5, 0.5)
     // Five events, a fifth of the chapter each; the impact is the second.
     let hit = smooth(u, 0.2, 0.3)
@@ -1428,6 +1415,12 @@ private struct WindowContentView: View {
       }
     case .darkMatter:
       Text("(you can't see me)").font(.system(size: 10).italic()).foregroundStyle(.white.opacity(0.3))
+    case .world(let chapter, let event, let lu):
+      DioramaView(chapter: chapter, event: event, lu: lu)
+    case .map(let chapter, let event, let lu):
+      DioramaMap(chapter: chapter, event: event, lu: lu)
+    case .gadget(let chapter, let event, let lu):
+      DioramaGadget(chapter: chapter, event: event, lu: lu)
     case .notes(let chapter, let event, _):
       NotesContent(chapter: chapter, current: event)
     case .monitor(let p):

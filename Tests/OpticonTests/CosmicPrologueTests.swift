@@ -45,4 +45,22 @@ final class CosmicPrologueTests: XCTestCase {
     model.scroll(delta: 1_000_000, precise: true)
     XCTAssertEqual(model.prologue, 0)
   }
+
+  /// Every event in a diorama chapter says what it does.
+  func testEveryEventHasADepiction() {
+    for (i, c) in CosmicPrologue.chapters.enumerated() {
+      guard case .events = c.scene else { continue }
+      XCTAssertEqual(Diorama.acts[i]?.count, c.events.count, c.title)
+    }
+    for (_, chapter) in Diorama.acts {
+      for acts in chapter {
+        for act in acts {
+          if case .map(.route(let points, _)) = act { for p in points { XCTAssertNotNil(Diorama.places[p], p) } }
+          if case .map(.spread(let p, _, _, _)) = act { XCTAssertNotNil(Diorama.places[p], p) }
+          if case .map(.dot(let p, _)) = act { XCTAssertNotNil(Diorama.places[p], p) }
+          if case .map(.plague(let p)) = act { XCTAssertNotNil(Diorama.places[p], p) }
+        }
+      }
+    }
+  }
 }
