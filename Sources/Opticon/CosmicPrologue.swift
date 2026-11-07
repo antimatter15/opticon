@@ -31,7 +31,7 @@ enum CosmicPrologue {
     var events: [CosmicEvent] = []
     /// Icon for event windows that don't match anything more specific.
     var symbol = "sparkle"
-    /// Show the population and energy charts (the human era).
+    /// Show the population chart (the human era).
     var charts = false
     var fixedLength: Double?
 
@@ -442,7 +442,7 @@ private enum WinContent {
   case gadget(Int, Int, Double)
 }
 
-enum ChartKind { case population, energy }
+enum ChartKind { case population, mammals }
 
 private extension Win {
   var onTop: Bool { paper || topmost }
@@ -512,10 +512,10 @@ private struct Stage {
   /// The Negentropy Monitor, top right.
   var monitor: CGRect { CGRect(x: column, y: 50, width: Self.notesWidth, height: 104) }
   static let chartHeight: CGFloat = 128
-  /// The notepad: down the right side, under the monitor (leaving room for the charts in the human era).
-  func notes(charts: Bool) -> CGRect {
+  /// The notepad: down the right side, under the monitor (leaving room for `charts` charts below).
+  func notes(charts: Int) -> CGRect {
     let top = monitor.maxY + 10
-    let bottom = charts ? area.maxY - 2 * (Self.chartHeight + 10) : area.maxY
+    let bottom = area.maxY - CGFloat(charts) * (Self.chartHeight + 10)
     return CGRect(x: column, y: top, width: Self.notesWidth, height: max(160, bottom - top))
   }
   /// The diorama (left), its map (top right of the scene) and gadget (below the map).
@@ -523,7 +523,7 @@ private struct Stage {
   var map: CGRect { CGRect(x: area.minX + area.width * 0.67, y: area.minY + 4, width: area.width * 0.33, height: area.height * 0.44) }
   var gadget: CGRect { CGRect(x: area.minX + area.width * 0.67, y: map.maxY + 14, width: area.width * 0.33, height: area.height * 0.26) }
   var population: CGRect { CGRect(x: column, y: area.maxY - 2 * Self.chartHeight - 10, width: Self.notesWidth, height: Self.chartHeight) }
-  var energy: CGRect { CGRect(x: column, y: area.maxY - Self.chartHeight, width: Self.notesWidth, height: Self.chartHeight) }
+  var mammals: CGRect { CGRect(x: column, y: area.maxY - Self.chartHeight, width: Self.notesWidth, height: Self.chartHeight) }
   func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height) }
   var center: CGPoint { p(0.5, 0.5) }
 }
@@ -537,7 +537,9 @@ private enum Scenes {
     // Not during the Big Bang itself (just the dot in the dark), nor on the welcome card.
     guard i > 0, !chapter.events.isEmpty else { return f }
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
-    var r = s.notes(charts: chapter.charts)
+    // Mammal biomass from the age of mammals on; world population too in the human era.
+    let mammals = i >= 15 && i <= CosmicPrologue.lastHistoryChapter
+    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (mammals ? 1 : 0))
     // As tall as what's written, no taller (easing to the new height as the next event comes in).
     let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
     let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
@@ -547,12 +549,14 @@ private enum Scenes {
     let m = s.monitor
     f.windows.append(Win(id: "monitor", title: "Negentropy Monitor", center: CGPoint(x: m.midX, y: m.midY), size: m.size,
                          content: .monitor(p), topmost: true))
+    let ago = CosmicPrologue.yearsAgo(at: p)
     if chapter.charts {
-      let ago = CosmicPrologue.yearsAgo(at: p)
       f.windows.append(Win(id: "population", title: "World Population", center: CGPoint(x: s.population.midX, y: s.population.midY),
                            size: s.population.size, content: .chart(.population, ago), topmost: true))
-      f.windows.append(Win(id: "energy", title: "Energy Use per Person", center: CGPoint(x: s.energy.midX, y: s.energy.midY),
-                           size: s.energy.size, content: .chart(.energy, ago), topmost: true))
+    }
+    if mammals {
+      f.windows.append(Win(id: "mammals", title: "Mammals by Weight", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
+                           size: s.mammals.size, content: .chart(.mammals, ago), topmost: true))
     }
     return f
   }
@@ -1639,8 +1643,10 @@ private struct WindowContentView: View {
       NotesContent(chapter: chapter, current: event)
     case .monitor(let p):
       MonitorContent(position: p)
-    case .chart(let kind, let ago):
-      ChartContent(kind: kind, ago: ago)
+    case .chart(.population, let ago):
+      ChartContent(ago: ago)
+    case .chart(.mammals, let ago):
+      MammalPie(year: 2026 - ago)
     case .event(let symbol, let label, let accent):
       HStack(spacing: 10) {
         Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(accent).frame(width: 34)
@@ -1783,19 +1789,12 @@ private struct MonitorContent: View {
   }
 }
 
-/// World population or energy per person, on log scales against years ago (100,000 to 1), drawn up
-/// to the moment shown.
+/// World population, on log scales against years ago (100,000 to 1), drawn up to the moment shown.
 private struct ChartContent: View {
-  let kind: ChartKind
   let ago: Double
 
-  private var points: [(ago: Double, value: Double)] {
-    switch kind {
-    case .population: return CosmicHistory.population.map { (2026 - $0.year, $0.people) }
-    case .energy: return CosmicHistory.energy.map { (2026 - $0.year, $0.kcal) }
-    }
-  }
-  private var range: ClosedRange<Double> { kind == .population ? 6...10 : 3...6 }
+  private var points: [(ago: Double, value: Double)] { CosmicHistory.population.map { (2026 - $0.year, $0.people) } }
+  private var range: ClosedRange<Double> { 6...10 }
 
   /// The value at `a` years ago (log-interpolated), if the data reaches back that far.
   private func value(at a: Double) -> Double? {
@@ -1809,13 +1808,8 @@ private struct ChartContent: View {
   }
 
   private func caption(_ v: Double?) -> String {
-    guard let v else { return kind == .population ? "Under 5 million (estimates start ~10,000 BC)" : "~2,000 kcal: food only" }
-    switch kind {
-    case .population:
-      return v >= 1e9 ? String(format: "%.2f billion people", v / 1e9) : "\(CosmicPrologue.group((v / 1e6).rounded())) million people"
-    case .energy:
-      return "\(CosmicPrologue.group((v / 1000).rounded() * 1000)) kcal/day (≈ \(String(format: v >= 20_000 ? "%.0f" : "%.1f", v * 4184 / 86400 / 1000)) kW)"
-    }
+    guard let v else { return "Under 5 million (estimates start ~10,000 BC)" }
+    return v >= 1e9 ? String(format: "%.2f billion people", v / 1e9) : "\(CosmicPrologue.group((v / 1e6).rounded())) million people"
   }
 
   var body: some View {
@@ -1847,7 +1841,7 @@ private struct ChartContent: View {
           if started { sofar.addLine(to: pt) } else { sofar.move(to: pt); started = true }
         }
         if let v = current, started { sofar.addLine(to: CGPoint(x: x(ago), y: y(v))) }
-        let color: Color = kind == .population ? .cyan : .orange
+        let color = Color.cyan
         ctx.stroke(sofar, with: .color(color), lineWidth: 2)
         let nowX = x(ago)
         ctx.fill(Path(CGRect(x: nowX - 0.5, y: 0, width: 1, height: size.height)), with: .color(.white.opacity(0.5)))
@@ -1857,6 +1851,53 @@ private struct ChartContent: View {
       .clipShape(RoundedRectangle(cornerRadius: 4))
     }
     .padding(10)
+  }
+}
+
+/// The world's mammals by weight: people, their livestock and everything wild, as a pie that
+/// tips from all-wild to almost all ours.
+private struct MammalPie: View {
+  let year: Double
+
+  var body: some View {
+    let m = CosmicHistory.mammalBiomass(year: year)
+    let total = max(1e-12, m.humans + m.livestock + m.wild)
+    let slices: [(String, Double, Color)] = [
+      ("Wild", m.wild / total, Color(red: 0.35, green: 0.8, blue: 0.45)),
+      ("Livestock", m.livestock / total, Color(red: 1, green: 0.6, blue: 0.3)),
+      ("Humans", m.humans / total, Color.cyan),
+    ]
+    HStack(spacing: 14) {
+      Canvas { ctx, size in
+        let r = min(size.width, size.height) / 2
+        let c = CGPoint(x: size.width / 2, y: size.height / 2)
+        var start = -90.0
+        for (_, share, color) in slices where share > 0.0005 {
+          let end = start + 360 * share
+          var p = Path()
+          p.move(to: c)
+          p.addArc(center: c, radius: r, startAngle: .degrees(start), endAngle: .degrees(end), clockwise: false)
+          p.closeSubpath()
+          ctx.fill(p, with: .color(color))
+          if share < 0.999 { ctx.stroke(p, with: .color(.black.opacity(0.5)), lineWidth: 1) }
+          start = end
+        }
+      }
+      .frame(width: 92, height: 92)
+      VStack(alignment: .leading, spacing: 5) {
+        ForEach(Array(slices.enumerated()).reversed(), id: \.offset) { _, s in
+          HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2).fill(s.2).frame(width: 10, height: 10)
+            Text(s.0).font(.system(size: 11)).foregroundStyle(.white.opacity(0.85))
+            Spacer()
+            Text(s.1 >= 0.995 ? "100%" : s.1 <= 0 ? "—" : s.1 < 0.01 ? "<1%" : "\(Int((s.1 * 100).rounded()))%")
+              .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+          }
+        }
+        Text(String(format: "%.3f Gt of carbon in all", total)).font(.system(size: 9).monospacedDigit()).foregroundStyle(.white.opacity(0.45))
+      }
+    }
+    .padding(.horizontal, 14).padding(.vertical, 8)
   }
 }
 

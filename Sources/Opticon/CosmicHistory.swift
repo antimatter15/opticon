@@ -351,11 +351,37 @@ enum CosmicHistory {
     (2011, 7.0e9), (2022, 8.0e9),
   ]
 
-  /// Energy used per person per day (kcal), from Earl Cook's stages of human energy use (1971):
-  /// hunters with fire, early farmers, advanced farmers, industrial and technological societies.
-  static let energy: [(year: Double, kcal: Double)] = [
-    (-100_000, 5_000), (-5000, 12_000), (1400, 26_000), (1875, 77_000), (1970, 230_000),
+  /// The mass of the world's mammals (gigatonnes of carbon) by calendar year: wild ones (land and
+  /// sea) and livestock. Today's split follows Bar-On, Phillips & Milo (2018): humans ~0.06,
+  /// livestock ~0.1, wild mammals ~0.007 Gt C, with wild land mammals down roughly sevenfold and
+  /// marine mammals roughly fivefold (whaling) since the late Pleistocene. Earlier figures are rough.
+  static let mammals: [(year: Double, wild: Double, livestock: Double)] = [
+    (-100_000, 0.04, 0), (-50_000, 0.04, 0), (-10_000, 0.03, 0), (-8000, 0.03, 0.0002), (-3000, 0.029, 0.002),
+    (1, 0.028, 0.005), (1500, 0.025, 0.01), (1800, 0.022, 0.02), (1900, 0.015, 0.035), (1950, 0.01, 0.05),
+    (2000, 0.0075, 0.09), (2026, 0.007, 0.1),
   ]
+  /// Carbon in an average person (kg): ~0.06 Gt C over ~7.6 billion people.
+  static let humanCarbonKg = 7.9
+
+  /// The mammal biomass split (humans, livestock, wild; Gt C) in calendar `year`.
+  static func mammalBiomass(year: Double) -> (humans: Double, livestock: Double, wild: Double) {
+    let m = mammals
+    var wild = m[0].wild, stock = m[0].livestock
+    if year >= m.last!.year { wild = m.last!.wild; stock = m.last!.livestock }
+    for (a, b) in zip(m, m.dropFirst()) where year >= a.year && year < b.year {
+      let f = (year - a.year) / (b.year - a.year)
+      wild = a.wild + (b.wild - a.wild) * f
+      stock = a.livestock + (b.livestock - a.livestock) * f
+    }
+    // People: the population estimates, and a few million or fewer before them.
+    let pop = population
+    var people = year < pop[0].year ? pop[0].people * max(0.05, 1 - (pop[0].year - year) / 90_000) : pop.last!.people
+    for (a, b) in zip(pop, pop.dropFirst()) where year >= a.year && year < b.year {
+      people = exp(log(a.people) + (log(b.people) - log(a.people)) * (year - a.year) / (b.year - a.year))
+    }
+    if year > 66e6 * -1 && year < -300_000 { people = 0 }  // before Homo sapiens
+    return (people * humanCarbonKg / 1e12, stock, wild)
+  }
 
   /// Free-energy rate density of the most complex system around (Eric Chaisson's Φm, erg/s/g),
   /// from the given number of years ago.

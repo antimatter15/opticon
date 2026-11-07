@@ -26,7 +26,8 @@ enum Artifact {
   case calculator(String, String, String)
   case textEdit(String, String)
   case music(String, String, photo: String)
-  /// xtinction.com in a browser: the feed (0), then the asteroid's DM and the great unfollowing (1).
+  /// xtinction.com in a browser at event `k` of the Mesozoic: the feed scrolling on as things happen,
+  /// then (at the impact) the asteroid's DM and the great unfollowing.
   case xtinction(Int)
   case voiceMemo(String)
   case diff(String, String, String)
@@ -172,8 +173,8 @@ enum Artifacts {
       6: .photo("brachiosaurus", title: "Giraffatitan (Brachiosaurus)", date: "~150 million years old", place: "Museum für Naturkunde, Berlin"),
       9: .photo("archaeopteryx", title: "Archaeopteryx (Berlin specimen)", date: "~150 million years old", place: "Solnhofen, Germany"),
       14: .photo("trex", title: "Sue the T. rex", date: "~67 million years old", place: "Field Museum, Chicago"),
-      15: .xtinction(0),
-      16: .xtinction(1),
+      1: .xtinction(1), 2: .xtinction(2), 3: .xtinction(3), 7: .xtinction(7), 8: .xtinction(8),
+      10: .xtinction(10), 12: .xtinction(12), 13: .xtinction(13), 15: .xtinction(15), 16: .xtinction(16),
     ],
     15: [
       2: .weather("Arctic Ocean", from: 10, to: 23, cold: false, "Paleocene–Eocene Thermal Maximum: +5 to 8 °C"),
@@ -194,7 +195,7 @@ enum Artifacts {
       10: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
       11: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
       12: .finder("Tools", tools17b, preview: "handaxe"),
-      14: .call("Eurasia, ~50,000 years ago", [("figure.stand", "Homo sapiens"), ("figure.stand", "Neanderthal"), ("figure.stand", "Denisovan"), ("figure.child", "Their children")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
+      14: .call("Eurasia, ~50,000 years ago", [("call-sapiens", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
       15: .finder("Tools", tools17c, preview: "handaxe"),
       18: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
       19: .photo("chauvet", title: "Chauvet Cave paintings (replica)", date: "~36,000 years old", place: "Ardèche, France"),
@@ -394,10 +395,14 @@ struct ArtifactView: View {
 
   var body: some View {
     ZStack {
-      if let previous, t < 0.2 { Self.content(previous, 1) }
-      Self.content(artifact, t).opacity(previous == nil ? 1 : ease(t, 0.02, 0.15))
+      // (Not when the page simply scrolls on.)
+      let fade = previous != nil && !Self.continuous(artifact)
+      if let previous, fade, t < 0.2 { Self.content(previous, 1) }
+      Self.content(artifact, t).opacity(fade ? ease(t, 0.02, 0.15) : 1)
     }
   }
+
+  static func continuous(_ a: Artifact) -> Bool { if case .xtinction = a { return true } else { return false } }
 
   @ViewBuilder
   static func content(_ artifact: Artifact, _ t: Double) -> some View {
@@ -853,7 +858,7 @@ struct XtinctionApp: View {
   ]
 
   var body: some View {
-    let load = ease(t, 0.02, 0.2)
+    let load = stage == Self.posts.first!.stage || stage == Self.dmStage ? ease(t, 0.02, 0.2) : 1
     VStack(spacing: 0) {
       // The browser.
       HStack(spacing: 10) {
@@ -861,7 +866,7 @@ struct XtinctionApp: View {
         Image(systemName: "chevron.right").foregroundStyle(.secondary)
         HStack(spacing: 5) {
           Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.secondary)
-          Text(stage == 0 ? "xtinction.com/home" : t < 0.5 ? "xtinction.com/messages/10km_rock" : "xtinction.com/following")
+          Text(stage < Self.dmStage ? "xtinction.com/home" : t < 0.5 ? "xtinction.com/messages/10km_rock" : "xtinction.com/following")
             .font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
         }
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity)
@@ -875,7 +880,7 @@ struct XtinctionApp: View {
         Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
         // (Pinned to the top and cut off at the bottom, however long the page.)
         Color.black.overlay(alignment: .top) {
-          if stage == 0 { feed } else if t < 0.5 { dm } else { unfollowing }
+          if stage < Self.dmStage { feed } else if t < 0.5 { dm } else { unfollowing }
         }
         .clipped()
       }
@@ -889,9 +894,9 @@ struct XtinctionApp: View {
       Text("𝕏").font(.system(size: 24, weight: .black))
       ForEach(Array(["house.fill", "magnifyingglass", "bell", "envelope", "person"].enumerated()), id: \.offset) { k, icon in
         Image(systemName: icon).font(.system(size: 17))
-          .foregroundStyle(stage == 1 && ((k == 3 && t < 0.5) || (k == 4 && t >= 0.5)) ? Color.blue : .white)
+          .foregroundStyle(stage == Self.dmStage && ((k == 3 && t < 0.5) || (k == 4 && t >= 0.5)) ? Color.blue : .white)
           .overlay(alignment: .topTrailing) {
-            if k == 3 && stage == 0 && t > 0.85 {
+            if k == 3 && stage == Self.dmStage - 1 && t > 0.85 {
               Circle().fill(Color.blue).frame(width: 9, height: 9).offset(x: 4, y: -3)
             }
           }
@@ -908,17 +913,20 @@ struct XtinctionApp: View {
     .frame(width: size, height: size).clipShape(Circle())
   }
 
-  private func post(_ who: Account?, name: String, handle: String, symbol: String? = nil, _ text: String, photo: String? = nil, stats: String, shown: Double) -> some View {
-    HStack(alignment: .top, spacing: 10) {
+  private func post(_ p: Post, shown: Double) -> some View {
+    let who = p.image.map { Account(name: p.name, handle: p.handle, image: $0) }
+    let name = p.name, handle = p.handle, text = p.text, photo = p.photo, stats = p.likes
+    let symbol: String? = nil
+    return HStack(alignment: .top, spacing: 10) {
       if let who { avatar(who.image, 36) } else {
-        Image(systemName: symbol ?? "flame.fill").font(.system(size: 16)).foregroundStyle(.white)
-          .frame(width: 36, height: 36).background(Circle().fill(LinearGradient(colors: [.orange, .red], startPoint: .top, endPoint: .bottom)))
+        Image(systemName: symbol ?? (p.handle == "@the_colony" ? "ant.fill" : "flame.fill")).font(.system(size: 16)).foregroundStyle(.white)
+          .frame(width: 36, height: 36).background(Circle().fill(LinearGradient(colors: p.handle == "@the_colony" ? [Color(white: 0.45), Color(white: 0.2)] : [.orange, .red], startPoint: .top, endPoint: .bottom)))
       }
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 4) {
           Text(name).font(.system(size: 12, weight: .bold))
           Image(systemName: "checkmark.seal.fill").font(.system(size: 10)).foregroundStyle(.blue)
-          Text("\(handle) · 66 Ma").font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+          Text("\(handle) · \(p.when)").font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
         }
         Text(text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
         if let photo, let img = ProloguePhotos.image(photo) {
@@ -932,26 +940,63 @@ struct XtinctionApp: View {
       }
     }
     .padding(.horizontal, 12).padding(.vertical, 9)
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(maxWidth: .infinity, alignment: .topLeading)
+    .frame(height: p.height, alignment: .top)
     .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
     .opacity(shown).offset(y: 10 * (1 - shown))
   }
 
+  /// A post, and the event it goes up at.
+  struct Post {
+    let stage: Int
+    let name, handle: String
+    let image: String?  // nil: the Deccan Traps' flame
+    let when, text: String
+    var photo: String? = nil
+    let likes: String
+    var height: CGFloat { photo == nil ? 84 : 230 }
+  }
+  static let dmStage = 16
+  static let posts: [Post] = [
+    Post(stage: 1, name: "Eoraptor", handle: "@eoraptor", image: "x-eoraptor", when: "231 Ma", text: "f1rst p0st!!1 🦖", likes: "12"),
+    Post(stage: 2, name: "Pterosaur", handle: "@wingspan7m", image: "x-pteranodon", when: "228 Ma", text: "WE CAN FLY. first vertebrates in the air, no big deal 🪽", likes: "3.4K"),
+    Post(stage: 3, name: "Morganucodon", handle: "@tiny_mammal", image: "x-morganucodon", when: "205 Ma", text: "night shift again 🌙 hiding from dinosaurs til further notice. someday this will pay off", likes: "88"),
+    Post(stage: 7, name: "Brachiosaurus", handle: "@long_neck", image: "x-brachiosaurus", when: "152 Ma", text: "can't see my feet from up here. is something biting them? 🐜", likes: "21K"),
+    Post(stage: 7, name: "Ant", handle: "@the_colony", image: nil, when: "150 Ma", text: "we're a superorganism now. we will outlast all of you", likes: "1M"),
+    Post(stage: 8, name: "Morganucodon", handle: "@tiny_mammal", image: "x-morganucodon", when: "160 Ma", text: "family update: the kids are splitting into placentals and marsupials 👶🦘", likes: "240"),
+    Post(stage: 10, name: "Archaeopteryx", handle: "@archae0pteryx", image: "x-archaeopteryx", when: "150 Ma", text: "feathered, flying, technically a dinosaur. ask me anything 🪶", likes: "45K"),
+    Post(stage: 12, name: "Bee", handle: "@buzz", image: "x-bee", when: "100 Ma", text: "flowers EVERYWHERE now 🌸 best era ever, no notes", likes: "9.9K"),
+    Post(stage: 13, name: "Titanosaur", handle: "@long_neck", image: "x-brachiosaurus", when: "70 Ma", text: "pov: 66 million years from now someone finds grass in my poop and calls it science 💩", likes: "33K"),
+    Post(stage: 15, name: "T. rex", handle: "@apex_rex", image: "x-trex", when: "67 Ma", text: "arms day 💪 (it's every day)", likes: "41K"),
+    Post(stage: 15, name: "Triceratops", handle: "@trike_life", image: "x-triceratops", when: "66 Ma", text: "golden hour with the herd 🌿 #LateCretaceous", photo: "x-post", likes: "88K"),
+    Post(stage: 15, name: "Velociraptor", handle: "@raptor_ceo", image: "x-velociraptor", when: "66 Ma", text: "Feathers are the future. A thread 🧵 1/47", likes: "2.1K"),
+    Post(stage: 15, name: "Deccan Traps", handle: "@deccan_traps", image: nil, when: "66 Ma", text: "erupting in India for the next ~700,000 years. sorry about the air 🌋", likes: "666"),
+    Post(stage: 15, name: "Pteranodon", handle: "@wingspan7m", image: "x-pteranodon", when: "66 Ma", text: "anyone else seeing a really bright star lately?? ✨", likes: "12K"),
+  ]
+  /// Every picture the page uses.
+  static var images: [String] { following.map(\.image) + posts.compactMap(\.image) + ["x-asteroid", "x-post"] }
+
   private var feed: some View {
-    let a = Self.following
-    let scroll = 150 * ease(t, 0.55, 0.85)
+    let posts = Self.posts.filter { $0.stage <= stage }
+    // This event's posts come in one after another; the page scrolls to keep the newest in view.
+    let mine = posts.indices.filter { posts[$0].stage == stage }
+    func shown(_ n: Int) -> Double {
+      guard let j = mine.firstIndex(of: n) else { return 1 }
+      let step = 0.6 / Double(max(1, mine.count))
+      return ease(t, 0.1 + step * Double(j), 0.1 + step * Double(j) + 0.08)
+    }
+    let view: CGFloat = 440
+    let height = posts.indices.reduce(CGFloat(0)) { $0 + posts[$1].height * CGFloat(shown($1)) }
+    let scroll = max(0, height - view)
     return VStack(spacing: 0) {
       HStack(spacing: 0) {
         Text("For you").font(.system(size: 12, weight: .bold)).frame(maxWidth: .infinity)
         Text("Following").font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).frame(maxWidth: .infinity)
       }
-      .padding(.vertical, 10).overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
+      .padding(.vertical, 10).background(Color.black).overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
+      .zIndex(1)
       VStack(spacing: 0) {
-        post(a[0], name: a[0].name, handle: a[0].handle, "arms day 💪 (it's every day)", stats: "41K", shown: ease(t, 0.15, 0.25))
-        post(a[1], name: a[1].name, handle: a[1].handle, "golden hour with the herd 🌿 #LateCretaceous", photo: "x-post", stats: "88K", shown: ease(t, 0.25, 0.35))
-        post(a[2], name: a[2].name, handle: a[2].handle, "Feathers are the future. A thread 🧵 1/47", stats: "2.1K", shown: ease(t, 0.35, 0.45))
-        post(nil, name: "Deccan Traps", handle: "@deccan_traps", "erupting in India for the next ~700,000 years. sorry about the air 🌋", stats: "666", shown: ease(t, 0.5, 0.6))
-        post(a[3], name: a[3].name, handle: a[3].handle, "anyone else seeing a really bright star lately?? ✨", stats: "12K", shown: ease(t, 0.65, 0.75))
+        ForEach(posts.indices, id: \.self) { n in post(posts[n], shown: shown(n)) }
       }
       .offset(y: -scroll)
     }
@@ -1671,12 +1716,15 @@ private struct CallApp: View {
   var body: some View {
     let speaker = Int(t * 8) % max(1, people.count)
     VStack(spacing: 8) {
-      LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: people.count > 4 ? 3 : 2), spacing: 8) {
         ForEach(Array(people.enumerated()), id: \.offset) { k, p in
-          let joined = t > 0.05 + 0.12 * Double(k)
+          let joined = t > 0.05 + 0.5 / Double(max(1, people.count)) * Double(k)
           ZStack(alignment: .bottomLeading) {
             RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.2))
-            if joined {
+            if joined, let photo = ProloguePhotos.image(p.0) {
+              // A webcam feed.
+              Color.clear.overlay(Image(nsImage: photo).resizable().aspectRatio(contentMode: .fill)).clipShape(RoundedRectangle(cornerRadius: 8))
+            } else if joined {
               Image(systemName: p.0).font(.system(size: 60)).foregroundStyle([Color(red: 0.75, green: 0.55, blue: 0.4), Color(red: 0.6, green: 0.55, blue: 0.5), Color(red: 0.55, green: 0.5, blue: 0.6), Color(red: 0.7, green: 0.55, blue: 0.48)][k % 4])
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1689,7 +1737,7 @@ private struct CallApp: View {
             .foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 3).background(Capsule().fill(.black.opacity(0.5))).padding(6)
           }
           .overlay(RoundedRectangle(cornerRadius: 8).stroke(k == speaker && joined ? Color.green : .clear, lineWidth: 2))
-          .frame(height: 140)
+          .frame(height: people.count > 4 ? 124 : 140)
         }
       }
       HStack {
