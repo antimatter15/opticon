@@ -179,6 +179,10 @@ final class AgentRunnerTests: XCTestCase {
       model.showSuggestionsForPreview([PlaybackModel.meetingSuggestion(.init(app: "Zoom", start: t1 - 3000, end: t1))]
         + PlaybackModel.timedSuggestions(now: Self.friday(hour: 15), recordedToday: true))
     }
+    // The timeline zoomed to this many hours (e.g. 1000 for all the way out).
+    if let hours = ProcessInfo.processInfo.environment["OPTICON_RENDER_SPAN"].flatMap(Double.init) {
+      model.setTimelineSpan(hours * 3600)
+    }
     try await Task.sleep(nanoseconds: 1_500_000_000)
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
     try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)

@@ -135,8 +135,15 @@ final class PlaybackModel: ObservableObject {
     let bundleID: String?
     var id: String { key }
   }
-  /// How much time the timeline shows at once, centered on the playhead.
-  nonisolated static let timelineSpan: TimeInterval = 3600
+  /// How much the timeline shows at first: an hour of active time, centered on the playhead.
+  nonisolated static let defaultTimelineSpan: TimeInterval = 3600
+  /// How much it shows now, in axis seconds (active time plus the squeezed breaks). Pinch to change.
+  @Published var timelineSpan: TimeInterval = PlaybackModel.defaultTimelineSpan
+  /// Zoomed out past this, the timeline loads and labels whole days around the shown one.
+  nonisolated static let wideSpan: TimeInterval = 4 * 3600
+  /// Recorded, active time in the loaded runs (idle and gaps cut out), for the timeline's axis.
+  @Published private(set) var activeTime: [ClosedRange<TimeInterval>] = []
+  private var pinchBase: TimeInterval?
   @Published private(set) var dayRuns: [AppRun] = []
   /// Bookmarks on the day being shown, for the timeline.
   @Published private(set) var dayBookmarks: [TextDatabase.Bookmark] = []
@@ -148,6 +155,7 @@ final class PlaybackModel: ObservableObject {
   /// Palette index per key for the shown day (collision-free).
   @Published private(set) var dayColors: [String: Int] = [:]
   private var loadedRunsDay: TimeInterval?
+  private var loadedRunsWide = false
   private var runsTask: Task<Void, Never>?
 
   // Indexing progress
@@ -208,12 +216,28 @@ final class PlaybackModel: ObservableObject {
     return dayBookmarks.filter { $0.segmentPath == path && abs($0.time - ref.time) < 0.05 }.map(\.region)
   }
 
-  /// The activity overview (a grid of days, one column per week), opened by pinching out.
-  @Published var overviewShown = false
+  /// Fully zoomed out, the timeline spans about a week of active time (the week up to the shown day).
+  var maxTimelineSpan: TimeInterval {
+    let cal = Calendar.current
+    let day = cal.startOfDay(for: currentTime ?? Date())
+    let week = (0..<7).compactMap { cal.date(byAdding: .day, value: -$0, to: day) }
+      .reduce(0) { $0 + (dayActivity[$1] ?? 0) }
+    return max(2 * Self.wideSpan, week * 1.1)
+  }
 
-  func setOverview(_ shown: Bool) {
-    guard shown != overviewShown, bookmarks == nil else { return }
-    withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { overviewShown = shown }
+  /// A trackpad pinch, as the total magnification so far: pinching in (negative) zooms the
+  /// timeline out toward a week, pinching out zooms back in.
+  func pinch(total: CGFloat, ended: Bool) {
+    guard bookmarks == nil else { return }
+    let base = pinchBase ?? timelineSpan
+    pinchBase = ended ? nil : base
+    setTimelineSpan(base * exp(-3 * Double(total)))
+  }
+
+  func setTimelineSpan(_ span: TimeInterval) {
+    timelineSpan = min(max(span, 10 * 60), maxTimelineSpan)
+    // Zoomed out far enough to need the neighboring days (or back in): load them.
+    if (timelineSpan > Self.wideSpan) != loadedRunsWide { refreshRuns() }
   }
 
   /// Recorded time per local day (keyed by the day's midnight), for the calendar's shading.
@@ -269,6 +293,8 @@ final class PlaybackModel: ObservableObject {
     loading = false
     if frs.isEmpty { image = nil }
     seek(to: max(0, frs.count - 1))
+    // The timeline's runs, without waiting for the first frame to decode.
+    refreshRuns()
     refreshSuggestions()
   }
 
@@ -310,7 +336,9 @@ final class PlaybackModel: ObservableObject {
 
   /// Positive delta moves back in time.
   func scroll(delta: CGFloat, precise: Bool) {
-    let pointsPerFrame: CGFloat = precise ? 4 : 0.5
+    // Zoomed out, each point of scrolling covers proportionally more frames.
+    let zoom = CGFloat(min(1, Self.defaultTimelineSpan / timelineSpan))
+    let pointsPerFrame: CGFloat = (precise ? 4 : 0.5) * zoom
     scrollAccumulator += delta
     let steps = Int(scrollAccumulator / pointsPerFrame)
     guard steps != 0 else { return }
@@ -890,15 +918,18 @@ final class PlaybackModel: ObservableObject {
     let start = cal.startOfDay(for: t)
     let end = cal.date(byAdding: .day, value: 1, to: start)!
     let dayKey = start.timeIntervalSince1970
-    guard force || loadedRunsDay != dayKey else { return }
+    let wide = timelineSpan > Self.wideSpan
+    guard force || loadedRunsDay != dayKey || loadedRunsWide != wide else { return }
     loadedRunsDay = dayKey
+    loadedRunsWide = wide
     runsTask?.cancel()
     runsTask = Task { [weak self] in
       let (runs, legend, marks, idle, captions) = await Task.detached(priority: .userInitiated) {
         let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
-        // The timeline shows a window around the playhead, so near midnight it reaches into the
-        // neighboring days: load a margin on each side. The legend covers just this day.
-        let pad = PlaybackModel.timelineSpan
+        // The timeline shows a window around the playhead, so it reaches into the neighboring
+        // days (a week each way when zoomed out): load a margin on each side. The legend covers
+        // just this day.
+        let pad: TimeInterval = wide ? 8 * 86_400 : 8 * 3600
         let samples = db.appSamples(from: lo - pad, to: hi + pad)
         let (r, _) = PlaybackModel.buildRuns(samples)
         let (_, l) = PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi })
@@ -909,6 +940,7 @@ final class PlaybackModel: ObservableObject {
       self.dayBookmarks = marks
       self.dayIdle = idle
       self.dayRuns = runs
+      self.activeTime = TimelineAxis.splitAtMidnights(TimelineAxis.activeTime(runs: runs.map { ($0.start, $0.end) }, idle: idle))
       self.dayLegend = legend
       self.dayColors = AppPalette.assign(legend.map(\.key))
     }
@@ -1202,11 +1234,8 @@ final class PlaybackController: NSObject, NSWindowDelegate {
                     precise: e.hasPreciseScrollingDeltas)
     }
     panel.scrollsContent = { [weak model] in model?.bookmarks != nil }
-    // Pinch out (zoom out) for the overview of every day; pinch in to go back.
-    panel.onPinch = { [weak model] total, _ in
-      guard let model else { return }
-      if total < -0.12 { model.setOverview(true) } else if total > 0.12 { model.setOverview(false) }
-    }
+    // Pinch in to zoom the timeline out (to about a week), pinch out to zoom back in.
+    panel.onPinch = { [weak model] total, ended in model?.pinch(total: total, ended: ended) }
     panel.onKey = { [weak self, weak model] e in
       guard let model else { return false }
       // The bookmarks grid handles its own keys; Esc that reaches here leaves it.
@@ -1421,14 +1450,7 @@ struct PlaybackView: View {
               }
               .padding(.bottom, model.bookmarks == nil ? hudHeight + 12 : 0)
               if !model.timelineHidden && model.bookmarks == nil {
-                VStack(spacing: 10) {
-                  PlaybackHUD(model: model, showCalendar: showCalendar)
-                  // Pinched out: every day, under the timeline (pushing it and the search bar up).
-                  if model.overviewShown {
-                    ActivityOverview(model: model)
-                      .transition(.move(edge: .bottom).combined(with: .opacity))
-                  }
-                }
+                PlaybackHUD(model: model, showCalendar: showCalendar)
                   .background(GeometryReader { g in
                     Color.clear
                       .onAppear { hudHeight = g.size.height }
@@ -2504,12 +2526,12 @@ private struct PlaybackHUD: View {
           .frame(height: 34)
           .padding(.top, Self.labelLane)
       }
-      TimeLabels(center: model.currentTime ?? Date())
+      TimeLabels(model: model)
         .frame(height: 12)
       HStack(alignment: .firstTextBaseline, spacing: 14) {
         AppLegend(items: Array(model.dayLegend.prefix(8)), colors: model.dayColors,
                   idle: dayIdleTotal)
-        Text("Drag to select · ⇧-drag timeline for a clip · Esc to close")
+        Text("Drag to select · ⇧-drag timeline for a clip · Pinch to zoom · Esc to close")
           .font(.system(size: 11))
           .foregroundStyle(.tertiary)
           .fixedSize()
@@ -2609,205 +2631,6 @@ private struct DateWithCalendar: View {
       }
     }
   }
-}
-
-/// Every day as a small square, one column per week (like a contribution graph), shaded by how much
-/// was recorded. Each month is its own block of weeks, with its name written up the gap before it.
-/// Fills the width with the current week at the right; scroll left for earlier months and years.
-/// Hover for the day, click to go there. Opened by pinching out in Playback.
-private struct ActivityOverview: View {
-  @ObservedObject var model: PlaybackModel
-  @State private var hovered: Date?
-
-  private static let cal = Calendar.current
-  static let cell: CGFloat = 14
-  static let gap: CGFloat = 4
-  static let labelWidth: CGFloat = 16
-  static let monthGap: CGFloat = 6
-  private static var step: CGFloat { cell + gap }
-  private static var gridHeight: CGFloat { 7 * cell + 6 * gap }
-  private static let monthFormat: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "MMM"
-    return f
-  }()
-  private static let monthYearFormat: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "MMM yyyy"
-    return f
-  }()
-  private static let dayFormat: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "EEEE, MMMM d, yyyy"
-    return f
-  }()
-
-  /// One month: its first day and its week columns, each 7 slots (nil outside the month).
-  struct Month: Identifiable {
-    let start: Date
-    let columns: [[Date?]]
-    var id: Date { start }
-    var width: CGFloat { ActivityOverview.labelWidth + ActivityOverview.monthGap + CGFloat(columns.count) * ActivityOverview.step }
-  }
-
-  static func month(starting first: Date) -> Month {
-    let days = cal.range(of: .day, in: .month, for: first)?.count ?? 30
-    let lead = (cal.component(.weekday, from: first) - cal.firstWeekday + 7) % 7
-    let count = (lead + days + 6) / 7
-    var columns = [[Date?]](repeating: [Date?](repeating: nil, count: 7), count: count)
-    for d in 0..<days {
-      let slot = lead + d
-      columns[slot / 7][slot % 7] = cal.date(byAdding: .day, value: d, to: first)
-    }
-    // This month stops at the current week (the grid's right edge).
-    let today = cal.startOfDay(for: Date())
-    if let last = columns.lastIndex(where: { $0.contains { $0.map { $0 <= today } ?? false } }) {
-      columns = Array(columns[...last])
-    }
-    return Month(start: first, columns: columns)
-  }
-
-  /// Months up to this one, oldest first: back to the first recording, and at least enough to fill `width`.
-  private func months(fitting width: CGFloat) -> [Month] {
-    guard var m = Self.cal.date(from: Self.cal.dateComponents([.year, .month], from: Date())) else { return [] }
-    let firstRecorded = model.dayActivity.keys.min()
-    var out: [Month] = []
-    var used: CGFloat = 0
-    var extra = 12  // months beyond what fills the view, to scroll back into
-    while out.count < 600 {
-      let month = Self.month(starting: m)
-      out.append(month)
-      used += month.width
-      let coversRecordings = firstRecorded.map { m <= $0 } ?? true
-      if used >= width && coversRecordings {
-        if extra == 0 { break }
-        extra -= 1
-      }
-      guard let prev = Self.cal.date(byAdding: .month, value: -1, to: m) else { break }
-      m = prev
-    }
-    return out.reversed()
-  }
-
-  var body: some View {
-    let maxActivity = max(1, model.dayActivity.values.max() ?? 1)
-    let shown = model.currentTime.map { Self.cal.startOfDay(for: $0) }
-    VStack(alignment: .leading, spacing: 0) {
-      GeometryReader { geo in
-        let months = months(fitting: geo.size.width)
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(alignment: .top, spacing: 0) {
-            Spacer(minLength: 0)
-            ForEach(months) { month in
-              monthView(month, maxActivity: maxActivity, shown: shown)
-            }
-          }
-          .frame(minWidth: geo.size.width, alignment: .trailing)
-        }
-        .defaultScrollAnchor(.trailing)  // the current week at the right
-      }
-      .frame(height: Self.gridHeight)
-    }
-    .padding(16)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))  // like the timeline above it
-    .overlay(alignment: .topTrailing) {
-      Button { model.setOverview(false) } label: {
-        Image(systemName: "chevron.down")
-          .font(.system(size: 11, weight: .semibold))
-          .frame(width: 22, height: 18)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .foregroundStyle(.secondary)
-      .help("Hide (or pinch in)")
-      .padding(.top, 2).padding(.trailing, 4)
-    }
-    // The hovered day's tooltip, above its square (drawn here so the grid's scroll view can't clip it).
-    .overlayPreferenceValue(HoveredDayAnchor.self) { anchor in
-      GeometryReader { g in
-        if let anchor, let day = hovered {
-          let r = g[anchor]
-          tooltip(day)
-            .fixedSize()
-            .overlay(alignment: .bottom) { TooltipPointer().offset(y: TooltipPointer.size.height) }
-            .position(x: r.midX, y: r.minY - 22)
-            .allowsHitTesting(false)
-        }
-      }
-    }
-  }
-
-  /// The month's name written upward in the gap before its weeks, then the weeks.
-  private func monthView(_ month: Month, maxActivity: TimeInterval, shown: Date?) -> some View {
-    let isJanuary = Self.cal.component(.month, from: month.start) == 1
-    let label = (isJanuary ? Self.monthYearFormat : Self.monthFormat).string(from: month.start)
-    return HStack(alignment: .top, spacing: 0) {
-      Text(label)
-        .font(.system(size: 11, weight: isJanuary ? .semibold : .regular))
-        .foregroundStyle(.secondary)
-        .fixedSize()
-        .rotationEffect(.degrees(-90))
-        .frame(width: Self.labelWidth, height: Self.gridHeight, alignment: .center)
-      HStack(alignment: .top, spacing: Self.gap) {
-        ForEach(Array(month.columns.enumerated()), id: \.offset) { _, column in
-          VStack(spacing: Self.gap) {
-            ForEach(0..<7, id: \.self) { d in
-              if let day = column[d] {
-                cellView(day, maxActivity: maxActivity, shown: shown)
-              } else {
-                Color.clear.frame(width: Self.cell, height: Self.cell)
-              }
-            }
-          }
-        }
-      }
-      .padding(.leading, Self.monthGap / 2)
-      .padding(.trailing, Self.monthGap / 2 + Self.gap)
-    }
-  }
-
-  private static func color(level: Double) -> Color {
-    level <= 0 ? Color.white.opacity(0.07) : Color.accentColor.opacity(0.2 + 0.8 * level)
-  }
-
-  @ViewBuilder
-  private func cellView(_ day: Date, maxActivity: TimeInterval, shown: Date?) -> some View {
-    let future = day > Date()
-    let seconds = model.dayActivity[day] ?? 0
-    let level = seconds > 0 ? 0.1 + 0.9 * sqrt(seconds / maxActivity) : 0
-    RoundedRectangle(cornerRadius: 3)
-      .fill(future ? Color.clear : Self.color(level: level))
-      .frame(width: Self.cell, height: Self.cell)
-      .overlay(RoundedRectangle(cornerRadius: 3)
-        .strokeBorder(day == shown ? Color.white : hovered == day ? Color.white.opacity(0.6) : .clear, lineWidth: 1.5))
-      .contentShape(Rectangle())
-      .onHover { inside in
-        if inside { hovered = future ? nil : day } else if hovered == day { hovered = nil }
-      }
-      .onTapGesture {
-        guard seconds > 0 else { return }
-        model.jump(toDay: day)
-      }
-      .anchorPreference(key: HoveredDayAnchor.self, value: .bounds) { hovered == day ? $0 : nil }
-  }
-
-  private func tooltip(_ day: Date) -> some View {
-    let seconds = model.dayActivity[day] ?? 0
-    return HStack(spacing: 6) {
-      Text(Self.dayFormat.string(from: day)).font(.system(size: 12, weight: .semibold))
-      Text(seconds > 0 ? "\(AppLegend.duration(seconds)) recorded" : "Nothing recorded")
-        .font(.system(size: 11)).foregroundStyle(.secondary)
-    }
-    .padding(.horizontal, 9).padding(.vertical, 5)
-    .background(RoundedRectangle(cornerRadius: 7).fill(TooltipPointer.color))
-  }
-}
-
-/// Where the hovered day's square is, for placing its tooltip.
-private struct HoveredDayAnchor: PreferenceKey {
-  static let defaultValue: Anchor<CGRect>? = nil
-  static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 /// A month of days shaded by recorded time; days with recordings can be clicked.
@@ -2917,6 +2740,99 @@ private struct ActivityCalendar: View {
   }
 }
 
+/// What the timeline shows at a given width: `model.timelineSpan` of the compressed axis (active
+/// time, with idle stretches and gaps squeezed to small breaks), centered on the current frame.
+struct TimelineWindow {
+  let axis: TimelineAxis
+  /// Axis position of the left edge, and the axis seconds shown across `width`.
+  let lo: Double
+  let span: Double
+  let width: CGFloat
+
+  /// Breaks within a day: a few points zoomed in, a hairline zoomed all the way out. Between days:
+  /// room for the midnight line.
+  static func breakPoints(zoom: Double, crossesMidnight: Bool) -> Double {
+    crossesMidnight ? 14 + 12 * zoom : 8 - 6.5 * zoom
+  }
+
+  @MainActor
+  init(model: PlaybackModel, width: CGFloat) {
+    let span = model.timelineSpan
+    let w = Double(max(1, width))
+    // How far zoomed out, 0 (default) to 1 (a week), on a log scale.
+    let zoom = min(1, max(0, log(span / PlaybackModel.defaultTimelineSpan) / log(max(1.0001, model.maxTimelineSpan / PlaybackModel.defaultTimelineSpan))))
+    let cal = Calendar.current
+    axis = TimelineAxis(active: model.activeTime) { end, next in
+      let crosses = !cal.isDate(Date(timeIntervalSince1970: end - 0.001), inSameDayAs: Date(timeIntervalSince1970: next))
+      return Self.breakPoints(zoom: zoom, crossesMidnight: crosses) * span / w
+    }
+    let center = axis.position((model.currentTime ?? Date()).timeIntervalSince1970)
+    lo = center - span / 2
+    self.span = span
+    self.width = width
+  }
+
+  func x(_ t: TimeInterval) -> CGFloat { xAxis(axis.position(t)) }
+  func xAxis(_ p: Double) -> CGFloat { CGFloat((p - lo) / span) * width }
+  func time(atX x: CGFloat) -> TimeInterval { axis.time(lo + Double(x / max(1, width)) * span) }
+  /// The real times at the two edges.
+  var range: ClosedRange<TimeInterval> { axis.time(lo)...axis.time(lo + span) }
+  /// Seconds of axis per point, for dragging.
+  var secondsPerPoint: Double { span / Double(max(1, width)) }
+  var showsDays: Bool { span > PlaybackModel.wideSpan * 1.5 }
+
+  /// Label (and tick) times: wall-clock multiples of a step that leaves room between labels,
+  /// only in active time; zoomed out to days, none (the days get labels instead).
+  func marks() -> [TimeInterval] {
+    guard !showsDays else { return [] }
+    let steps: [TimeInterval] = [300, 600, 1800, 3600, 2 * 3600, 3 * 3600, 6 * 3600]
+    let step = steps.first { $0 / secondsPerPoint >= 70 } ?? steps.last!
+    let r = range
+    let cal = Calendar.current
+    guard let start = cal.dateInterval(of: .day, for: Date(timeIntervalSince1970: r.lowerBound))?.start.timeIntervalSince1970 else { return [] }
+    var out: [TimeInterval] = []
+    var t = start + ((r.lowerBound - start) / step).rounded(.down) * step
+    while t <= r.upperBound, out.count < 400 {
+      if t >= r.lowerBound, axis.isActive(t) { out.append(t) }
+      t += step
+    }
+    return out
+  }
+
+  /// Each day with active time on screen, with the x span of its active time.
+  func days() -> [(day: Date, x0: CGFloat, x1: CGFloat)] {
+    let cal = Calendar.current
+    let r = range
+    var out: [(Date, CGFloat, CGFloat)] = []
+    for seg in axis.segments where seg.end >= r.lowerBound && seg.start <= r.upperBound {
+      let day = cal.startOfDay(for: Date(timeIntervalSince1970: seg.start))
+      // From the segment's own place on the axis: a time exactly at a boundary belongs to the
+      // segment after it, which would stretch this lump across the break.
+      let x0 = xAxis(seg.at), x1 = xAxis(seg.at + (seg.end - seg.start))
+      if let last = out.last, last.0 == day {
+        out[out.count - 1].2 = x1
+      } else {
+        out.append((day, x0, x1))
+      }
+    }
+    return out
+  }
+
+  /// Midnights within the range (where one day ends and the next begins).
+  func midnights() -> [TimeInterval] {
+    let cal = Calendar.current
+    let r = range
+    var out: [TimeInterval] = []
+    var d = cal.startOfDay(for: Date(timeIntervalSince1970: r.lowerBound))
+    let end = min(r.upperBound, Date().timeIntervalSince1970)  // none in the future
+    while let next = cal.date(byAdding: .day, value: 1, to: d), next.timeIntervalSince1970 <= end, out.count < 60 {
+      out.append(next.timeIntervalSince1970)
+      d = next
+    }
+    return out
+  }
+}
+
 /// The day containing the current frame: recorded spans, search matches, the pending delete
 /// range, and a draggable playhead.
 private struct DayTimeline: View {
@@ -2924,7 +2840,7 @@ private struct DayTimeline: View {
   @State private var hoverX: CGFloat?
   /// This drag started with Shift held: it picks a time range instead of scrubbing.
   @State private var pickingRange: Bool?
-  /// Where the playhead was when a drag began; dragging pans the strip from there.
+  /// Where the playhead was on the axis when a drag began; dragging pans the strip from there.
   @State private var dragStartTime: TimeInterval?
   /// The drag moved far enough to be a pan rather than a click.
   @State private var panned = false
@@ -2935,29 +2851,35 @@ private struct DayTimeline: View {
 
   var body: some View {
     GeometryReader { geo in
-      let range = visibleRange()
-      let span = max(1, range.upperBound - range.lowerBound)
-      let x: (TimeInterval) -> CGFloat = { CGFloat(($0 - range.lowerBound) / span) * geo.size.width }
+      let win = TimelineWindow(model: model, width: geo.size.width)
+      let range = win.range
+      let x: (TimeInterval) -> CGFloat = { win.x($0) }
 
+      // Zoomed out to days: each day is its own rounded lump, with the gaps between them showing.
+      let lumps = win.showsDays ? win.days() : []
+      let lumpPath: (CGSize) -> Path = { size in
+        var p = Path()
+        for d in lumps {
+          p.addRoundedRect(in: CGRect(x: d.x0, y: (size.height - 18) / 2, width: max(3, d.x1 - d.x0), height: 18),
+                           cornerSize: CGSize(width: 4, height: 4))
+        }
+        return p
+      }
       ZStack(alignment: .leading) {
-        RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08))
+        if lumps.isEmpty {
+          RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08))
+        } else {
+          Canvas { ctx, size in ctx.fill(lumpPath(size), with: .color(Color.white.opacity(0.08))) }
+            .allowsHitTesting(false)
+        }
 
         // Recorded time, colored by the app or site in front.
         Canvas { ctx, size in
+          if !lumps.isEmpty { ctx.clip(to: lumpPath(size)) }
           for r in model.dayRuns where r.end >= range.lowerBound && r.start <= range.upperBound {
             let x0 = x(max(range.lowerBound, r.start)), x1 = x(min(range.upperBound, r.end))
             let rect = CGRect(x: x0, y: (size.height - 18) / 2, width: max(1.5, x1 - x0), height: 18)
             ctx.fill(Path(rect), with: .color(AppPalette.color(for: r.key, in: model.dayColors)))
-          }
-        }
-        .allowsHitTesting(false)
-
-        // Inactive stretches: the screen didn't change (only the first and last frame are kept).
-        Canvas { ctx, size in
-          for r in model.dayIdle where r.upperBound >= range.lowerBound && r.lowerBound <= range.upperBound {
-            let x0 = x(max(range.lowerBound, r.lowerBound)), x1 = x(min(range.upperBound, r.upperBound))
-            let rect = CGRect(x: x0, y: (size.height - 10) / 2, width: max(1.5, x1 - x0), height: 10)
-            ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color.white.opacity(0.22)))
           }
         }
         .allowsHitTesting(false)
@@ -3019,16 +2941,17 @@ private struct DayTimeline: View {
             .allowsHitTesting(false)
         }
 
-        // A tick every 10 minutes, taller on the hour; a full-height line at midnight.
-        ForEach(TimeLabels.marks(in: range, every: 600), id: \.self) { m in
+        // A tick at each time label, taller on the hour; a full-height line at midnight.
+        ForEach(win.marks(), id: \.self) { m in
           let onHour = Calendar.current.component(.minute, from: Date(timeIntervalSince1970: m)) == 0
           Rectangle().fill(Color.white.opacity(onHour ? 0.3 : 0.15)).frame(width: 1, height: onHour ? 12 : 6)
             .offset(x: x(m), y: onHour ? 11 : 14)
             .allowsHitTesting(false)
         }
-        ForEach(midnights(range), id: \.self) { m in
+        ForEach(win.midnights(), id: \.self) { m in
+          // In the middle of the break between the two days.
           Rectangle().fill(Color.white.opacity(0.55)).frame(width: 1)
-            .offset(x: x(m))
+            .offset(x: (x(m - 0.001) + x(m)) / 2)
             .allowsHitTesting(false)
         }
 
@@ -3077,14 +3000,15 @@ private struct DayTimeline: View {
         // The label sits over the hovered point, or else over the playhead (following it while
         // scrubbing). Not while a clip range is up: its start and end frames are shown instead.
         let hoverX = model.clipRange != nil ? nil : hoverX ?? model.currentTime.map { x($0.timeIntervalSince1970) }
-        if let hx = hoverX, let idle = model.dayIdle.first(where: { $0.contains(range.lowerBound + Double(hx / geo.size.width) * span) }) {
+        if let hx = hoverX, let gap = win.axis.breakAround(win.time(atX: hx)) {
+          let idle = model.dayIdle.contains { $0.lowerBound <= gap.lowerBound + 1 && $0.upperBound >= gap.upperBound - 1 }
           let lx = min(max(hx - 80, 0), geo.size.width - 200)
-          IdleHoverLabel(range: idle)
+          IdleHoverLabel(range: gap, idle: idle)
             .fixedSize()
             .overlay(alignment: .bottomLeading) { TooltipPointer().offset(x: hx - lx - TooltipPointer.size.width / 2, y: TooltipPointer.size.height) }
             .offset(x: lx, y: -42)
             .allowsHitTesting(false)
-        } else if let hx = hoverX, let run = run(at: range.lowerBound + Double(hx / geo.size.width) * span) {
+        } else if let hx = hoverX, let run = run(at: win.time(atX: hx)) {
           let lx = min(max(hx - 80, 0), geo.size.width - 160)
           HoverLabel(run: run, color: AppPalette.color(for: run.key, in: model.dayColors))
             .fixedSize()
@@ -3102,16 +3026,16 @@ private struct DayTimeline: View {
       .contentShape(Rectangle())
       .gesture(DragGesture(minimumDistance: 0)
         .onChanged { v in
-          let time: (CGFloat) -> TimeInterval = { range.lowerBound + Double(min(max(0, $0 / geo.size.width), 1)) * span }
+          let time: (CGFloat) -> TimeInterval = { win.time(atX: min(max(0, $0), geo.size.width)) }
           if pickingRange == nil {
             pickingRange = NSEvent.modifierFlags.contains(.shift)
-            dragStartTime = model.currentTime?.timeIntervalSince1970
+            dragStartTime = model.currentTime.map { win.axis.position($0.timeIntervalSince1970) }
           }
           guard pickingRange == true else {
             // Dragging pans the strip under the fixed playhead, like pulling a strip of film.
-            guard panned || abs(v.translation.width) >= 3, let t0 = dragStartTime else { return }
+            guard panned || abs(v.translation.width) >= 3, let p0 = dragStartTime else { return }
             panned = true
-            model.seek(toTime: t0 - Double(v.translation.width) * span / Double(geo.size.width))
+            model.seek(toTime: win.axis.time(p0 - Double(v.translation.width) * win.secondsPerPoint))
             return
           }
           // Shift-drag: the range dragged over. Shift-click: from the playhead to the click.
@@ -3122,8 +3046,7 @@ private struct DayTimeline: View {
         .onEnded { v in
           // A click (no pan) jumps to the clicked time, which then slides to the middle.
           if pickingRange == false, !panned {
-            let t = range.lowerBound + Double(min(max(0, v.location.x / geo.size.width), 1)) * span
-            model.seek(toTime: t)
+            model.seek(toTime: win.time(atX: min(max(0, v.location.x), geo.size.width)))
           }
           pickingRange = nil
           dragStartTime = nil
@@ -3145,21 +3068,6 @@ private struct DayTimeline: View {
     if a < 0 { b -= a; a = 0 }
     if b + w > width { let d = b + w - width; a -= d; b -= d }
     return [max(0, a), b]
-  }
-
-  /// The stretch of time shown: centered on the current frame, so the playhead stays in the middle
-  /// and the strip slides under it.
-  private func visibleRange() -> ClosedRange<TimeInterval> {
-    let t = (model.currentTime ?? Date()).timeIntervalSince1970
-    let half = PlaybackModel.timelineSpan / 2
-    return (t - half)...(t + half)
-  }
-
-  /// Midnights within the range (where one day ends and the next begins).
-  private func midnights(_ r: ClosedRange<TimeInterval>) -> [TimeInterval] {
-    let cal = Calendar.current
-    guard let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date(timeIntervalSince1970: r.lowerBound))) else { return [] }
-    return r.contains(next.timeIntervalSince1970) ? [next.timeIntervalSince1970] : []
   }
 
   private func bookmarkHelp(_ b: TextDatabase.Bookmark) -> String {
@@ -3244,8 +3152,10 @@ private struct AppLegend: View {
   }
 }
 
+/// A break in the timeline: inactive (screen unchanged) or not recorded at all.
 private struct IdleHoverLabel: View {
   let range: ClosedRange<TimeInterval>
+  var idle = true
   private static let fmt: DateFormatter = {
     let f = DateFormatter()
     f.dateFormat = "h:mm a"
@@ -3254,8 +3164,8 @@ private struct IdleHoverLabel: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      Image(systemName: "moon.zzz").font(.system(size: 10))
-      Text("Inactive").font(.system(size: 12, weight: .semibold))
+      Image(systemName: idle ? "moon.zzz" : "pause.circle").font(.system(size: 10))
+      Text(idle ? "Inactive" : "Not recorded").font(.system(size: 12, weight: .semibold))
       Text("\(Self.fmt.string(from: Date(timeIntervalSince1970: range.lowerBound)))–\(Self.fmt.string(from: Date(timeIntervalSince1970: range.upperBound))) · \(AppLegend.duration(range.upperBound - range.lowerBound))")
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
     }
@@ -3339,54 +3249,62 @@ private struct HoverLabel: View {
   }
 }
 
-/// Times under the timeline every 10 minutes, sliding with it; on the hour just the hour ("3 PM"),
-/// and the date at midnight.
+/// Times under the timeline, sliding with it: every few minutes to hours depending on the zoom
+/// ("3 PM" on the hour), the date after each midnight, and zoomed out to a week, each day's name
+/// under its lump.
 private struct TimeLabels: View {
-  let center: Date
+  @ObservedObject var model: PlaybackModel
 
-  /// Every `step` seconds of wall-clock time within the range (aligned to the local hour, so it's
-  /// right in half-hour time zones).
-  static func marks(in r: ClosedRange<TimeInterval>, every step: TimeInterval) -> [TimeInterval] {
-    let cal = Calendar.current
-    let lo = Date(timeIntervalSince1970: r.lowerBound)
-    guard let hour = cal.dateInterval(of: .hour, for: lo)?.start.timeIntervalSince1970 else { return [] }
-    var out: [TimeInterval] = []
-    var t = hour
-    while t <= r.upperBound {
-      if t >= r.lowerBound { out.append(t) }
-      t += step
-    }
-    return out
+  private struct Item: Identifiable {
+    let id: String
+    let x: CGFloat
+    let text: String
+    let strong: Bool
   }
 
   var body: some View {
     GeometryReader { geo in
-      let span = PlaybackModel.timelineSpan
-      let lo = center.timeIntervalSince1970 - span / 2
-      ForEach(Self.marks(in: lo...(lo + span), every: 600), id: \.self) { m in
-        let x = CGFloat((m - lo) / span) * geo.size.width
-        Text(label(Date(timeIntervalSince1970: m)))
-          .font(.system(size: 10, weight: isHour(m) ? .medium : .regular).monospacedDigit())
-          .foregroundStyle(isHour(m) ? .secondary : .tertiary)
+      let win = TimelineWindow(model: model, width: geo.size.width)
+      ForEach(items(win)) { item in
+        Text(item.text)
+          .font(.system(size: 10, weight: item.strong ? .medium : .regular).monospacedDigit())
+          .foregroundStyle(item.strong ? .secondary : .tertiary)
           .fixedSize()
-          .position(x: x, y: 6)
+          .position(x: item.x, y: 6)
           // Fade out toward the ends instead of piling up there.
-          .opacity(min(1, min(x, geo.size.width - x) / 24))
+          .opacity(min(1, min(item.x, geo.size.width - item.x) / 24))
       }
     }
     .clipped()
   }
 
-  private func isHour(_ t: TimeInterval) -> Bool {
-    Calendar.current.component(.minute, from: Date(timeIntervalSince1970: t)) == 0
-  }
-
-  private func label(_ d: Date) -> String {
+  /// Day labels first (they win where labels would overlap), then times, dropping any that would
+  /// crowd a label already placed.
+  private func items(_ win: TimelineWindow) -> [Item] {
     let cal = Calendar.current
-    if cal.component(.hour, from: d) == 0 && cal.component(.minute, from: d) == 0 {
-      return Self.dayFormat.string(from: d)
+    var candidates: [Item] = []
+    if win.showsDays {
+      for d in win.days() {
+        candidates.append(Item(id: "d\(d.day.timeIntervalSince1970)", x: (d.x0 + d.x1) / 2,
+                               text: Self.dayFormat.string(from: d.day), strong: cal.isDateInToday(d.day)))
+      }
+    } else {
+      for m in win.midnights() {
+        // At the first active time of the new day.
+        let firstActive = win.axis.segments.first { $0.end > m }.map { max($0.start, m) } ?? m
+        candidates.append(Item(id: "m\(m)", x: win.x(firstActive) + 30, text: Self.dayFormat.string(from: Date(timeIntervalSince1970: m)), strong: true))
+      }
+      for t in win.marks() {
+        let d = Date(timeIntervalSince1970: t)
+        let onHour = cal.component(.minute, from: d) == 0
+        candidates.append(Item(id: "t\(t)", x: win.x(t), text: (onHour ? Self.hourFormat : Self.minuteFormat).string(from: d), strong: onHour))
+      }
     }
-    return (isHour(d.timeIntervalSince1970) ? Self.hourFormat : Self.minuteFormat).string(from: d)
+    var placed: [Item] = []
+    for c in candidates where !placed.contains(where: { abs($0.x - c.x) < 56 }) {
+      placed.append(c)
+    }
+    return placed
   }
 
   private static let hourFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h a"; return f }()

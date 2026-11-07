@@ -206,11 +206,13 @@ final class RenderTests: XCTestCase {
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-selection-collapsed.png"))
     model.selection = nil
-    // Pinched out: every day as a grid, one column per week.
-    model.overviewShown = true
+    // Pinched in: the timeline zoomed out to about a week, a lump per day.
+    model.setTimelineSpan(.infinity)
+    try await Task.sleep(nanoseconds: 800_000_000)
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
-                 to: out.appendingPathComponent("playback-overview.png"))
-    model.overviewShown = false
+                 to: out.appendingPathComponent("playback-week.png"))
+    model.setTimelineSpan(PlaybackModel.defaultTimelineSpan)
+    try await Task.sleep(nanoseconds: 800_000_000)
     // A time range picked on the timeline: Save/Copy Video centered (whole screen)…
     if let t = model.currentTime?.timeIntervalSince1970 {
       model.clipRange = (t - 1800)...t
