@@ -220,6 +220,10 @@ final class PlaybackModel: ObservableObject {
   /// `CosmicPrologue`'s axis), or nil while showing recordings. Scrolling back past the first frame
   /// goes here; scrolling forward past its end comes back to the first frame.
   @Published private(set) var prologue: Double?
+  /// How much of the history the prologue's timeline shows (axis units across the screen), set by
+  /// pinching while in it.
+  @Published var prologueSpan: Double = PlaybackModel.defaultPrologueSpan
+  nonisolated static let defaultPrologueSpan: Double = 30
 
   func setPrologue(_ p: Double) {
     if p > CosmicPrologue.end {
@@ -244,6 +248,13 @@ final class PlaybackModel: ObservableObject {
   /// timeline out toward a week, pinching out zooms back in.
   func pinch(total: CGFloat, ended: Bool) {
     guard bookmarks == nil else { return }
+    // In the history before your recordings, the pinch zooms that timeline instead: out to all of it.
+    if prologue != nil {
+      let base = pinchBase ?? prologueSpan
+      pinchBase = ended ? nil : base
+      prologueSpan = min(max(base * exp(-3 * Double(total)), 8), CosmicPrologue.end * 1.05)
+      return
+    }
     let base = pinchBase ?? timelineSpan
     pinchBase = ended ? nil : base
     setTimelineSpan(base * exp(-3 * Double(total)))
@@ -360,7 +371,8 @@ final class PlaybackModel: ObservableObject {
   func scroll(delta: CGFloat, precise: Bool) {
     if let p = prologue {
       scrollAccumulator = 0
-      setPrologue(p - Double(delta) * (precise ? 0.04 : 0.6))
+      // Zoomed out, each point of scrolling covers proportionally more history.
+      setPrologue(p - Double(delta) * (precise ? 0.04 : 0.6) * prologueSpan / Self.defaultPrologueSpan)
       return
     }
     // Back past the first frame (or with nothing recorded yet): into the prologue.

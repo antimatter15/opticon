@@ -379,6 +379,7 @@ final class RenderTests: XCTestCase {
         return ("e\(i)-\(k)", CosmicPrologue.starts[i] + before + f[2] * events[k].weight * CosmicPrologue.unit)
       }
     }
+    if let span = ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_SPAN"].flatMap(Double.init) { model.prologueSpan = span }
     for (name, p) in stops {
       model.setPrologue(p)
       try await Task.sleep(nanoseconds: 300_000_000)

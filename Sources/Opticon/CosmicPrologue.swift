@@ -1854,18 +1854,18 @@ private struct ChartContent: View {
   }
 }
 
-/// The world's mammals by weight: people, their livestock and everything wild, as a pie that
-/// tips from all-wild to almost all ours.
+/// The world's mammals by weight: hominids (us and the great apes), our livestock and everything
+/// else wild, as a pie that tips from all-wild to almost all ours.
 private struct MammalPie: View {
   let year: Double
 
   var body: some View {
     let m = CosmicHistory.mammalBiomass(year: year)
-    let total = max(1e-12, m.humans + m.livestock + m.wild)
+    let total = max(1e-12, m.hominids + m.livestock + m.wild)
     let slices: [(String, Double, Color)] = [
       ("Wild", m.wild / total, Color(red: 0.35, green: 0.8, blue: 0.45)),
       ("Livestock", m.livestock / total, Color(red: 1, green: 0.6, blue: 0.3)),
-      ("Humans", m.humans / total, Color.cyan),
+      ("Hominids", m.hominids / total, Color.cyan),
     ]
     HStack(spacing: 14) {
       Canvas { ctx, size in
@@ -2048,8 +2048,8 @@ struct PrologueTimeline: View {
   @State private var hoverX: CGFloat?
   @State private var dragStart: Double?
   @State private var panned = false
-  /// Axis units across the screen.
-  static let span = 30.0
+  /// Axis units across the screen (pinch to zoom).
+  private var span: Double { model.prologueSpan }
 
   var body: some View {
     let p = model.prologue ?? CosmicPrologue.epoch
@@ -2073,7 +2073,7 @@ struct PrologueTimeline: View {
   }
 
   private func x(_ unit: Double, _ p: Double, _ width: CGFloat) -> CGFloat {
-    CGFloat((unit - (p - Self.span / 2)) / Self.span) * width
+    CGFloat((unit - (p - span / 2)) / span) * width
   }
 
   private func timeRow(_ p: Double) -> some View {
@@ -2090,11 +2090,21 @@ struct PrologueTimeline: View {
 
   private func labels(_ p: Double, width: CGFloat) -> some View {
     let chapters = CosmicPrologue.chapters
+    // Zoomed out, chapters crowd together: skip labels that would overlap the one before (the
+    // start of your recordings always gets its label).
+    var shown = Set<Int>()
+    var lastX = -CGFloat.infinity
+    for i in chapters.indices.reversed() {
+      let lx = x(CosmicPrologue.starts[i], p, width)
+      let text = i == chapters.count - 1 ? "day" : CosmicPrologue.mark(i)
+      guard !text.isEmpty, lx > -80, lx < width + 80 else { continue }
+      if i == chapters.count - 1 || lastX - lx >= 64 { shown.insert(i); lastX = lx }
+    }
     return ZStack(alignment: .topLeading) {
       ForEach(Array(chapters.enumerated()), id: \.offset) { i, c in
         let lx = x(CosmicPrologue.starts[i], p, width)
         let text = i == chapters.count - 1 ? Self.dayFormat.string(from: epochDate) : CosmicPrologue.mark(i)
-        if !text.isEmpty, lx > -80, lx < width + 80 {
+        if shown.contains(i) {
           Text(text)
             .font(.system(size: 10, weight: i == chapters.count - 1 ? .medium : .regular).monospacedDigit())
             .foregroundStyle(i == chapters.count - 1 ? .secondary : .tertiary)
@@ -2109,7 +2119,7 @@ struct PrologueTimeline: View {
 
   private func bar(_ p: Double, size: CGSize) -> some View {
     let w = size.width
-    let hovered = hoverX.map { p - Self.span / 2 + Double($0 / max(1, w)) * Self.span } ?? p
+    let hovered = hoverX.map { p - span / 2 + Double($0 / max(1, w)) * span } ?? p
     let (hi, _) = CosmicPrologue.locate(min(hovered, CosmicPrologue.end - 0.001))
     let hx = hoverX ?? w / 2
     return ZStack(alignment: .topLeading) {
@@ -2131,7 +2141,8 @@ struct PrologueTimeline: View {
           var at = CosmicPrologue.starts[i]
           let tx = x(at, p, w)
           if tx > -2 && tx < w + 2 { ctx.fill(Path(CGRect(x: tx, y: 0, width: 1, height: 9)), with: .color(Color.white.opacity(0.35))) }
-          for e in c.events.dropLast() {
+          // (Event ticks only while they're far enough apart to tell apart.)
+          for e in c.events.dropLast() where Double(w) / span * CosmicPrologue.unit >= 3 {
             at += e.weight * CosmicPrologue.unit
             let ex = x(at, p, w)
             if ex > -2 && ex < w + 2 { ctx.fill(Path(CGRect(x: ex, y: 0, width: 1, height: 4)), with: .color(Color.white.opacity(0.2))) }
@@ -2159,10 +2170,10 @@ struct PrologueTimeline: View {
         if dragStart == nil { dragStart = p }
         guard panned || abs(v.translation.width) >= 3, let p0 = dragStart else { return }
         panned = true
-        model.setPrologue(p0 - Double(v.translation.width / max(1, w)) * Self.span)
+        model.setPrologue(p0 - Double(v.translation.width / max(1, w)) * span)
       }
       .onEnded { v in
-        if !panned { model.setPrologue(p - Self.span / 2 + Double(v.location.x / max(1, w)) * Self.span) }
+        if !panned { model.setPrologue(p - span / 2 + Double(v.location.x / max(1, w)) * span) }
         dragStart = nil
         panned = false
       })

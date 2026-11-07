@@ -363,8 +363,9 @@ enum CosmicHistory {
   /// Carbon in an average person (kg): ~0.06 Gt C over ~7.6 billion people.
   static let humanCarbonKg = 7.9
 
-  /// The mammal biomass split (humans, livestock, wild; Gt C) in calendar `year`.
-  static func mammalBiomass(year: Double) -> (humans: Double, livestock: Double, wild: Double) {
+  /// The mammal biomass split (hominids, livestock, wild; Gt C) in calendar `year`. Hominids are
+  /// the great apes (from ~17 Ma: a few million, down to ~0.5 million today) and us.
+  static func mammalBiomass(year: Double) -> (hominids: Double, livestock: Double, wild: Double) {
     let m = mammals
     var wild = m[0].wild, stock = m[0].livestock
     if year >= m.last!.year { wild = m.last!.wild; stock = m.last!.livestock }
@@ -380,7 +381,8 @@ enum CosmicHistory {
       people = exp(log(a.people) + (log(b.people) - log(a.people)) * (year - a.year) / (b.year - a.year))
     }
     if year > 66e6 * -1 && year < -300_000 { people = 0 }  // before Homo sapiens
-    return (people * humanCarbonKg / 1e12, stock, wild)
+    let apes = year < -17e6 ? 0 : year < 1900 ? 5e6 : 5e6 - 4.5e6 * min(1, (year - 1900) / 120)
+    return ((people + apes) * humanCarbonKg / 1e12, stock, max(0, wild - apes * humanCarbonKg / 1e12))
   }
 
   /// Free-energy rate density of the most complex system around (Eric Chaisson's Φm, erg/s/g),
