@@ -1250,20 +1250,12 @@ struct CosmicScene: View {
       ZStack {
         Color.black
         if CosmicPrologue.chapters[i].isGap {
-          // "4.57 billion years later…": the Sun's scene gives way to today's desktop.
+          // The last of history gives way to today's desktop.
           let last = CosmicPrologue.lastHistoryChapter
           SceneLayer(frame: Scenes.frame(last, 1, CosmicPrologue.starts[last + 1] - 0.001, stage), stage: stage, clock: clock)
             .opacity(1 - smooth(u, 0.1, 0.6))
           SceneLayer(frame: Scenes.today(stage), stage: stage, clock: clock)
             .opacity(smooth(u, 0.4, 1))
-          Text("\(Int(CosmicPrologue.historyEndAgo)) years later…")
-            .font(.system(size: 46, weight: .heavy, design: .rounded))
-            .foregroundStyle(Color(red: 1, green: 0.85, blue: 0.3))
-            .shadow(color: .black.opacity(0.8), radius: 6, y: 3)
-            .rotationEffect(.degrees(-3))
-            .scaleEffect(0.9 + 0.1 * smooth(u, 0, 0.3))
-            .opacity(smooth(u, 0.02, 0.2) * (1 - smooth(u, 0.85, 1)))
-            .position(stage.center)
         } else {
           SceneLayer(frame: Scenes.frame(i, u, position, stage), stage: stage, clock: clock)
           // A quick crossfade from the end of the chapter before.
