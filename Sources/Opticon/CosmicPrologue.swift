@@ -707,12 +707,22 @@ private enum Scenes {
     func frame(_ a: CGRect, _ b: CGRect, _ t: Double) -> CGRect {
       CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t, width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
     }
-    func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool) {
-      let scale = min(r.width / size.width, r.height / size.height, 1)
-      let center = CGPoint(x: r.midX, y: r.minY + size.height * scale / 2)
-      f.windows.append(Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity)))
+    // Windows keep most of their size even when that means overlapping a neighbor (centered on
+    // their cell, kept on screen); the one in use is drawn on top.
+    func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool,
+             floor: CGFloat = 0.75, bounds: CGRect? = nil) {
+      let room = bounds ?? wr
+      let fitAll = min(room.width / size.width, room.height / size.height, 1)
+      let scale = min(max(min(r.width / size.width, r.height / size.height), floor), fitAll)
+      let w = size.width * scale, h = size.height * scale
+      let x = min(max(r.midX - w / 2, room.minX), room.maxX - w)
+      let y = min(max(r.midY - h / 2, room.minY), room.maxY - h)
+      let center = CGPoint(x: x + w / 2, y: y + h / 2)
+      let win = Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity))
+      if current { onTop.append(win) } else { f.windows.append(win) }
       if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.22, y: center.y + size.height * scale * 0.18) }
     }
+    var onTop: [Win] = []
     for app in before.filter({ !after.contains($0) }) + after {
       let was = before.firstIndex(of: app).map { beforeCells[$0] }
       let now = after.firstIndex(of: app).map { afterCells[$0] }
@@ -741,9 +751,11 @@ private enum Scenes {
     for (n, j) in shown.enumerated() {
       let r = CGRect(x: wr.minX + CGFloat(n) * tileW + 4, y: wr.maxY - stripHeight, width: tileW - 8, height: stripHeight - 4)
       let current = j.chapter == i && j.event == k
-      put("map-\(j.chapter)-\(j.event)", j.artifact.title, j.artifact.size, .artifact(j.artifact, current ? lu : 1, nil), in: r, opacity: current ? glide : 1, current: current)
+      put("map-\(j.chapter)-\(j.event)", j.artifact.title, j.artifact.size, .artifact(j.artifact, current ? lu : 1, nil), in: r, opacity: current ? glide : 1, current: current,
+          floor: 0.6, bounds: CGRect(x: wr.minX, y: wr.maxY - stripHeight * 1.4, width: wr.width, height: stripHeight * 1.4))
       if let p = previousUse, p.chapter == j.chapter, p.event == j.event { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
     }
+    f.windows += onTop
     if let a = Artifacts.table[i]?[k], modal.contains(a.app) {
       let r = area.insetBy(dx: area.width * 0.08, dy: area.height * 0.12)
       let scale = min(r.width / a.size.width, r.height / a.size.height, 1)
