@@ -685,54 +685,41 @@ private enum Scenes {
       recent = Array(recent.prefix(weather ? 3 : 4)).sorted { firstUse[$0]! < firstUse[$1]! }
       return weather ? ["weather-early"] + recent : recent
     }
-    func cells(_ n: Int) -> [CGRect] {
-      guard n > 0 else { return [] }
-      if n == 1 { return [area.insetBy(dx: 6, dy: 6)] }
-      let rows = (n + 1) / 2
-      let ch = area.height / CGFloat(rows)
-      return (0..<n).map { m in
-        let row = m / 2
-        let alone = m == n - 1 && n % 2 == 1  // an odd one out spans the row
-        let cw = alone ? area.width : area.width / 2
-        return CGRect(x: area.minX + (alone ? 0 : CGFloat(m % 2) * cw), y: area.minY + CGFloat(row) * ch, width: cw, height: ch).insetBy(dx: 6, dy: 6)
-      }
+    // Each app's spot: given by the order it first opens in the section, and kept from then on,
+    // so nothing rearranges when something new comes in. Spots are spread around the scene (windows
+    // at full size overlap where they meet).
+    let spots: [(CGFloat, CGFloat)] = [(0, 0), (1, 0), (0.15, 1), (0.9, 0.85), (0.5, 0.35), (0.05, 0.5), (0.65, 0.05), (0.35, 0.8)]
+    var firstOrder: [String] = early ? ["weather-early"] : []
+    for u in uses where u.artifact.app != "maps" && !modal.contains(u.artifact.app) && !firstOrder.contains(u.artifact.app) { firstOrder.append(u.artifact.app) }
+    // Left of the globe and its gadgets, above the journeys.
+    let room = CGRect(x: wr.minX, y: wr.minY, width: wr.width, height: wr.height - stripHeight)
+    func spot(_ app: String, _ size: CGSize) -> CGRect {
+      let n = (firstOrder.firstIndex(of: app) ?? 0) % spots.count
+      let scale = min(room.width / size.width, room.height / size.height, 1)
+      let w = size.width * scale, h = size.height * scale
+      return CGRect(x: room.minX + spots[n].0 * (room.width - w), y: room.minY + spots[n].1 * (room.height - h), width: w, height: h)
     }
-    // Before this event and after it; windows glide between the two layouts as it begins.
+    // Before this event and after it: apps opening fade in at their spot, the one closing (used
+    // longest ago) fades out at its own.
     let before = k > 0 ? onScreen(through: i, k - 1) : (i > chapters.first! ? onScreen(through: i - 1, Int.max) : [])
     let after = onScreen(through: i, k)
-    let beforeCells = cells(before.count), afterCells = cells(after.count)
     let glide = smooth(lu, 0, 0.15)
     var cursorFrom: CGPoint?, cursorTo: CGPoint?
     let previousUse = uses.last { $0.chapter < i || ($0.chapter == i && $0.event < k) }
-    func frame(_ a: CGRect, _ b: CGRect, _ t: Double) -> CGRect {
-      CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t, width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
-    }
-    // Windows keep most of their size even when that means overlapping a neighbor (centered on
-    // their cell, kept on screen); the one in use is drawn on top.
-    func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool,
-             floor: CGFloat = 0.95, bounds: CGRect? = nil) {
-      let room = bounds ?? s.area
-      let fitAll = min(room.width / size.width, room.height / size.height, 1)
-      let scale = min(max(min(r.width / size.width, r.height / size.height), floor), fitAll)
-      let w = size.width * scale, h = size.height * scale
-      let x = min(max(r.midX - w / 2, room.minX), room.maxX - w)
-      let y = min(max(r.midY - h / 2, room.minY), room.maxY - h)
-      let center = CGPoint(x: x + w / 2, y: y + h / 2)
+    // Windows at full size in their spot; the one in use is drawn on top.
+    func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool) {
+      let scale = min(r.width / size.width, r.height / size.height, 1)
+      let center = CGPoint(x: r.midX, y: r.midY)
       let win = Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity))
       if current { onTop.append(win) } else { f.windows.append(win) }
       if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.22, y: center.y + size.height * scale * 0.18) }
     }
     var onTop: [Win] = []
     for app in before.filter({ !after.contains($0) }) + after {
-      let was = before.firstIndex(of: app).map { beforeCells[$0] }
-      let now = after.firstIndex(of: app).map { afterCells[$0] }
-      let r: CGRect, opacity: Double
-      switch (was, now) {
-      case let (a?, b?): r = frame(a, b, glide); opacity = 1
-      case let (nil, b?): r = b; opacity = glide            // opening
-      case let (a?, nil): r = a; opacity = 1 - glide        // closing: used longest ago
-      default: continue
-      }
+      let opacity: Double = !before.contains(app) ? glide : !after.contains(app) ? 1 - glide : 1
+      let size = app == "weather-early" ? CGSize(width: 260, height: 400)
+        : (uses.last { $0.artifact.app == app && happened($0) } ?? uses.first { $0.artifact.app == app })?.artifact.size ?? .zero
+      let r = spot(app, size)
       if app == "weather-early" {
         put(app, "Weather", CGSize(width: 260, height: 400), .weather11(i == 11 ? k : -1, lu), in: r, opacity: opacity, current: false)
         continue
@@ -745,14 +732,16 @@ private enum Scenes {
           .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil), in: r, opacity: opacity, current: current)
       if let p = previousUse, p.artifact.app == app { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
     }
-    // Journeys side by side along the bottom.
+    // Journeys side by side along the bottom, each in a fixed place (overlapping a little at full size).
     let shown = journeys.filter(happened)
-    let tileW = journeys.isEmpty ? 0 : (wr.width - 6) / CGFloat(journeys.count)
     for (n, j) in shown.enumerated() {
-      let r = CGRect(x: wr.minX + CGFloat(n) * tileW + 4, y: wr.maxY - stripHeight, width: tileW - 8, height: stripHeight - 4)
+      let size = j.artifact.size
+      let scale = min(1, room.width / size.width)
+      let w = size.width * scale, h = size.height * scale
+      let step = journeys.count > 1 ? (wr.width - w) / CGFloat(journeys.count - 1) : 0
+      let r = CGRect(x: wr.minX + CGFloat(n) * step, y: wr.maxY - h, width: w, height: h)
       let current = j.chapter == i && j.event == k
-      put("map-\(j.chapter)-\(j.event)", j.artifact.title, j.artifact.size, .artifact(j.artifact, current ? lu : 1, nil), in: r, opacity: current ? glide : 1, current: current,
-          floor: 0.75, bounds: CGRect(x: s.area.minX, y: wr.maxY - stripHeight * 1.6, width: s.area.width, height: stripHeight * 1.6))
+      put("map-\(j.chapter)-\(j.event)", j.artifact.title, size, .artifact(j.artifact, current ? lu : 1, nil), in: r, opacity: current ? glide : 1, current: current)
       if let p = previousUse, p.chapter == j.chapter, p.event == j.event { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
     }
     f.windows += onTop
