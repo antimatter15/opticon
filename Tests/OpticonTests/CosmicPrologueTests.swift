@@ -111,7 +111,7 @@ final class CosmicPrologueTests: XCTestCase {
           // Generated for the app (no Commons credit needed).
           for key in XtinctionApp.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .call(_, let people, _):
-          for (key, _) in people { XCTAssertNotNil(ProloguePhotos.image(key), key) }
+          for (key, _) in people where key != "camera-off" { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         default: break
         }
       }

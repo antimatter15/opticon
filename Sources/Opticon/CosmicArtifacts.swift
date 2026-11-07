@@ -169,7 +169,7 @@ enum Artifacts {
       24: .trash("About 90% of marine species and 70% of land vertebrates will be deleted permanently.", ["Trilobites (all)", "Rugose and tabulate corals", "Blastoids", "Most synapsids", "Giant insects"]),
     ],
     14: [
-      5: .trash("About 75% of species will be deleted permanently.", ["Conodonts (the last)", "Most crocodile relatives", "Large amphibians"]),
+      5: .xtinction(5),
       6: .photo("brachiosaurus", title: "Giraffatitan (Brachiosaurus)", date: "~150 million years old", place: "Museum für Naturkunde, Berlin"),
       9: .photo("archaeopteryx", title: "Archaeopteryx (Berlin specimen)", date: "~150 million years old", place: "Solnhofen, Germany"),
       14: .photo("trex", title: "Sue the T. rex", date: "~67 million years old", place: "Field Museum, Chicago"),
@@ -195,7 +195,7 @@ enum Artifacts {
       10: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
       11: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
       12: .finder("Tools", tools17b, preview: "handaxe"),
-      14: .call("Eurasia, ~50,000 years ago", [("call-sapiens", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
+      14: .call("Eurasia, ~50,000 years ago", [("camera-off", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
       15: .finder("Tools", tools17c, preview: "handaxe"),
       18: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
       19: .photo("chauvet", title: "Chauvet Cave paintings (replica)", date: "~36,000 years old", place: "Ardèche, France"),
@@ -330,6 +330,7 @@ enum Artifacts {
          19: ("Air Traffic", "airplane", "First flight on Earth: insects take off."),
          20: ("Find My", "location.fill", "An egg was found on dry land.")],
     14: [4: ("Maps", "map.fill", "Pangaea is breaking up. The Atlantic is opening."),
+         5: ("Xtinction", "person.fill.xmark", "~75% of species have deactivated their accounts."),
          10: ("Photos", "camera.macro", "New in your garden: flowers."),
          11: ("Contacts", "ladybug.fill", "Bees have evolved from wasps."),
          16: ("Xtinction", "envelope.fill", "@10km_rock: meet at Chicxulub? ☄️")],
@@ -846,7 +847,7 @@ struct XtinctionApp: View {
   let stage: Int
   let t: Double
 
-  struct Account { let name, handle, image: String; var survives = false }
+  struct Account { let name, handle, image: String; var survives = false; var note: String? = nil }
   static let following: [Account] = [
     Account(name: "T. rex", handle: "@apex_rex", image: "x-trex"),
     Account(name: "Triceratops", handle: "@trike_life", image: "x-triceratops"),
@@ -854,7 +855,20 @@ struct XtinctionApp: View {
     Account(name: "Pteranodon", handle: "@wingspan7m", image: "x-pteranodon"),
     Account(name: "Mosasaurus", handle: "@deep_end", image: "x-mosasaurus"),
     Account(name: "Ammonite", handle: "@coiled", image: "x-ammonite"),
-    Account(name: "Little Bird", handle: "@tiny_dino", image: "x-bird", survives: true),
+    Account(name: "Little Bird", handle: "@tiny_dino", image: "x-bird", survives: true, note: "birds are dinosaurs too 🐦"),
+  ]
+  /// The extinctions, as unfollowings: who goes (and who stays) at each.
+  static let culls: [Int: [Account]] = [
+    // End-Triassic.
+    5: [
+      Account(name: "Conodont", handle: "@conodont", image: "x-conodont", note: nil),
+      Account(name: "Phytosaur", handle: "@not_a_croc", image: "x-phytosaur"),
+      Account(name: "Metoposaurus", handle: "@big_amphibian", image: "x-metoposaurus"),
+      Account(name: "Eoraptor", handle: "@eoraptor", image: "x-eoraptor", survives: true, note: "dinosaurs: suddenly in charge 🦖"),
+      Account(name: "Morganucodon", handle: "@tiny_mammal", image: "x-morganucodon", survives: true, note: "still on the night shift 🌙"),
+    ],
+    // End-Cretaceous.
+    dmStage: following,
   ]
 
   var body: some View {
@@ -866,7 +880,7 @@ struct XtinctionApp: View {
         Image(systemName: "chevron.right").foregroundStyle(.secondary)
         HStack(spacing: 5) {
           Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.secondary)
-          Text(stage < Self.dmStage ? "xtinction.com/home" : t < 0.5 ? "xtinction.com/messages/10km_rock" : "xtinction.com/following")
+          Text(culling ? "xtinction.com/following" : stage == Self.dmStage ? "xtinction.com/messages/10km_rock" : "xtinction.com/home")
             .font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
         }
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity)
@@ -880,7 +894,7 @@ struct XtinctionApp: View {
         Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
         // (Pinned to the top and cut off at the bottom, however long the page.)
         Color.black.overlay(alignment: .top) {
-          if stage < Self.dmStage { feed } else if t < 0.5 { dm } else { unfollowing }
+          if let cull = Self.culls[stage], culling { unfollowing(cull, from: stage == Self.dmStage ? 0.56 : 0.15) } else if stage == Self.dmStage { dm } else { feed }
         }
         .clipped()
       }
@@ -894,7 +908,7 @@ struct XtinctionApp: View {
       Text("𝕏").font(.system(size: 24, weight: .black))
       ForEach(Array(["house.fill", "magnifyingglass", "bell", "envelope", "person"].enumerated()), id: \.offset) { k, icon in
         Image(systemName: icon).font(.system(size: 17))
-          .foregroundStyle(stage == Self.dmStage && ((k == 3 && t < 0.5) || (k == 4 && t >= 0.5)) ? Color.blue : .white)
+          .foregroundStyle((k == 4 && culling) || (k == 3 && stage == Self.dmStage && !culling) ? Color.blue : .white)
           .overlay(alignment: .topTrailing) {
             if k == 3 && stage == Self.dmStage - 1 && t > 0.85 {
               Circle().fill(Color.blue).frame(width: 9, height: 9).offset(x: 4, y: -3)
@@ -974,7 +988,9 @@ struct XtinctionApp: View {
     Post(stage: 15, name: "Pteranodon", handle: "@wingspan7m", image: "x-pteranodon", when: "66 Ma", text: "anyone else seeing a really bright star lately?? ✨", likes: "12K"),
   ]
   /// Every picture the page uses.
-  static var images: [String] { following.map(\.image) + posts.compactMap(\.image) + ["x-asteroid", "x-post"] }
+  static var images: [String] { culls.values.flatMap { $0.map(\.image) } + posts.compactMap(\.image) + ["x-asteroid", "x-post"] }
+  /// Showing a Following list being culled (at the impact, after the DM).
+  private var culling: Bool { Self.culls[stage] != nil && !(stage == Self.dmStage && t < 0.5) }
 
   private var feed: some View {
     let posts = Self.posts.filter { $0.stage <= stage }
@@ -1035,12 +1051,10 @@ struct XtinctionApp: View {
     }
   }
 
-  private var unfollowing: some View {
-    let a = Self.following
-    let goners = a.filter { !$0.survives }
+  private func unfollowing(_ a: [Account], from start: Double) -> some View {
     // One by one, everyone who won't make it.
-    func gone(_ k: Int) -> Bool { t > 0.56 + 0.055 * Double(k) }
-    let left = a.count - (0..<goners.count).filter(gone).count
+    func gone(_ k: Int) -> Bool { !a[k].survives && t > start + 0.055 * Double(k) }
+    let left = a.count - a.indices.filter(gone).count
     return VStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 2) {
         Text("You").font(.system(size: 13, weight: .bold))
@@ -1049,12 +1063,12 @@ struct XtinctionApp: View {
       .frame(maxWidth: .infinity, alignment: .leading).padding(12)
       .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
       ForEach(Array(a.enumerated()), id: \.offset) { k, who in
-        let off = !who.survives && gone(k)
+        let off = gone(k)
         HStack(spacing: 10) {
           avatar(who.image, 34).saturation(off ? 0 : 1)
           VStack(alignment: .leading, spacing: 1) {
             Text(who.name).font(.system(size: 12, weight: .bold))
-            Text(who.survives ? "\(who.handle) · birds are dinosaurs too 🐦" : who.handle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+            Text(who.note.map { "\(who.handle) · \($0)" } ?? who.handle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
           }
           Spacer()
           Text(off ? "Follow" : "Following").font(.system(size: 11, weight: .bold))
@@ -1721,7 +1735,15 @@ private struct CallApp: View {
           let joined = t > 0.05 + 0.5 / Double(max(1, people.count)) * Double(k)
           ZStack(alignment: .bottomLeading) {
             RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.2))
-            if joined, let photo = ProloguePhotos.image(p.0) {
+            if joined, p.0 == "camera-off" {
+              // Camera off: just a name.
+              VStack(spacing: 6) {
+                Text(String(p.1.prefix(1))).font(.system(size: 26, weight: .semibold)).foregroundStyle(.white)
+                  .frame(width: 54, height: 54).background(Circle().fill(Color(red: 0.35, green: 0.4, blue: 0.75)))
+                Image(systemName: "video.slash.fill").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+              }
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if joined, let photo = ProloguePhotos.image(p.0) {
               // A webcam feed.
               Color.clear.overlay(Image(nsImage: photo).resizable().aspectRatio(contentMode: .fill)).clipShape(RoundedRectangle(cornerRadius: 8))
             } else if joined {
