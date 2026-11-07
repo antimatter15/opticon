@@ -292,5 +292,23 @@
   "author": "lubasi",
   "license": "CC BY-SA 2.0",
   "url": "https://commons.wikimedia.org/wiki/File:Aerial_view_of_the_Amazon_Rainforest.jpg"
+ },
+ "wall-industrial": {
+  "title": "File:Turner - Rain, Steam and Speed - National Gallery file.jpg",
+  "author": "J. M. W. Turner",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Turner_-_Rain,_Steam_and_Speed_-_National_Gallery_file.jpg"
+ },
+ "wall-city": {
+  "title": "File:Manhattan-Night-Skyline 2021-06-10 21-00.jpg",
+  "author": "Axel Tschentscher",
+  "license": "CC BY-SA 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Manhattan-Night-Skyline_2021-06-10_21-00.jpg"
+ },
+ "wall-wafer": {
+  "title": "File:Silicon Wafer 20190210.jpg",
+  "author": "Enrique Jiménez",
+  "license": "CC BY-SA 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Silicon_Wafer_20190210.jpg"
  }
 }
