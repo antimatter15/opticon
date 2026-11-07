@@ -12,7 +12,8 @@ enum Artifact {
   case photo(String, title: String, date: String, place: String)
   case finder(String, [String], preview: String?)
   case book(String, String, String)
-  case messages(String, [(mine: Bool, text: String)], String)
+  /// Who, the conversation, when, and the app (Messages, or an older relative).
+  case messages(String, [(mine: Bool, text: String)], String, app: String = "Messages")
   case safari(String)
   case weather(String, from: Int, to: Int, cold: Bool, String)
   case maps(String, String, String, String)
@@ -42,7 +43,7 @@ enum Artifact {
     case .photo: return "photos"
     case .finder: return "finder"
     case .book: return "books"
-    case .messages: return "messages"
+    case .messages(_, _, _, let app): return app.lowercased()
     case .safari: return "safari"
     case .weather(let place, _, _, _, _): return "weather-" + place  // each place its own window, side by side
     case .maps: return "maps"
@@ -70,7 +71,7 @@ enum Artifact {
     case .photo: return "Photos"
     case .finder(let folder, _, _): return folder
     case .book(let t, _, _): return t
-    case .messages(let who, _, _): return "Messages — \(who)"
+    case let .messages(who, _, _, app): return "\(app) — \(who)"
     case .safari: return "Safari"
     case .weather: return "Weather"
     case .maps: return "Maps"
@@ -235,7 +236,7 @@ enum Artifacts {
     22: [
       1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
       2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
-      3: .messages("Baltimore", [(false, "What hath God wrought")], "Friday 24 May 1844"),
+      3: .messages("Baltimore", [(false, "What hath God wrought")], "Friday 24 May 1844", app: "iTelegraph"),
       6: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
       7: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
       5: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
@@ -361,7 +362,7 @@ struct ArtifactView: View {
     case let .photo(key, title, date, place): PhotosApp(key: key, title: title, date: date, place: place, t: t)
     case let .finder(folder, items, preview): FinderApp(folder: folder, items: items, preview: preview, t: t)
     case let .book(title, chapter, text): BooksApp(title: title, chapter: chapter, text: text, t: t)
-    case let .messages(who, lines, when): MessagesApp(who: who, lines: lines, when: when, t: t)
+    case let .messages(who, lines, when, app): MessagesApp(who: who, lines: lines, when: when, app: app, t: t)
     case .safari(let url): SafariApp(url: url, t: t)
     case let .weather(place, from, to, cold, note): WeatherApp(place: place, from: from, to: to, cold: cold, note: note, t: t)
     case let .maps(from, to, mode, eta): MapsApp(from: from, to: to, mode: mode, eta: eta, t: t)
@@ -547,6 +548,7 @@ private struct MessagesApp: View {
   let who: String
   let lines: [(mine: Bool, text: String)]
   let when: String
+  var app = "Messages"
   let t: Double
   var body: some View {
     VStack(spacing: 0) {
@@ -581,7 +583,7 @@ private struct MessagesApp: View {
         }
         Spacer()
         HStack {
-          Text("iMessage").font(.system(size: 12)).foregroundStyle(.secondary)
+          Text(app == "Messages" ? "iMessage" : app).font(.system(size: 12)).foregroundStyle(.secondary)
           Spacer()
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
