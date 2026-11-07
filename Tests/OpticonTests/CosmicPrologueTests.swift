@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Opticon
 
@@ -117,5 +118,29 @@ final class CosmicPrologueTests: XCTestCase {
       }
     }
     for (i, events) in Artifacts.notifications { for k in events.keys { XCTAssertTrue(CosmicPrologue.chapters[i].events.indices.contains(k), "\(i):\(k)") } }
+  }
+
+  /// The search bar finds things in the history too: events, what's written in their windows, posts.
+  func testSearchFindsTheHistory() {
+    for q in ["Chicxulub", "what hath god wrought", "f1rst p0st", "Hammurabi"] {
+      let hits = CosmicPrologue.search(q)
+      XCTAssertFalse(hits.isEmpty, q)
+      XCTAssertNotNil(hits.first?.prologue, q)
+      XCTAssertNotNil(hits.first?.when, q)
+    }
+    XCTAssertTrue(CosmicPrologue.search("zzqxnotathing").isEmpty)
+  }
+
+  /// A selection in the history copies like one in a recording: the scene renders, and its text reads.
+  @MainActor
+  func testHistoryRendersAndItsTextReads() throws {
+    let events = CosmicPrologue.chapters[22].events
+    let p = CosmicPrologue.starts[22] + events[..<3].reduce(0) { $0 + $1.weight } * CosmicPrologue.unit + 0.9 * events[3].weight * CosmicPrologue.unit
+    let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: 1440, height: 900))
+    renderer.scale = 2
+    let img = try XCTUnwrap(renderer.cgImage)
+    XCTAssertEqual(img.width, 2880)
+    let text = SelectionText.read(img, region: CGRect(x: 0, y: 0, width: 1, height: 1))
+    XCTAssertTrue(text.contains("industrial revolution"), text)
   }
 }

@@ -121,7 +121,8 @@ struct AgentTasksColumn: View {
 }
 
 /// A task's card, unless it's collapsed and was asked on another day than the one Playback shows
-/// (collapsed answers stay with their day; expanded and running ones show on every day).
+/// (collapsed answers stay with their day, or with the history if asked there; expanded and running
+/// ones show everywhere).
 private struct AgentTaskSlot: View {
   @ObservedObject var task: AgentTask
   @ObservedObject var model: PlaybackModel
@@ -129,6 +130,8 @@ private struct AgentTaskSlot: View {
 
   private var shown: Bool {
     guard task.collapsed else { return true }
+    // Asked in the history before the recordings: it stays there (and others stay out of it).
+    if task.prologue != nil || model.prologue != nil { return task.prologue != nil && model.prologue != nil }
     guard let day = model.currentTime else { return true }
     return Calendar.current.isDate(task.asked, inSameDayAs: day)
   }

@@ -56,7 +56,11 @@ final class TextDatabase: @unchecked Sendable {
     var fromCaption = false
     /// The app's bundle ID, for its icon.
     var bundleID: String? = nil
-    var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)" }
+    /// A match in the history before your recordings: where it is there, and its date ("66 million
+    /// years ago") in place of a time.
+    var prologue: Double? = nil
+    var when: String? = nil
+    var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)#\(prologue ?? -1)" }
   }
 
   struct PendingFrame: Sendable {
@@ -269,6 +273,7 @@ final class TextDatabase: @unchecked Sendable {
       // The front window's bounds in the frame (normalized, top-left origin; outside 0–1 = another display).
       && addColumnIfMissing("frames", "win_x", "REAL") && addColumnIfMissing("frames", "win_y", "REAL")
       && addColumnIfMissing("frames", "win_w", "REAL") && addColumnIfMissing("frames", "win_h", "REAL")
+      && addColumnIfMissing("agent_tasks", "prologue", "REAL")
   }
 
   /// Adds a column to a table made before it existed.
@@ -1195,14 +1200,16 @@ final class TextDatabase: @unchecked Sendable {
     var answer: String?
     var steps: String?
     var collapsed: Bool
+    /// Asked while looking at the history before the recordings: where in it.
+    var prologue: Double? = nil
   }
 
   func saveAgentTask(_ r: AgentTaskRecord) {
     queue.sync {
       run("""
-        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed)
-        VALUES (?,?,?,?,?,?,?,?,?,?)
-        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0])
+        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue])
     }
   }
 
@@ -1213,13 +1220,14 @@ final class TextDatabase: @unchecked Sendable {
   /// Every saved task, oldest first.
   func agentTasks() -> [AgentTaskRecord] {
     queue.sync {
-      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed FROM agent_tasks ORDER BY asked", []) {
+      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue FROM agent_tasks ORDER BY asked", []) {
         AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
                         asked: double($0, 3),
                         started: sqlite3_column_type($0, 4) == SQLITE_NULL ? nil : double($0, 4),
                         finished: sqlite3_column_type($0, 5) == SQLITE_NULL ? nil : double($0, 5),
                         state: string($0, 6) ?? "", answer: string($0, 7), steps: string($0, 8),
-                        collapsed: int64($0, 9) != 0)
+                        collapsed: int64($0, 9) != 0,
+                        prologue: sqlite3_column_type($0, 10) == SQLITE_NULL ? nil : double($0, 10))
       }
     }
   }

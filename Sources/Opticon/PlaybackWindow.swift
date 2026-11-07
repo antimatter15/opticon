@@ -226,6 +226,8 @@ final class PlaybackModel: ObservableObject {
   nonisolated static let defaultPrologueSpan: Double = 30
 
   func setPrologue(_ p: Double) {
+    // A selection belongs to the moment it was drawn on.
+    if selection != nil, p != prologue { selection = nil }
     if p > CosmicPrologue.end {
       guard !frames.isEmpty else { prologue = CosmicPrologue.end; return }
       prologue = nil
@@ -435,8 +437,10 @@ final class PlaybackModel: ObservableObject {
     searchTask?.cancel()
     let q = query.trimmingCharacters(in: .whitespaces)
     // Single letters match nearly everything: wait for something more specific.
+    // The history before your recordings is searchable too (instantly: it's all in memory).
+    let history = TextDatabase.isSearchable(q) ? CosmicPrologue.search(q) : []
     guard !q.isEmpty, TextDatabase.isSearchable(q), let db = database else {
-      hits = []
+      hits = history
       matchRanges = []
       makeRoom(forMatches: [], in: .zero)
       selectedHit = nil
@@ -451,7 +455,8 @@ final class PlaybackModel: ObservableObject {
       let (h, t) = await Task.detached(priority: .userInitiated) { db.searchAll(q) }.value
       guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q else { return }
       let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
-      self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
+      // Newest first: the history's matches go after your recordings'.
+      self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil } + history
       self.matchRanges = t
       // Keep the same result selected if it's still there (results can land after ↑/↓ was pressed).
       self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
@@ -463,6 +468,10 @@ final class PlaybackModel: ObservableObject {
   func selectHit(_ i: Int) {
     guard hits.indices.contains(i) else { return }
     selectedHit = i
+    if let p = hits[i].prologue {
+      setPrologue(p)
+      return
+    }
     seek(toTime: hits[i].bookmarkTime ?? hits[i].time)
   }
 
@@ -486,9 +495,22 @@ final class PlaybackModel: ObservableObject {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let runner = AgentRunner.shared
     guard bookmarks == nil, !q.isEmpty, runner.activeAgent != nil else { return false }
-    runner.submit(q, storage: folder, viewing: currentTime)
+    runner.submit(q, storage: folder, viewing: prologue == nil ? currentTime : nil, history: historyContext)
     query = ""  // sent: the bar is ready for the next search or question
     return true
+  }
+
+  /// In the history before the recordings: where, and what's shown there (for the agent).
+  private var historyContext: (position: Double, description: String)? {
+    guard let p = prologue else { return nil }
+    let (i, _) = CosmicPrologue.locate(min(p, CosmicPrologue.end - 0.001))
+    let chapter = CosmicPrologue.chapters[i]
+    var text = "\(CosmicPrologue.yearText(at: p, epochDate: Date())), in the chapter “\(chapter.title)”"
+    if !chapter.events.isEmpty {
+      let (k, _) = CosmicPrologue.event(in: i, at: p)
+      if chapter.events.indices.contains(k) { text += ", at the event “\(chapter.events[k].when): \(chapter.events[k].text)”" }
+    }
+    return (p, text)
   }
 
   // MARK: Suggested actions
@@ -544,7 +566,7 @@ final class PlaybackModel: ObservableObject {
 
   /// Asks the agent, and doesn't offer this one again.
   func runSuggestion(_ action: SuggestedAction) {
-    AgentRunner.shared.submit(action.prompt, storage: folder, viewing: currentTime)
+    AgentRunner.shared.submit(action.prompt, storage: folder, viewing: prologue == nil ? currentTime : nil, history: historyContext)
     UserDefaults.standard.set(Array((Self.handled + [action.id]).suffix(100)), forKey: Self.handledKey)
     withAnimation(.easeOut(duration: 0.2)) { suggestions.removeAll { $0.id == action.id } }
   }
@@ -704,7 +726,23 @@ final class PlaybackModel: ObservableObject {
   /// Which frame `image` shows. It lags `position` while the next frame decodes (or if decoding
   /// it failed); copying and bookmarking only use it when they match.
   private var imagePosition: Int?
-  private var currentImage: CGImage? { imagePosition == position ? image : nil }
+  private var currentImage: CGImage? {
+    if prologue != nil { return prologueImage() }
+    return imagePosition == position ? image : nil
+  }
+
+  /// The size the history's scene is drawn at (the screen), for copying from it.
+  var prologueSceneSize: CGSize = .zero
+
+  /// The history's scene at the moment shown, rendered at the screen's resolution, for copying a
+  /// selection from (as an image, or its text read off it like a recording's).
+  private func prologueImage() -> CGImage? {
+    guard let p = prologue else { return nil }
+    let size = prologueSceneSize.width > 0 ? prologueSceneSize : (NSScreen.main?.frame.size ?? CGSize(width: 1440, height: 900))
+    let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))
+    renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+    return renderer.cgImage
+  }
 
   /// The selected part of the current frame at full recorded resolution.
   func selectedImage() -> CGImage? {
@@ -796,7 +834,7 @@ final class PlaybackModel: ObservableObject {
   /// Saves the selection as a bookmark and (unless the caller will) reads its text in the background.
   @discardableResult
   private func addBookmark(kind: TextDatabase.Bookmark.Kind, readText: Bool = true) -> Int64? {
-    guard let db = database, let sel = selection, frames.indices.contains(position) else { return nil }
+    guard prologue == nil, let db = database, let sel = selection, frames.indices.contains(position) else { return nil }
     let ref = frames[position]
     guard let id = db.addBookmark(segmentPath: relativePaths[ref.segment], time: ref.time, region: sel, kind: kind) else { return nil }
     if readText, let img = currentImage {
@@ -1165,7 +1203,7 @@ final class PlaybackPanel: NSPanel {
     if event.type == .keyDown, event.modifierFlags.contains(.command),
       ["f", "c", "b"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "")
     {
-      // ⌘F always; ⌘C / ⇧⌘C only when a region is selected (onKey decides), else the field copies.
+      // ⌘F always; ⌘C (image) / ⇧⌘C (text) only when a region is selected (onKey decides), else the field copies.
       if onKey?(event) == true { return }
     }
     super.sendEvent(event)
@@ -1327,14 +1365,15 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         default: break
         }
       }
+      // ⌘C copies the selection as an image, ⇧⌘C as text.
       if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "c", model.selection != nil {
-        e.modifierFlags.contains(.shift) ? model.copySelectionAsImage() : model.copySelectionAsText()
+        e.modifierFlags.contains(.shift) ? model.copySelectionAsText() : model.copySelectionAsImage()
         return true
       }
       if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers?.lowercased() == "c",
         let region = model.shortcutBookmarkRegion
       {
-        e.modifierFlags.contains(.shift) ? model.copyBookmarkedRegionAsImage(region) : model.copyBookmarkedRegionAsText(region)
+        e.modifierFlags.contains(.shift) ? model.copyBookmarkedRegionAsText(region) : model.copyBookmarkedRegionAsImage(region)
         return true
       }
       switch e.keyCode {
@@ -1455,6 +1494,8 @@ struct PlaybackView: View {
       if let p = model.prologue {
         CosmicScene(position: p)
           .transition(.opacity)
+        // Drag across it to select a region, to copy like a recording's.
+        PrologueSelectionLayer(model: model)
         let card = CosmicPrologue.cardOpacity(p)
         if card > 0 {
           PrologueWelcomeCard()
@@ -1473,6 +1514,8 @@ struct PlaybackView: View {
           // Close at the far left; bookmarks and delete stay at the right.
           CircleButton(symbol: "xmark", help: "Close (Esc)", action: close)
           Spacer()
+          // (Not in the history before your recordings: there's nothing there to bookmark or delete.)
+          if model.prologue == nil || model.bookmarks != nil {
           HStack(spacing: 10) {
             CircleButton(symbol: model.bookmarks == nil ? "bookmark" : "bookmark.fill",
                          help: model.bookmarks == nil ? "Show bookmarks" : "Back to Playback (Esc)",
@@ -1485,6 +1528,8 @@ struct PlaybackView: View {
               model.deleting = true
             }
             .disabled(model.frames.isEmpty || model.bookmarks != nil)
+          }
+          .transition(.opacity)
           }
         }
         .padding(20)
@@ -1768,6 +1813,44 @@ extension FrameWithHighlights {
   }
 }
 
+/// Region selection over the history before your recordings: the whole screen is the "frame".
+private struct PrologueSelectionLayer: View {
+  @ObservedObject var model: PlaybackModel
+
+  var body: some View {
+    GeometryReader { geo in
+      let size = geo.size
+      let norm: (CGPoint) -> CGPoint = { p in
+        CGPoint(x: min(max(p.x / max(1, size.width), 0), 1), y: min(max(p.y / max(1, size.height), 0), 1))
+      }
+      ZStack(alignment: .topLeading) {
+        Color.clear.contentShape(Rectangle())
+          .onTapGesture { model.selection = nil }
+        SelectionOverlay(model: model, frameRect: CGRect(origin: .zero, size: size), containerSize: size)
+      }
+      .onAppear { model.prologueSceneSize = size }
+      .onChange(of: size) { _, s in model.prologueSceneSize = s }
+      .gesture(
+        DragGesture(minimumDistance: 4)
+          .onChanged { v in
+            let a = norm(v.startLocation), b = norm(v.location)
+            switch (b.x >= a.x, b.y >= a.y) {
+            case (true, true): model.selectionCorner = .bottomRight
+            case (false, true): model.selectionCorner = .bottomLeft
+            case (true, false): model.selectionCorner = .topRight
+            case (false, false): model.selectionCorner = .topLeft
+            }
+            model.selection = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            if max(a.y, b.y) * size.height > size.height - PlaybackModel.bottomChromeHeight { model.setChromeCollapsed(true) }
+          }
+          .onEnded { _ in
+            if let s = model.selection, s.width * size.width < 6 || s.height * size.height < 6 { model.selection = nil }
+          }
+      )
+    }
+  }
+}
+
 /// What's left of the search bar and timeline while a selection needs the space: click to restore.
 private struct ChromeNub: View {
   @ObservedObject var model: PlaybackModel
@@ -1827,9 +1910,11 @@ private struct SelectionOverlay: View {
           .padding(.horizontal, 6)
         ClipButtons(model: model)
       } else {
-        ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: "⌘C") { model.copySelectionAsText() }
-        ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: "⇧⌘C") { model.copySelectionAsImage() }
+        ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: "⌘C") { model.copySelectionAsImage() }
+        ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: "⇧⌘C") { model.copySelectionAsText() }
+        // (Bookmarks are of your recordings, not of the history before them.)
         ToolbarButton(title: "Bookmark", symbol: "bookmark", shortcut: "⌘B") { model.bookmarkSelection() }
+          .disabled(model.prologue != nil)
       }
       Button { model.selection = nil } label: {
         Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26)
@@ -1942,9 +2027,11 @@ private struct ToolbarButton: View {
   let shortcut: String
   let action: () -> Void
   @State private var hover = false
+  @Environment(\.isEnabled) private var enabled
 
   var body: some View {
-    Button(action: action) {
+    let hover = self.hover && enabled
+    return Button(action: action) {
       HStack(spacing: 5) {
         Image(systemName: symbol)
         Text(title)
@@ -1957,9 +2044,10 @@ private struct ToolbarButton: View {
       .font(.system(size: 12, weight: .medium))
       .padding(.horizontal, 9).frame(height: 26)
       .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Color.accentColor : Color.white.opacity(0.08)))
+      .opacity(enabled ? 1 : 0.4)
     }
     .buttonStyle(.plain)
-    .onHover { hover = $0 }
+    .onHover { self.hover = $0 }
     .help(shortcut.isEmpty ? title : "\(title) (\(shortcut))")
   }
 }
@@ -2126,11 +2214,11 @@ private struct BookmarkRegionToolbar: View {
 
   var body: some View {
     HStack(spacing: 6) {
-      ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: shortcuts ? "⌘C" : "") {
-        model.copyBookmarkedRegionAsText(region)
-      }
-      ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: shortcuts ? "⇧⌘C" : "") {
+      ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: shortcuts ? "⌘C" : "") {
         model.copyBookmarkedRegionAsImage(region)
+      }
+      ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: shortcuts ? "⇧⌘C" : "") {
+        model.copyBookmarkedRegionAsText(region)
       }
     }
     .padding(5)
@@ -2393,7 +2481,8 @@ private struct HitRow: View {
           Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14, height: 14)
             .help(hit.app ?? "")
         }
-        Text(timeLabel)
+        if hit.prologue != nil { Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(.secondary) }
+        Text(hit.when ?? timeLabel)
           .font(.system(size: 11, weight: .semibold).monospacedDigit())
         if let app = hit.app, AppIconCache.icon(bundleID: hit.bundleID) == nil {
           Text("· \(app)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)

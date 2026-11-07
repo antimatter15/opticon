@@ -180,12 +180,12 @@ struct BookmarksView: View {
              : "\(model.bookmarks.count) of \(model.allBookmarks.count) bookmarks")
           .font(.callout).foregroundStyle(.secondary)
         Spacer()
-        Button { model.copyText() } label: { ShortcutLabel(title: "Copy Text", symbol: "doc.on.doc", shortcut: "⌘C") }
+        Button { model.copyImages() } label: { ShortcutLabel(title: "Copy Image", symbol: "photo", shortcut: "⌘C") }
           .keyboardShortcut("c", modifiers: .command)
-          .disabled(!model.selectionHasText)
-        Button { model.copyImages() } label: { ShortcutLabel(title: "Copy Image", symbol: "photo", shortcut: "⇧⌘C") }
-          .keyboardShortcut("c", modifiers: [.command, .shift])
           .disabled(model.selection.isEmpty)
+        Button { model.copyText() } label: { ShortcutLabel(title: "Copy Text", symbol: "doc.on.doc", shortcut: "⇧⌘C") }
+          .keyboardShortcut("c", modifiers: [.command, .shift])
+          .disabled(!model.selectionHasText)
         Button { model.showSelectedInPlayback() } label: { Label("Show", systemImage: "clock.arrow.circlepath") }
           .disabled(model.selection.count != 1)
         Button(role: .destructive) { model.deleteSelected() } label: { Label("Delete", systemImage: "trash") }

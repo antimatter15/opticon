@@ -125,11 +125,13 @@ final class AgentRunner: ObservableObject {
   private let notifications = AgentNotifications()
 
   /// Queues `prompt` for `agent` (the active one by default); it starts when nothing else is running.
-  func submit(_ prompt: String, agent: AgentSkill.Agent? = nil, storage: URL, viewing: Date?) {
+  /// `history`: asked while looking at the history before the recordings (where, and what's there).
+  func submit(_ prompt: String, agent: AgentSkill.Agent? = nil, storage: URL, viewing: Date?,
+              history: (position: Double, description: String)? = nil) {
     let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !prompt.isEmpty, let agent = agent ?? activeAgent, let exe = available[agent] else { return }
     let task = AgentTask(prompt: prompt, agent: agent, executable: exe, storage: storage, viewing: viewing,
-                         path: shellPath ?? Self.loginShellPath())
+                         path: shellPath ?? Self.loginShellPath(), history: history)
     task.onFinish = { [weak self, weak task] in
       if let task { self?.notifications.finished(task) }
       self?.startNext()
@@ -200,6 +202,10 @@ final class AgentTask: ObservableObject, Identifiable {
   let agent: AgentSkill.Agent
   /// When it was asked; collapsed, it only shows in Playback on that day.
   let asked: Date
+  /// Asked in the history before the recordings (where in it): collapsed, it stays with the history
+  /// instead of a day of recordings.
+  let prologue: Double?
+  private let historyContext: String?
   @Published private(set) var state: State = .queued
   @Published private(set) var steps: [Step] = []
   @Published private(set) var started: Date?
@@ -228,11 +234,14 @@ final class AgentTask: ObservableObject, Identifiable {
   private var rawAnswer: String?
   private var workDir: URL?
 
-  init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String) {
+  init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String,
+       history: (position: Double, description: String)? = nil) {
     id = UUID()
     self.prompt = prompt
     self.agent = agent
     asked = Date()
+    prologue = history?.position
+    historyContext = history?.description
     self.executable = executable
     self.storage = storage
     self.viewing = viewing
@@ -246,6 +255,8 @@ final class AgentTask: ObservableObject, Identifiable {
     self.prompt = prompt
     self.agent = agent
     self.asked = asked
+    prologue = nil
+    historyContext = nil
     executable = URL(fileURLWithPath: "/usr/bin/true")
     storage = URL(fileURLWithPath: "/tmp")
     viewing = nil
@@ -274,7 +285,7 @@ final class AgentTask: ObservableObject, Identifiable {
     let stepJSON = (try? JSONSerialization.data(withJSONObject: stepList)).flatMap { String(data: $0, encoding: .utf8) }
     return .init(id: id.uuidString, prompt: prompt, agent: agent.rawValue, asked: asked.timeIntervalSince1970,
                  started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
-                 state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed)
+                 state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue)
   }
 
   /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
@@ -284,6 +295,8 @@ final class AgentTask: ObservableObject, Identifiable {
     prompt = r.prompt
     self.agent = agent
     asked = Date(timeIntervalSince1970: r.asked)
+    prologue = r.prologue
+    historyContext = nil
     executable = URL(fileURLWithPath: "/usr/bin/true")
     storage = URL(fileURLWithPath: "/tmp")
     viewing = nil
@@ -359,7 +372,7 @@ final class AgentTask: ObservableObject, Identifiable {
     buffer = Data()
     stderrTail = Data()
     lastMessage = ""
-    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing)
+    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, history: historyContext)
     let p = Process()
     p.executableURL = executable
     p.currentDirectoryURL = agentsDir
@@ -622,7 +635,7 @@ enum AgentPrompt {
     storage.appendingPathComponent("Agents", isDirectory: true)
   }
 
-  static func instructions(storage: URL, workDir: URL, viewing: Date?) -> String {
+  static func instructions(storage: URL, workDir: URL, viewing: Date?, history: String? = nil) -> String {
     let now = Date()
     let local = DateFormatter()
     local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
@@ -631,7 +644,11 @@ enum AgentPrompt {
       The current local time is \(local.string(from: now)) (\(tz.identifier), UTC\(tz.secondsFromGMT() >= 0 ? "+" : "")\(tz.secondsFromGMT() / 3600)); \
       Unix time \(Int(now.timeIntervalSince1970)).
       """
-    if let viewing {
+    if let history {
+      context += "\nIn Playback the user is looking at Opticon's illustrated history of everything before their first recording "
+        + "(not a recording of their screen): \(history). \"This\", \"here\" or \"now\" in the question may mean that moment; "
+        + "questions about it may need general knowledge rather than their Opticon data."
+    } else if let viewing {
       context += "\nIn Playback the user is looking at the frame captured at \(local.string(from: viewing)) "
         + "(Unix \(String(format: "%.3f", viewing.timeIntervalSince1970))). \"This\", \"here\" or \"now\" in the question may mean that moment."
     }
