@@ -96,4 +96,20 @@ final class CosmicPrologueTests: XCTestCase {
     let next = wrap.update(time: 0.1, focus: (-170, 0)).0
     XCTAssertTrue(next > 170 || next < -170, "\(next)")
   }
+
+  /// Every artifact belongs to a real event, and every picture it shows is bundled.
+  func testArtifactsPointAtRealEventsAndPhotos() {
+    for (i, events) in Artifacts.table {
+      for (k, a) in events {
+        XCTAssertTrue(CosmicPrologue.chapters[i].events.indices.contains(k), "\(i):\(k)")
+        switch a {
+        case .photo(let key, _, _, _), .contact(_, _, _, let key), .music(_, _, let key), .preview(_, let key), .finder(_, _, .some(let key)):
+          XCTAssertNotNil(ProloguePhotos.image(key), key)
+          XCTAssertNotNil(ProloguePhotos.credits[key], key)
+        default: break
+        }
+      }
+    }
+    for (i, events) in Artifacts.notifications { for k in events.keys { XCTAssertTrue(CosmicPrologue.chapters[i].events.indices.contains(k), "\(i):\(k)") } }
+  }
 }

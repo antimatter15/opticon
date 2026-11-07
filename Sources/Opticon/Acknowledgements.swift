@@ -376,7 +376,29 @@ enum Acknowledgements {
          See the License for the specific language governing permissions and
          limitations under the License.
       """#),
+    Entry(
+      name: "Merdith et al. (2021) plate reconstruction, via GPlates",
+      url: URL(string: "https://www.gplates.org")!,
+      note: "The drifting continents on Playback's history globe are coastlines reconstructed by Merdith et al., \"Extending full-plate tectonic models into deep time\" (Earth-Science Reviews, 2021), from the GPlates Web Service, rasterized to land masks.",
+      license: nil),
+    Entry(
+      name: "Natural Earth",
+      url: URL(string: "https://www.naturalearthdata.com")!,
+      note: "Today's coastlines on the history globe. Public domain.",
+      license: nil),
+    Entry(
+      name: "Photographs in Playback's history",
+      url: URL(string: "https://commons.wikimedia.org")!,
+      note: "From Wikimedia Commons, under the licenses listed (resized).",
+      license: photoCredits),
   ]
+
+  /// Each picture's title, author, license and source, from Resources/Prologue/credits.json.
+  static var photoCredits: String {
+    ProloguePhotos.credits.sorted { $0.key < $1.key }.map { _, c in
+      "\(c.title.replacingOccurrences(of: "File:", with: ""))\n  \(c.author.isEmpty ? "Unknown author" : c.author) · \(c.license)\n  \(c.url)"
+    }.joined(separator: "\n\n")
+  }
 }
 
 /// One row per acknowledged project: what came from it, a link, and its license.

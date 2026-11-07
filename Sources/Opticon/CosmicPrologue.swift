@@ -425,7 +425,9 @@ private enum WinContent {
   /// Cooled (0 molten … 1 crust), oceans (0…1).
   case earth(Double, Double)
   /// Chapter, event, how far through it.
-  case world(Int, Int, Double)
+  case artifact(Artifact, Double)
+  /// The Earth and Moon chapter's globe, `u` of the way through it.
+  case earthBirth(Double)
   case map(Int, Int, Double)
   case gadget(Int, Int, Double)
 }
@@ -601,7 +603,6 @@ private enum Scenes {
         f.note = Note(title: "Matter", body: "1 of every billion particles survived. That's everything.", symbol: "checkmark.circle.fill", shown: smooth(lu, 0.75, 0.85))
       }
     }
-    f.cursor = s.p(0.5 + 0.2 * sin(u * 9), 0.62)
     return f
   }
 
@@ -612,10 +613,7 @@ private enum Scenes {
     if case .events(let colors) = chapter.scene { f.gradient = colors }
     f.emblem = chapter.symbol
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
-    let e = chapter.events[k]
-    let wr = s.world
-    f.windows.append(Win(id: "world", title: "\(chapter.title) — \(e.when)", center: CGPoint(x: wr.midX, y: wr.midY), size: wr.size,
-                         content: .world(i, k, lu)))
+    addArtifact(&f, i, k, lu, s)
     if Diorama.hasMap(i) {
       let mr = s.map
       f.windows.append(Win(id: "map", title: Diorama.geologic(i) ? "Earth" : "World", center: CGPoint(x: mr.midX, y: mr.midY), size: mr.size,
@@ -625,47 +623,42 @@ private enum Scenes {
       let gr = s.gadget
       f.windows.append(Win(id: "gadget", title: g, center: CGPoint(x: gr.midX, y: gr.midY), size: gr.size, content: .gadget(i, k, lu)))
     }
-    // What's happening, as a caption under the world.
-    f.windows.append(Win(id: "caption", title: e.when, center: CGPoint(x: wr.midX, y: wr.maxY - 34), size: CGSize(width: min(wr.width - 40, 520), height: 50),
-                         content: .event(CosmicPrologue.symbol(e, fallback: chapter.symbol), CosmicPrologue.label(e), chapter.color),
-                         opacity: smooth(lu, 0, 0.15)))
-    f.cursor = CGPoint(x: wr.midX + 120 * CGFloat(sin(lu * 3)), y: wr.midY + 60)
     return f
   }
 
-  // 10. Earth, molten; Theia hits it, the Moon forms from the debris and drifts out; it cools and the oceans fill.
+  /// The current event's app window (if it has one), opening in the middle of the scene, and its
+  /// desktop notification (if it has one).
+  static func addArtifact(_ f: inout SceneFrame, _ i: Int, _ k: Int, _ lu: Double, _ s: Stage) {
+    if let a = Artifacts.table[i]?[k] {
+      let wr = s.world
+      let scale = min(1, min(wr.width / a.size.width, wr.height / a.size.height))
+      let open = smooth(lu, 0, 0.1)
+      f.windows.append(Win(id: "artifact\(i)-\(k)", title: a.title, center: CGPoint(x: wr.midX, y: wr.midY), size: a.size,
+                           content: .artifact(a, lu), opacity: open, scale: scale * (0.94 + 0.06 * open)))
+    }
+    if let n = Artifacts.notifications[i]?[k] {
+      f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.9, 1)))
+    }
+  }
+
+  // 10. A big window on the young Earth: Theia strikes, the debris becomes the Moon; then the window
+  // shrinks into the globe that stays in the corner for the rest of the story, while Earth cools
+  // and its oceans fill.
   static func earth(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
     var f = SceneFrame()
     f.stars = 0.8
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
-    let e = CosmicPrologue.chapters[i].events[k]
-    // The oldest mineral: a zircon crystal, once that event comes.
-    if k >= 3 {
-      f.windows.append(Win(id: "zircon", title: "Jack Hills zircon", center: s.p(0.16, 0.25), size: CGSize(width: 150, height: 110),
-                           content: .symbol("◆", "4.40 billion years old", Color(red: 0.9, green: 0.55, blue: 0.45)), opacity: k == 3 ? smooth(lu, 0, 0.3) : 1))
-    }
-    f.windows.append(Win(id: "caption", title: e.when, center: s.p(0.5, 0.93), size: CGSize(width: 480, height: 50),
-                         content: .event(CosmicPrologue.symbol(e, fallback: "globe.americas.fill"), CosmicPrologue.label(e), CosmicPrologue.chapters[i].color),
-                         opacity: smooth(lu, 0, 0.15)))
-    let center = s.p(0.5, 0.5)
-    // Five events, a fifth of the chapter each; the impact is the second.
-    let hit = smooth(u, 0.2, 0.3)
-    let cool = smooth(u, 0.4, 0.75), oceans = smooth(u, 0.75, 0.95)
-    f.windows.insert(Win(id: "earth", title: u < 0.4 ? "Proto-Earth" : "Earth", center: CGPoint(x: center.x + 14 * sin(hit * .pi), y: center.y),
-                         size: CGSize(width: 250, height: 210), content: .earth(cool, oceans),
-                         glow: Color.orange.opacity(0.5 * (1 - cool))), at: 0)
-    if u > 0.18 && u < 0.32 {
-      let start = s.p(-0.1, 0.05)
-      f.windows.append(Win(id: "theia", title: "Theia", center: mix(start, center, hit), size: CGSize(width: 130, height: 104),
-                           content: .planet(Color(red: 0.6, green: 0.5, blue: 0.45)), opacity: 1 - smooth(u, 0.29, 0.31)))
-    }
-    f.flash = 0.7 * smooth(u, 0.29, 0.3) * (1 - smooth(u, 0.3, 0.38))
-    if u > 0.3 {
-      let out = smooth(u, 0.3, 1)
-      let a = -0.6 + u * 2.5
-      let d = 150 + 150 * out
-      f.windows.append(Win(id: "moon", title: "Moon", center: CGPoint(x: center.x + d * cos(a), y: center.y + d * sin(a) * 0.5),
-                           size: CGSize(width: 104, height: 78), content: .planet(Color(white: 0.75)), opacity: smooth(u, 0.3, 0.38)))
+    // Five events, a fifth of the chapter each; the impact is the second. The window shrinks into
+    // the globe's place at the start of the third.
+    let shrink = smooth(u, 0.4, 0.5)
+    let big = CGRect(x: s.area.minX + s.area.width * 0.1, y: s.area.minY, width: s.area.width * 0.8, height: s.area.height)
+    let small = s.map
+    let rect = CGRect(x: mix(Double(big.minX), Double(small.minX), shrink), y: mix(Double(big.minY), Double(small.minY), shrink),
+                      width: mix(Double(big.width), Double(small.width), shrink), height: mix(Double(big.height), Double(small.height), shrink))
+    f.windows.append(Win(id: "map", title: u < 0.4 ? "Proto-Earth" : "Earth", center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size,
+                         content: .earthBirth(u)))
+    if shrink >= 1 { addArtifact(&f, i, k, lu, s) } else if let n = Artifacts.notifications[i]?[k] {
+      f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.6, 0.8)))
     }
     return f
   }
@@ -676,7 +669,6 @@ private enum Scenes {
     f.bang = u
     f.plasma = smooth(u, 0.82, 1)
     f.menu = smooth(u, 0.88, 1)
-    if u > 0.92 { f.cursor = s.p(0.5, 0.55) }
     return f
   }
 
@@ -725,8 +717,6 @@ private enum Scenes {
     if u > 0.12 && u < 0.66 {
       let w = f.windows[0]
       f.cursor = CGPoint(x: w.center.x + 10, y: w.center.y - w.size.height / 2 + 10)
-    } else {
-      f.cursor = s.p(0.5 + 0.1 * sin(u * 5), 0.5)
     }
     return f
   }
@@ -766,7 +756,8 @@ private enum Scenes {
     let el = smooth(u, 0.72, 0.82)
     f.windows.append(Win(id: "elements", title: "Elements", center: s.p(0.86, 0.5), size: CGSize(width: 250, height: 170),
                          content: .elements, opacity: el, scale: 0.85 + 0.15 * el))
-    f.cursor = u < 0.3 ? mix(groupCenter(2, s), groupCenter(3, s), smooth(u, 0.06, 0.26)) : mix(s.center, s.p(0.86, 0.4), smooth(u, 0.65, 0.8))
+    // Dragging the first neutron to its proton.
+    if u > 0.06 && u < 0.26 { f.cursor = mix(groupCenter(2, s), groupCenter(3, s), smooth(u, 0.06, 0.26)) }
     return f
   }
 
@@ -804,7 +795,6 @@ private enum Scenes {
     f.photons = u
     let n = smooth(u, 0.8, 0.86)
     if n > 0 { f.note = Note(title: "Universe", body: "The fog has cleared. Light can travel freely now.", symbol: "sun.max.fill", shown: n) }
-    f.cursor = s.p(0.7, 0.75)
     return f
   }
 
@@ -897,7 +887,6 @@ private enum Scenes {
     let ring = smooth(u, 0.64, 0.95)
     if ring > 0 && ring < 1 { f.rings.append((s.p(clumps[1].0, clumps[1].1), CGFloat(40 + ring * 520), 1 - ring)) }
     f.flash = 0.5 * smooth(u, 0.62, 0.66) * (1 - smooth(u, 0.66, 0.76))
-    f.cursor = s.p(0.62, 0.7)
     return f
   }
 
@@ -930,7 +919,6 @@ private enum Scenes {
     f.bubbles = galaxySpots.enumerated().map { k, g in (s.p(g.0, g.1), CGFloat(smooth(u, 0.08 + 0.05 * Double(k), 0.9) * diag * 0.55)) }
     let n = smooth(u, 0.82, 0.88)
     if n > 0 { f.note = Note(title: "Universe", body: "Reionization complete. The fog has lifted for good.", symbol: "sparkles", shown: n) }
-    f.cursor = s.p(0.45, 0.6)
     return f
   }
 
@@ -960,7 +948,7 @@ private enum Scenes {
       if u >= t0 && u < t0 + 0.1 { cursor = CGPoint(x: w.center.x + 12, y: w.center.y - w.size.height * w.scale / 2 + 10) }
       f.windows.append(w)
     }
-    f.cursor = cursor ?? s.p(0.75, 0.8)
+    f.cursor = cursor
     return f
   }
 
@@ -997,7 +985,6 @@ private enum Scenes {
                          content: .periodic(2 + Int(smooth(u, 0.1, 0.95) * 88)), opacity: pt, scale: 0.85 + 0.15 * pt))
     let n = smooth(u, 0.4, 0.45) * (1 - smooth(u, 0.6, 0.65))
     if n > 0 { f.note = Note(title: "Trash", body: "1 red giant was moved to the Trash and put back as a new star.", symbol: "trash.fill", shown: n) }
-    f.cursor = s.p(0.86, 0.75)
     return f
   }
 
@@ -1036,7 +1023,6 @@ private enum Scenes {
       f.windows.append(Win(id: "planet\(k)", title: p.0, center: CGPoint(x: sunCenter.x + rx * cos(angle), y: sunCenter.y + ry * sin(angle)),
                            size: CGSize(width: big ? 104 : 86, height: big ? 66 : 54), content: .planet(p.1), opacity: a, scale: 0.5 + 0.5 * a))
     }
-    f.cursor = s.p(0.8, 0.82)
     return f
   }
 
@@ -1423,8 +1409,10 @@ private struct WindowContentView: View {
       }
     case .darkMatter:
       Text("(you can't see me)").font(.system(size: 10).italic()).foregroundStyle(.white.opacity(0.3))
-    case .world(let chapter, let event, let lu):
-      DioramaView(chapter: chapter, event: event, lu: lu)
+    case .artifact(let a, let t):
+      ArtifactView(artifact: a, t: t)
+    case .earthBirth(let u):
+      EarthBirthView(u: u)
     case .map(let chapter, let event, let lu):
       DioramaMap(chapter: chapter, event: event, lu: lu)
     case .gadget(let chapter, let event, let lu):

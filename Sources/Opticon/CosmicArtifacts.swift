@@ -1,0 +1,1191 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Which events get an artifact
+
+/// For the events that most deserve it (from Microbial Earth on), a mock app on the make-believe
+/// desktop that tells the story: a photo in Photos, a Finder folder of stone tools, the Bible in an
+/// e-reader, Morse's first message in Messages, Snowball Earth in Weather, a mass extinction as
+/// "Empty Trash?". Each plays out as you scroll through its event. Other events are left to the
+/// notepad and the globe.
+enum Artifact {
+  case photo(String, title: String, date: String, place: String)
+  case finder(String, [String], preview: String?)
+  case book(String, String, String)
+  case messages(String, [(mine: Bool, text: String)], String)
+  case safari(String)
+  case weather(String, from: Int, to: Int, cold: Bool, String)
+  case maps(String, String, String, String)
+  case ledger(String, [(String, String)])
+  case translate(String, String, String)
+  case contact(String, String, [(String, String)], photo: String)
+  case findMy(String, String, String)
+  case update(String, String, [String])
+  case trash(String, [String])
+  case calculator(String, String, String)
+  case textEdit(String, String)
+  case music(String, String, photo: String)
+  case voiceMemo(String)
+  case diff(String, String, String)
+  case reminders(String, [String])
+  case preview(String, photo: String)
+
+  var title: String {
+    switch self {
+    case .photo: return "Photos"
+    case .finder(let folder, _, _): return folder
+    case .book(let t, _, _): return t
+    case .messages(let who, _, _): return "Messages — \(who)"
+    case .safari: return "Safari"
+    case .weather: return "Weather"
+    case .maps: return "Maps"
+    case .ledger(let t, _): return "\(t).numbers"
+    case .translate: return "Translate"
+    case .contact: return "Contacts"
+    case .findMy: return "Find My"
+    case .update: return "Software Update"
+    case .trash: return "Trash"
+    case .calculator: return "Calculator"
+    case .textEdit(let t, _): return "\(t).txt"
+    case .music: return "Music"
+    case .voiceMemo: return "Voice Memos"
+    case .diff: return "FileMerge"
+    case .reminders: return "Reminders"
+    case .preview(let t, _): return t
+    }
+  }
+
+  var size: CGSize {
+    switch self {
+    case .photo, .preview: return CGSize(width: 600, height: 440)
+    case .finder: return CGSize(width: 620, height: 380)
+    case .book: return CGSize(width: 440, height: 520)
+    case .messages: return CGSize(width: 400, height: 460)
+    case .safari: return CGSize(width: 620, height: 440)
+    case .weather: return CGSize(width: 360, height: 440)
+    case .maps: return CGSize(width: 600, height: 420)
+    case .ledger: return CGSize(width: 480, height: 330)
+    case .translate: return CGSize(width: 580, height: 280)
+    case .contact: return CGSize(width: 440, height: 420)
+    case .findMy: return CGSize(width: 580, height: 380)
+    case .update: return CGSize(width: 520, height: 340)
+    case .trash: return CGSize(width: 520, height: 360)
+    case .calculator: return CGSize(width: 260, height: 400)
+    case .textEdit: return CGSize(width: 540, height: 360)
+    case .music: return CGSize(width: 520, height: 300)
+    case .voiceMemo: return CGSize(width: 440, height: 260)
+    case .diff: return CGSize(width: 620, height: 340)
+    case .reminders: return CGSize(width: 360, height: 360)
+    }
+  }
+}
+
+enum Artifacts {
+  private static let tools16a = ["Lomekwi flake.stone", "Lomekwi hammerstone.stone"]
+  private static let tools16b = tools16a + ["Oldowan chopper.stone", "Acheulean handaxe.stone"]
+  private static let tools17a = tools16b + ["Levallois flake.stone"]
+  private static let tools17b = tools17a + ["Arrowhead (Grotte Mandrin).stone"]
+  private static let tools17c = tools17b + ["Bone needle.bone"]
+
+  /// Chapter (index into `CosmicPrologue.chapters`) → event index → artifact.
+  static let table: [Int: [Int: Artifact]] = [
+    10: [
+      3: .photo("zircon", title: "Jack Hills zircons", date: "Up to 4.4 billion years old", place: "Jack Hills, Western Australia"),
+      4: .weather("Earth", from: 230, to: 90, cold: false, "Rain for millions of years: the first oceans"),
+    ],
+    11: [
+      0: .photo("vent", title: "A black smoker", date: "Today, as it may have been then", place: "Mid-Atlantic Ridge, ~3,000 m down"),
+      1: .update("Life", "1.0 (LUCA)", ["DNA to hold the instructions", "Ribosomes to build proteins", "ATP for energy", "A membrane to keep it all in"]),
+      3: .photo("acasta", title: "Acasta Gneiss", date: "4.0 billion years old", place: "Northwest Territories, Canada"),
+      7: .photo("stromatolites", title: "Stromatolites", date: "Living today; the oldest fossils 3.48 billion years old", place: "Shark Bay, Western Australia"),
+      11: .update("Photosynthesis", "2.0 (oxygenic)", ["Splits water to get electrons", "Releases oxygen as a by-product", "Known issue: oxygen may poison most existing life"]),
+      13: .photo("bif", title: "Banded iron", date: "Laid down ~2.4 billion years ago", place: "Iron rusted out of the oceans"),
+      14: .weather("Earth", from: 15, to: -40, cold: true, "Huronian glaciation: ice reaches the tropics"),
+    ],
+    12: [
+      0: .update("Cell", "2.0 (eukaryote)", ["Adds mitochondria for power", "Adds a nucleus to hold the DNA", "Supports cells up to 10,000× larger"]),
+      2: .reminders("Things that happened, 1.8–0.8 Ga", ["Not much", "Still not much", "Oxygen stays low", "Climate stays stable"]),
+      4: .update("Algae", "1.0", ["Adds chloroplasts (a captured cyanobacterium)", "Solar powered", "Founds the plant lineage"]),
+      11: .weather("Earth", from: 5, to: -50, cold: true, "Snowball Earth: ice to the equator"),
+      12: .photo("dickinsonia", title: "Dickinsonia costata", date: "~558 million years old", place: "Flinders Ranges, South Australia"),
+    ],
+    13: [
+      0: .finder("Animals", ["Anomalocaris", "Opabinia", "Hallucigenia", "Wiwaxia", "Marrella", "Pikaia", "Trilobites", "Brachiopods", "Sponges", "Comb jellies", "Priapulid worms", "Lobopodians"], preview: nil),
+      1: .photo("trilobite", title: "Elrathia kingii", date: "~507 million years old", place: "Wheeler Shale, Utah"),
+      3: .photo("burgess", title: "Marrella splendens", date: "~508 million years old", place: "Burgess Shale, British Columbia"),
+      6: .trash("About 85% of marine species will be deleted permanently.", ["Brachiopods (most)", "Trilobites (many)", "Graptolites", "Conodonts (many)"]),
+      13: .photo("tiktaalik", title: "Tiktaalik roseae (reconstruction)", date: "~375 million years ago", place: "Ellesmere Island, Canada"),
+      24: .trash("About 90% of marine species and 70% of land vertebrates will be deleted permanently.", ["Trilobites (all)", "Rugose and tabulate corals", "Blastoids", "Most synapsids", "Giant insects"]),
+    ],
+    14: [
+      5: .trash("About 75% of species will be deleted permanently.", ["Conodonts (the last)", "Most crocodile relatives", "Large amphibians"]),
+      6: .photo("brachiosaurus", title: "Giraffatitan (Brachiosaurus)", date: "~150 million years old", place: "Museum für Naturkunde, Berlin"),
+      9: .photo("archaeopteryx", title: "Archaeopteryx (Berlin specimen)", date: "~150 million years old", place: "Solnhofen, Germany"),
+      14: .photo("trex", title: "Sue the T. rex", date: "~67 million years old", place: "Field Museum, Chicago"),
+      16: .trash("About 75% of species will be deleted permanently, including every non-avian dinosaur.", ["Non-avian dinosaurs", "Pterosaurs", "Mosasaurs", "Plesiosaurs", "Ammonites"]),
+    ],
+    15: [
+      2: .weather("Arctic Ocean", from: 10, to: 23, cold: false, "Paleocene–Eocene Thermal Maximum: +5 to 8 °C"),
+      6: .weather("Antarctica", from: 10, to: -20, cold: true, "The Antarctic ice sheet forms"),
+      13: .diff("human.genome", "chimpanzee.genome", "98.8% identical"),
+    ],
+    16: [
+      4: .contact("Lucy", "Australopithecus afarensis · AL 288-1", [("lived", "~3.2 million years ago"), ("found", "24 November 1974, Hadar, Ethiopia"), ("height", "~1.1 m"), ("brain", "~400–500 cc"), ("named after", "“Lucy in the Sky with Diamonds”")], photo: "lucy"),
+      5: .photo("laetoli", title: "Laetoli footprints (cast)", date: "3.66 million years old", place: "Laetoli, Tanzania"),
+      6: .finder("Tools", tools16a, preview: nil),
+      10: .weather("Northern Hemisphere", from: 12, to: -5, cold: true, "The Quaternary ice ages begin"),
+      12: .maps("East Africa", "Java", "Walking", "~200,000 years"),
+      13: .finder("Tools", tools16b, preview: "handaxe"),
+    ],
+    17: [
+      0: .update("Homo sapiens", "1.0", ["Brain ~1,350 cc", "Language (version unknown)", "Runs on: Africa, expanding soon"]),
+      1: .finder("Tools", tools17a, preview: "handaxe"),
+      10: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
+      11: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
+      12: .finder("Tools", tools17b, preview: "handaxe"),
+      14: .diff("you.genome (non-African ancestry)", "neanderthal.genome", "~2% inherited from Neanderthals"),
+      15: .finder("Tools", tools17c, preview: "handaxe"),
+      18: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
+      19: .photo("chauvet", title: "Chauvet Cave paintings (replica)", date: "~36,000 years old", place: "Ardèche, France"),
+      21: .weather("Bering land bridge", from: 0, to: -20, cold: true, "Last Glacial Maximum: sea level 120 m lower"),
+      24: .photo("lascaux", title: "Lascaux: the bull", date: "~17,000 years old", place: "Dordogne, France"),
+      25: .maps("Siberia", "the Americas", "Walking", "across Beringia"),
+    ],
+    18: [
+      0: .weather("Fertile Crescent", from: 5, to: 18, cold: false, "The Holocene: a long, stable climate"),
+      1: .photo("gobekli", title: "Göbekli Tepe, Pillar 27", date: "~11,600 years old", place: "Şanlıurfa, Turkey"),
+      2: .reminders("Crops", ["Wheat", "Barley", "Lentils", "Peas"]),
+      3: .reminders("Animals", ["Sheep", "Goats", "Cattle", "Pigs"]),
+      5: .photo("catalhoyuk", title: "Çatalhöyük", date: "~9,000 years old", place: "Konya, Turkey"),
+      13: .ledger("Uruk accounts", [("Barley", "30 gur"), ("Sheep", "54"), ("Beer rations", "120 jars"), ("Workers", "18"), ("Dates", "5 gur")]),
+      14: .findMy("Ötzi", "Ötztal Alps, Italy–Austria border", "Last seen ~3300 BCE · found 19 September 1991"),
+    ],
+    19: [
+      1: .translate("𓋹𓍑𓋴", "Egyptian hieroglyphs", "life, prosperity, health"),
+      3: .photo("stonehenge", title: "Stonehenge", date: "Begun ~3000 BCE", place: "Wiltshire, England"),
+      6: .photo("pyramid", title: "The Great Pyramid", date: "~2560 BCE", place: "Giza, Egypt"),
+      12: .calculator("60 × 60", "3,600", "seconds in an hour, thanks to Babylon"),
+      13: .textEdit("Code of Hammurabi", "196. If a man put out the eye of another man, his eye shall be put out.\n\n197. If he break another man's bone, his bone shall be broken."),
+      14: .translate("王", "Shang oracle-bone script", "king"),
+      16: .maps("New Guinea", "Samoa", "Outrigger canoe", "~3,000 km"),
+      17: .photo("olmec", title: "Olmec colossal head", date: "~1200–400 BCE", place: "La Venta, Tabasco, Mexico"),
+    ],
+    20: [
+      1: .translate("𐤀𐤁𐤂𐤃", "Phoenician", "A B G D: the alphabet"),
+      5: .book("The Analects", "Book I", "The Master said, “Is it not pleasant to learn with a constant perseverance and application?\n\nIs it not delightful to have friends coming from distant quarters?”"),
+      8: .photo("lydian", title: "Lydian electrum coins", date: "~600 BCE", place: "Lydia (western Turkey)"),
+      14: .photo("greatwall", title: "The Great Wall", date: "Begun under Qin, 221 BCE; this stretch Ming", place: "Mutianyu, China"),
+      16: .maps("Chang'an", "Rome", "Caravan", "~6,400 km"),
+      18: .photo("augustus", title: "Augustus of Prima Porta", date: "1st century CE", place: "Vatican Museums"),
+      20: .book("The Bible (King James Version)", "John 1", "In the beginning was the Word, and the Word was with God, and the Word was God.\n\nThe same was in the beginning with God.\n\nAll things were made by him; and without him was not any thing made that was made.\n\nIn him was life; and the life was the light of men.\n\nAnd the light shineth in darkness; and the darkness comprehended it not."),
+      21: .photo("tikal", title: "Tikal", date: "Classic Maya, 200–900 CE", place: "Petén, Guatemala"),
+    ],
+    21: [
+      0: .calculator("10 − 10", "0", "a number for nothing"),
+      3: .photo("diamondsutra", title: "The Diamond Sutra", date: "Printed 868 CE: the oldest dated printed book", place: "Dunhuang, China · British Library"),
+      4: .textEdit("al-Jabr", "x² + 10x = 39\nx² + 10x + 25 = 39 + 25\n(x + 5)² = 64\nx + 5 = 8\nx = 3"),
+      7: .maps("Tahiti", "Hawaii", "Voyaging canoe", "~4,000 km by the stars"),
+      16: .photo("gutenberg", title: "Gutenberg Bible", date: "Printed c. 1455", place: "Mainz, Germany"),
+      17: .maps("Palos, Spain", "the Bahamas", "Sailing", "70 days"),
+      21: .textEdit("95 Theses", "1. When our Lord and Master Jesus Christ said, “Repent,” he willed the entire life of believers to be one of repentance."),
+      22: .maps("Seville", "Seville, the long way", "Around the world", "1,082 days · 18 of ~270 men return"),
+      23: .preview("De revolutionibus (1543)", photo: "copernicus"),
+      24: .preview("Sidereus Nuncius (1610)", photo: "sidereus"),
+      26: .book("Principia (1687)", "Axioms, or Laws of Motion", "Law I.\nEvery body perseveres in its state of rest, or of uniform motion in a right line, unless it is compelled to change that state by forces impressed thereon."),
+    ],
+    22: [
+      1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
+      2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
+      3: .messages("Baltimore", [(false, "What hath God wrought")], "Friday 24 May 1844"),
+      5: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
+      6: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
+      7: .textEdit("relativity", "E = mc²"),
+      13: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
+      15: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
+      18: .voiceMemo("Sputnik 1"),
+      20: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
+      21: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
+      23: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
+    ],
+  ]
+
+  /// Desktop notifications for events without a window of their own: (app, symbol, message).
+  static let notifications: [Int: [Int: (String, String, String)]] = [
+    10: [1: ("Collision Alert", "exclamationmark.triangle.fill", "Mars-sized object Theia on course for impact.")],
+    11: [4: ("Meteor Shower", "sparkles", "Heavy bombardment expected for the next few hundred million years."),
+         5: ("Family Sharing", "person.2.fill", "Bacteria and Archaea now have separate accounts."),
+         9: ("Nitrogen", "leaf.fill", "Microbes can now pull nitrogen straight out of the air."),
+         12: ("Calendar", "calendar", "Today: the Archean eon ends. The Proterozoic begins."),
+         15: ("Weather", "sun.max.fill", "UV index lowered: the new ozone layer is up.")],
+    12: [1: ("Maps", "map.fill", "New supercontinent: Columbia."),
+         5: ("Maps", "map.fill", "New supercontinent: Rodinia."),
+         7: ("Messages", "message.fill", "Fungi joined the conversation."),
+         8: ("Compass", "location.north.fill", "Earth's magnetic field just got stronger."),
+         9: ("Contacts", "person.crop.circle.badge.plus", "New contact: Animals (sponges, probably first)."),
+         13: ("Fitness", "figure.walk", "First animal to move with purpose: a burrowing worm."),
+         14: ("Security Update", "shield.fill", "Skeletons are now available.")],
+    13: [2: ("Contacts", "person.crop.circle.badge.plus", "New contact: the first animal with a backbone."),
+         5: ("Moving", "leaf.fill", "Plants have moved onto land (with help from fungi)."),
+         12: ("Air Quality", "aqi.low", "The first forests are pulling CO₂ out of the air."),
+         17: ("Air Quality", "aqi.high", "Oxygen 35%: insects can grow to 70 cm wingspans."),
+         19: ("Air Traffic", "airplane", "First flight on Earth: insects take off."),
+         20: ("Find My", "location.fill", "An egg was found on dry land.")],
+    14: [4: ("Maps", "map.fill", "Pangaea is breaking up. The Atlantic is opening."),
+         10: ("Photos", "camera.macro", "New in your garden: flowers."),
+         11: ("Contacts", "ladybug.fill", "Bees have evolved from wasps.")],
+    15: [3: ("Air Traffic", "airplane", "Bats: flight evolves for the fourth and last time."),
+         4: ("Maps", "map.fill", "India has arrived in Asia. The Himalaya are rising.")],
+    16: [7: ("Maps", "map.fill", "Panama: North and South America are now connected."),
+         15: ("Home", "flame.fill", "Controlled fire, first known use."),
+         16: ("Population", "person.3.fill", "Breeding population: ~1,300? (disputed)")],
+    17: [9: ("Volcano Alert", "exclamationmark.triangle.fill", "Toba supereruption, Sumatra."),
+         20: ("Pets", "pawprint.fill", "New pet: dog (formerly wolf)."),
+         26: ("Home", "house.fill", "First villages, harvesting wild cereals.")],
+    18: [10: ("Maps", "building.2.fill", "Uruk is now the world's first city."),
+         12: ("Transport", "circle.dashed", "New: the wheel.")],
+    19: [2: ("News", "crown.fill", "Egypt unified under the First Dynasty."),
+         18: ("Supply Chain Alert", "exclamationmark.triangle.fill", "Bronze Age trade network is down.")],
+    20: [6: ("Calendar", "calendar", "Today: the first recorded Olympic Games."),
+         10: ("Athens", "checkmark.seal.fill", "Citizens can now vote.")],
+    21: [10: ("Compass", "location.north.fill", "Now pointing north."),
+         13: ("Health", "cross.case.fill", "Black Death: 30–50% of Europe has died.")],
+    22: [0: ("Activity", "bolt.fill", "Coal and steam: power output up 1,000%."),
+         10: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
+         12: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
+         16: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions."),
+         22: ("Health", "checkmark.seal.fill", "Smallpox eradicated.")],
+  ]
+}
+
+/// The pictures in the artifacts (Resources/Prologue), with their credits in credits.json.
+enum ProloguePhotos {
+  private static var cache: [String: NSImage] = [:]
+
+  static func folder() -> URL? {
+    if let u = Bundle.main.url(forResource: "Prologue", withExtension: nil) { return u }
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("Resources/Prologue")
+    return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
+  }
+
+  static func image(_ key: String) -> NSImage? {
+    if let img = cache[key] { return img }
+    guard let u = folder()?.appendingPathComponent("\(key).jpg"), let img = NSImage(contentsOf: u) else { return nil }
+    cache[key] = img
+    return img
+  }
+
+  struct Credit: Decodable { let title: String; let author: String; let license: String; let url: String }
+  static let credits: [String: Credit] = {
+    guard let u = folder()?.appendingPathComponent("credits.json"), let d = try? Data(contentsOf: u) else { return [:] }
+    return (try? JSONDecoder().decode([String: Credit].self, from: d)) ?? [:]
+  }()
+}
+
+// MARK: - The apps
+
+private func ease(_ t: Double, _ a: Double, _ b: Double) -> Double { smooth(t, a, b) }
+
+/// An artifact `t` of the way through its event.
+struct ArtifactView: View {
+  let artifact: Artifact
+  let t: Double
+
+  var body: some View {
+    switch artifact {
+    case let .photo(key, title, date, place): PhotosApp(key: key, title: title, date: date, place: place, t: t)
+    case let .finder(folder, items, preview): FinderApp(folder: folder, items: items, preview: preview, t: t)
+    case let .book(title, chapter, text): BooksApp(title: title, chapter: chapter, text: text, t: t)
+    case let .messages(who, lines, when): MessagesApp(who: who, lines: lines, when: when, t: t)
+    case .safari(let url): SafariApp(url: url, t: t)
+    case let .weather(place, from, to, cold, note): WeatherApp(place: place, from: from, to: to, cold: cold, note: note, t: t)
+    case let .maps(from, to, mode, eta): MapsApp(from: from, to: to, mode: mode, eta: eta, t: t)
+    case let .ledger(title, rows): LedgerApp(title: title, rows: rows, t: t)
+    case let .translate(source, language, result): TranslateApp(source: source, language: language, result: result, t: t)
+    case let .contact(name, subtitle, fields, photo): ContactApp(name: name, subtitle: subtitle, fields: fields, photo: photo, t: t)
+    case let .findMy(name, place, seen): FindMyApp(name: name, place: place, seen: seen, t: t)
+    case let .update(name, version, notes): UpdateApp(name: name, version: version, notes: notes, t: t)
+    case let .trash(message, items): TrashApp(message: message, items: items, t: t)
+    case let .calculator(keys, result, note): CalculatorApp(keys: keys, result: result, note: note, t: t)
+    case let .textEdit(title, text): TextEditApp(title: title, text: text, t: t)
+    case let .music(track, artist, photo): MusicApp(track: track, artist: artist, photo: photo, t: t)
+    case .voiceMemo(let title): VoiceMemoApp(title: title, t: t)
+    case let .diff(a, b, verdict): DiffApp(a: a, b: b, verdict: verdict, t: t)
+    case let .reminders(list, items): RemindersApp(list: list, items: items, t: t)
+    case let .preview(doc, photo): PreviewApp(doc: doc, photo: photo, t: t)
+    }
+  }
+}
+
+private struct Sidebar<Content: View>: View {
+  @ViewBuilder let content: Content
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) { content; Spacer() }
+      .padding(12)
+      .frame(width: 150)
+      .frame(maxHeight: .infinity)
+      .background(Color(white: 0.16))
+  }
+}
+
+private struct SidebarRow: View {
+  let symbol: String
+  let text: String
+  var selected = false
+  var body: some View {
+    HStack(spacing: 7) {
+      Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(.blue).frame(width: 16)
+      Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.9)).lineLimit(1)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 6).padding(.vertical, 4)
+    .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Color.white.opacity(0.14) : .clear))
+  }
+}
+
+private struct PhotoImage: View {
+  let key: String
+  var fill = true
+  var body: some View {
+    if let img = ProloguePhotos.image(key) {
+      Image(nsImage: img).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+    } else {
+      Color(white: 0.2).overlay(Image(systemName: "photo").font(.system(size: 40)).foregroundStyle(.secondary))
+    }
+  }
+}
+
+private struct PhotosApp: View {
+  let key, title, date, place: String
+  let t: Double
+  var body: some View {
+    HStack(spacing: 0) {
+      Sidebar {
+        Text("Photos").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+        SidebarRow(symbol: "photo.on.rectangle", text: "Library")
+        SidebarRow(symbol: "sparkles", text: "Memories")
+        SidebarRow(symbol: "mappin.and.ellipse", text: "Places")
+        Text("Albums").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 8)
+        SidebarRow(symbol: "rectangle.stack", text: "Earth's history", selected: true)
+      }
+      ZStack(alignment: .bottomLeading) {
+        GeometryReader { g in
+          PhotoImage(key: key)
+            .frame(width: g.size.width, height: g.size.height)
+            .scaleEffect(1.0 + 0.08 * ease(t, 0, 1))  // a slow Ken Burns push
+            .clipped()
+        }
+        .opacity(ease(t, 0, 0.15))
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title).font(.system(size: 16, weight: .semibold))
+          Label(date, systemImage: "calendar").font(.system(size: 11))
+          Label(place, systemImage: "mappin.and.ellipse").font(.system(size: 11))
+          if let c = ProloguePhotos.credits[key] {
+            Text("\(c.author.isEmpty ? "Wikimedia Commons" : c.author) · \(c.license)").font(.system(size: 9)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+          }
+        }
+        .foregroundStyle(.white)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+        .opacity(ease(t, 0.15, 0.3))
+        .offset(y: 20 * (1 - ease(t, 0.15, 0.3)))
+      }
+      .background(Color.black)
+    }
+  }
+}
+
+private struct FinderApp: View {
+  let folder: String
+  let items: [String]
+  let preview: String?
+  let t: Double
+  var body: some View {
+    let shown = max(1, min(items.count, Int(Double(items.count) * ease(t, 0.05, 0.7)) + (items.count > 6 ? 0 : 1)))
+    let newest = shown - 1
+    HStack(spacing: 0) {
+      Sidebar {
+        Text("Favorites").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+        SidebarRow(symbol: "desktopcomputer", text: "Desktop")
+        SidebarRow(symbol: "doc", text: "Documents")
+        SidebarRow(symbol: "folder.fill", text: folder, selected: true)
+        SidebarRow(symbol: "trash", text: "Trash")
+      }
+      VStack(spacing: 0) {
+        HStack {
+          Text("Name").font(.system(size: 11, weight: .semibold))
+          Spacer()
+          Text("\(shown) items").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(Color(white: 0.2))
+        ScrollView {
+          VStack(spacing: 0) {
+            ForEach(0..<shown, id: \.self) { k in
+              HStack(spacing: 8) {
+                Image(systemName: items[k].hasSuffix(".bone") ? "line.diagonal" : items[k].hasSuffix(".stone") ? "triangle.fill" : "doc.fill")
+                  .font(.system(size: 12)).foregroundStyle(k == newest ? .white : Color(red: 0.75, green: 0.65, blue: 0.5)).frame(width: 18)
+                Text(items[k]).font(.system(size: 12)).foregroundStyle(.white)
+                Spacer()
+                if k == newest { Text("New").font(.system(size: 9, weight: .bold)).padding(.horizontal, 5).padding(.vertical, 2).background(Capsule().fill(.blue)) }
+              }
+              .padding(.horizontal, 12).padding(.vertical, 5)
+              .background(k == newest ? Color.accentColor.opacity(0.7) : (k % 2 == 0 ? Color.white.opacity(0.03) : .clear))
+            }
+          }
+        }
+      }
+      .background(Color(white: 0.12))
+      if let preview {
+        VStack(spacing: 8) {
+          PhotoImage(key: preview, fill: false).frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 8))
+          Text("Quick Look").font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(width: 200)
+        .background(Color(white: 0.15))
+        .opacity(ease(t, 0.3, 0.5))
+      }
+    }
+  }
+}
+
+private struct BooksApp: View {
+  let title, chapter, text: String
+  let t: Double
+  var body: some View {
+    let chars = Array(text)
+    let shown = Int(Double(chars.count) * ease(t, 0.05, 0.85))
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text(title).font(.system(size: 11)).foregroundStyle(Color(white: 0.45))
+        Spacer()
+        Image(systemName: "textformat.size").foregroundStyle(Color(white: 0.45))
+      }
+      Text(chapter).font(.system(size: 22, weight: .semibold, design: .serif)).foregroundStyle(Color(white: 0.12))
+      // Read along: the text that's been "read" is dark, the rest light.
+      (Text(String(chars.prefix(shown))).foregroundColor(Color(white: 0.1)) + Text(String(chars.dropFirst(shown))).foregroundColor(Color(white: 0.7)))
+        .font(.system(size: 16, design: .serif)).lineSpacing(5)
+      Spacer()
+      HStack { Spacer(); Text("\(Int(1 + 3 * t)) of 1,189").font(.system(size: 10)).foregroundStyle(Color(white: 0.5)); Spacer() }
+    }
+    .padding(26)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color(red: 0.98, green: 0.96, blue: 0.9))
+  }
+}
+
+private struct MessagesApp: View {
+  let who: String
+  let lines: [(mine: Bool, text: String)]
+  let when: String
+  let t: Double
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: 4) {
+        Circle().fill(LinearGradient(colors: [Color(white: 0.6), Color(white: 0.4)], startPoint: .top, endPoint: .bottom))
+          .frame(width: 40, height: 40)
+          .overlay(Text(String(who.prefix(1))).font(.system(size: 18, weight: .semibold)).foregroundStyle(.white))
+        Text(who).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+      }
+      .padding(.vertical, 10)
+      .frame(maxWidth: .infinity)
+      .background(Color(white: 0.17))
+      VStack(spacing: 10) {
+        Text(when).font(.system(size: 10)).foregroundStyle(.secondary).padding(.top, 10)
+        ForEach(Array(lines.enumerated()), id: \.offset) { k, line in
+          let start = 0.1 + 0.4 * Double(k)
+          let typing = t > start && t < start + 0.15
+          let shown = t >= start + 0.15
+          if typing || shown {
+            HStack {
+              if line.mine { Spacer(minLength: 50) }
+              Group {
+                if shown { Text(line.text).font(.system(size: 14)) } else { Text("• • •").font(.system(size: 14, weight: .bold)).opacity(0.6) }
+              }
+              .foregroundStyle(.white)
+              .padding(.horizontal, 12).padding(.vertical, 8)
+              .background(RoundedRectangle(cornerRadius: 16).fill(line.mine ? Color.blue : Color(white: 0.28)))
+              .scaleEffect(shown ? 1 : 0.9, anchor: line.mine ? .trailing : .leading)
+              if !line.mine { Spacer(minLength: 50) }
+            }
+          }
+        }
+        Spacer()
+        HStack {
+          Text("iMessage").font(.system(size: 12)).foregroundStyle(.secondary)
+          Spacer()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(Capsule().stroke(Color.white.opacity(0.2)))
+      }
+      .padding(12)
+    }
+    .background(Color(white: 0.1))
+  }
+}
+
+private struct SafariApp: View {
+  let url: String
+  let t: Double
+  var body: some View {
+    let load = ease(t, 0.05, 0.4)
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Image(systemName: "chevron.left").foregroundStyle(.secondary)
+        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        HStack {
+          Image(systemName: "lock.open").font(.system(size: 10)).foregroundStyle(.secondary)
+          Text(url).font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.25)))
+      }
+      .padding(10)
+      .background(Color(white: 0.18))
+      GeometryReader { g in Rectangle().fill(Color.blue).frame(width: g.size.width * load, height: 2).opacity(load < 1 ? 1 : 0) }.frame(height: 2)
+      VStack(alignment: .leading, spacing: 12) {
+        Text("World Wide Web").font(.custom("Times New Roman", size: 30).bold())
+        Text("The WorldWideWeb (W3) is a wide-area hypermedia information retrieval initiative aiming to give universal access to a large universe of documents.")
+          .font(.custom("Times New Roman", size: 15))
+        ForEach(Array(["What's out there?", "Help", "Software Products", "Technical", "Bibliography", "People", "History"].enumerated()), id: \.offset) { k, link in
+          Text(link).font(.custom("Times New Roman", size: 15)).foregroundStyle(.blue).underline()
+            .opacity(ease(t, 0.4 + 0.05 * Double(k), 0.45 + 0.05 * Double(k)))
+        }
+        Spacer()
+      }
+      .foregroundStyle(.black)
+      .padding(24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(Color.white)
+      .opacity(ease(t, 0.3, 0.45))
+    }
+    .background(Color.white)
+  }
+}
+
+private struct WeatherApp: View {
+  let place: String
+  let from, to: Int
+  let cold: Bool
+  let note: String
+  let t: Double
+  var body: some View {
+    let temp = Int((Double(from) + Double(to - from) * ease(t, 0.1, 0.8)).rounded())
+    VStack(spacing: 6) {
+      Text(place).font(.system(size: 22, weight: .medium))
+      Text("\(temp)°").font(.system(size: 72, weight: .thin)).monospacedDigit()
+      Label(cold ? "Snow" : "Hot and humid", systemImage: cold ? "snowflake" : "sun.max.fill").font(.system(size: 14, weight: .medium))
+      Text(note).font(.system(size: 12)).multilineTextAlignment(.center).opacity(0.85).padding(.horizontal, 20)
+      Spacer(minLength: 8)
+      HStack(spacing: 14) {
+        ForEach(0..<5, id: \.self) { k in
+          VStack(spacing: 6) {
+            Text(["Now", "+1k yr", "+10k", "+100k", "+1 Myr"][k]).font(.system(size: 10)).opacity(0.8)
+            Image(systemName: cold ? (k < 2 ? "cloud.snow.fill" : "snowflake") : "sun.max.fill").font(.system(size: 16))
+            Text("\(to + (cold ? -k * 2 : k))°").font(.system(size: 12, weight: .medium)).monospacedDigit()
+          }
+        }
+      }
+      .padding(12)
+      .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.15)))
+      .padding(.bottom, 16)
+    }
+    .foregroundStyle(.white)
+    .padding(.top, 24)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(LinearGradient(colors: cold ? [Color(red: 0.45, green: 0.6, blue: 0.85), Color(red: 0.75, green: 0.85, blue: 0.95)]
+                                             : [Color(red: 0.95, green: 0.5, blue: 0.25), Color(red: 0.98, green: 0.75, blue: 0.4)],
+                               startPoint: .top, endPoint: .bottom))
+  }
+}
+
+private struct MapsApp: View {
+  let from, to, mode, eta: String
+  let t: Double
+  var body: some View {
+    let go = ease(t, 0.1, 0.85)
+    ZStack(alignment: .bottom) {
+      Canvas { ctx, size in
+        ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.62, green: 0.78, blue: 0.9)))
+        for k in 0..<5 {
+          let r = CGRect(x: size.width * [0.0, 0.62, 0.3, 0.75, 0.05][k], y: size.height * [0.1, 0.05, 0.55, 0.6, 0.6][k], width: size.width * [0.4, 0.4, 0.25, 0.3, 0.2][k], height: size.height * [0.45, 0.35, 0.3, 0.3, 0.3][k])
+          ctx.fill(Path(roundedRect: r, cornerRadius: 40), with: .color(Color(red: 0.93, green: 0.9, blue: 0.8)))
+        }
+        let a = CGPoint(x: size.width * 0.2, y: size.height * 0.3), b = CGPoint(x: size.width * 0.82, y: size.height * 0.42)
+        var route = Path(); route.move(to: a); route.addQuadCurve(to: b, control: CGPoint(x: size.width * 0.5, y: size.height * 0.85))
+        ctx.stroke(route, with: .color(.white), style: StrokeStyle(lineWidth: 9, lineCap: .round))
+        ctx.stroke(route.trimmedPath(from: 0, to: go), with: .color(.blue), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+        ctx.fill(Path(ellipseIn: CGRect(x: a.x - 7, y: a.y - 7, width: 14, height: 14)), with: .color(.green))
+        ctx.fill(Path(ellipseIn: CGRect(x: b.x - 7, y: b.y - 7, width: 14, height: 14)), with: .color(.red))
+        if let tip = route.trimmedPath(from: 0, to: max(0.001, go)).currentPoint {
+          ctx.fill(Path(ellipseIn: CGRect(x: tip.x - 9, y: tip.y - 9, width: 18, height: 18)), with: .color(.white))
+          ctx.fill(Path(ellipseIn: CGRect(x: tip.x - 6, y: tip.y - 6, width: 12, height: 12)), with: .color(.blue))
+        }
+        ctx.draw(Text(from).font(.system(size: 12, weight: .semibold)).foregroundColor(.black), at: CGPoint(x: a.x, y: a.y - 18))
+        ctx.draw(Text(to).font(.system(size: 12, weight: .semibold)).foregroundColor(.black), at: CGPoint(x: b.x, y: b.y - 18))
+      }
+      HStack(spacing: 12) {
+        Image(systemName: mode == "Walking" ? "figure.walk" : mode == "Caravan" ? "shippingbox.fill" : mode == "Around the world" ? "globe" : "sailboat.fill")
+          .font(.system(size: 20)).foregroundStyle(.white).frame(width: 40, height: 40).background(Circle().fill(.blue))
+        VStack(alignment: .leading, spacing: 2) {
+          Text(eta).font(.system(size: 16, weight: .semibold))
+          Text("\(mode) · \(from) → \(to)").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Text(go < 1 ? "Go" : "Arrived").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+          .padding(.horizontal, 14).padding(.vertical, 7).background(Capsule().fill(go < 1 ? Color.green : .gray))
+      }
+      .padding(12)
+      .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.15)))
+      .padding(12)
+    }
+  }
+}
+
+private struct LedgerApp: View {
+  let title: String
+  let rows: [(String, String)]
+  let t: Double
+  var body: some View {
+    let shown = Int(Double(rows.count) * ease(t, 0.1, 0.8) + 0.5)
+    VStack(alignment: .leading, spacing: 0) {
+      Text(title).font(.system(size: 20, weight: .bold)).foregroundStyle(.black).padding(14)
+      Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+        GridRow {
+          Text("Item").bold().frame(width: 200, alignment: .leading)
+          Text("Amount").bold().frame(width: 140, alignment: .leading)
+          Text("Tablet").bold().frame(width: 100, alignment: .leading)
+        }
+        .padding(6).background(Color(white: 0.9))
+        ForEach(0..<shown, id: \.self) { k in
+          GridRow {
+            Text(rows[k].0).frame(width: 200, alignment: .leading)
+            Text(rows[k].1).monospacedDigit().frame(width: 140, alignment: .leading)
+            Text(["𒊺", "𒇻", "𒁉", "𒍑", "𒆳"][k % 5]).frame(width: 100, alignment: .leading)
+          }
+          .padding(6)
+          .background(k % 2 == 0 ? Color.white : Color(white: 0.96))
+        }
+      }
+      .font(.system(size: 13))
+      .foregroundStyle(.black)
+      .padding(.horizontal, 14)
+      Spacer()
+      Text("Writing began as bookkeeping.").font(.system(size: 11)).foregroundStyle(Color(white: 0.4)).padding(14).opacity(ease(t, 0.8, 0.95))
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color.white)
+  }
+}
+
+private struct TranslateApp: View {
+  let source, language, result: String
+  let t: Double
+  var body: some View {
+    let chars = Array(result)
+    let typed = String(chars.prefix(Int(Double(chars.count) * ease(t, 0.35, 0.8))))
+    HStack(spacing: 1) {
+      VStack(alignment: .leading, spacing: 10) {
+        Text(language).font(.system(size: 12, weight: .semibold)).foregroundStyle(.blue)
+        Text(source).font(.system(size: 54)).foregroundStyle(.white).opacity(ease(t, 0.05, 0.25))
+        Spacer()
+      }
+      .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Color(white: 0.16))
+      VStack(alignment: .leading, spacing: 10) {
+        Text("English").font(.system(size: 12, weight: .semibold)).foregroundStyle(.blue)
+        Text(typed).font(.system(size: 26, weight: .medium)).foregroundStyle(.white)
+        Spacer()
+      }
+      .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Color(white: 0.2))
+    }
+  }
+}
+
+private struct ContactApp: View {
+  let name, subtitle: String
+  let fields: [(String, String)]
+  let photo: String
+  let t: Double
+  var body: some View {
+    VStack(spacing: 10) {
+      PhotoImage(key: photo).frame(width: 96, height: 96).clipShape(Circle()).overlay(Circle().stroke(.white.opacity(0.3)))
+        .scaleEffect(0.8 + 0.2 * ease(t, 0, 0.2))
+      Text(name).font(.system(size: 24, weight: .semibold)).foregroundStyle(.white)
+      Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(Array(fields.enumerated()), id: \.offset) { k, f in
+          HStack(alignment: .firstTextBaseline) {
+            Text(f.0).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 90, alignment: .trailing)
+            Text(f.1).font(.system(size: 13)).foregroundStyle(.white)
+          }
+          .opacity(ease(t, 0.2 + 0.1 * Double(k), 0.3 + 0.1 * Double(k)))
+        }
+      }
+      .padding(.top, 6)
+      Spacer()
+    }
+    .padding(20)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(white: 0.12))
+  }
+}
+
+private struct FindMyApp: View {
+  let name, place, seen: String
+  let t: Double
+  var body: some View {
+    HStack(spacing: 0) {
+      Sidebar {
+        Text("People").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+          Circle().fill(Color.orange).frame(width: 28, height: 28).overlay(Text(String(name.prefix(1))).foregroundStyle(.white).bold())
+          VStack(alignment: .leading, spacing: 1) {
+            Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+            Text("~5,300 years ago").font(.system(size: 10)).foregroundStyle(.secondary)
+          }
+        }
+        .padding(6).background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.12)))
+      }
+      ZStack {
+        Canvas { ctx, size in
+          ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.86, green: 0.88, blue: 0.84)))
+          for k in 0..<6 {
+            var ridge = Path(); let y = size.height * (0.2 + 0.13 * CGFloat(k))
+            ridge.move(to: CGPoint(x: 0, y: y))
+            for s in 0...10 { ridge.addLine(to: CGPoint(x: size.width * CGFloat(s) / 10, y: y + CGFloat(sin(Double(s + k) * 1.3)) * 12)) }
+            ctx.stroke(ridge, with: .color(Color(white: 0.7)), lineWidth: 1)
+          }
+        }
+        let pulse = (t * 4).truncatingRemainder(dividingBy: 1)
+        Circle().stroke(Color.orange.opacity(1 - pulse), lineWidth: 2).frame(width: 30 + 80 * pulse, height: 30 + 80 * pulse)
+        Circle().fill(Color.orange).frame(width: 30, height: 30).overlay(Text(String(name.prefix(1))).foregroundStyle(.white).bold())
+          .overlay(Circle().stroke(.white, lineWidth: 3))
+        VStack(alignment: .leading, spacing: 3) {
+          Text(name).font(.system(size: 15, weight: .semibold))
+          Text(place).font(.system(size: 11))
+          Text(seen).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.15)))
+        .foregroundStyle(.white)
+        .frame(maxHeight: .infinity, alignment: .bottom)
+        .padding(12)
+        .opacity(ease(t, 0.25, 0.4))
+      }
+    }
+  }
+}
+
+private struct UpdateApp: View {
+  let name, version: String
+  let notes: [String]
+  let t: Double
+  var body: some View {
+    let progress = ease(t, 0.15, 0.75)
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 14) {
+        Image(systemName: "gearshape.2.fill").font(.system(size: 40)).foregroundStyle(.gray)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(progress < 1 ? "\(name) \(version) is available" : "\(name) is up to date").font(.system(size: 17, weight: .semibold))
+          Text(progress < 1 ? (progress > 0 ? "Installing… \(Int(progress * 100))%" : "Ready to install") : "Version \(version) installed").font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+      }
+      ProgressView(value: progress).progressViewStyle(.linear).tint(.blue)
+      VStack(alignment: .leading, spacing: 6) {
+        Text("What's new").font(.system(size: 12, weight: .semibold))
+        ForEach(Array(notes.enumerated()), id: \.offset) { k, n in
+          Label(n, systemImage: k == notes.count - 1 && n.hasPrefix("Known issue") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+            .font(.system(size: 12))
+            .foregroundStyle(n.hasPrefix("Known issue") ? Color.orange : .white)
+            .opacity(ease(t, 0.1 + 0.1 * Double(k), 0.2 + 0.1 * Double(k)))
+        }
+      }
+      Spacer()
+    }
+    .foregroundStyle(.white)
+    .padding(22)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color(white: 0.13))
+  }
+}
+
+private struct TrashApp: View {
+  let message: String
+  let items: [String]
+  let t: Double
+  var body: some View {
+    let emptied = ease(t, 0.55, 0.8)
+    ZStack {
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(items.enumerated()), id: \.offset) { k, item in
+          HStack(spacing: 8) {
+            Image(systemName: "doc.fill").foregroundStyle(Color(white: 0.6))
+            Text(item).font(.system(size: 12)).foregroundStyle(.white)
+            Spacer()
+          }
+          .padding(.horizontal, 14).padding(.vertical, 6)
+          .opacity(1 - ease(emptied, Double(k) * 0.12, Double(k) * 0.12 + 0.4))
+        }
+        Spacer()
+        Text(emptied >= 1 ? "Trash is empty" : "\(items.count) items").font(.system(size: 11)).foregroundStyle(.secondary).padding(12)
+      }
+      .padding(.top, 10)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(Color(white: 0.12))
+      // The confirmation sheet.
+      VStack(spacing: 12) {
+        Image(systemName: "trash.fill").font(.system(size: 34)).foregroundStyle(.white)
+        Text("Are you sure you want to empty the Trash?").font(.system(size: 14, weight: .semibold)).multilineTextAlignment(.center)
+        Text(message + " You can't undo this action.").font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+          Text("Cancel").frame(maxWidth: .infinity).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.3)))
+          Text("Empty Trash").frame(maxWidth: .infinity).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.blue.opacity(t > 0.45 && t < 0.55 ? 0.6 : 1)))
+        }
+        .font(.system(size: 12, weight: .medium))
+      }
+      .foregroundStyle(.white)
+      .padding(18)
+      .frame(width: 300)
+      .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.2)))
+      .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
+      .opacity(ease(t, 0.05, 0.15) * (1 - ease(t, 0.5, 0.56)))
+      .scaleEffect(0.95 + 0.05 * ease(t, 0.05, 0.15))
+    }
+  }
+}
+
+private struct CalculatorApp: View {
+  let keys, result, note: String
+  let t: Double
+  var body: some View {
+    let typed = String(Array(keys).prefix(Int(Double(keys.count) * ease(t, 0.05, 0.5) + 0.5)))
+    let done = t > 0.6
+    VStack(spacing: 8) {
+      Text(done ? result : (typed.isEmpty ? "0" : typed)).font(.system(size: 44, weight: .light)).monospacedDigit().foregroundStyle(.white)
+        .frame(maxWidth: .infinity, alignment: .trailing).lineLimit(1).minimumScaleFactor(0.4)
+      Text(done ? note : " ").font(.system(size: 11)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .trailing)
+      let rows = [["AC", "±", "%", "÷"], ["7", "8", "9", "×"], ["4", "5", "6", "−"], ["1", "2", "3", "+"], ["0", ".", "⌫", "="]]
+      ForEach(0..<rows.count, id: \.self) { r in
+        HStack(spacing: 8) {
+          ForEach(rows[r], id: \.self) { k in
+            let pressed = (k == "=" && t > 0.55 && t < 0.62) || (typed.last.map(String.init) == k && !done)
+            Text(k).font(.system(size: 18, weight: .medium)).foregroundStyle(.white)
+              .frame(width: 48, height: 40)
+              .background(Circle().fill(["÷", "×", "−", "+", "="].contains(k) ? Color.orange.opacity(pressed ? 0.6 : 1) : Color(white: pressed ? 0.55 : 0.3)))
+          }
+        }
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(white: 0.1))
+  }
+}
+
+private struct TextEditApp: View {
+  let title, text: String
+  let t: Double
+  var body: some View {
+    let chars = Array(text)
+    let shown = Int(Double(chars.count) * ease(t, 0.05, 0.8))
+    VStack(alignment: .leading) {
+      (Text(String(chars.prefix(shown))) + Text(shown < chars.count && Int(t * 20) % 2 == 0 ? "|" : ""))
+        .font(.system(size: chars.count < 20 ? 54 : 17, weight: chars.count < 20 ? .light : .regular, design: .serif))
+        .foregroundStyle(Color(white: 0.1))
+        .lineSpacing(6)
+      Spacer()
+    }
+    .padding(30)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color.white)
+  }
+}
+
+private struct MusicApp: View {
+  let track, artist, photo: String
+  let t: Double
+  var body: some View {
+    HStack(spacing: 20) {
+      PhotoImage(key: photo).frame(width: 190, height: 190).clipShape(RoundedRectangle(cornerRadius: 10)).shadow(radius: 10)
+      VStack(alignment: .leading, spacing: 8) {
+        Text(track).font(.system(size: 22, weight: .semibold))
+        Text(artist).font(.system(size: 12)).foregroundStyle(.secondary)
+        HStack(alignment: .bottom, spacing: 3) {
+          ForEach(0..<26, id: \.self) { k in
+            RoundedRectangle(cornerRadius: 1.5).fill(Color.pink)
+              .frame(width: 4, height: 6 + 30 * CGFloat(abs(sin(t * 40 + Double(k) * 0.7) * sin(Double(k) * 1.3 + t * 13))))
+          }
+        }
+        .frame(height: 40)
+        ProgressView(value: t).tint(.pink)
+        HStack(spacing: 26) {
+          Image(systemName: "backward.fill"); Image(systemName: "pause.fill").font(.system(size: 24)); Image(systemName: "forward.fill")
+        }
+        .frame(maxWidth: .infinity)
+      }
+      .foregroundStyle(.white)
+    }
+    .padding(22)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(white: 0.12))
+  }
+}
+
+private struct VoiceMemoApp: View {
+  let title: String
+  let t: Double
+  var body: some View {
+    VStack(spacing: 14) {
+      Text(title).font(.system(size: 18, weight: .semibold))
+      Text("4 October 1957 · 20.005 MHz").font(.system(size: 11)).foregroundStyle(.secondary)
+      HStack(alignment: .center, spacing: 2) {
+        ForEach(0..<70, id: \.self) { k in
+          // Beep, pause, beep: Sputnik's 0.3-second tones.
+          let phase = (Double(k) * 0.05 + t * 3).truncatingRemainder(dividingBy: 0.6)
+          RoundedRectangle(cornerRadius: 1).fill(Color.red).frame(width: 3, height: phase < 0.3 ? 40 : 3)
+        }
+      }
+      .frame(height: 50)
+      Text(String(format: "00:%02d.%02d", Int(t * 30), Int(t * 3000) % 100)).font(.system(size: 26, weight: .light)).monospacedDigit()
+      Text("beep… beep… beep…").font(.system(size: 12)).foregroundStyle(.secondary)
+    }
+    .foregroundStyle(.white)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(white: 0.1))
+  }
+}
+
+private struct DiffApp: View {
+  let a, b, verdict: String
+  let t: Double
+  var body: some View {
+    let bases = Array("ACGT")
+    VStack(spacing: 0) {
+      HStack(spacing: 1) {
+        Text(a).frame(maxWidth: .infinity); Text(b).frame(maxWidth: .infinity)
+      }
+      .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white).padding(6).background(Color(white: 0.22))
+      HStack(spacing: 1) {
+        ForEach(0..<2, id: \.self) { side in
+          VStack(alignment: .leading, spacing: 2) {
+            ForEach(0..<12, id: \.self) { row in
+              let differs = row == 4 || row == 9
+              let line = (0..<36).map { k -> Character in
+                let i = (row * 37 + k * 13) % 4
+                return differs && side == 1 && k % 9 == 3 ? bases[(i + 1) % 4] : bases[i]
+              }
+              Text(String(line)).font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(differs ? Color.orange : .white.opacity(0.8))
+                .background(differs ? Color.orange.opacity(0.15) : .clear)
+                .opacity(ease(t, 0.03 * Double(row), 0.03 * Double(row) + 0.1))
+            }
+          }
+          .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      .background(Color(white: 0.12))
+      Text(verdict).font(.system(size: 18, weight: .semibold)).foregroundStyle(.white).padding(12)
+        .frame(maxWidth: .infinity).background(Color(white: 0.18)).opacity(ease(t, 0.5, 0.65))
+    }
+  }
+}
+
+private struct RemindersApp: View {
+  let list: String
+  let items: [String]
+  let t: Double
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(list).font(.system(size: 24, weight: .bold)).foregroundStyle(.orange)
+      ForEach(Array(items.enumerated()), id: \.offset) { k, item in
+        let done = t > 0.15 + 0.17 * Double(k)
+        HStack(spacing: 10) {
+          Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.system(size: 18)).foregroundStyle(done ? Color.orange : .gray)
+          Text(item).font(.system(size: 15)).foregroundStyle(done ? Color.white.opacity(0.5) : .white).strikethrough(done)
+        }
+      }
+      Spacer()
+    }
+    .padding(22)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color(white: 0.12))
+  }
+}
+
+private struct PreviewApp: View {
+  let doc, photo: String
+  let t: Double
+  var body: some View {
+    HStack(spacing: 0) {
+      VStack(spacing: 10) {
+        ForEach(0..<3, id: \.self) { k in
+          PhotoImage(key: photo).frame(width: 70, height: 90).clipped().overlay(RoundedRectangle(cornerRadius: 2).stroke(k == 0 ? Color.blue : .clear, lineWidth: 3)).opacity(k == 0 ? 1 : 0.5)
+        }
+        Spacer()
+      }
+      .padding(10).background(Color(white: 0.16))
+      GeometryReader { g in
+        PhotoImage(key: photo, fill: false)
+          .frame(width: g.size.width, height: g.size.height)
+          .scaleEffect(1 + 0.25 * ease(t, 0.3, 0.9))
+          .clipped()
+      }
+      .background(Color(white: 0.3))
+    }
+  }
+}
+
+// MARK: - Earth and Moon
+
+/// The young Earth through the Earth and Moon chapter (`u` from 0 to 1): it grows from colliding
+/// rocks, Theia strikes, the debris rings it and gathers into the Moon, then the Earth cools and its
+/// oceans fill. The window holding it shrinks into the corner globe partway through.
+struct EarthBirthView: View {
+  let u: Double
+
+  private static func noise(_ i: Int, _ salt: Int) -> Double {
+    var z = UInt64(bitPattern: Int64(i &* 7919 &+ salt &* 104_729 &+ 31)) &+ 0x9E37_79B9_7F4A_7C15
+    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+    z ^= z >> 31
+    return Double(z >> 11) / Double(1 << 53)
+  }
+
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
+      Canvas { ctx, size in
+        let time = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 10_000)
+        draw(ctx, size, time)
+      }
+    }
+    .background(Color(red: 0.01, green: 0.02, blue: 0.05))
+  }
+
+  private func disc(_ ctx: GraphicsContext, _ c: CGPoint, _ r: CGFloat, _ shading: GraphicsContext.Shading) {
+    ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: shading)
+  }
+
+  private func draw(_ ctx: GraphicsContext, _ size: CGSize, _ time: Double) {
+    let w = size.width, h = size.height
+    for k in 0..<80 {
+      disc(ctx, CGPoint(x: w * Self.noise(k, 1), y: h * Self.noise(k, 2)), 0.6 + CGFloat(Self.noise(k, 3)), .color(.white.opacity(0.25 + 0.5 * Self.noise(k, 4))))
+    }
+    let c = CGPoint(x: w * 0.5, y: h * 0.5)
+    let R0 = min(w, h) * 0.3
+    let grow = smooth(u, 0, 0.18)
+    let R = R0 * CGFloat(0.65 + 0.35 * grow)
+    let cool = smooth(u, 0.45, 0.75), oceans = smooth(u, 0.78, 0.96)
+    let labels = 1 - smooth(u, 0.4, 0.46)
+
+    // Accretion: rocks fall in and flash where they land.
+    if u < 0.2 {
+      for k in 0..<18 {
+        let t0 = Self.noise(k, 5) * 0.16
+        let f = smooth(u, t0, t0 + 0.04)
+        guard f > 0 && f < 1 else { continue }
+        let a = Self.noise(k, 6) * 2 * .pi
+        let from = CGPoint(x: c.x + CGFloat(cos(a)) * R0 * 2.4, y: c.y + CGFloat(sin(a)) * R0 * 2.4)
+        let to = CGPoint(x: c.x + CGFloat(cos(a)) * R, y: c.y + CGFloat(sin(a)) * R)
+        disc(ctx, CGPoint(x: from.x + (to.x - from.x) * CGFloat(f), y: from.y + (to.y - from.y) * CGFloat(f)), R0 * 0.04, .color(Color(white: 0.6)))
+      }
+    }
+
+    // The Moon, when it's behind the Earth.
+    let moonAngle = 2.3 + (u - 0.4) * 9
+    let moonDist = R0 * CGFloat(1.75 + 0.6 * smooth(u, 0.45, 1))
+    let moonPos = CGPoint(x: c.x + CGFloat(cos(moonAngle)) * moonDist, y: c.y + CGFloat(sin(moonAngle)) * moonDist * 0.35)
+    let moonR = R0 * 0.27 * CGFloat(smooth(u, 0.38, 0.44))
+    let moonBehind = sin(moonAngle) < 0
+    func drawMoon() {
+      guard u > 0.38 else { return }
+      disc(ctx, moonPos, moonR, .radialGradient(Gradient(colors: [Color(white: 0.85), Color(white: 0.45)]), center: CGPoint(x: moonPos.x - moonR * 0.4, y: moonPos.y - moonR * 0.4), startRadius: 0, endRadius: moonR * 1.6))
+    }
+    if moonBehind { drawMoon() }
+
+    // The Earth: a brown, rocky ball; Theia's impact melts it, it cools back to rock, and then comets
+    // and icy bodies bring water, each leaving a spreading sea, until oceans cover most of it.
+    let molten = max(0.35 * (1 - smooth(u, 0.12, 0.22)), smooth(u, 0.3, 0.33) * (1 - smooth(u, 0.45, 0.62)))
+    disc(ctx, c, R * 1.1, .color(Color.orange.opacity(0.3 * molten)))
+    disc(ctx, c, R, .radialGradient(Gradient(colors: [Color(red: 0.62, green: 0.5, blue: 0.38), Color(red: 0.42, green: 0.32, blue: 0.24), Color(red: 0.2, green: 0.15, blue: 0.12)]),
+                                    center: CGPoint(x: c.x - R * 0.3, y: c.y - R * 0.3), startRadius: 0, endRadius: R * 1.4))
+    var surface = ctx
+    surface.clip(to: Path(ellipseIn: CGRect(x: c.x - R, y: c.y - R, width: 2 * R, height: 2 * R)))
+    let spin = time * 0.02
+    func onSurface(_ k: Int, _ salt: Int) -> CGPoint {
+      let x = (Self.noise(k, salt) * 2.4 + spin).truncatingRemainder(dividingBy: 2.4) - 1.2
+      return CGPoint(x: c.x + CGFloat(x) * R, y: c.y + CGFloat(Self.noise(k, salt + 1) * 2 - 1) * R * 0.85)
+    }
+    for k in 0..<22 { disc(surface, onSurface(k, 7), R * CGFloat(0.1 + 0.16 * Self.noise(k, 9)), .color(Color(red: 0.3, green: 0.22, blue: 0.16).opacity(0.6))) }
+    var hot = surface
+    hot.opacity = molten
+    hot.fill(Path(ellipseIn: CGRect(x: c.x - R, y: c.y - R, width: 2 * R, height: 2 * R)),
+             with: .radialGradient(Gradient(colors: [Color(red: 1, green: 0.85, blue: 0.4), Color(red: 0.95, green: 0.35, blue: 0.1), Color(red: 0.45, green: 0.08, blue: 0.05)]),
+                                   center: CGPoint(x: c.x - R * 0.3, y: c.y - R * 0.3), startRadius: 0, endRadius: R * 1.4))
+    // Seas: each comet's landing spot floods and spreads; between them, the oceans fill.
+    let comets = 9
+    for k in 0..<comets {
+      let land = 0.64 + 0.034 * Double(k)
+      let sea = smooth(u, land, land + 0.12)
+      guard sea > 0 else { continue }
+      disc(surface, onSurface(k, 20), R * CGFloat(0.12 + 0.55 * sea), .color(Color(red: 0.15, green: 0.4, blue: 0.8).opacity(0.85)))
+    }
+    let oceanFill = smooth(u, 0.85, 0.98)
+    disc(surface, c, R, .color(Color(red: 0.15, green: 0.4, blue: 0.8).opacity(0.75 * oceanFill)))
+    for k in 0..<5 where oceanFill > 0 { disc(surface, onSurface(k, 40), R * CGFloat(0.18 + 0.12 * Self.noise(k, 42)), .color(Color(red: 0.45, green: 0.36, blue: 0.26).opacity(oceanFill))) }
+    // Night side and air.
+    disc(surface, CGPoint(x: c.x + R * 0.9, y: c.y + R * 0.2), R * 1.4, .color(.black.opacity(0.35)))
+    ctx.stroke(Path(ellipseIn: CGRect(x: c.x - R, y: c.y - R, width: 2 * R, height: 2 * R)), with: .color(Color(red: 0.6, green: 0.8, blue: 1).opacity(0.2 + 0.4 * oceans)), lineWidth: 2)
+    // Comets and icy bodies streaking in.
+    for k in 0..<comets {
+      let land = 0.64 + 0.034 * Double(k)
+      let f = smooth(u, land - 0.05, land)
+      guard f > 0 && f < 1 else { continue }
+      let target = onSurface(k, 20)
+      let a = Self.noise(k, 21) * 2 * .pi
+      let from = CGPoint(x: target.x + CGFloat(cos(a)) * R0 * 2.5, y: target.y + CGFloat(sin(a)) * R0 * 2.5)
+      let pos = CGPoint(x: from.x + (target.x - from.x) * CGFloat(f), y: from.y + (target.y - from.y) * CGFloat(f))
+      var tail = Path(); tail.move(to: pos); tail.addLine(to: CGPoint(x: pos.x + CGFloat(cos(a)) * R0 * 0.5, y: pos.y + CGFloat(sin(a)) * R0 * 0.5))
+      ctx.stroke(tail, with: .linearGradient(Gradient(colors: [.white.opacity(0.9), .clear]), startPoint: pos, endPoint: CGPoint(x: pos.x + CGFloat(cos(a)) * R0 * 0.5, y: pos.y + CGFloat(sin(a)) * R0 * 0.5)), lineWidth: max(2, R0 * 0.04))
+      disc(ctx, pos, max(2, R0 * 0.03), .color(Color(red: 0.85, green: 0.95, blue: 1)))
+    }
+    if u > 0.6 && u < 0.8 {
+      ctx.draw(Text("comets and icy bodies bring water").font(.system(size: 11, weight: .medium)).foregroundColor(.white.opacity(0.8 * smooth(u, 0.62, 0.66))), at: CGPoint(x: c.x, y: h - 12))
+    }
+
+    // Theia comes in from the upper left and strikes a glancing blow.
+    let contact = CGPoint(x: c.x - R * 0.75, y: c.y - R * 0.6)
+    if u > 0.16 && u < 0.31 {
+      let f = smooth(u, 0.16, 0.3)
+      let from = CGPoint(x: c.x - R0 * 2.6, y: c.y - R0 * 1.9)
+      let pos = CGPoint(x: from.x + (contact.x - from.x) * CGFloat(f), y: from.y + (contact.y - from.y) * CGFloat(f))
+      let tr = R0 * 0.5
+      var trail = Path(); trail.move(to: from); trail.addLine(to: pos)
+      ctx.stroke(trail, with: .color(.orange.opacity(0.25)), lineWidth: tr * 0.6)
+      disc(ctx, pos, tr, .radialGradient(Gradient(colors: [Color(red: 0.75, green: 0.65, blue: 0.55), Color(red: 0.35, green: 0.28, blue: 0.24)]), center: CGPoint(x: pos.x - tr * 0.3, y: pos.y - tr * 0.3), startRadius: 0, endRadius: tr * 1.5))
+      ctx.draw(Text("Theia").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(labels)), at: CGPoint(x: pos.x, y: pos.y - tr - 12))
+    }
+    // The impact: a flash, then debris spraying out, flattening into a ring, then gathering into the Moon.
+    let flash = smooth(u, 0.29, 0.31) * (1 - smooth(u, 0.31, 0.37))
+    if flash > 0 { disc(ctx, contact, R0 * CGFloat(0.4 + 1.6 * smooth(u, 0.29, 0.36)), .radialGradient(Gradient(colors: [.white.opacity(flash), .orange.opacity(0.6 * flash), .clear]), center: contact, startRadius: 0, endRadius: R0 * 2)) }
+    if u > 0.3 && u < 0.45 {
+      let spray = smooth(u, 0.3, 0.35), ring = smooth(u, 0.34, 0.39), gather = smooth(u, 0.39, 0.44)
+      for k in 0..<90 {
+        let a = Self.noise(k, 10) * 2 * .pi
+        let out = CGPoint(x: contact.x + CGFloat(cos(a)) * R0 * CGFloat(0.3 + 1.2 * Self.noise(k, 11)) * CGFloat(spray), y: contact.y + CGFloat(sin(a)) * R0 * CGFloat(0.3 + 1.0 * Self.noise(k, 11)) * CGFloat(spray))
+        let ra = Double(k) / 90 * 2 * .pi
+        let onRing = CGPoint(x: c.x + CGFloat(cos(ra)) * moonDist * CGFloat(0.9 + 0.2 * Self.noise(k, 12)), y: c.y + CGFloat(sin(ra)) * moonDist * 0.35)
+        var pos = CGPoint(x: out.x + (onRing.x - out.x) * CGFloat(ring), y: out.y + (onRing.y - out.y) * CGFloat(ring))
+        pos = CGPoint(x: pos.x + (moonPos.x - pos.x) * CGFloat(gather), y: pos.y + (moonPos.y - pos.y) * CGFloat(gather))
+        disc(ctx, pos, 1.6 + 1.6 * CGFloat(Self.noise(k, 13)), .color(Color(red: 1, green: 0.7 + 0.3 * Self.noise(k, 14), blue: 0.4).opacity(1 - 0.5 * gather)))
+      }
+    }
+    if !moonBehind { drawMoon() }
+    if u > 0.4 {
+      ctx.draw(Text("Moon").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(labels)), at: CGPoint(x: moonPos.x, y: moonPos.y - moonR - 12))
+    }
+  }
+}

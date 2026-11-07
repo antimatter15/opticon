@@ -36,6 +36,8 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$APP/Contents/Resources/WeSpeaker.mlmodelc"
 cp -R Resources/WeSpeaker.mlmodelc "$APP/Contents/Resources/WeSpeaker.mlmodelc"
 cp Resources/paleo-coastlines.bin "$APP/Contents/Resources/paleo-coastlines.bin"
+rm -rf "$APP/Contents/Resources/Prologue"
+cp -R Resources/Prologue "$APP/Contents/Resources/Prologue"
 # A unique build number per build, so copies sent out can be told apart.
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date +%Y%m%d%H%M)" "$APP/Contents/Info.plist"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")

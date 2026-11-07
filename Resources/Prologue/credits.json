@@ -1,0 +1,230 @@
+{
+ "vent": {
+  "title": "File:High Rise black smoker.jpg",
+  "author": "NOAA",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:High_Rise_black_smoker.jpg"
+ },
+ "zircon": {
+  "title": "File:Jack Hills detrital zircons BSE micrographs.jpg",
+  "author": "Original work: Aaron Cavosie, John Valley\n\nExtracted and re-arranged by Gretarsson",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Jack_Hills_detrital_zircons_BSE_micrographs.jpg"
+ },
+ "acasta": {
+  "title": "File:Acasta gneiss.jpg",
+  "author": "Pedroalexandrade",
+  "license": "CC BY-SA 3.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Acasta_gneiss.jpg"
+ },
+ "stromatolites": {
+  "title": "File:Stromatolites at Hamelin Pool in Shark Bay - Western Australia - 27 Aug. 2014.jpg",
+  "author": "Bryn Pinzgauer",
+  "license": "CC BY 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Stromatolites_at_Hamelin_Pool_in_Shark_Bay_-_Western_Australia_-_27_Aug._2014.jpg"
+ },
+ "bif": {
+  "title": "File:Black-band ironstone (aka).jpg",
+  "author": "André Karwath aka Aka",
+  "license": "CC BY-SA 2.5",
+  "url": "https://commons.wikimedia.org/wiki/File:Black-band_ironstone_(aka).jpg"
+ },
+ "dickinsonia": {
+  "title": "File:Dickinsonia costata (Ediacaran fossil) (Ediacara Member, Rawnsley Quartzite, near-uppermost Neoproterozoic; Flinders Ranges, South Australia) 2 (15204763675).jpg",
+  "author": "James St. John",
+  "license": "CC BY 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Dickinsonia_costata_(Ediacaran_fossil)_(Ediacara_Member,_Rawnsley_Quartzite,_near-uppermost_Neoproterozoic;_Flinders_Ranges,_South_Australia)_2_(15204763675).jpg"
+ },
+ "trilobite": {
+  "title": "File:Elrathia kingii (fossil trilobites).jpg",
+  "author": "James St. John",
+  "license": "CC BY 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Elrathia_kingii_(fossil_trilobites).jpg"
+ },
+ "burgess": {
+  "title": "File:Marella.png",
+  "author": "Smith609 at English Wikipedia",
+  "license": "CC BY 2.5",
+  "url": "https://commons.wikimedia.org/wiki/File:Marella.png"
+ },
+ "tiktaalik": {
+  "title": "File:Tiktaalik roseae life restor.jpg",
+  "author": "Zina Deretsky, National  Science Foundation",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Tiktaalik_roseae_life_restor.jpg"
+ },
+ "brachiosaurus": {
+  "title": "File:Giraffatitan skeleton in Museum für Naturkunde Berlin 0826.jpg",
+  "author": "Dosseman",
+  "license": "CC BY-SA 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Giraffatitan_skeleton_in_Museum_f%C3%BCr_Naturkunde_Berlin_0826.jpg"
+ },
+ "archaeopteryx": {
+  "title": "File:Berlin Archaeopteryx.jpg",
+  "author": "Emily Willoughby (emily.a.willoughby@gmail.com)",
+  "license": "CC BY-SA 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Berlin_Archaeopteryx.jpg"
+ },
+ "trex": {
+  "title": "File:Sue (Tyrannosaurus)-Field Museum.png",
+  "author": "Jonathan Chen",
+  "license": "CC BY-SA 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Sue_(Tyrannosaurus)-Field_Museum.png"
+ },
+ "lucy": {
+  "title": "File:Reconstruction of the fossil skeleton of \"Lucy\" the Australopithecus afarensis.jpg",
+  "author": "120",
+  "license": "CC BY 2.5",
+  "url": "https://commons.wikimedia.org/wiki/File:Reconstruction_of_the_fossil_skeleton_of_%22Lucy%22_the_Australopithecus_afarensis.jpg"
+ },
+ "handaxe": {
+  "title": "File:Acheulean hand axe (FindID 73844).jpg",
+  "author": "The Portable Antiquities Scheme, Julian Watters, 2004-09-02 13:29:23",
+  "license": "CC BY-SA 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Acheulean_hand_axe_(FindID_73844).jpg"
+ },
+ "flute": {
+  "title": "File:Flöte aus Gänsegeierknochen vom Hohle Fels im urmu.jpg",
+  "author": "Tomatenpflanze",
+  "license": "CC BY-SA 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Fl%C3%B6te_aus_G%C3%A4nsegeierknochen_vom_Hohle_Fels_im_urmu.jpg"
+ },
+ "chauvet": {
+  "title": "File:Paintings from the Chauvet cave (museum replica).jpg",
+  "author": "HTO",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Paintings_from_the_Chauvet_cave_(museum_replica).jpg"
+ },
+ "lascaux": {
+  "title": "File:LascauxStier.jpg",
+  "author": "Original uploader was Coen.vromans at nl.wikipedia",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:LascauxStier.jpg"
+ },
+ "gobekli": {
+  "title": "File:Göbekli Tepe Enclosure C Pillar 27 relief.jpg",
+  "author": "Kerimove",
+  "license": "CC0",
+  "url": "https://commons.wikimedia.org/wiki/File:G%C3%B6bekli_Tepe_Enclosure_C_Pillar_27_relief.jpg"
+ },
+ "catalhoyuk": {
+  "title": "File:Çatalhöyük excavations ..jpg",
+  "author": "Omar Hoftun",
+  "license": "CC BY-SA 3.0",
+  "url": "https://commons.wikimedia.org/wiki/File:%C3%87atalh%C3%B6y%C3%BCk_excavations_..jpg"
+ },
+ "lydian": {
+  "title": "File:Lydian electrum Lion coins - Flickr - brewbooks.jpg",
+  "author": "brewbooks from near Seattle, USA",
+  "license": "CC BY-SA 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Lydian_electrum_Lion_coins_-_Flickr_-_brewbooks.jpg"
+ },
+ "greatwall": {
+  "title": "File:Great Wall of China July 2006.JPG",
+  "author": "Velatrix",
+  "license": "CC0",
+  "url": "https://commons.wikimedia.org/wiki/File:Great_Wall_of_China_July_2006.JPG"
+ },
+ "augustus": {
+  "title": "File:Statue-Augustus.jpg",
+  "author": "Till Niermann",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Statue-Augustus.jpg"
+ },
+ "tikal": {
+  "title": "File:Tikal temple jaguar.jpg",
+  "author": "",
+  "license": "CC BY-SA 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Tikal_temple_jaguar.jpg"
+ },
+ "diamondsutra": {
+  "title": "File:Diamond Sutra of 868 AD - The Diamond Sutra (868), frontispiece and text - BL Or. 8210-P.2.jpg",
+  "author": "",
+  "license": "CC0",
+  "url": "https://commons.wikimedia.org/wiki/File:Diamond_Sutra_of_868_AD_-_The_Diamond_Sutra_(868),_frontispiece_and_text_-_BL_Or._8210-P.2.jpg"
+ },
+ "gutenberg": {
+  "title": "File:Gutenberg Bible B42 Genesis.JPG",
+  "author": "Original by Johannes Gutenberg (printer), Scan by Jossi",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Gutenberg_Bible_B42_Genesis.JPG"
+ },
+ "copernicus": {
+  "title": "File:Copernican heliocentrism diagram-2.jpg",
+  "author": "Copernican_heliocentrism_diagram.jpg: Own work from  Copernicus 1543\nderivative work: Professor marginalia (talk)",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Copernican_heliocentrism_diagram-2.jpg"
+ },
+ "sidereus": {
+  "title": "File:Sample of Sidereus Nuncius drawings of Jupiter and the Medicean Stars (medicean stars iautheme).jpg",
+  "author": "History of Science Collections, University of Oklahoma Libraries",
+  "license": "CC BY 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Sample_of_Sidereus_Nuncius_drawings_of_Jupiter_and_the_Medicean_Stars_(medicean_stars_iautheme).jpg"
+ },
+ "hammurabi": {
+  "title": "File:P1050763 Louvre code Hammurabi face rwk.JPG",
+  "author": "Mbzt",
+  "license": "CC BY 3.0",
+  "url": "https://commons.wikimedia.org/wiki/File:P1050763_Louvre_code_Hammurabi_face_rwk.JPG"
+ },
+ "wright": {
+  "title": "File:First flight3.jpg",
+  "author": "John T. Daniels",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:First_flight3.jpg"
+ },
+ "hubble": {
+  "title": "File:Hubble ultra deep field.jpg",
+  "author": "NASA and the European Space Agency.",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Hubble_ultra_deep_field.jpg"
+ },
+ "trinity": {
+  "title": "File:Trinity Test Fireball 16ms.jpg",
+  "author": "Berlyn Brixner / Los Alamos National Laboratory",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Trinity_Test_Fireball_16ms.jpg"
+ },
+ "cmb": {
+  "title": "File:WMAP 2010.png",
+  "author": "NASA",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:WMAP_2010.png"
+ },
+ "aldrin": {
+  "title": "File:Aldrin Apollo 11.jpg",
+  "author": "Neil A. Armstrong",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Aldrin_Apollo_11.jpg"
+ },
+ "sputnik": {
+  "title": "File:Sputnik 1 satellite replica.png",
+  "author": "Soyuz235",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Sputnik_1_satellite_replica.png"
+ },
+ "pyramid": {
+  "title": "File:Kheops-Pyramid.jpg",
+  "author": "Nina",
+  "license": "CC BY 2.5",
+  "url": "https://commons.wikimedia.org/wiki/File:Kheops-Pyramid.jpg"
+ },
+ "laetoli": {
+  "title": "File:NHM - Laetoli Fußspuren.jpg",
+  "author": "Wolfgang Sauber",
+  "license": "CC BY-SA 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:NHM_-_Laetoli_Fu%C3%9Fspuren.jpg"
+ },
+ "stonehenge": {
+  "title": "File:Stonehenge2007 07 30.jpg",
+  "author": "garethwiscombe",
+  "license": "CC BY 2.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Stonehenge2007_07_30.jpg"
+ },
+ "olmec": {
+  "title": "File:Mexico.Tab.OlmecHead.01.jpg",
+  "author": "",
+  "license": "CC BY-SA 3.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Mexico.Tab.OlmecHead.01.jpg"
+ }
+}
