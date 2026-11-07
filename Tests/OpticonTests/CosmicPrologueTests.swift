@@ -79,4 +79,21 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertEqual(b.ma, 340)
     XCTAssertEqual(f, 0.5, accuracy: 1e-9)
   }
+
+  /// The globe glides to a new focus instead of jumping, the short way around.
+  func testGlobeCameraEases() {
+    let cam = GlobeCamera()
+    XCTAssertEqual(cam.update(time: 0, focus: (0, 0)).0, 0)
+    let step = cam.update(time: 1.0 / 30, focus: (90, 0)).0
+    XCTAssertGreaterThan(step, 0)
+    XCTAssertLessThan(step, 10)  // a little way, not all at once
+    var lon = step
+    for f in 2...60 { lon = cam.update(time: Double(f) / 30, focus: (90, 0)).0 }
+    XCTAssertEqual(lon, 90, accuracy: 15)  // most of the way after 2 s
+    // Across the date line: from 170° to -170° goes east through 180°, not back through 0°.
+    let wrap = GlobeCamera()
+    _ = wrap.update(time: 0, focus: (170, 0))
+    let next = wrap.update(time: 0.1, focus: (-170, 0)).0
+    XCTAssertTrue(next > 170 || next < -170, "\(next)")
+  }
 }

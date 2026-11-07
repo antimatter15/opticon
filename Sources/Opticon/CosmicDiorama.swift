@@ -1331,6 +1331,8 @@ struct DioramaMap: View {
   let chapter: Int
   let event: Int
   let lu: Double
+  /// Where the globe is facing, eased toward what it should face so it never jumps.
+  @State private var camera = GlobeCamera()
 
   /// Today's coastlines as unit vectors.
   private static let present: [[SIMD3<Double>]] = WorldLand.polygons.map { $0.points.map { PaleoCoastlines.vector($0.0, $0.1) } }
@@ -1432,7 +1434,7 @@ struct DioramaMap: View {
   /// What to face: the current event's place in the human era; the gathered land in deep time.
   private func focus(_ st: DioramaState, human: Bool, slices: (PaleoCoastlines.Slice, PaleoCoastlines.Slice, Double)?, known: Bool) -> (lon: Double, lat: Double, weight: Double)? {
     if let f = st.focus, f.lon == 80 { return (80, 20, f.weight) }
-    let ramp = smooth(lu, 0, 0.2)
+    let ramp = 1.0
     if human {
       if let route = st.routes.last(where: \.current) {
         let i = min(route.points.count - 1, Int(Double(route.points.count - 1) * route.progress + 0.5))
@@ -1456,14 +1458,7 @@ struct DioramaMap: View {
     let slices = human ? nil : PaleoCoastlines.around(ma)
     let known = ma <= Double(PaleoCoastlines.oldest)
 
-    var lonDeg = 10 - time * 6, latDeg = 15.0
-    if let f = focus(st, human: human, slices: slices, known: known) {
-      let target = f.lon + 15 * sin(time * 0.25)
-      var diff = (target - lonDeg).truncatingRemainder(dividingBy: 360)
-      if diff > 180 { diff -= 360 } else if diff < -180 { diff += 360 }
-      lonDeg += diff * f.weight
-      latDeg += (max(-35, min(45, f.lat)) - latDeg) * f.weight
-    }
+    let (lonDeg, latDeg) = camera.update(time: time, focus: focus(st, human: human, slices: slices, known: known).map { ($0.lon + 15 * sin(time * 0.25), $0.lat) })
     let lon0 = lonDeg * .pi / 180, lat0 = latDeg * .pi / 180
     let g = Globe(c: CGPoint(x: size.width / 2, y: size.height / 2 - 2), r: min(size.width, size.height) * 0.41,
                   view: SIMD3(cos(lat0) * cos(lon0), cos(lat0) * sin(lon0), sin(lat0)),
@@ -1575,6 +1570,38 @@ struct DioramaMap: View {
     if st.core > 0 { caption = "inner core & magnetic field" }
     if let j = st.join { caption = j.0 }
     if let caption { ctx.text(caption, at: CGPoint(x: c.x, y: size.height - 9), size: 10, opacity: 0.9) }
+  }
+}
+
+/// The globe's view direction, eased over time toward what it should face (or spinning slowly when
+/// there's nothing in particular), so changes of focus glide instead of jumping.
+final class GlobeCamera {
+  private var lon = 10.0, lat = 15.0
+  private var last: Double?
+
+  /// Moves toward `focus` (longitude, latitude) for the time since the last frame, and returns where it faces.
+  func update(time: Double, focus: (Double, Double)?) -> (Double, Double) {
+    let targetLat = focus.map { max(-35, min(45, $0.1)) } ?? 15
+    guard let prev = last, time > prev - 1 else {
+      // First frame: start facing the target.
+      last = time
+      if let f = focus { lon = f.0 }
+      lat = targetLat
+      return (lon, lat)
+    }
+    let dt = min(0.1, max(0, time - prev))
+    last = time
+    let ease = 1 - exp(-dt * 2)
+    if let f = focus {
+      var diff = (f.0 - lon).truncatingRemainder(dividingBy: 360)
+      if diff > 180 { diff -= 360 } else if diff < -180 { diff += 360 }
+      lon += diff * ease
+    } else {
+      lon -= 6 * dt  // the Earth turning west to east
+    }
+    lat += (targetLat - lat) * ease
+    lon = (lon + 540).truncatingRemainder(dividingBy: 360) - 180
+    return (lon, lat)
   }
 }
 
