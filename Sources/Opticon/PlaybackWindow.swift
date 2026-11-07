@@ -2430,12 +2430,12 @@ private struct SearchPanel: View {
         // clicking it puts the cursor in the field.
         if model.bookmarks == nil, runner.activeAgent != nil {
           let empty = model.query.trimmingCharacters(in: .whitespaces).isEmpty
-          // With a result highlighted, Return is for the result, not a question: grayed out.
+          // With a result highlighted, Return is for the result, not a question: grayed out (but a
+          // click still asks).
           let onResult = model.selectedHit != nil && !model.hits.isEmpty
           AgentAskButton(runner: runner, dimmed: empty || onResult) {
-            if empty { focused = true } else if !onResult { model.askAgent() }
+            if empty { focused = true } else { model.askAgent() }
           }
-          .disabled(onResult)
         }
       }
       .padding(.horizontal, 14).padding(.vertical, 10)
