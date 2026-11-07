@@ -39,13 +39,9 @@ enum CosmicPrologue {
     Chapter(title: "Opticon is set up", mark: "", color: .accentColor, length: 5, from: ageSeconds, to: ageSeconds),
   ]
 
-  /// What the notepad on the right says during each chapter.
+  /// What the notepad on the right says during each chapter (by index; none for the Big Bang).
   static let articles: [String] = [
-    """
-    About 13.8 billion years ago, everything we can see today was packed into a space far smaller than an atom, unimaginably hot and dense. Then it began to expand.
-
-    In the first sliver of a second, space itself swelled enormously (cosmic inflation), smoothing everything out and stretching tiny quantum ripples into the seeds of every galaxy to come.
-    """,
+    "",  // The Big Bang: no notepad, just the dot in the dark.
     """
     For the first millionth of a second, the universe was a seething soup of quarks and gluons, far too hot for anything to hold together.
 
@@ -283,11 +279,12 @@ private struct Stage {
 private enum Scenes {
   static func frame(_ i: Int, _ u: Double, _ s: Stage, clock: String) -> SceneFrame {
     var f = scene(i, u, s)
-    if i < CosmicPrologue.articles.count {
+    // Not during the Big Bang itself: just the dot in the dark.
+    if i > 0, i < CosmicPrologue.articles.count {
       let r = s.notes
       f.windows.append(Win(id: "notes", title: "Notes — \(CosmicPrologue.chapters[i].title)", center: CGPoint(x: r.midX, y: r.midY),
                            size: r.size, content: .notes(CosmicPrologue.chapters[i].title, CosmicPrologue.articles[i]),
-                           opacity: i == 0 ? smooth(u, 0.04, 0.14) : 1, paper: true))
+                           paper: true))
     }
     return f
   }
