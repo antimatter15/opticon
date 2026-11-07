@@ -618,17 +618,10 @@ private enum Scenes {
     f.emblem = chapter.symbol
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
     if i > 0, CosmicPrologue.chapters[i - 1].isEarth {
-      // Straight on from the Earth and Moon (no crossfade): space gives way to this chapter's
-      // backdrop, and the last chapter's windows fade out.
+      // Straight on from the Earth and Moon (no crossfade): space gives way to this chapter's backdrop.
       let u = (p - CosmicPrologue.starts[i]) / CosmicPrologue.chapters[i].length
       f.gradientAlpha = smooth(u, 0, 0.06)
       f.stars = 0.8 * (1 - f.gradientAlpha)
-      let fade = 1 - smooth(u, 0, 0.03)
-      if fade > 0 {
-        var previous = SceneFrame()
-        addArtifact(&previous, i - 1, CosmicPrologue.chapters[i - 1].events.count - 1, 1, s)
-        f.windows += previous.windows.map { var w = $0; w.opacity *= fade; return w }
-      }
     }
     addArtifact(&f, i, k, lu, s)
     if Diorama.hasMap(i) {
@@ -643,35 +636,70 @@ private enum Scenes {
     return f
   }
 
-  /// The chapter's app windows so far, stacked on the desktop with some overlap (the newest on top,
-  /// opening as its event begins; up to four, the oldest fading as new ones arrive), and the current
-  /// event's notification. In Microbial Earth a Weather window stays open the whole time.
+  /// Chapters that share one desktop: their windows carry on from one to the next and close
+  /// together at the end. (The Earth and Moon runs straight into Microbial Earth.)
+  static func section(_ i: Int) -> [Int] { i == 10 || i == 11 ? [10, 11] : [i] }
+
+  /// The section's app windows so far, stacked on the desktop with some overlap (the newest on top,
+  /// opening as its event begins), with Maps windows tiled side by side along the bottom so
+  /// successive journeys stay in view; all closing together at the end of the section. Plus the
+  /// current event's notification, and in the early Earth a Weather window that stays open.
   static func addArtifact(_ f: inout SceneFrame, _ i: Int, _ k: Int, _ lu: Double, _ s: Stage) {
     let wr = s.world
+    let chapters = section(i)
+    let last = chapters.last!
+    // The end of the section: every window closes.
+    let closing = i == last && k == CosmicPrologue.chapters[i].events.count - 1 ? smooth(lu, 0.85, 1) : 0
+    let start = f.windows.count
+    defer {
+      if closing > 0 {
+        for n in start..<f.windows.count {
+          f.windows[n].opacity *= 1 - closing
+          f.windows[n].scale *= 1 - 0.12 * closing
+        }
+      }
+    }
+    // The early Earth's weather: opens as the oceans form and stays through Microbial Earth.
     var left = wr.minX
-    if i == 11 {
+    if chapters == [10, 11] {
       let size = CGSize(width: 260, height: 400)
       let scale = min(1, (wr.height - 20) / size.height)
-      f.windows.append(Win(id: "weather11", title: "Weather", center: CGPoint(x: wr.minX + size.width * scale / 2 + 6, y: wr.minY + size.height * scale / 2 + 10),
-                           size: size, content: .weather11(k, lu), scale: scale))
       left = wr.minX + size.width * scale + 24
+      let lastEarth = CosmicPrologue.chapters[10].events.count - 1
+      if i == 11 || k == lastEarth {
+        let event = i == 11 ? k : -1
+        let open = i == 10 ? smooth(lu, 0, 0.1) : 1
+        f.windows.append(Win(id: "weather-early", title: "Weather", center: CGPoint(x: wr.minX + size.width * scale / 2 + 6, y: wr.minY + size.height * scale / 2 + 10),
+                             size: size, content: .weather11(event, lu), opacity: open, scale: scale * (0.94 + 0.06 * open)))
+      }
     }
-    let events = (Artifacts.table[i] ?? [:]).keys.filter { $0 <= k }.sorted()
-    let shown = Array(events.suffix(5))
-    for (n, e) in shown.enumerated() {
-      guard let a = Artifacts.table[i]?[e] else { continue }
-      let current = e == k
-      let t = current ? lu : 1
-      // Cascade by its place in the chapter, so each window keeps its spot as new ones pile on.
-      let slot = (Artifacts.table[i]?.keys.filter { $0 < e }.count ?? 0) % 5
-      let x0 = left + 18 + CGFloat(slot) * 30, y0 = wr.minY + 14 + CGFloat(slot) * 34
-      let scale = min(1, min((wr.maxX - x0 - 6) / a.size.width, (wr.maxY - y0 - 6) / a.size.height))
+    // Everything opened so far in the section, in order.
+    var opened: [(chapter: Int, event: Int, artifact: Artifact)] = []
+    for c in chapters where c <= i {
+      for e in (Artifacts.table[c] ?? [:]).keys.sorted() where c < i || e <= k {
+        opened.append((c, e, Artifacts.table[c]![e]!))
+      }
+    }
+    let maps = opened.filter { if case .maps = $0.artifact { return true } else { return false } }
+    let stacked = opened.filter { if case .maps = $0.artifact { return false } else { return true } }
+    let mapsHeight: CGFloat = maps.isEmpty ? 0 : min(220, wr.height * 0.4)
+    func add(_ o: (chapter: Int, event: Int, artifact: Artifact), _ frame: CGRect) {
+      let current = o.chapter == i && o.event == k
       let open = current ? smooth(lu, 0, 0.1) : 1
-      // The oldest of five fades away as the newest opens.
-      let fading = shown.count == 5 && n == 0 ? 1 - smooth(lu, 0, 0.15) : 1
-      let w = a.size.width * scale, h = a.size.height * scale
-      f.windows.append(Win(id: "artifact\(i)-\(e)", title: a.title, center: CGPoint(x: x0 + w / 2, y: y0 + h / 2), size: a.size,
-                           content: .artifact(a, t), opacity: open * fading, scale: scale * (0.94 + 0.06 * open)))
+      let a = o.artifact
+      let scale = min(frame.width / a.size.width, frame.height / a.size.height, 1)
+      f.windows.append(Win(id: "artifact\(o.chapter)-\(o.event)", title: a.title, center: CGPoint(x: frame.minX + a.size.width * scale / 2, y: frame.minY + a.size.height * scale / 2),
+                           size: a.size, content: .artifact(a, current ? lu : 1), opacity: open, scale: scale * (0.94 + 0.06 * open)))
+    }
+    for (order, o) in stacked.enumerated() {
+      let slot = order % 5, lap = order / 5
+      let x0 = left + 18 + CGFloat(slot) * 30 + CGFloat(lap) * 14, y0 = wr.minY + 14 + CGFloat(slot) * 34 + CGFloat(lap) * 10
+      add(o, CGRect(x: x0, y: y0, width: wr.maxX - x0 - 6, height: wr.maxY - mapsHeight - y0 - 6))
+    }
+    // Journeys side by side along the bottom.
+    let tileW = maps.isEmpty ? 0 : (wr.maxX - left - 6) / CGFloat(maps.count)
+    for (n, o) in maps.enumerated() {
+      add(o, CGRect(x: left + CGFloat(n) * tileW + 4, y: wr.maxY - mapsHeight, width: tileW - 8, height: mapsHeight - 4))
     }
     if let n = Artifacts.notifications[i]?[k] {
       f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.9, 1)))

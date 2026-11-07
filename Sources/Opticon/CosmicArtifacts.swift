@@ -99,7 +99,6 @@ enum Artifacts {
   static let table: [Int: [Int: Artifact]] = [
     10: [
       3: .photo("zircon", title: "Jack Hills zircons", date: "Up to 4.4 billion years old", place: "Jack Hills, Western Australia"),
-      4: .weather("Earth", from: 230, to: 90, cold: false, "Rain for millions of years: the first oceans"),
     ],
     11: [
       0: .photo("vent", title: "A black smoker", date: "Today, as it may have been then", place: "Mid-Atlantic Ridge, ~3,000 m down"),
@@ -1142,6 +1141,9 @@ struct EarlyWeatherView: View {
   let event: Int
   let lu: Double
 
+  /// The oceans forming (the last event of Earth and Moon), when the window first opens.
+  private static let rain = (temp: 90.0, sky: "Rain for millions of years", symbol: "cloud.heavyrain.fill", o2: "none", uv: "Extreme")
+
   /// Per event of Microbial Earth: mean temperature (°C, rough), sky, O₂, UV index.
   private static let states: [(temp: Double, sky: String, symbol: String, o2: String, uv: String)] = [
     (40, "Hazy", "sun.haze.fill", "none", "Extreme"),           // origin of life
@@ -1163,9 +1165,10 @@ struct EarlyWeatherView: View {
   ]
 
   var body: some View {
+    // Event −1: the oceans forming, cooling from steam to rain.
     let s = Self.states
-    let a = s[min(event, s.count - 1)]
-    let prev = s[max(0, min(event, s.count - 1) - 1)]
+    let a = event < 0 ? Self.rain : s[min(event, s.count - 1)]
+    let prev = event < 0 ? (temp: 230.0, sky: "", symbol: "", o2: "", uv: "") : event == 0 ? Self.rain : s[min(event, s.count - 1) - 1]
     let temp = Int((prev.temp + (a.temp - prev.temp) * smooth(lu, 0.05, 0.6)).rounded())
     let cold = a.temp < 0
     VStack(spacing: 4) {
@@ -1177,7 +1180,7 @@ struct EarlyWeatherView: View {
         row("aqi.medium", "Oxygen", a.o2)
         row("sun.max.trianglebadge.exclamationmark", "UV index", a.uv)
         row("sun.min.fill", "Sun", "~80% of today's brightness")
-        row("drop.fill", "Oceans", "global, iron-rich" + (event >= 13 ? ", rusting" : ""))
+        row("drop.fill", "Oceans", event < 0 ? "filling" : "global, iron-rich" + (event >= 13 ? ", rusting" : ""))
       }
       .padding(12)
       .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.15)))
