@@ -710,8 +710,8 @@ private enum Scenes {
     // Windows keep most of their size even when that means overlapping a neighbor (centered on
     // their cell, kept on screen); the one in use is drawn on top.
     func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool,
-             floor: CGFloat = 0.75, bounds: CGRect? = nil) {
-      let room = bounds ?? wr
+             floor: CGFloat = 0.95, bounds: CGRect? = nil) {
+      let room = bounds ?? s.area
       let fitAll = min(room.width / size.width, room.height / size.height, 1)
       let scale = min(max(min(r.width / size.width, r.height / size.height), floor), fitAll)
       let w = size.width * scale, h = size.height * scale
@@ -752,7 +752,7 @@ private enum Scenes {
       let r = CGRect(x: wr.minX + CGFloat(n) * tileW + 4, y: wr.maxY - stripHeight, width: tileW - 8, height: stripHeight - 4)
       let current = j.chapter == i && j.event == k
       put("map-\(j.chapter)-\(j.event)", j.artifact.title, j.artifact.size, .artifact(j.artifact, current ? lu : 1, nil), in: r, opacity: current ? glide : 1, current: current,
-          floor: 0.6, bounds: CGRect(x: wr.minX, y: wr.maxY - stripHeight * 1.4, width: wr.width, height: stripHeight * 1.4))
+          floor: 0.75, bounds: CGRect(x: s.area.minX, y: wr.maxY - stripHeight * 1.6, width: s.area.width, height: stripHeight * 1.6))
       if let p = previousUse, p.chapter == j.chapter, p.event == j.event { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
     }
     f.windows += onTop
