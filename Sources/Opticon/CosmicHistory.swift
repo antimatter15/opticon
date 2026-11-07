@@ -317,6 +317,7 @@ enum CosmicHistory {
      Y("1789", 1789, "French Revolution"),
      Y("1844", 1844, "Morse's telegraph line: information outruns people for the first time"),
      Y("1859", 1859, "First commercial oil well (Pennsylvania)"),
+     Y("1865", 1865, "Maxwell's equations unify electricity, magnetism and light"),
      Y("1876 to 1882", 1876, "Telephone, practical light bulb, first central power station"),
      Y("1903", 1903, "Wright brothers' powered flight"),
      Y("1905 and 1915", 1905, "Einstein's special and general relativity"),
@@ -334,6 +335,7 @@ enum CosmicHistory {
      Y("1960s", 1960, "Green Revolution in crop yields"),
      Y("1965", 1965, "Cosmic microwave background discovered"),
      Y("1969", 1969, "Apollo 11 Moon landing; ARPANET, the internet's precursor"),
+     Y("1970s", 1973, "The Standard Model of particle physics: every known particle and three of the four forces"),
      Y("1980", 1980, "Smallpox declared eradicated"),
      Y("1989 to 1991", 1989, "World Wide Web invented")],
   ]

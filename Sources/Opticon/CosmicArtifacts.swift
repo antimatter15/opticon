@@ -33,6 +33,37 @@ enum Artifact {
   case call(String, [(String, String)], String)
   /// Mail: from, subject, body.
   case mail(String, String, String)
+  /// A LaTeX editor: file, author line, source lines, how they typeset (with _{…} and ^{…}), a caption.
+  case latex(String, String, [String], [String], String)
+
+  /// Which app this is: events using the same app share its window.
+  var app: String {
+    switch self {
+    case .photo: return "photos"
+    case .finder: return "finder"
+    case .book: return "books"
+    case .messages: return "messages"
+    case .safari: return "safari"
+    case .weather(let place, _, _, _, _): return "weather-" + place  // each place its own window, side by side
+    case .maps: return "maps"
+    case .ledger: return "numbers"
+    case .translate: return "translate"
+    case .contact: return "contacts"
+    case .findMy: return "findmy"
+    case .update: return "update"
+    case .trash: return "trash"
+    case .calculator: return "calculator"
+    case .textEdit: return "textedit"
+    case .music: return "music"
+    case .voiceMemo: return "voicememos"
+    case .diff: return "filemerge"
+    case .reminders: return "reminders"
+    case .preview: return "preview"
+    case .call: return "call"
+    case .mail: return "mail"
+    case .latex: return "latex"
+    }
+  }
 
   var title: String {
     switch self {
@@ -58,6 +89,7 @@ enum Artifact {
     case .preview(let t, _): return t
     case .call(let t, _, _): return t
     case .mail: return "Mail"
+    case .latex(let file, _, _, _, _): return "TeX — \(file)"
     }
   }
 
@@ -84,6 +116,7 @@ enum Artifact {
     case .reminders: return CGSize(width: 360, height: 360)
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
+    case .latex: return CGSize(width: 680, height: 400)
     }
   }
 }
@@ -203,16 +236,31 @@ enum Artifacts {
       1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
       2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
       3: .messages("Baltimore", [(false, "What hath God wrought")], "Friday 24 May 1844"),
-      5: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
-      6: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
-      7: .textEdit("relativity", "E = mc²"),
-      13: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
-      15: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
-      17: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
-      18: .voiceMemo("Sputnik 1"),
-      20: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
-      21: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
-      23: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
+      6: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
+      7: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
+      5: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
+        "\\nabla \\cdot \\mathbf{E} = \\rho / \\varepsilon_0",
+        "\\nabla \\cdot \\mathbf{B} = 0",
+        "\\nabla \\times \\mathbf{E} = -\\partial_t \\mathbf{B}",
+        "\\nabla \\times \\mathbf{B} = \\mu_0 \\mathbf{J} + \\mu_0 \\varepsilon_0 \\partial_t \\mathbf{E}",
+      ], ["∇ · E = ρ / ε_{0}", "∇ · B = 0", "∇ × E = −∂B / ∂t", "∇ × B = μ_{0}J + μ_{0}ε_{0} ∂E / ∂t"], "Light is a wave of electric and magnetic fields."),
+      8: .latex("relativity.tex", "Albert Einstein, 1905 & 1915", [
+        "E = mc^2",
+        "G_{\\mu\\nu} + \\Lambda g_{\\mu\\nu} = \\frac{8\\pi G}{c^4} T_{\\mu\\nu}",
+      ], ["E = mc^{2}", "G_{μν} + Λg_{μν} = (8πG / c^{4}) T_{μν}"], "Mass is energy; mass and energy curve spacetime."),
+      14: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
+      16: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
+      18: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
+      19: .voiceMemo("Sputnik 1"),
+      21: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
+      23: .latex("standard-model.tex", "Glashow, Weinberg, Salam, Gell-Mann, … 1960s–70s", [
+        "\\mathcal{L} = -\\tfrac14 F_{\\mu\\nu}F^{\\mu\\nu}",
+        "+ i\\bar\\psi \\gamma^\\mu D_\\mu \\psi + h.c.",
+        "+ \\bar\\psi_i y_{ij} \\psi_j \\phi + h.c.",
+        "+ |D_\\mu \\phi|^2 - V(\\phi)",
+      ], ["ℒ = −¼ F_{μν}F^{μν}", "+ iψ̄ γ^{μ}D_{μ}ψ + h.c.", "+ ψ̄_{i}y_{ij}ψ_{j}ϕ + h.c.", "+ |D_{μ}ϕ|^{2} − V(ϕ)"], "Forces, matter, and the Higgs, in four lines."),
+      22: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
+      25: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
     ],
   ]
 
@@ -257,10 +305,10 @@ enum Artifacts {
     21: [10: ("Compass", "location.north.fill", "Now pointing north."),
          13: ("Health", "cross.case.fill", "Black Death: 30–50% of Europe has died.")],
     22: [0: ("Activity", "bolt.fill", "Coal and steam: power output up 1,000%."),
-         10: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
-         12: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
-         16: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions."),
-         22: ("Health", "checkmark.seal.fill", "Smallpox eradicated.")],
+         11: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
+         13: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
+         17: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions."),
+         24: ("Health", "checkmark.seal.fill", "Smallpox eradicated.")],
   ]
 }
 
@@ -293,12 +341,22 @@ enum ProloguePhotos {
 
 private func ease(_ t: Double, _ a: Double, _ b: Double) -> Double { smooth(t, a, b) }
 
-/// An artifact `t` of the way through its event.
+/// An artifact `t` of the way through its event; if the app was showing something else before
+/// (`previous`), that crossfades into this, as if the app moved on to the next thing.
 struct ArtifactView: View {
   let artifact: Artifact
   let t: Double
+  var previous: Artifact?
 
   var body: some View {
+    ZStack {
+      if let previous, t < 0.2 { Self.content(previous, 1) }
+      Self.content(artifact, t).opacity(previous == nil ? 1 : ease(t, 0.02, 0.15))
+    }
+  }
+
+  @ViewBuilder
+  static func content(_ artifact: Artifact, _ t: Double) -> some View {
     switch artifact {
     case let .photo(key, title, date, place): PhotosApp(key: key, title: title, date: date, place: place, t: t)
     case let .finder(folder, items, preview): FinderApp(folder: folder, items: items, preview: preview, t: t)
@@ -322,6 +380,7 @@ struct ArtifactView: View {
     case let .preview(doc, photo): PreviewApp(doc: doc, photo: photo, t: t)
     case let .call(_, people, chat): CallApp(people: people, chat: chat, t: t)
     case let .mail(from, subject, body): MailApp(from: from, subject: subject, text: body, t: t)
+    case let .latex(file, author, source, typeset, caption): LatexApp(file: file, author: author, source: source, typeset: typeset, caption: caption, t: t)
     }
   }
 }
@@ -384,7 +443,6 @@ private struct PhotosApp: View {
             .scaleEffect(1.0 + 0.08 * ease(t, 0, 1))  // a slow Ken Burns push
             .clipped()
         }
-        .opacity(ease(t, 0, 0.15))
         VStack(alignment: .leading, spacing: 3) {
           Text(title).font(.system(size: 16, weight: .semibold))
           Label(date, systemImage: "calendar").font(.system(size: 11))
@@ -1044,6 +1102,80 @@ private struct PreviewApp: View {
           .clipped()
       }
       .background(Color(white: 0.3))
+    }
+  }
+}
+
+/// Math with _{…} subscripts and ^{…} superscripts, typeset in a serif italic.
+private func math(_ s: String, size: CGFloat) -> Text {
+  var out = Text("")
+  var rest = Substring(s)
+  while let i = rest.firstIndex(where: { $0 == "_" || $0 == "^" }) {
+    out = out + Text(String(rest[..<i])).font(.system(size: size, design: .serif).italic())
+    let sub = rest[i] == "_"
+    var after = rest[rest.index(after: i)...]
+    let piece: Substring
+    if after.first == "{", let close = after.firstIndex(of: "}") {
+      piece = after[after.index(after: after.startIndex)..<close]
+      after = after[after.index(after: close)...]
+    } else {
+      piece = after.prefix(1)
+      after = after.dropFirst()
+    }
+    out = out + Text(String(piece)).font(.system(size: size * 0.62, design: .serif).italic()).baselineOffset(sub ? -size * 0.22 : size * 0.38)
+    rest = after
+  }
+  return out + Text(String(rest)).font(.system(size: size, design: .serif).italic())
+}
+
+/// An Overleaf-style editor: the source is typed on the left, Recompile, and the typeset page
+/// appears on the right.
+private struct LatexApp: View {
+  let file, author: String
+  let source, typeset: [String]
+  let caption: String
+  let t: Double
+  var body: some View {
+    let code = (["\\documentclass{article}", "\\begin{document}", "\\begin{align*}"] + source.map { "  " + $0 + " \\\\" } + ["\\end{align*}", "\\end{document}"]).joined(separator: "\n")
+    let typed = String(code.prefix(Int(Double(code.count) * ease(t, 0.03, 0.55))))
+    let compiling = t > 0.55 && t < 0.65
+    let compiled = t >= 0.65
+    VStack(spacing: 0) {
+      HStack {
+        Text(file).font(.system(size: 12, weight: .semibold))
+        Spacer()
+        HStack(spacing: 6) {
+          if compiling { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.clockwise") }
+          Text("Recompile")
+        }
+        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color(red: 0.2, green: 0.55, blue: 0.3).opacity(compiling ? 0.6 : 1)))
+      }
+      .foregroundStyle(.white)
+      .padding(10)
+      .background(Color(white: 0.2))
+      HStack(spacing: 0) {
+        Text(typed + (compiled || Int(t * 24) % 2 == 1 ? "" : "▍"))
+          .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color(red: 0.85, green: 0.9, blue: 1))
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(10)
+          .background(Color(red: 0.12, green: 0.13, blue: 0.17))
+        VStack(spacing: 14) {
+          if compiled {
+            Text(author).font(.system(size: 11, design: .serif)).foregroundStyle(Color(white: 0.35))
+            ForEach(Array(typeset.enumerated()), id: \.offset) { _, line in
+              math(line, size: typeset.count > 2 ? 17 : 24).foregroundColor(.black)
+            }
+            Text(caption).font(.system(size: 11, design: .serif)).foregroundStyle(Color(white: 0.4)).padding(.top, 6)
+          } else {
+            Text("PDF").font(.system(size: 11)).foregroundStyle(Color(white: 0.6))
+          }
+          Spacer()
+        }
+        .padding(.top, 26).padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.white)
+      }
     }
   }
 }

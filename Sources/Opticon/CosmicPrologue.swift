@@ -426,7 +426,8 @@ private enum WinContent {
   /// Cooled (0 molten … 1 crust), oceans (0…1).
   case earth(Double, Double)
   /// Chapter, event, how far through it.
-  case artifact(Artifact, Double)
+  /// What the app shows, how far through its event, and what it showed before (to crossfade from).
+  case artifact(Artifact, Double, Artifact?)
   /// The Earth and Moon chapter's globe, `u` of the way through it.
   case earthBirth(Double)
   /// Microbial Earth's Weather window: event, how far through it.
@@ -640,15 +641,16 @@ private enum Scenes {
   /// together at the end. (The Earth and Moon runs straight into Microbial Earth.)
   static func section(_ i: Int) -> [Int] { i == 10 || i == 11 ? [10, 11] : [i] }
 
-  /// The section's app windows so far, stacked on the desktop with some overlap (the newest on top,
-  /// opening as its event begins), with Maps windows tiled side by side along the bottom so
-  /// successive journeys stay in view; all closing together at the end of the section. Plus the
-  /// current event's notification, and in the early Earth a Weather window that stays open.
+  /// The section's apps, each in its own window in a fixed, non-overlapping layout (worked out
+  /// for the whole section, so nothing moves as apps open): when an event uses an app that's
+  /// already open, that window moves on to the new thing rather than opening another. Maps windows
+  /// sit side by side along the bottom, so successive journeys stay in view. The cursor goes to the
+  /// app being used. All close together at the end of the section. Plus the current event's
+  /// notification, and in the early Earth a Weather window that stays open.
   static func addArtifact(_ f: inout SceneFrame, _ i: Int, _ k: Int, _ lu: Double, _ s: Stage) {
     let wr = s.world
     let chapters = section(i)
     let last = chapters.last!
-    // The end of the section: every window closes.
     let closing = i == last && k == CosmicPrologue.chapters[i].events.count - 1 ? smooth(lu, 0.85, 1) : 0
     let start = f.windows.count
     defer {
@@ -659,47 +661,101 @@ private enum Scenes {
         }
       }
     }
-    // The early Earth's weather: opens as the oceans form and stays through Microbial Earth.
-    var left = wr.minX
-    if chapters == [10, 11] {
-      let size = CGSize(width: 260, height: 400)
-      let scale = min(1, (wr.height - 20) / size.height)
-      left = wr.minX + size.width * scale + 24
-      let lastEarth = CosmicPrologue.chapters[10].events.count - 1
-      if i == 11 || k == lastEarth {
-        let event = i == 11 ? k : -1
-        let open = i == 10 ? smooth(lu, 0, 0.1) : 1
-        f.windows.append(Win(id: "weather-early", title: "Weather", center: CGPoint(x: wr.minX + size.width * scale / 2 + 6, y: wr.minY + size.height * scale / 2 + 10),
-                             size: size, content: .weather11(event, lu), opacity: open, scale: scale * (0.94 + 0.06 * open)))
+    typealias Use = (chapter: Int, event: Int, artifact: Artifact)
+    // Every use of an app in the section, in order, and which have happened by now.
+    let uses: [Use] = chapters.flatMap { c in (Artifacts.table[c] ?? [:]).keys.sorted().map { (c, $0, Artifacts.table[c]![$0]!) } }
+    func happened(_ u: Use) -> Bool { u.chapter < i || (u.chapter == i && u.event <= k) }
+    let early = chapters == [10, 11]
+    let modal: Set<String> = ["trash"]  // dramatic one-offs: centered over everything, then gone
+    let journeys = uses.filter { $0.artifact.app == "maps" }
+    let stripHeight: CGFloat = journeys.isEmpty ? 0 : min(200, wr.height * 0.32)
+    let area = CGRect(x: wr.minX, y: wr.minY, width: wr.width, height: wr.height - stripHeight)
+    let lastEarth = CosmicPrologue.chapters[10].events.count - 1
+    // The apps on screen after the uses up to (chapter c, event e): the four most recently used,
+    // in the order they first opened (so windows keep their places). Opening a fifth closes the
+    // one used longest ago.
+    func onScreen(through c: Int, _ e: Int) -> [String] {
+      let done = uses.filter { $0.chapter < c || ($0.chapter == c && $0.event <= e) }
+        .filter { $0.artifact.app != "maps" && !modal.contains($0.artifact.app) }
+      var lastUse: [String: Int] = [:], firstUse: [String: Int] = [:]
+      for (n, u) in done.enumerated() { lastUse[u.artifact.app] = n; firstUse[u.artifact.app] = firstUse[u.artifact.app] ?? n }
+      var recent = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
+      // The early Earth's weather is always open once the oceans have formed.
+      let weather = early && (c == 11 || (c == 10 && e >= lastEarth))
+      recent = Array(recent.prefix(weather ? 3 : 4)).sorted { firstUse[$0]! < firstUse[$1]! }
+      return weather ? ["weather-early"] + recent : recent
+    }
+    func cells(_ n: Int) -> [CGRect] {
+      guard n > 0 else { return [] }
+      if n == 1 { return [area.insetBy(dx: 6, dy: 6)] }
+      let rows = (n + 1) / 2
+      let ch = area.height / CGFloat(rows)
+      return (0..<n).map { m in
+        let row = m / 2
+        let alone = m == n - 1 && n % 2 == 1  // an odd one out spans the row
+        let cw = alone ? area.width : area.width / 2
+        return CGRect(x: area.minX + (alone ? 0 : CGFloat(m % 2) * cw), y: area.minY + CGFloat(row) * ch, width: cw, height: ch).insetBy(dx: 6, dy: 6)
       }
     }
-    // Everything opened so far in the section, in order.
-    var opened: [(chapter: Int, event: Int, artifact: Artifact)] = []
-    for c in chapters where c <= i {
-      for e in (Artifacts.table[c] ?? [:]).keys.sorted() where c < i || e <= k {
-        opened.append((c, e, Artifacts.table[c]![e]!))
+    // Before this event and after it; windows glide between the two layouts as it begins.
+    let before = k > 0 ? onScreen(through: i, k - 1) : (i > chapters.first! ? onScreen(through: i - 1, Int.max) : [])
+    let after = onScreen(through: i, k)
+    let beforeCells = cells(before.count), afterCells = cells(after.count)
+    let glide = smooth(lu, 0, 0.15)
+    var cursorFrom: CGPoint?, cursorTo: CGPoint?
+    let previousUse = uses.last { $0.chapter < i || ($0.chapter == i && $0.event < k) }
+    func frame(_ a: CGRect, _ b: CGRect, _ t: Double) -> CGRect {
+      CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t, width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
+    }
+    func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool) {
+      let scale = min(r.width / size.width, r.height / size.height, 1)
+      let center = CGPoint(x: r.midX, y: r.minY + size.height * scale / 2)
+      f.windows.append(Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity)))
+      if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.22, y: center.y + size.height * scale * 0.18) }
+    }
+    for app in before.filter({ !after.contains($0) }) + after {
+      let was = before.firstIndex(of: app).map { beforeCells[$0] }
+      let now = after.firstIndex(of: app).map { afterCells[$0] }
+      let r: CGRect, opacity: Double
+      switch (was, now) {
+      case let (a?, b?): r = frame(a, b, glide); opacity = 1
+      case let (nil, b?): r = b; opacity = glide            // opening
+      case let (a?, nil): r = a; opacity = 1 - glide        // closing: used longest ago
+      default: continue
       }
-    }
-    let maps = opened.filter { if case .maps = $0.artifact { return true } else { return false } }
-    let stacked = opened.filter { if case .maps = $0.artifact { return false } else { return true } }
-    let mapsHeight: CGFloat = maps.isEmpty ? 0 : min(220, wr.height * 0.4)
-    func add(_ o: (chapter: Int, event: Int, artifact: Artifact), _ frame: CGRect) {
-      let current = o.chapter == i && o.event == k
-      let open = current ? smooth(lu, 0, 0.1) : 1
-      let a = o.artifact
-      let scale = min(frame.width / a.size.width, frame.height / a.size.height, 1)
-      f.windows.append(Win(id: "artifact\(o.chapter)-\(o.event)", title: a.title, center: CGPoint(x: frame.minX + a.size.width * scale / 2, y: frame.minY + a.size.height * scale / 2),
-                           size: a.size, content: .artifact(a, current ? lu : 1), opacity: open, scale: scale * (0.94 + 0.06 * open)))
-    }
-    for (order, o) in stacked.enumerated() {
-      let slot = order % 5, lap = order / 5
-      let x0 = left + 18 + CGFloat(slot) * 30 + CGFloat(lap) * 14, y0 = wr.minY + 14 + CGFloat(slot) * 34 + CGFloat(lap) * 10
-      add(o, CGRect(x: x0, y: y0, width: wr.maxX - x0 - 6, height: wr.maxY - mapsHeight - y0 - 6))
+      if app == "weather-early" {
+        put(app, "Weather", CGSize(width: 260, height: 400), .weather11(i == 11 ? k : -1, lu), in: r, opacity: opacity, current: false)
+        continue
+      }
+      let mine = uses.filter { $0.artifact.app == app && happened($0) }
+      guard let latest = mine.last else { continue }
+      let current = latest.chapter == i && latest.event == k
+      let previous = mine.dropLast().last
+      put("app-\(app)", latest.artifact.title, latest.artifact.size,
+          .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil), in: r, opacity: opacity, current: current)
+      if let p = previousUse, p.artifact.app == app { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
     }
     // Journeys side by side along the bottom.
-    let tileW = maps.isEmpty ? 0 : (wr.maxX - left - 6) / CGFloat(maps.count)
-    for (n, o) in maps.enumerated() {
-      add(o, CGRect(x: left + CGFloat(n) * tileW + 4, y: wr.maxY - mapsHeight, width: tileW - 8, height: mapsHeight - 4))
+    let shown = journeys.filter(happened)
+    let tileW = journeys.isEmpty ? 0 : (wr.width - 6) / CGFloat(journeys.count)
+    for (n, j) in shown.enumerated() {
+      let r = CGRect(x: wr.minX + CGFloat(n) * tileW + 4, y: wr.maxY - stripHeight, width: tileW - 8, height: stripHeight - 4)
+      let current = j.chapter == i && j.event == k
+      put("map-\(j.chapter)-\(j.event)", j.artifact.title, j.artifact.size, .artifact(j.artifact, current ? lu : 1, nil), in: r, opacity: current ? glide : 1, current: current)
+      if let p = previousUse, p.chapter == j.chapter, p.event == j.event { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
+    }
+    if let a = Artifacts.table[i]?[k], modal.contains(a.app) {
+      let r = area.insetBy(dx: area.width * 0.08, dy: area.height * 0.12)
+      let scale = min(r.width / a.size.width, r.height / a.size.height, 1)
+      let open = smooth(lu, 0, 0.08) * (1 - smooth(lu, 0.9, 1))
+      f.windows.append(Win(id: "modal-\(i)-\(k)", title: a.title, center: CGPoint(x: r.midX, y: r.midY), size: a.size,
+                           content: .artifact(a, lu, nil), opacity: open, scale: scale * (0.94 + 0.06 * open), topmost: true))
+      cursorTo = CGPoint(x: r.midX + a.size.width * scale * 0.15, y: r.midY + a.size.height * scale * 0.1)
+    }
+    // The cursor goes over to the app being used.
+    if let to = cursorTo, closing == 0 {
+      let from = cursorFrom ?? CGPoint(x: wr.midX, y: wr.maxY)
+      f.cursor = mix(from, to, smooth(lu, 0, 0.12))
     }
     if let n = Artifacts.notifications[i]?[k] {
       f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.9, 1)))
@@ -1475,8 +1531,8 @@ private struct WindowContentView: View {
       }
     case .darkMatter:
       Text("(you can't see me)").font(.system(size: 10).italic()).foregroundStyle(.white.opacity(0.3))
-    case .artifact(let a, let t):
-      ArtifactView(artifact: a, t: t)
+    case let .artifact(a, t, previous):
+      ArtifactView(artifact: a, t: t, previous: previous)
     case .earthBirth(let u):
       EarthBirthView(u: u)
     case let .weather11(k, lu):
