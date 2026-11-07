@@ -2993,14 +2993,14 @@ private struct DayTimeline: View {
           IdleHoverLabel(range: gap, idle: idle)
             .fixedSize()
             .overlay(alignment: .bottomLeading) { TooltipPointer().offset(x: hx - lx - TooltipPointer.size.width / 2, y: TooltipPointer.size.height) }
-            .offset(x: lx, y: -56)
+            .offset(x: lx, y: -31)  // over the time labels, pointer touching the bar
             .allowsHitTesting(false)
         } else if let hx = hoverX, let run = run(at: win.time(atX: hx)) {
           let lx = min(max(hx - 80, 0), geo.size.width - 160)
           HoverLabel(run: run, color: AppPalette.color(for: run.key, in: model.dayColors))
             .fixedSize()
             .overlay(alignment: .bottomLeading) { TooltipPointer().offset(x: hx - lx - TooltipPointer.size.width / 2, y: TooltipPointer.size.height) }
-            .offset(x: lx, y: -56)
+            .offset(x: lx, y: -31)  // over the time labels, pointer touching the bar
             .allowsHitTesting(false)
         }
       }
