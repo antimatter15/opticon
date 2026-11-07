@@ -985,8 +985,11 @@ final class PlaybackModel: ObservableObject {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Opticon Clips", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let url = dir.appendingPathComponent(clipName + ".mp4")
-    let range = clipRange, history = prologueClip
-    Task { await exportClip(range, history: history, crop: selection, to: url, copy: true) }
+    let range = clipRange, history = prologueClip, crop = selection
+    // Close right away, like any other copy; the video lands on the clipboard once it's exported
+    // (the task keeps the model alive after Playback closes).
+    Task { await exportClip(range, history: history, crop: crop, to: url, copy: true) }
+    dismiss?()
   }
 
   private var clipName: String {
