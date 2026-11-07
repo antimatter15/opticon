@@ -360,6 +360,57 @@ enum CosmicHistory {
     (1, 0.028, 0.005), (1500, 0.025, 0.01), (1800, 0.022, 0.02), (1900, 0.015, 0.035), (1950, 0.01, 0.05),
     (2000, 0.0075, 0.09), (2026, 0.007, 0.1),
   ]
+  /// What the universe's energy is in, `t` seconds after the Big Bang: radiation (light and
+  /// neutrinos, thinning as a⁻⁴), dark and ordinary matter (a⁻³) and dark energy (constant), with
+  /// today's shares from Planck 2018 (Ωr 9.1×10⁻⁵, Ωc 0.265, Ωb 0.049, ΩΛ 0.685) and the scale
+  /// factor a(t) from integrating the Friedmann equation.
+  static func cosmicBudget(seconds t: Double) -> (radiation: Double, darkMatter: Double, matter: Double, darkEnergy: Double) {
+    let a = scaleFactor(seconds: t)
+    let r = omegaR / (a * a * a * a), c = omegaC / (a * a * a), b = omegaB / (a * a * a), l = omegaL
+    let total = r + c + b + l
+    return (r / total, c / total, b / total, l / total)
+  }
+
+  static let omegaR = 9.1e-5, omegaC = 0.265, omegaB = 0.049, omegaL = 0.685
+  /// 1/H0 for H0 = 67.7 km/s/Mpc, in seconds (~14.4 billion years).
+  static let hubbleTime = 4.558e17
+
+  /// (log10 a, log10 t) from a = 10⁻¹⁵ to 1, for interpolating a(t).
+  private static let expansion: [(la: Double, lt: Double)] = {
+    var out: [(Double, Double)] = []
+    var t = 0.0
+    let n = 3000
+    var prev = 1e-15
+    // Radiation-dominated start: t = a² / (2 H0 √Ωr).
+    t = prev * prev / (2 * sqrt(omegaR)) * hubbleTime
+    for k in 0...n {
+      let la = -15 + 15 * Double(k) / Double(n)
+      let a = pow(10, la)
+      if k > 0 {
+        let mid = sqrt(a * prev)
+        let h = sqrt(omegaR / pow(mid, 4) + (omegaC + omegaB) / pow(mid, 3) + omegaL)
+        t += (a - prev) / (mid * h) * hubbleTime
+      }
+      out.append((la, log10(t)))
+      prev = a
+    }
+    return out
+  }()
+
+  static func scaleFactor(seconds t: Double) -> Double {
+    let lt = log10(max(t, 1e-30))
+    let e = expansion
+    if lt <= e[0].lt { return pow(10, e[0].la + (lt - e[0].lt) / 2) }  // a ∝ t^½
+    if lt >= e.last!.lt { return 1 }
+    var lo = 0, hi = e.count - 1
+    while hi - lo > 1 {
+      let mid = (lo + hi) / 2
+      if e[mid].lt <= lt { lo = mid } else { hi = mid }
+    }
+    let f = (lt - e[lo].lt) / max(1e-12, e[hi].lt - e[lo].lt)
+    return pow(10, e[lo].la + (e[hi].la - e[lo].la) * f)
+  }
+
   /// Ordinary matter by mass, `t` seconds after the Big Bang: free protons and neutrons in the first
   /// seconds (neutrons falling from half to ~1 in 7 as the universe cools and they decay), fused
   /// into helium in the first minutes (~75% hydrogen, ~25% helium, a trace of lithium), then the

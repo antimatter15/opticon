@@ -442,7 +442,7 @@ private enum WinContent {
   case gadget(Int, Int, Double)
 }
 
-enum ChartKind { case population, mammals, elements }
+enum ChartKind { case population, mammals, elements, cosmos }
 
 private extension Win {
   var onTop: Bool { paper || topmost }
@@ -541,7 +541,11 @@ private enum Scenes {
     // population too in the human era.
     let elements = i >= 1 && i < 10
     let mammals = i >= 15 && i <= CosmicPrologue.lastHistoryChapter
-    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (mammals || elements ? 1 : 0))
+    // And what the universe is made of (dark energy, dark matter, matter, radiation), from the
+    // first second until the charts of the human era take its place.
+    let cosmos = i >= 1 && !chapter.charts
+    let bottomTaken = elements || mammals
+    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (bottomTaken ? 1 : 0) + (cosmos ? 1 : 0))
     // As tall as what's written, no taller (easing to the new height as the next event comes in).
     let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
     let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
@@ -559,6 +563,11 @@ private enum Scenes {
     if mammals {
       f.windows.append(Win(id: "mammals", title: "Mammals by Weight", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
                            size: s.mammals.size, content: .chart(.mammals, ago), topmost: true))
+    }
+    if cosmos {
+      let cr = bottomTaken ? s.population : s.mammals
+      f.windows.append(Win(id: "cosmos", title: "What the Universe Is Made Of", center: CGPoint(x: cr.midX, y: cr.midY),
+                           size: cr.size, content: .chart(.cosmos, CosmicPrologue.time(at: p)), topmost: true))
     }
     if elements {
       f.windows.append(Win(id: "elements", title: "Elements by Mass", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
@@ -1655,6 +1664,8 @@ private struct WindowContentView: View {
       MammalPie(year: 2026 - ago)
     case .chart(.elements, let seconds):
       ElementsPie(seconds: seconds)
+    case .chart(.cosmos, let seconds):
+      CosmosPie(seconds: seconds)
     case .event(let symbol, let label, let accent):
       HStack(spacing: 10) {
         Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(accent).frame(width: 34)
@@ -1891,6 +1902,21 @@ private struct ElementsPie: View {
       ("Heavier elements", e.heavier, Color(red: 0.95, green: 0.4, blue: 0.35)),
     ] + (e.neutrons > 0 ? [("Free neutrons", e.neutrons, Color(white: 0.6))] : []),
              footer: seconds < 180 ? "Hydrogen nuclei are still bare protons" : "Of ordinary (not dark) matter")
+  }
+}
+
+/// The universe's energy by kind: radiation first, then matter (mostly dark), and now dark energy.
+private struct CosmosPie: View {
+  let seconds: Double
+
+  var body: some View {
+    let c = CosmicHistory.cosmicBudget(seconds: seconds)
+    PieChart(slices: [
+      ("Dark energy", c.darkEnergy, Color(red: 0.55, green: 0.4, blue: 0.95)),
+      ("Dark matter", c.darkMatter, Color(white: 0.45)),
+      ("Ordinary matter", c.matter, Color(red: 0.45, green: 0.65, blue: 1)),
+      ("Radiation", c.radiation, Color(red: 1, green: 0.85, blue: 0.4)),
+    ], footer: "Share of all the energy there is")
   }
 }
 

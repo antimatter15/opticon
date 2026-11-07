@@ -160,4 +160,21 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertEqual(size.width, 720, accuracy: 2)  // half of 1440 (drawn at 2×)
     try? FileManager.default.removeItem(at: url)
   }
+
+  /// The universe's energy budget: radiation first, matter by ~50,000 years, dark energy now.
+  func testCosmicBudget() {
+    let yr = 3.15576e7
+    let early = CosmicHistory.cosmicBudget(seconds: 1)
+    XCTAssertGreaterThan(early.radiation, 0.99)
+    // Matter and radiation equal around 50,000 years.
+    let eq = CosmicHistory.cosmicBudget(seconds: 5.1e4 * yr)
+    XCTAssertEqual(eq.radiation, eq.matter + eq.darkMatter, accuracy: 0.1)
+    let now = CosmicHistory.cosmicBudget(seconds: 13.787e9 * yr)
+    XCTAssertEqual(now.darkEnergy, 0.685, accuracy: 0.01)
+    XCTAssertEqual(now.darkMatter, 0.265, accuracy: 0.01)
+    XCTAssertEqual(CosmicHistory.scaleFactor(seconds: 13.787e9 * yr), 1, accuracy: 0.02)
+    // Dark energy overtakes matter after the Sun formed (~9.8 billion years).
+    let sun = CosmicHistory.cosmicBudget(seconds: 9.2e9 * yr)
+    XCTAssertLessThan(sun.darkEnergy, sun.darkMatter + sun.matter)
+  }
 }

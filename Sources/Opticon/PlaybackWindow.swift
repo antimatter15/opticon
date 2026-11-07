@@ -3529,13 +3529,13 @@ private struct TimeLabels: View {
   private static let dayFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "EEE MMM d"; return f }()
 }
 
-/// Positive = back in time. Vertical: scroll up goes back. A horizontal trackpad swipe drags the
-/// timeline strip under the fixed playhead: swiping right pulls earlier time into the middle.
-/// A plain mouse wheel with ⇧ held arrives as horizontal but should behave like the vertical
-/// wheel, so it's left as is.
+/// Positive = back in time. Vertical: scroll down goes back, up goes forward. A horizontal
+/// trackpad swipe drags the timeline strip under the fixed playhead: swiping right pulls earlier
+/// time into the middle. A plain mouse wheel with ⇧ held arrives as horizontal but should behave
+/// like the vertical wheel, so it's flipped the same way.
 func playbackDelta(dy: CGFloat, dx: CGFloat, precise: Bool) -> CGFloat {
-  if abs(dy) >= abs(dx) { return dy }
-  return dx
+  if abs(dy) >= abs(dx) { return -dy }
+  return precise ? dx : -dx
 }
 
 /// App icons by bundle ID, looked up once each (nil for apps that aren't installed).

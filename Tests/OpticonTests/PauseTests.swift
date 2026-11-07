@@ -32,8 +32,9 @@ final class PauseTests: XCTestCase {
   }
 
   func testPlaybackDeltaDirections() {
-    XCTAssertGreaterThan(playbackDelta(dy: 5, dx: 0, precise: true), 0)    // scroll up → back
+    XCTAssertGreaterThan(playbackDelta(dy: -5, dx: 0, precise: true), 0)   // scroll down → back
+    XCTAssertLessThan(playbackDelta(dy: 5, dx: 0, precise: true), 0)       // scroll up → forward
     XCTAssertGreaterThan(playbackDelta(dy: 0, dx: 5, precise: true), 0)    // trackpad swipe right drags the strip right → back
-    XCTAssertGreaterThan(playbackDelta(dy: 0, dx: 5, precise: false), 0)   // ⇧ + wheel up → back
+    XCTAssertGreaterThan(playbackDelta(dy: 0, dx: -5, precise: false), 0)  // ⇧ + wheel down → back
   }
 }
