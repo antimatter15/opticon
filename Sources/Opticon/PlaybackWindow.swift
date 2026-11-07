@@ -1396,6 +1396,10 @@ struct PlaybackView: View {
       }
       .animation(.easeOut(duration: 0.12), value: model.hasShownFrame)
 
+      // A dark vignette around the recording's edges: you're in Playback, not looking at the live
+      // screen. Under the controls, so it doesn't dim the timeline along the bottom.
+      PlaybackEdgeGlow()
+
       VStack(spacing: 0) {
         HStack(alignment: .top, spacing: 12) {
           // Close at the far left; bookmarks and delete stay at the right.
@@ -1448,7 +1452,8 @@ struct PlaybackView: View {
                 SearchPanel(model: model, close: close)
                   .frame(width: 600)
               }
-              .padding(.bottom, model.bookmarks == nil ? hudHeight + 12 : 0)
+              .padding(.horizontal, 40)
+              .padding(.bottom, model.bookmarks == nil ? hudHeight + 16 : 28)
               if !model.timelineHidden && model.bookmarks == nil {
                 PlaybackHUD(model: model, showCalendar: showCalendar)
                   .background(GeometryReader { g in
@@ -1460,12 +1465,10 @@ struct PlaybackView: View {
               } else if model.timelineHidden && model.bookmarks == nil {
                 // Tucked away for a search match: a nub at the bottom brings it back.
                 ChromeNub(model: model, help: "Show the timeline") { model.showTimelineAnyway() }
-                  .offset(y: 18)  // as low as the nub for a selection (10 pt from the bottom)
+                  .padding(.bottom, 10)  // as low as the nub for a selection
                   .transition(.move(edge: .bottom).combined(with: .opacity))
               }
             }
-            .padding(.horizontal, 40)
-            .padding(.bottom, 28)
             .transition(.move(edge: .bottom).combined(with: .opacity))
           }
         }
@@ -1486,9 +1489,6 @@ struct PlaybackView: View {
         TranscriptCard(model: model, lines: model.transcript(around: t), focus: t)
           .transition(.opacity.combined(with: .scale(scale: 0.98)))
       }
-
-      // A soft, slowly moving glow around the screen's edge: you're in Playback, not looking at the live screen.
-      PlaybackEdgeGlow()
     }
     .environment(\.colorScheme, .dark)
   }
@@ -2512,41 +2512,29 @@ private struct PlaybackHUD: View {
   }
 
   var body: some View {
-    VStack(spacing: 10) {
-      // The date/time row shares the strip above the timeline with the tooltip, which is drawn
-      // over it (the timeline comes later in the stack).
-      ZStack(alignment: .topLeading) {
-        if let t = model.currentTime {
-          timeRow(t)
-            .frame(height: 24)
-            .offset(y: -6)  // level with the tooltip
-            .zIndex(showCalendar ? 1 : 0)
-        }
+    // Full bleed along the bottom of the screen: the date/time row, the time labels, then the bar
+    // itself against the screen's edge. The date/time row shares its strip with the timeline's
+    // tooltip, which is drawn over it (the timeline comes later in the stack).
+    ZStack(alignment: .topLeading) {
+      if let t = model.currentTime {
+        timeRow(t)
+          .frame(height: 24)
+          .padding(.horizontal, 16)
+          .offset(y: -6)  // level with the tooltip
+          .zIndex(showCalendar ? 1 : 0)
+      }
+      VStack(spacing: 2) {
+        TimeLabels(model: model)
+          .frame(height: 12)
         DayTimeline(model: model)
           .frame(height: 34)
-          .padding(.top, Self.labelLane)
       }
-      TimeLabels(model: model)
-        .frame(height: 12)
-      HStack(alignment: .firstTextBaseline, spacing: 14) {
-        AppLegend(items: Array(model.dayLegend.prefix(8)), colors: model.dayColors,
-                  idle: dayIdleTotal)
-        Text("Drag to select · ⇧-drag timeline for a clip · Pinch to zoom · Esc to close")
-          .font(.system(size: 11))
-          .foregroundStyle(.tertiary)
-          .fixedSize()
-      }
+      .padding(.top, Self.labelLane)
     }
-    .padding(16)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-  }
-
-  /// Idle time within the shown day (the loaded stretches reach a little into the next and previous).
-  private var dayIdleTotal: TimeInterval {
-    let cal = Calendar.current, start = cal.startOfDay(for: model.currentTime ?? Date())
-    let lo = start.timeIntervalSince1970
-    let hi = (cal.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)).timeIntervalSince1970
-    return model.dayIdle.reduce(0) { $0 + max(0, min(hi, $1.upperBound) - max(lo, $1.lowerBound)) }
+    .padding(.top, 12)
+    .frame(maxWidth: .infinity)
+    .background(.ultraThinMaterial)
+    .help("Drag to scrub · ⇧-drag for a clip · Pinch to zoom")
   }
 
   private func timeRow(_ t: Date) -> some View {
@@ -2867,7 +2855,7 @@ private struct DayTimeline: View {
       }
       ZStack(alignment: .leading) {
         if lumps.isEmpty {
-          RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08))
+          Rectangle().fill(Color.white.opacity(0.08))
         } else {
           Canvas { ctx, size in ctx.fill(lumpPath(size), with: .color(Color.white.opacity(0.08))) }
             .allowsHitTesting(false)
@@ -2933,7 +2921,6 @@ private struct DayTimeline: View {
             }
           }
           .frame(width: max(0, geo.size.width - x(fs)))
-          .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 6, topTrailingRadius: 6))
           .offset(x: x(fs))
           .allowsHitTesting(false)
           Rectangle().fill(Color.white.opacity(0.5)).frame(width: 1)
@@ -2945,7 +2932,7 @@ private struct DayTimeline: View {
         ForEach(win.marks(), id: \.self) { m in
           let onHour = Calendar.current.component(.minute, from: Date(timeIntervalSince1970: m)) == 0
           Rectangle().fill(Color.white.opacity(onHour ? 0.3 : 0.15)).frame(width: 1, height: onHour ? 12 : 6)
-            .offset(x: x(m), y: onHour ? 11 : 14)
+            .offset(x: x(m), y: onHour ? -11 : -14)
             .allowsHitTesting(false)
         }
         ForEach(win.midnights(), id: \.self) { m in
@@ -3006,14 +2993,14 @@ private struct DayTimeline: View {
           IdleHoverLabel(range: gap, idle: idle)
             .fixedSize()
             .overlay(alignment: .bottomLeading) { TooltipPointer().offset(x: hx - lx - TooltipPointer.size.width / 2, y: TooltipPointer.size.height) }
-            .offset(x: lx, y: -42)
+            .offset(x: lx, y: -56)
             .allowsHitTesting(false)
         } else if let hx = hoverX, let run = run(at: win.time(atX: hx)) {
           let lx = min(max(hx - 80, 0), geo.size.width - 160)
           HoverLabel(run: run, color: AppPalette.color(for: run.key, in: model.dayColors))
             .fixedSize()
             .overlay(alignment: .bottomLeading) { TooltipPointer().offset(x: hx - lx - TooltipPointer.size.width / 2, y: TooltipPointer.size.height) }
-            .offset(x: lx, y: -42)
+            .offset(x: lx, y: -56)
             .allowsHitTesting(false)
         }
       }
