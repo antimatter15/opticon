@@ -1489,11 +1489,13 @@ struct DioramaMap: View {
     let land = Color(red: 0.5, green: 0.55, blue: 0.35)
     if human {
       ctx.fill(g.path(Self.present), with: .color(land))
-    } else if let (a, b, f) = slices {
-      var layer = ctx
-      layer.opacity = known ? 1 : 0.3
-      layer.fill(g.path(a.pieces), with: .color(land.opacity(1 - f * 0.85)))
-      if f > 0.02 { layer.fill(g.path(b.pieces), with: .color(land.opacity(f))) }
+    } else if slices != nil {
+      // Sampled from the reconstructed land masks, blending between slices as time moves.
+      let px = Int(r * 2)
+      if let img = PaleoCoastlines.globeImage(ma: ma, view: g.view, east: g.east, north: g.north, size: px,
+                                              color: (0.5, 0.55, 0.35), opacity: known ? 1 : 0.3) {
+        ctx.draw(Image(decorative: img, scale: 1), in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+      }
     }
 
     // Ice, impacts, routes, empires, plagues, places.

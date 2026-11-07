@@ -63,4 +63,20 @@ final class CosmicPrologueTests: XCTestCase {
       }
     }
   }
+
+  func testReconstructedCoastlinesLoad() {
+    let slices = PaleoCoastlines.slices
+    XCTAssertEqual(slices.first?.ma, 0)
+    XCTAssertEqual(slices.last?.ma, 1000)
+    XCTAssertGreaterThan(slices.count, 40)
+    XCTAssertTrue(slices.allSatisfy { $0.mask.contains(1) })
+    // Today: London's on land, the middle of the Pacific isn't.
+    XCTAssertGreaterThan(PaleoCoastlines.land(slices[0], lon: 0, lat: 52), 0.5)
+    XCTAssertLessThan(PaleoCoastlines.land(slices[0], lon: -150, lat: 0), 0.5)
+    // A point between slices is between them.
+    let (a, b, f) = PaleoCoastlines.around(330)!
+    XCTAssertEqual(a.ma, 320)
+    XCTAssertEqual(b.ma, 340)
+    XCTAssertEqual(f, 0.5, accuracy: 1e-9)
+  }
 }
