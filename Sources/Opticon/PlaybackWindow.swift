@@ -220,44 +220,15 @@ final class PlaybackModel: ObservableObject {
   /// `CosmicPrologue`'s axis), or nil while showing recordings. Scrolling back past the first frame
   /// goes here; scrolling forward past its end comes back to the first frame.
   @Published private(set) var prologue: Double?
-  private var prologueTask: Task<Void, Never>?
 
   func setPrologue(_ p: Double) {
     if p > CosmicPrologue.end {
       guard !frames.isEmpty else { prologue = CosmicPrologue.end; return }
-      stopPrologue()
       prologue = nil
       seek(to: 0)
     } else {
       prologue = max(0, p)
     }
-  }
-
-  /// Plays the prologue from the Big Bang to the welcome card, about a minute; any scrolling stops it.
-  func playPrologue() {
-    stopPrologue()
-    prologue = 0
-    prologueTask = Task { [weak self] in
-      var last = Date()
-      while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: 16_000_000)
-        guard let self, let p = self.prologue else { return }
-        let now = Date()
-        let dt = now.timeIntervalSince(last)
-        last = now
-        // Faster through the gap of 4.6 billion years with nothing in it.
-        let (i, _) = CosmicPrologue.locate(p)
-        let speed = CosmicPrologue.chapters[i].isGap ? 3.0 : 1.7
-        let next = min(CosmicPrologue.epoch, p + dt * speed)
-        self.prologue = next
-        if next >= CosmicPrologue.epoch { return }
-      }
-    }
-  }
-
-  func stopPrologue() {
-    prologueTask?.cancel()
-    prologueTask = nil
   }
 
   /// Fully zoomed out, the timeline spans about a week of active time (the week up to the shown day).
@@ -350,10 +321,7 @@ final class PlaybackModel: ObservableObject {
 
   func seek(to index: Int) {
     guard !frames.isEmpty else { return }
-    if prologue != nil {
-      stopPrologue()
-      prologue = nil
-    }
+    if prologue != nil { prologue = nil }
     let clamped = min(max(0, index), frames.count - 1)
     // A selection belongs to the frame it was drawn on.
     if clamped != position { selection = nil }
@@ -391,7 +359,6 @@ final class PlaybackModel: ObservableObject {
   /// Positive delta moves back in time.
   func scroll(delta: CGFloat, precise: Bool) {
     if let p = prologue {
-      stopPrologue()
       scrollAccumulator = 0
       setPrologue(p - Double(delta) * (precise ? 0.025 : 0.5))
       return
@@ -1478,7 +1445,7 @@ struct PlaybackView: View {
           .transition(.opacity)
         let card = CosmicPrologue.cardOpacity(p)
         if card > 0 {
-          PrologueWelcomeCard(play: { model.playPrologue() }, close: close)
+          PrologueWelcomeCard()
             .scaleEffect(0.96 + 0.04 * card)
             .opacity(card)
             .offset(y: -40)

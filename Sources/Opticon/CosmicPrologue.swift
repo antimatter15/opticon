@@ -39,6 +39,60 @@ enum CosmicPrologue {
     Chapter(title: "Opticon is set up", mark: "", color: .accentColor, length: 5, from: ageSeconds, to: ageSeconds),
   ]
 
+  /// What the notepad on the right says during each chapter.
+  static let articles: [String] = [
+    """
+    About 13.8 billion years ago, everything we can see today was packed into a space far smaller than an atom, unimaginably hot and dense. Then it began to expand.
+
+    In the first sliver of a second, space itself swelled enormously (cosmic inflation), smoothing everything out and stretching tiny quantum ripples into the seeds of every galaxy to come.
+    """,
+    """
+    For the first millionth of a second, the universe was a seething soup of quarks and gluons, far too hot for anything to hold together.
+
+    As it expanded and cooled, the strong force bound quarks into threes: two up and one down make a proton; one up and two down make a neutron. Each trio carries one of each "color" charge: red, green and blue.
+    """,
+    """
+    Between about ten seconds and twenty minutes after the Big Bang, the whole universe was a nuclear reactor.
+
+    Protons and neutrons fused into deuterium, and deuterium into helium-4, until expansion cooled things too much to go on. Almost every neutron ended up in helium. The result was about 75% hydrogen and 25% helium by mass, with a trace of lithium: the same mix we find in the oldest stars today.
+    """,
+    """
+    For 380,000 years the universe was a glowing fog of nuclei and free electrons. Light couldn't get far before bouncing off an electron.
+
+    Once it cooled to about 3,000 degrees, electrons settled around nuclei, forming the first neutral atoms. The fog cleared and light streamed free. That light is still arriving, stretched into microwaves: the cosmic microwave background.
+    """,
+    """
+    With the fog gone, there was nothing left to shine. For about a hundred million years the universe was dark, filled with cooling hydrogen and helium.
+
+    But dark matter, which doesn't interact with light at all, was quietly at work. Its gravity pulled the slightly denser regions into clumps, dragging the gas along with it.
+    """,
+    """
+    Around 100 to 200 million years after the Big Bang, gas in the densest clumps collapsed until it was hot enough to fuse hydrogen, and the first stars switched on.
+
+    These Population III stars were made only of hydrogen and helium and were likely enormous, perhaps hundreds of times the mass of the Sun. They lived fast and died in huge supernovae, scattering the first carbon, oxygen, silicon and iron into space.
+    """,
+    """
+    Ultraviolet light from the first stars and galaxies was energetic enough to strip the electrons off the hydrogen around them again.
+
+    Bubbles of ionized gas grew around each galaxy and merged, and by about a billion years after the Big Bang they filled the universe. The last of the neutral hydrogen fog between galaxies was gone.
+    """,
+    """
+    Galaxies grew by drawing in gas and swallowing smaller galaxies. Ours began forming more than 13 billion years ago.
+
+    Its past is written in streams of stars: about 10 billion years ago it merged with a dwarf galaxy astronomers call Gaia–Enceladus, and it is still pulling in the Sagittarius dwarf today. Its thin spiral disk took shape over the billions of years in between.
+    """,
+    """
+    Stars are element factories. They fuse light elements into heavier ones, and when they die, gently as planetary nebulae or violently as supernovae, they give that material back to space.
+
+    New stars form from the enriched gas, and the cycle repeats. Generation after generation (with help from colliding neutron stars, for elements like gold), the galaxy filled up with carbon, oxygen, iron and the rest of the periodic table.
+    """,
+    """
+    About 4.6 billion years ago, a cloud of gas and dust in the Milky Way collapsed, possibly squeezed by the shockwave of a nearby supernova.
+
+    Most of it fell to the center and ignited as the Sun. The rest flattened into a spinning disk, where dust stuck together into pebbles, rocks and eventually planets, including a small rocky one, third from the Sun.
+    """,
+  ]
+
   static let starts: [Double] = {
     var out: [Double] = [], at = 0.0
     for c in chapters { out.append(at); at += c.length }
@@ -166,6 +220,7 @@ private enum WinContent {
   case periodic(Int)
   case text(String, String)
   case darkMatter
+  case notes(String, String)
 }
 
 private struct Win: Identifiable {
@@ -178,6 +233,8 @@ private struct Win: Identifiable {
   var scale = 1.0
   var glow: Color?
   var dashed = false
+  /// A light, paper-like window (the notepad).
+  var paper = false
 }
 
 private struct Note {
@@ -212,13 +269,30 @@ private struct SceneFrame {
 /// and the timeline.
 private struct Stage {
   let size: CGSize
-  var area: CGRect { CGRect(x: 40, y: 56, width: size.width - 80, height: max(100, size.height - 56 - 170)) }
+  static let notesWidth: CGFloat = 340
+  var area: CGRect { CGRect(x: 40, y: 56, width: max(200, size.width - 80 - Self.notesWidth - 24), height: max(100, size.height - 56 - 170)) }
+  /// The notepad: down the right side, below where notifications appear.
+  var notes: CGRect {
+    let top: CGFloat = 132
+    return CGRect(x: size.width - Self.notesWidth - 28, y: top, width: Self.notesWidth, height: min(400, max(160, area.maxY - top)))
+  }
   func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height) }
   var center: CGPoint { p(0.5, 0.5) }
 }
 
 private enum Scenes {
   static func frame(_ i: Int, _ u: Double, _ s: Stage, clock: String) -> SceneFrame {
+    var f = scene(i, u, s)
+    if i < CosmicPrologue.articles.count {
+      let r = s.notes
+      f.windows.append(Win(id: "notes", title: "Notes — \(CosmicPrologue.chapters[i].title)", center: CGPoint(x: r.midX, y: r.midY),
+                           size: r.size, content: .notes(CosmicPrologue.chapters[i].title, CosmicPrologue.articles[i]),
+                           opacity: i == 0 ? smooth(u, 0.04, 0.14) : 1, paper: true))
+    }
+    return f
+  }
+
+  static func scene(_ i: Int, _ u: Double, _ s: Stage) -> SceneFrame {
     switch i {
     case 0: return bigBang(u, s)
     case 1: return hadrons(u, s)
@@ -725,7 +799,7 @@ private struct SceneLayer: View {
         }
         .compositingGroup()
       }
-      ForEach(frame.windows) { w in
+      ForEach(frame.windows.filter { !$0.paper }) { w in
         DesktopWindow(win: w).position(w.center)
       }
       if frame.fog > 0 || frame.photons != nil {
@@ -737,6 +811,10 @@ private struct SceneLayer: View {
       }
       if let b = frame.bang { BigBangDot(u: b, size: stage.size) }
       if frame.flash > 0 { Color.white.opacity(frame.flash) }
+      // The notepad stays readable over the fog and flashes.
+      ForEach(frame.windows.filter(\.paper)) { w in
+        DesktopWindow(win: w).position(w.center)
+      }
       if let n = frame.note { NoteBanner(note: n).position(x: stage.size.width - 200 + (1 - n.shown) * 420, y: 80) }
       FakeMenuBar(app: frame.app, clock: clock, width: stage.size.width).opacity(frame.menu)
       if let c = frame.cursor { FakeCursor(wait: frame.waitCursor).position(x: c.x + 8, y: c.y + 10) }
@@ -876,15 +954,16 @@ private struct DesktopWindow: View {
         }
         .frame(height: 9)
         .padding(.horizontal, 9)
-        Text(win.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1).padding(.horizontal, 40)
+        Text(win.title).font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(win.paper ? Color.black.opacity(0.7) : .white.opacity(0.85)).lineLimit(1).padding(.leading, 50).padding(.trailing, 10)
       }
       .frame(height: 22)
-      .background(Color(white: 0.22))
+      .background(win.paper ? Color(white: 0.9) : Color(white: 0.22))
       WindowContentView(content: win.content)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
     }
-    .background(win.dashed ? Color(white: 0.06).opacity(0.5) : Color(white: 0.12))
+    .background(win.paper ? Color(red: 1, green: 0.99, blue: 0.95) : win.dashed ? Color(white: 0.06).opacity(0.5) : Color(white: 0.12))
     .clipShape(RoundedRectangle(cornerRadius: 10))
     .overlay(
       RoundedRectangle(cornerRadius: 10)
@@ -966,6 +1045,14 @@ private struct WindowContentView: View {
       }
     case .darkMatter:
       Text("(you can't see me)").font(.system(size: 10).italic()).foregroundStyle(.white.opacity(0.3))
+    case .notes(let title, let body):
+      VStack(alignment: .leading, spacing: 12) {
+        Text(title).font(.system(size: 18, weight: .bold, design: .serif))
+        Text(body).font(.system(size: 13.5, design: .serif)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+      }
+      .foregroundStyle(Color(white: 0.13))
+      .padding(18)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
   }
 }
@@ -1042,9 +1129,6 @@ private struct GalaxyDrawing: View {
 
 /// At the start of your recordings: setup is done, and how to get in and out of Playback.
 struct PrologueWelcomeCard: View {
-  let play: () -> Void
-  let close: () -> Void
-
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
       HStack(spacing: 14) {
@@ -1059,16 +1143,8 @@ struct PrologueWelcomeCard: View {
                   text: "To open Playback, hold Shift-Command and scroll horizontally on the trackpad.")
       instruction(keys: ["esc"], extra: nil, text: "Press Esc to leave Playback.")
       Divider().overlay(Color.white.opacity(0.08))
-      HStack(spacing: 10) {
-        Text("This is where your recordings begin. Scroll back to see how we got here.")
-          .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        Spacer(minLength: 8)
-        Button(action: play) { Label("Play from the Big Bang", systemImage: "play.fill") }
-          .buttonStyle(.bordered)
-        Button("Done", action: close)
-          .buttonStyle(.borderedProminent)
-      }
-      .controlSize(.large)
+      Text("This is where your recordings begin. Scroll back to see how we got here.")
+        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
     .padding(26)
     .frame(width: 600)
@@ -1207,7 +1283,7 @@ struct PrologueTimeline: View {
     }
     .gesture(DragGesture(minimumDistance: 0)
       .onChanged { v in
-        if dragStart == nil { dragStart = p; model.stopPrologue() }
+        if dragStart == nil { dragStart = p }
         guard panned || abs(v.translation.width) >= 3, let p0 = dragStart else { return }
         panned = true
         model.setPrologue(p0 - Double(v.translation.width / max(1, w)) * Self.span)
