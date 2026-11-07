@@ -1250,6 +1250,19 @@ final class PlaybackPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
+  /// Playback's own shortcuts come first: with the search field focused (a search typed, then a
+  /// region or range picked), ⌘C would otherwise go to the Edit menu's Copy and copy the field's
+  /// text instead. When there's nothing of Playback's to act on, onKey declines and the field copies.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if event.type == .keyDown, event.modifierFlags.contains(.command),
+      ["c", "s", "b", "f"].contains(event.charactersIgnoringModifiers?.lowercased() ?? ""),
+      onKey?(event) == true
+    {
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+
   // Catch scrolls before SwiftUI sees them, wherever the cursor is in the panel.
   override func sendEvent(_ event: NSEvent) {
     if event.type == .magnify {
