@@ -1370,6 +1370,8 @@ struct PlaybackView: View {
   /// Start with the date's calendar open (for screenshots).
   var showCalendar = false
   @State private var hudHeight: CGFloat = 150
+  /// The timeline has slid up into place since Playback opened (it starts below the screen's edge).
+  @State private var timelineEntered = false
 
   var body: some View {
     ZStack {
@@ -1461,6 +1463,12 @@ struct PlaybackView: View {
                       .onAppear { hudHeight = g.size.height }
                       .onChange(of: g.size.height) { _, h in hudHeight = h }
                   })
+                  // Opening Playback: the timeline slides up from the bottom edge.
+                  .offset(y: timelineEntered ? 0 : hudHeight + 20)
+                  .onAppear {
+                    guard !timelineEntered else { return }
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.88)) { timelineEntered = true }
+                  }
                   .transition(.move(edge: .bottom).combined(with: .opacity))
               } else if model.timelineHidden && model.bookmarks == nil {
                 // Tucked away for a search match: a nub at the bottom brings it back.
