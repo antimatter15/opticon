@@ -442,7 +442,7 @@ private enum WinContent {
   case gadget(Int, Int, Double)
 }
 
-enum ChartKind { case population, mammals }
+enum ChartKind { case population, mammals, elements }
 
 private extension Win {
   var onTop: Bool { paper || topmost }
@@ -537,9 +537,11 @@ private enum Scenes {
     // Not during the Big Bang itself (just the dot in the dark), nor on the welcome card.
     guard i > 0, !chapter.events.isEmpty else { return f }
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
-    // Mammal biomass from the age of mammals on; world population too in the human era.
+    // The elements until the Earth and Moon; mammal biomass from the age of mammals on; world
+    // population too in the human era.
+    let elements = i >= 1 && i < 10
     let mammals = i >= 15 && i <= CosmicPrologue.lastHistoryChapter
-    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (mammals ? 1 : 0))
+    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (mammals || elements ? 1 : 0))
     // As tall as what's written, no taller (easing to the new height as the next event comes in).
     let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
     let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
@@ -557,6 +559,10 @@ private enum Scenes {
     if mammals {
       f.windows.append(Win(id: "mammals", title: "Mammals by Weight", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
                            size: s.mammals.size, content: .chart(.mammals, ago), topmost: true))
+    }
+    if elements {
+      f.windows.append(Win(id: "elements", title: "Elements by Mass", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
+                           size: s.mammals.size, content: .chart(.elements, CosmicPrologue.time(at: p)), topmost: true))
     }
     return f
   }
@@ -1647,6 +1653,8 @@ private struct WindowContentView: View {
       ChartContent(ago: ago)
     case .chart(.mammals, let ago):
       MammalPie(year: 2026 - ago)
+    case .chart(.elements, let seconds):
+      ElementsPie(seconds: seconds)
     case .event(let symbol, let label, let accent):
       HStack(spacing: 10) {
         Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(accent).frame(width: 34)
@@ -1862,11 +1870,41 @@ private struct MammalPie: View {
   var body: some View {
     let m = CosmicHistory.mammalBiomass(year: year)
     let total = max(1e-12, m.hominids + m.livestock + m.wild)
-    let slices: [(String, Double, Color)] = [
+    PieChart(slices: [
       ("Wild", m.wild / total, Color(red: 0.35, green: 0.8, blue: 0.45)),
       ("Livestock", m.livestock / total, Color(red: 1, green: 0.6, blue: 0.3)),
       ("Hominids", m.hominids / total, Color.cyan),
-    ]
+    ], footer: String(format: "%.3f Gt of carbon in all", total))
+  }
+}
+
+/// Ordinary matter by mass: free protons and neutrons, then hydrogen and helium, then the heavier
+/// elements stars make.
+private struct ElementsPie: View {
+  let seconds: Double
+
+  var body: some View {
+    let e = CosmicHistory.elements(seconds: seconds)
+    PieChart(slices: [
+      ("Hydrogen", e.hydrogen, Color(red: 0.45, green: 0.65, blue: 1)),
+      ("Helium", e.helium, Color(red: 1, green: 0.82, blue: 0.35)),
+      ("Heavier elements", e.heavier, Color(red: 0.95, green: 0.4, blue: 0.35)),
+    ] + (e.neutrons > 0 ? [("Free neutrons", e.neutrons, Color(white: 0.6))] : []),
+             footer: seconds < 180 ? "Hydrogen nuclei are still bare protons" : "Of ordinary (not dark) matter")
+  }
+}
+
+/// A pie and its legend, with each slice's share.
+private struct PieChart: View {
+  let slices: [(String, Double, Color)]
+  let footer: String
+
+  private func percent(_ v: Double) -> String {
+    v >= 0.995 ? "100%" : v >= 0.095 ? "\(Int((v * 100).rounded()))%" : v >= 0.001 ? String(format: "%.1f%%", v * 100)
+      : v > 0 ? "<0.1%" : "—"
+  }
+
+  var body: some View {
     HStack(spacing: 14) {
       Canvas { ctx, size in
         let r = min(size.width, size.height) / 2
@@ -1890,11 +1928,10 @@ private struct MammalPie: View {
             RoundedRectangle(cornerRadius: 2).fill(s.2).frame(width: 10, height: 10)
             Text(s.0).font(.system(size: 11)).foregroundStyle(.white.opacity(0.85))
             Spacer()
-            Text(s.1 >= 0.995 ? "100%" : s.1 <= 0 ? "—" : s.1 < 0.01 ? "<1%" : "\(Int((s.1 * 100).rounded()))%")
-              .font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+            Text(percent(s.1)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
           }
         }
-        Text(String(format: "%.3f Gt of carbon in all", total)).font(.system(size: 9).monospacedDigit()).foregroundStyle(.white.opacity(0.45))
+        Text(footer).font(.system(size: 9).monospacedDigit()).foregroundStyle(.white.opacity(0.45))
       }
     }
     .padding(.horizontal, 14).padding(.vertical, 8)

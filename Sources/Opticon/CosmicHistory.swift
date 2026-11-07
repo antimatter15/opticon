@@ -360,6 +360,38 @@ enum CosmicHistory {
     (1, 0.028, 0.005), (1500, 0.025, 0.01), (1800, 0.022, 0.02), (1900, 0.015, 0.035), (1950, 0.01, 0.05),
     (2000, 0.0075, 0.09), (2026, 0.007, 0.1),
   ]
+  /// Ordinary matter by mass, `t` seconds after the Big Bang: free protons and neutrons in the first
+  /// seconds (neutrons falling from half to ~1 in 7 as the universe cools and they decay), fused
+  /// into helium in the first minutes (~75% hydrogen, ~25% helium, a trace of lithium), then the
+  /// heavier elements stars make, up to the mix the Sun was born from (protosolar: X 0.715,
+  /// Y 0.270, Z 0.0142; Asplund et al. 2009). Helium rises with them (ΔY/ΔZ ≈ 1.6).
+  static func elements(seconds t: Double) -> (hydrogen: Double, helium: Double, heavier: Double, neutrons: Double) {
+    let lg = { (x: Double, a: Double, b: Double) in min(1, max(0, (log10(max(x, 1e-30)) - log10(a)) / (log10(b) - log10(a)))) }
+    if t < 1 {
+      let n = 0.5 - 0.36 * lg(t, 1e-6, 1)
+      return (1 - n, 0, 0, n)
+    }
+    if t < 180 {
+      let n = 0.14 - 0.015 * lg(t, 1, 180)
+      return (1 - n, 0, 0, n)
+    }
+    if t < 1200 {
+      let f = lg(t, 180, 1200)
+      let he = 0.247 * f, n = 0.125 * (1 - f)
+      return (1 - he - n, he, 0, n)
+    }
+    let years = t / 3.15576e7
+    let points: [(Double, Double)] = [(1e8, 0), (1.8e8, 1e-7), (5e8, 1e-4), (2e9, 0.002), (9.2e9, 0.0142)]
+    var z = 0.0
+    if years >= points.last!.0 { z = points.last!.1 }
+    for (a, b) in zip(points, points.dropFirst()) where years >= a.0 && years < b.0 {
+      let f = lg(years, a.0, b.0)
+      z = a.1 <= 0 ? b.1 * f : exp(log(a.1) + (log(b.1) - log(a.1)) * f)
+    }
+    let he = 0.247 + 1.6 * z
+    return (1 - he - z, he, z, 0)
+  }
+
   /// Carbon in an average person (kg): ~0.06 Gt C over ~7.6 billion people.
   static let humanCarbonKg = 7.9
 

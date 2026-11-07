@@ -123,7 +123,7 @@ enum Artifact {
     case .music: return CGSize(width: 520, height: 300)
     case .voiceMemo: return CGSize(width: 440, height: 260)
     case .diff: return CGSize(width: 640, height: 400)
-    case .xtinction: return CGSize(width: 560, height: 560)
+    case .xtinction: return CGSize(width: 640, height: 720)  // the whole height of the scene (scaled to fit)
     case .reminders: return CGSize(width: 360, height: 360)
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
@@ -1001,7 +1001,7 @@ struct XtinctionApp: View {
       let step = 0.6 / Double(max(1, mine.count))
       return ease(t, 0.1 + step * Double(j), 0.1 + step * Double(j) + 0.08)
     }
-    let view: CGFloat = 440
+    let view: CGFloat = 600
     let height = posts.indices.reduce(CGFloat(0)) { $0 + posts[$1].height * CGFloat(shown($1)) }
     let scroll = max(0, height - view)
     return VStack(spacing: 0) {
