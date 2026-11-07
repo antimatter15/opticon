@@ -275,31 +275,35 @@ enum Artifacts {
       1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
       2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
       3: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
-      6: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
-      7: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
       5: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
         "\\nabla \\cdot \\mathbf{E} = \\rho / \\varepsilon_0",
         "\\nabla \\cdot \\mathbf{B} = 0",
         "\\nabla \\times \\mathbf{E} = -\\partial_t \\mathbf{B}",
         "\\nabla \\times \\mathbf{B} = \\mu_0 \\mathbf{J} + \\mu_0 \\varepsilon_0 \\partial_t \\mathbf{E}",
       ], ["∇ · E = ρ / ε_{0}", "∇ · B = 0", "∇ × E = −∂B / ∂t", "∇ × B = μ_{0}J + μ_{0}ε_{0} ∂E / ∂t"], "Light is a wave of electric and magnetic fields."),
-      8: .latex("relativity.tex", "Albert Einstein, 1905 & 1915", [
+      6: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
+    ],
+    23: [
+      0: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
+      1: .latex("relativity.tex", "Albert Einstein, 1905 & 1915", [
         "E = mc^2",
         "G_{\\mu\\nu} + \\Lambda g_{\\mu\\nu} = \\frac{8\\pi G}{c^4} T_{\\mu\\nu}",
       ], ["E = mc^{2}", "G_{μν} + Λg_{μν} = (8πG / c^{4}) T_{μν}"], "Mass is energy; mass and energy curve spacetime."),
-      14: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
-      16: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
-      18: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
-      19: .voiceMemo("Sputnik 1"),
-      21: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
-      23: .latex("standard-model.tex", "Glashow, Weinberg, Salam, Gell-Mann, … 1960s–70s", [
+      7: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
+      9: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
+      11: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
+      12: .voiceMemo("Sputnik 1"),
+    ],
+    24: [
+      1: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
+      2: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
+      3: .latex("standard-model.tex", "Glashow, Weinberg, Salam, Gell-Mann, … 1960s–70s", [
         "\\mathcal{L} = -\\tfrac14 F_{\\mu\\nu}F^{\\mu\\nu}",
         "+ i\\bar\\psi \\gamma^\\mu D_\\mu \\psi + h.c.",
         "+ \\bar\\psi_i y_{ij} \\psi_j \\phi + h.c.",
         "+ |D_\\mu \\phi|^2 - V(\\phi)",
       ], ["ℒ = −¼ F_{μν}F^{μν}", "+ iψ̄ γ^{μ}D_{μ}ψ + h.c.", "+ ψ̄_{i}y_{ij}ψ_{j}ϕ + h.c.", "+ |D_{μ}ϕ|^{2} − V(ϕ)"], "Forces, matter, and the Higgs, in four lines."),
-      22: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
-      25: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
+      5: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
     ],
   ]
 
@@ -344,11 +348,11 @@ enum Artifacts {
          10: ("Athens", "checkmark.seal.fill", "Citizens can now vote.")],
     21: [10: ("Compass", "location.north.fill", "Now pointing north."),
          13: ("Health", "cross.case.fill", "Black Death: 30–50% of Europe has died.")],
-    22: [0: ("Activity", "bolt.fill", "Coal and steam: power output up 1,000%."),
-         11: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
-         13: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
-         17: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions."),
-         24: ("Health", "checkmark.seal.fill", "Smallpox eradicated.")],
+    22: [0: ("Activity", "bolt.fill", "Coal and steam: power output up 1,000%.")],
+    23: [4: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
+         6: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
+         10: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions.")],
+    24: [4: ("Health", "checkmark.seal.fill", "Smallpox eradicated.")],
   ]
 }
 

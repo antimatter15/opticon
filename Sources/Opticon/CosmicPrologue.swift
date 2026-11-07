@@ -120,8 +120,14 @@ enum CosmicPrologue {
       c(21, "Middle Ages to the early modern world", Color(red: 0.75, green: 0.6, blue: 0.4), .events([Color(red: 0.3, green: 0.24, blue: 0.16), Color(red: 0.62, green: 0.52, blue: 0.36)]), symbol: "book.closed.fill", charts: true, """
         Numerals with zero, printing, gunpowder and the compass spread; plagues and the Mongols swept across Eurasia. Then ships joined the world's four zones into one, with devastating consequences, and science began.
         """),
-      c(22, "The modern revolution", Color(red: 0.45, green: 0.6, blue: 0.95), .events([Color(red: 0.03, green: 0.05, blue: 0.15), Color(red: 0.12, green: 0.15, blue: 0.35)]), symbol: "bolt.fill", charts: true, """
-        Coal, steam and then oil unlocked hundreds of millions of years of stored sunlight. Population and energy use exploded; we split the atom, walked on the Moon, wired up the planet and, finally, built the web.
+      c(22, "The industrial revolution", Color(red: 0.88, green: 0.58, blue: 0.35), .events([Color(red: 0.16, green: 0.1, blue: 0.06), Color(red: 0.42, green: 0.3, blue: 0.2)]), symbol: "gearshape.2.fill", charts: true, """
+        Coal and steam unlocked hundreds of millions of years of stored sunlight. Factories, railways and revolutions remade the world; the telegraph let news outrun the fastest horse, and Maxwell showed that light is electricity and magnetism.
+        """),
+      c(23, "Flight, war and the atom", Color(red: 0.45, green: 0.6, blue: 0.95), .events([Color(red: 0.03, green: 0.05, blue: 0.15), Color(red: 0.12, green: 0.15, blue: 0.35)]), symbol: "airplane", charts: true, """
+        We learned to fly, to make fertilizer out of air and to cure infections with mold, and found that the universe is expanding. Two world wars and a pandemic killed on a scale never seen before; then we split the atom, dated the Earth and put a satellite in orbit.
+        """),
+      c(24, "The computer age", Color(red: 0.7, green: 0.5, blue: 1), .events([Color(red: 0.08, green: 0.04, blue: 0.16), Color(red: 0.25, green: 0.15, blue: 0.4)]), symbol: "cpu", charts: true, """
+        Transistors shrank onto chips of silicon, doubling and doubling again. Crops fed billions more, we walked on the Moon and heard the echo of the Big Bang, eradicated smallpox, wired up the planet and, finally, built the web.
         """),
       Chapter(title: "Not recorded", color: .clear, scene: .gap, fixedLength: 3),
       Chapter(title: "Opticon is set up", color: .accentColor, scene: .today, fixedLength: 5),
@@ -487,10 +493,8 @@ private struct SceneFrame {
   /// A wallpaper gradient (top-left to bottom-right) and a big faint emblem on it.
   var gradient: [Color]?
   var gradientAlpha = 1.0
-  /// A desktop picture for the era (in Resources/Prologue), and the next one fading in over it.
+  /// A desktop picture for the era (in Resources/Prologue).
   var wallpaper: String?
-  var nextWallpaper: String?
-  var wallpaperMix = 0.0
   var emblem: String?
   /// Frost over everything (ice ages), a red flash (extinctions), an incoming asteroid (0...1).
   var frost = 0.0
@@ -627,16 +631,6 @@ private enum Scenes {
     f.emblem = chapter.symbol
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
     f.wallpaper = Self.wallpapers[i]
-    if let eras = Self.eraWallpapers[i] {
-      // Within the chapter, a new picture fades in as each era begins.
-      let n = eras.lastIndex { $0.from <= k } ?? 0
-      f.wallpaper = eras[n].name
-      if n > 0 && eras[n].from == k {
-        f.wallpaper = eras[n - 1].name
-        f.nextWallpaper = eras[n].name
-        f.wallpaperMix = smooth(lu, 0, 0.3)
-      }
-    }
     if i > 0, CosmicPrologue.chapters[i - 1].isEarth {
       // Straight on from the Earth and Moon (no crossfade): space gives way to this chapter's backdrop.
       let u = (p - CosmicPrologue.starts[i]) / CosmicPrologue.chapters[i].length
@@ -656,17 +650,12 @@ private enum Scenes {
     return f
   }
 
-  /// Each era's desktop picture: natural places that fit the time, then the modern world's.
+  /// Each era's desktop picture: natural places that fit the time, then steam (Turner's Rain,
+  /// Steam and Speed), a city skyline and a silicon wafer.
   static let wallpapers: [Int: String] = [
     11: "wall-microbial", 12: "wall-cells", 13: "wall-paleozoic", 14: "wall-mesozoic", 15: "wall-mammals",
     16: "wall-hominins", 17: "wall-sapiens", 18: "wall-farming", 19: "wall-bronze", 20: "wall-antiquity",
-    21: "wall-middle",
-  ]
-  /// Chapters whose picture changes along the way, by the event each era starts at: the modern
-  /// revolution goes from steam (Turner's Rain, Steam and Speed) to the city skyline (1903 on) to
-  /// a silicon wafer (the 1960s on).
-  static let eraWallpapers: [Int: [(from: Int, name: String)]] = [
-    22: [(0, "wall-industrial"), (7, "wall-city"), (20, "wall-wafer")],
+    21: "wall-middle", 22: "wall-industrial", 23: "wall-city", 24: "wall-wafer",
   ]
 
   /// Chapters that share one desktop: their windows carry on from one to the next and close
@@ -1355,13 +1344,11 @@ private struct SceneLayer: View {
       if let g = frame.gradient {
         LinearGradient(colors: g, startPoint: .topLeading, endPoint: .bottomTrailing).opacity(frame.gradientAlpha)
       }
-      ForEach(Array([frame.wallpaper, frame.nextWallpaper].enumerated()), id: \.offset) { n, name in
-        if let name, let img = ProloguePhotos.image(name) {
-          Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
-            .frame(width: stage.size.width, height: stage.size.height).clipped()
-            .overlay(Color.black.opacity(0.18))  // so windows and text stand out
-            .opacity(frame.gradientAlpha * (n == 0 ? 1 : frame.wallpaperMix))
-        }
+      if let name = frame.wallpaper, let img = ProloguePhotos.image(name) {
+        Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+          .frame(width: stage.size.width, height: stage.size.height).clipped()
+          .overlay(Color.black.opacity(0.18))  // so windows and text stand out
+          .opacity(frame.gradientAlpha)
       }
       if let e = frame.emblem, frame.wallpaper == nil {
         Image(systemName: e).font(.system(size: 300)).foregroundStyle(.white.opacity(0.05))

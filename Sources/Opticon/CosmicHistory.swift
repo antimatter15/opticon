@@ -311,15 +311,16 @@ enum CosmicHistory {
      Y("~1650 to 1800", 1650, "Enlightenment"),
      Y("1687", 1687, "Newton's Principia"),
      Y("1712", 1712, "Newcomen steam engine")],
-    // The modern revolution
+    // The industrial revolution
     [Y("~1760 to 1840", 1760, "Industrial Revolution, Britain first: coal, steam and factories tap ~300 million years of stored sunlight"),
      Y("1776", 1776, "Watt steam engines enter commercial use; American independence; Adam Smith's Wealth of Nations"),
      Y("1789", 1789, "French Revolution"),
      Y("1844", 1844, "Morse's telegraph line: information outruns people for the first time"),
      Y("1859", 1859, "First commercial oil well (Pennsylvania)"),
      Y("1865", 1865, "Maxwell's equations unify electricity, magnetism and light"),
-     Y("1876 to 1882", 1876, "Telephone, practical light bulb, first central power station"),
-     Y("1903", 1903, "Wright brothers' powered flight"),
+     Y("1876 to 1882", 1876, "Telephone, practical light bulb, first central power station")],
+    // Flight, war and the atom
+    [Y("1903", 1903, "Wright brothers' powered flight"),
      Y("1905 and 1915", 1905, "Einstein's special and general relativity"),
      Y("1909 to 1913", 1909, "Haber–Bosch synthetic fertilizer, which now feeds roughly half of humanity"),
      Y("1914 to 1918", 1914, "World War I", effect: .flash),
@@ -331,8 +332,9 @@ enum CosmicHistory {
      Y("1945", 1945, "Nuclear weapons", effect: .flash),
      Y("1947", 1947, "Transistor"),
      Y("1956", 1956, "Patterson dates Earth to 4.55 billion years"),
-     Y("1957", 1957, "Sputnik"),
-     Y("1960s", 1960, "Green Revolution in crop yields"),
+     Y("1957", 1957, "Sputnik")],
+    // The computer age
+    [Y("1960s", 1960, "Green Revolution in crop yields"),
      Y("1965", 1965, "Cosmic microwave background discovered"),
      Y("1969", 1969, "Apollo 11 Moon landing; ARPANET, the internet's precursor"),
      Y("1970s", 1973, "The Standard Model of particle physics: every known particle and three of the four forces"),

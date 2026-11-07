@@ -21,7 +21,8 @@ final class CosmicPrologueTests: XCTestCase {
         lastEvent = e.t
       }
     }
-    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[CosmicPrologue.lastHistoryChapter], epochDate: Date()), "1760")
+    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[22], epochDate: Date()), "1760")
+    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[CosmicPrologue.lastHistoryChapter], epochDate: Date()), "1960")
   }
 
   func testDurations() {
