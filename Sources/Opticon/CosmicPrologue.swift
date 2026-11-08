@@ -534,9 +534,11 @@ private struct Stage {
   var world: CGRect { CGRect(x: area.minX, y: area.minY + 4, width: area.width * 0.64, height: area.height * 0.94) }
   var map: CGRect { CGRect(x: area.minX + area.width * 0.67, y: area.minY + 4, width: area.width * 0.33, height: area.height * 0.44) }
   var gadget: CGRect { CGRect(x: area.minX + area.width * 0.67, y: map.maxY + 14, width: area.width * 0.33, height: area.height * 0.26) }
-  /// The climate gadget: under the globe, or under the other gadget when there is one.
-  func climate(belowGadget: Bool) -> CGRect {
-    let y = belowGadget ? gadget.maxY + 12 : gadget.minY
+  /// The climate gadget: always just under the globe, so it never moves.
+  var climate: CGRect { gadget }
+  /// A chapter's own gadget (the family tree) when the climate one is showing: below it.
+  var lowerGadget: CGRect {
+    let y = gadget.maxY + 12
     return CGRect(x: gadget.minX, y: y, width: gadget.width, height: min(gadget.height, area.maxY - y))
   }
   var population: CGRect { CGRect(x: column, y: area.maxY - 2 * Self.chartHeight - 10, width: Self.notesWidth, height: Self.chartHeight) }
@@ -675,12 +677,12 @@ private enum Scenes {
                        content: .map(i, k, lu)))
     }
     if let g = Diorama.gadget(i) {
-      let gr = s.gadget
+      let gr = Scenes.hasClimate(i) ? s.lowerGadget : s.gadget
       globe.append(Win(id: "gadget", title: g, center: CGPoint(x: gr.midX, y: gr.midY), size: gr.size, content: .gadget(i, k, lu)))
     }
     // CO₂ and temperature, from when there's a record of them (the Paleozoic) to today.
     if Scenes.hasClimate(i) {
-      let cr = s.climate(belowGadget: Diorama.gadget(i) != nil)
+      let cr = s.climate
       globe.append(Win(id: "climate", title: "Climate", center: CGPoint(x: cr.midX, y: cr.midY), size: cr.size,
                        content: .chart(.climate, CosmicPrologue.yearsAgo(at: p))))
     }
@@ -778,10 +780,9 @@ private enum Scenes {
     let room = s.area
     let places = Self.places(section: chapters, stage: s) {
       var fixed: [CGRect] = [s.map]
-      if chapters.contains(where: { Diorama.gadget($0) != nil }) { fixed.append(s.gadget) }
-      if chapters.contains(where: Scenes.hasClimate) {
-        fixed.append(s.climate(belowGadget: chapters.contains { Diorama.gadget($0) != nil }))
-      }
+      let climate = chapters.contains(where: Scenes.hasClimate)
+      if climate { fixed.append(s.climate) }
+      if chapters.contains(where: { Diorama.gadget($0) != nil }) { fixed.append(climate ? s.lowerGadget : s.gadget) }
       if early { fixed.append(CGRect(x: s.map.minX, y: s.map.maxY + 14, width: s.map.width, height: s.area.maxY - s.map.maxY - 14)) }
       var placed: [String: CGRect] = [:]
       for app in firstOrder {
