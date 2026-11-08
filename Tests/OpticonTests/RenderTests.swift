@@ -439,7 +439,7 @@ final class RenderTests: XCTestCase {
         model.query = q
         try await Task.sleep(nanoseconds: 2_000_000_000)  // (time to find the matches)
       }
-      if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_CLICK"] != nil { model.clickedScreen() }
+      if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_CLICK"] != nil { model.clickedScreen(at: CGPoint(x: 900, y: 420)) }
       if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_CLIP"] != nil { model.prologueClip = (p - 6)...(p + 4) }
       if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_SELECT"] != nil { model.selection = CGRect(x: 0.1, y: 0.15, width: 0.3, height: 0.35) }
       try await Task.sleep(nanoseconds: 300_000_000)

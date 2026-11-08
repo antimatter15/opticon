@@ -92,14 +92,17 @@ final class PlaybackModel: ObservableObject {
 
   /// A click on the screen (not a drag): a moment's reminder of what to do instead.
   @Published private(set) var clickHintShown = false
+  /// Where the click was (window coordinates), to show the hint beside the pointer.
+  @Published private(set) var clickHintAt: CGPoint?
   private var clickHintTask: Task<Void, Never>?
 
   /// A plain click on the frame or the history: clears a selection, or (with none) shows the hint.
-  func clickedScreen() {
+  func clickedScreen(at point: CGPoint? = nil) {
     if selection != nil {
       selection = nil
       return
     }
+    clickHintAt = point
     clickHintTask?.cancel()
     withAnimation(.easeOut(duration: 0.15)) { clickHintShown = true }
     clickHintTask = Task { [weak self] in
@@ -1647,12 +1650,19 @@ struct PlaybackView: View {
       PlaybackEdgeGlow()
 
       // After a click: how to leave, and how to select.
+      // (Beside the pointer, like a tooltip, kept on screen; above the search bar if there's no point.)
       if model.clickHintShown {
-        ClickHint()
-          .frame(maxHeight: .infinity, alignment: .bottom)
-          .padding(.bottom, 156)  // just above the search bar
-          .allowsHitTesting(false)
-          .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        GeometryReader { geo in
+          let hint = CGSize(width: 330, height: 40)
+          let at = model.clickHintAt ?? CGPoint(x: geo.size.width / 2 - hint.width / 2, y: geo.size.height - 200)
+          ClickHint()
+            .fixedSize()
+            .position(x: min(max(at.x + 18 + hint.width / 2, hint.width / 2 + 12), geo.size.width - hint.width / 2 - 12),
+                      y: min(max(at.y + 30, hint.height), geo.size.height - hint.height))
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
       }
 
       VStack(spacing: 0) {
@@ -1825,7 +1835,7 @@ struct FrameWithHighlights: View {
           .frame(width: fw, height: fh)
           .offset(x: ox, y: oy)
           // A plain click on the frame clears the selection (the toolbar isn't inside this view).
-          .onTapGesture { model?.clickedScreen() }
+          .onTapGesture(coordinateSpace: .global) { p in model?.clickedScreen(at: p) }
         ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, r in
           RoundedRectangle(cornerRadius: 4)
             .strokeBorder(Color.orange, lineWidth: 2.5)
@@ -1971,7 +1981,7 @@ private struct PrologueSelectionLayer: View {
       }
       ZStack(alignment: .topLeading) {
         Color.clear.contentShape(Rectangle())
-          .onTapGesture { model.clickedScreen() }
+          .onTapGesture(coordinateSpace: .global) { p in model.clickedScreen(at: p) }
         // Search matches, as on a recording.
         ForEach(Array(model.prologueHighlights.enumerated()), id: \.offset) { _, r in
           MatchHighlight()
