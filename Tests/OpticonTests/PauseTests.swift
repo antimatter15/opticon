@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Opticon
 
@@ -59,5 +60,27 @@ final class PlaybackShortcutTests: XCTestCase {
     XCTAssertEqual(asked, 2)
     handled = false
     XCTAssertFalse(panel.performKeyEquivalent(with: cmdC()), "nothing to copy: the field gets it")
+  }
+}
+
+/// The search field can take focus in Playback's own panel (its field editor must stay SwiftUI's:
+/// replacing it crashed Playback as it opened).
+final class PlaybackSearchFocusTests: XCTestCase {
+  @MainActor
+  func testSearchFieldTakesFocusInThePanel() async throws {
+    let model = PlaybackModel()
+    model.setPrologue(CosmicPrologue.epoch)  // (the search bar shows there even with nothing recorded)
+    let panel = PlaybackPanel(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+    panel.contentView = NSHostingView(rootView: PlaybackView(model: model, close: {}))
+    NSApp.activate(ignoringOtherApps: true)
+    panel.makeKeyAndOrderFront(nil)
+    try await Task.sleep(nanoseconds: 1_000_000_000)
+    model.focusSearch()
+    try await Task.sleep(nanoseconds: 800_000_000)
+    let editor = panel.firstResponder as? NSTextView
+    XCTAssertNotNil(editor, "the search field is being edited")
+    XCTAssertEqual(editor?.inlinePredictionType, .no)
+    panel.orderOut(nil)
   }
 }

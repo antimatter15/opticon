@@ -1271,23 +1271,18 @@ final class PlaybackPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
-  /// The text fields' editor, without the system's pop-ups over the search bar: no completion list,
-  /// no inline predictions, no Writing Tools button.
-  private lazy var quietFieldEditor: NSTextView = {
-    let editor = NSTextView()
-    editor.isFieldEditor = true
-    editor.isAutomaticTextCompletionEnabled = false
-    editor.isAutomaticSpellingCorrectionEnabled = false
-    editor.isAutomaticTextReplacementEnabled = false
-    editor.isAutomaticQuoteSubstitutionEnabled = false
-    editor.isAutomaticDashSubstitutionEnabled = false
-    editor.inlinePredictionType = .no
-    if #available(macOS 15.0, *) { editor.writingToolsBehavior = .none }
-    return editor
-  }()
-
+  /// The text fields' editor (SwiftUI's own: it must be that class), without the system's pop-ups
+  /// over the search bar: no completion list, no inline predictions, no Writing Tools button.
   override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
-    object is NSTextField ? quietFieldEditor : super.fieldEditor(createFlag, for: object)
+    let editor = super.fieldEditor(createFlag, for: object)
+    if let text = editor as? NSTextView {
+      text.isAutomaticTextCompletionEnabled = false
+      text.isAutomaticSpellingCorrectionEnabled = false
+      text.isAutomaticTextReplacementEnabled = false
+      text.inlinePredictionType = .no
+      if #available(macOS 15.0, *) { text.writingToolsBehavior = .none }
+    }
+    return editor
   }
 
   /// The Emoji & Symbols palette, however it's asked for (a shortcut held while swiping): not here.
