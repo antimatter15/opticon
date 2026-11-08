@@ -434,7 +434,11 @@ final class RenderTests: XCTestCase {
     for (name, p) in stops {
       model.setPrologue(p)
       // Optionally a search and a selection, to see them over the history.
-      if let q = ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_QUERY"] { model.query = q; try await Task.sleep(nanoseconds: 400_000_000) }
+      if let q = ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_QUERY"] {
+        model.prologueSceneSize = CGSize(width: 1440, height: 900)  // (as the scene on screen reports it)
+        model.query = q
+        try await Task.sleep(nanoseconds: 2_000_000_000)  // (time to find the matches)
+      }
       if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_CLIP"] != nil { model.prologueClip = (p - 6)...(p + 4) }
       if ProcessInfo.processInfo.environment["OPTICON_PROLOGUE_SELECT"] != nil { model.selection = CGRect(x: 0.1, y: 0.15, width: 0.3, height: 0.35) }
       try await Task.sleep(nanoseconds: 300_000_000)

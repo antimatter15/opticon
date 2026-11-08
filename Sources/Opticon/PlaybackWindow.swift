@@ -22,6 +22,7 @@ final class PlaybackModel: ObservableObject {
       bookmarks?.filter = query  // in bookmarks mode the search bar filters the grid
       resultsDismissed = false
       scheduleSearch()
+      if prologue != nil { refreshPrologueHighlights() }
     }
   }
   @Published private(set) var hits: [TextDatabase.SearchHit] = []
@@ -240,6 +241,7 @@ final class PlaybackModel: ObservableObject {
   func setPrologue(_ p: Double) {
     // A selection belongs to the moment it was drawn on.
     if selection != nil, p != prologue { selection = nil }
+    defer { if p != lastHighlightedPrologue { refreshPrologueHighlights() } }
     if p > CosmicPrologue.end {
       guard !frames.isEmpty else { prologue = CosmicPrologue.end; return }
       prologue = nil
@@ -755,6 +757,31 @@ final class PlaybackModel: ObservableObject {
 
   /// The size the history's scene is drawn at (the screen), for copying from it.
   var prologueSceneSize: CGSize = .zero
+
+  /// Search matches on the history's scene (normalized, top-left), found by reading the text off it
+  /// once it stops moving: the same yellow boxes as on a recording.
+  @Published private(set) var prologueHighlights: [CGRect] = []
+  private var prologueHighlightTask: Task<Void, Never>?
+  private var lastHighlightedPrologue: Double?
+
+  func refreshPrologueHighlights() {
+    prologueHighlightTask?.cancel()
+    prologueHighlights = []
+    lastHighlightedPrologue = prologue
+    let terms = TextDatabase.queryTerms(query)
+    guard let p = prologue, !terms.isEmpty, TextDatabase.isSearchable(query) else { return }
+    let q = query
+    prologueHighlightTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 300_000_000)
+      // (Only once the scene on screen has said how big it is: a guess would lay it out differently.)
+      guard let self, !Task.isCancelled, self.prologue == p, self.query == q, self.prologueSceneSize.width > 0,
+        let img = self.prologueImage()
+      else { return }
+      let found = await VisionWorker.shared.run(key: "prologue-highlight") { HighlightLocator.locate(in: img, terms: terms) }
+      guard let found, !Task.isCancelled, self.prologue == p, self.query == q else { return }
+      self.prologueHighlights = found
+    }
+  }
 
   /// The history's scene at the moment shown, rendered at the screen's resolution, for copying a
   /// selection from (as an image, or its text read off it like a recording's).
@@ -1566,8 +1593,10 @@ struct PlaybackView: View {
       if let p = model.prologue {
         CosmicScene(position: p)
           .transition(.opacity)
-        // Drag across it to select a region, to copy like a recording's.
+        // Drag across it to select a region, to copy like a recording's. (Exactly the scene's size, so
+        // what's copied and highlighted lines up with what's shown.)
         PrologueSelectionLayer(model: model)
+          .ignoresSafeArea()
         let card = CosmicPrologue.cardOpacity(p)
         if card > 0 {
           PrologueWelcomeCard()
@@ -1898,6 +1927,13 @@ private struct PrologueSelectionLayer: View {
       ZStack(alignment: .topLeading) {
         Color.clear.contentShape(Rectangle())
           .onTapGesture { model.selection = nil }
+        // Search matches, as on a recording.
+        ForEach(Array(model.prologueHighlights.enumerated()), id: \.offset) { _, r in
+          MatchHighlight()
+            .frame(width: r.width * size.width + 6, height: r.height * size.height + 4)
+            .offset(x: r.minX * size.width - 3, y: r.minY * size.height - 2)
+            .allowsHitTesting(false)
+        }
         SelectionOverlay(model: model, frameRect: CGRect(origin: .zero, size: size), containerSize: size)
         // A range of the history but no region: the whole screen is what gets saved.
         ClipToolbar(model: model)

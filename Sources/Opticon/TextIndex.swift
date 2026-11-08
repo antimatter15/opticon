@@ -684,6 +684,12 @@ enum HighlightLocator {
     return out
   }
 
+  /// Every match of `terms` anywhere in `image` (normalized, top-left origin), read fresh: for scenes
+  /// with no stored text, like the history before the recordings.
+  static func locate(in image: CGImage, terms: [String]) -> [CGRect] {
+    (try? words(in: image, region: CGRect(x: 0, y: 0, width: 1, height: 1), terms: terms)) ?? []
+  }
+
   private static func words(in image: CGImage, region: CGRect, terms: [String]) throws -> [CGRect] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
