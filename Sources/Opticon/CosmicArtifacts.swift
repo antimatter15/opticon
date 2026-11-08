@@ -1751,7 +1751,6 @@ private struct PreviewApp: View {
       GeometryReader { g in
         PhotoImage(key: photo, fill: false)
           .frame(width: g.size.width, height: g.size.height)
-          .scaleEffect(1 + 0.25 * ease(t, 0.3, 0.9))
           .clipped()
       }
       .background(Color(white: 0.3))
