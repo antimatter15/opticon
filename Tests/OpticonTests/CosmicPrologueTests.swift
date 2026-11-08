@@ -83,21 +83,19 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertEqual(f, 0.5, accuracy: 1e-9)
   }
 
-  /// The globe glides to a new focus instead of jumping, the short way around.
-  func testGlobeCameraEases() {
-    let cam = GlobeCamera()
-    XCTAssertEqual(cam.update(time: 0, focus: (0, 0)).0, 0)
-    let step = cam.update(time: 1.0 / 30, focus: (90, 0)).0
-    XCTAssertGreaterThan(step, 0)
-    XCTAssertLessThan(step, 10)  // a little way, not all at once
-    var lon = step
-    for f in 2...60 { lon = cam.update(time: Double(f) / 30, focus: (90, 0)).0 }
-    XCTAssertEqual(lon, 90, accuracy: 15)  // most of the way after 2 s
-    // Across the date line: from 170° to -170° goes east through 180°, not back through 0°.
-    let wrap = GlobeCamera()
-    _ = wrap.update(time: 0, focus: (170, 0))
-    let next = wrap.update(time: 0.1, focus: (-170, 0)).0
-    XCTAssertTrue(next > 170 || next < -170, "\(next)")
+  /// The globe's view is set by the position alone (the same moment always looks the same, nothing
+  /// drifts while you watch), and it carries on smoothly from one event into the next.
+  func testGlobeFacingFollowsThePositionAlone() {
+    for (i, k) in [(13, 5), (17, 11), (20, 9), (21, 7)] {
+      let a = DioramaMap.facing(chapter: i, event: k, lu: 0.5), b = DioramaMap.facing(chapter: i, event: k, lu: 0.5)
+      XCTAssertEqual(a.0, b.0); XCTAssertEqual(a.1, b.1)
+      // Where one event ends is where the next begins.
+      let end = DioramaMap.facing(chapter: i, event: k, lu: 1), start = DioramaMap.facing(chapter: i, event: k + 1, lu: 0)
+      var d = abs(end.0 - start.0).truncatingRemainder(dividingBy: 360)
+      if d > 180 { d = 360 - d }
+      XCTAssertLessThan(d, 1, "\(i):\(k) longitude")
+      XCTAssertEqual(end.1, start.1, accuracy: 1, "\(i):\(k) latitude")
+    }
   }
 
   /// Every artifact belongs to a real event, and every picture it shows is bundled.

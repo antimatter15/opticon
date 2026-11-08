@@ -426,21 +426,61 @@ struct DioramaMap: View {
   let chapter: Int
   let event: Int
   let lu: Double
-  /// Where the globe is facing, eased toward what it should face so it never jumps.
-  @State private var camera = GlobeCamera()
 
   /// Today's coastlines as unit vectors.
   private static let present: [[SIMD3<Double>]] = WorldLand.polygons.map { $0.points.map { PaleoCoastlines.vector($0.0, $0.1) } }
 
+  // Each moment is a still: everything here follows the position in history, nothing the clock, so
+  // the globe holds still while you look and turns only as you move through time.
   var body: some View {
-    TimelineView(.animation(minimumInterval: 1.0 / 20)) { tl in
-      Canvas { ctx, size in
-        let st = DioramaState.build(chapter, event, lu)
-        let time = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 10_000)
-        draw(ctx, size, st, time)
-      }
+    Canvas { ctx, size in
+      let st = DioramaState.build(chapter, event, lu)
+      // (What would otherwise drift with the clock moves with the position.)
+      let time = CosmicPrologue.position(chapter: chapter, event: event, lu: lu) * 0.8
+      draw(ctx, size, st, time)
     }
     .background(Color(red: 0.03, green: 0.05, blue: 0.12))
+  }
+
+  /// Where the globe faces (longitude, latitude) at this moment: what the event looks at (or the last
+  /// one that looked at something), turning there from where the previous event left off over the
+  /// first third of the event, the short way round. Only the position decides it.
+  static func facing(chapter: Int, event: Int, lu: Double) -> (Double, Double) {
+    let target = look(chapter, event, lu)
+    let prev: (Double, Double)?
+    if event > 0 {
+      prev = look(chapter, event - 1, 1)
+    } else if chapter > 0, Diorama.hasMap(chapter - 1), !CosmicPrologue.chapters[chapter - 1].events.isEmpty {
+      prev = look(chapter - 1, CosmicPrologue.chapters[chapter - 1].events.count - 1, 1)
+    } else {
+      prev = nil
+    }
+    guard let prev else { return target }
+    let f = smooth(lu, 0, 0.35)
+    var d = (target.0 - prev.0).truncatingRemainder(dividingBy: 360)
+    if d > 180 { d -= 360 } else if d < -180 { d += 360 }
+    let lon = ((prev.0 + d * f) + 540).truncatingRemainder(dividingBy: 360) - 180
+    return (lon, prev.1 + (target.1 - prev.1) * f)
+  }
+
+  /// What event `k` looks at, at `lu` of the way through; failing that, what the last earlier one in the
+  /// chapter did (at its end); failing that, a slow turn with the position.
+  private static func look(_ chapter: Int, _ k: Int, _ lu: Double) -> (Double, Double) {
+    for j in stride(from: k, through: 0, by: -1) {
+      let at = j == k ? lu : 1
+      if let f = DioramaMap(chapter: chapter, event: j, lu: at).target() { return (f.0, max(-35, min(45, f.1))) }
+    }
+    let p = CosmicPrologue.position(chapter: chapter, event: k, lu: lu)
+    return ((-p * 3 + 540).truncatingRemainder(dividingBy: 360) - 180, 15)
+  }
+
+  /// This moment's own focus, if it has one.
+  private func target() -> (Double, Double)? {
+    let human = !Diorama.geologic(chapter)
+    let ma = human ? 0 : self.ma
+    let known = ma <= Double(PaleoCoastlines.oldest)
+    let slices = human ? nil : PaleoCoastlines.around(min(ma, Double(PaleoCoastlines.oldest)))
+    return focus(DioramaState.build(chapter, event, lu), human: human, slices: slices, known: known).map { ($0.lon, $0.lat) }
   }
 
   /// Millions of years ago at this moment.
@@ -586,7 +626,7 @@ struct DioramaMap: View {
     // (Before the oldest reconstruction, its land shows through as the young Earth fades away.)
     let slices = human ? nil : PaleoCoastlines.around(min(ma, Double(PaleoCoastlines.oldest)))
 
-    let (lonDeg, latDeg) = camera.update(time: time, focus: focus(st, human: human, slices: slices, known: known).map { ($0.lon + 15 * sin(time * 0.25), $0.lat) })
+    let (lonDeg, latDeg) = Self.facing(chapter: chapter, event: event, lu: lu)
     let lon0 = lonDeg * .pi / 180, lat0 = latDeg * .pi / 180
     let g = Globe(c: CGPoint(x: size.width / 2, y: size.height / 2 - 2), r: min(size.width, size.height) * 0.41,
                   view: SIMD3(cos(lat0) * cos(lon0), cos(lat0) * sin(lon0), sin(lat0)),
@@ -720,38 +760,6 @@ struct DioramaMap: View {
     if st.core > 0 { caption = "inner core & magnetic field" }
     if let j = st.join { caption = j.0 }
     if let caption { ctx.text(caption, at: CGPoint(x: c.x, y: size.height - 9), size: 10, opacity: 0.9) }
-  }
-}
-
-/// The globe's view direction, eased over time toward what it should face (or spinning slowly when
-/// there's nothing in particular), so changes of focus glide instead of jumping.
-final class GlobeCamera {
-  private var lon = 10.0, lat = 15.0
-  private var last: Double?
-
-  /// Moves toward `focus` (longitude, latitude) for the time since the last frame, and returns where it faces.
-  func update(time: Double, focus: (Double, Double)?) -> (Double, Double) {
-    let targetLat = focus.map { max(-35, min(45, $0.1)) } ?? 15
-    guard let prev = last, time > prev - 1 else {
-      // First frame: start facing the target.
-      last = time
-      if let f = focus { lon = f.0 }
-      lat = targetLat
-      return (lon, lat)
-    }
-    let dt = min(0.1, max(0, time - prev))
-    last = time
-    let ease = 1 - exp(-dt * 2)
-    if let f = focus {
-      var diff = (f.0 - lon).truncatingRemainder(dividingBy: 360)
-      if diff > 180 { diff -= 360 } else if diff < -180 { diff += 360 }
-      lon += diff * ease
-    } else {
-      lon -= 6 * dt  // the Earth turning west to east
-    }
-    lat += (targetLat - lat) * ease
-    lon = (lon + 540).truncatingRemainder(dividingBy: 360) - 180
-    return (lon, lat)
   }
 }
 
