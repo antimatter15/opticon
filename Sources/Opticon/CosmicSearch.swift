@@ -22,7 +22,9 @@ extension CosmicPrologue {
         if let n = Artifacts.notifications[i]?[k] { texts.append("\(n.0): \(n.2)") }
         if i == 14 {
           texts += XtinctionApp.posts.filter { $0.stage == k }.map { "\($0.name) \($0.handle): \($0.text)" }
-          texts += (XtinctionApp.culls[k] ?? []).map { "\($0.name) \($0.handle)" + ($0.note.map { " · \($0)" } ?? "") }
+        }
+        if case .xtinction(let stage) = Artifacts.table[i]?[k] {
+          texts += (XtinctionApp.culls[stage] ?? []).map { "\($0.name) \($0.handle)" + ($0.note.map { " · \($0)" } ?? "") }
         }
         if k == 0 { texts += [c.title, c.article] }
         guard let text = texts.first(where: { matches($0, words) }) else { continue }

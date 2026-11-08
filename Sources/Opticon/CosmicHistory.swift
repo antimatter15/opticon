@@ -353,6 +353,26 @@ enum CosmicHistory {
     (2011, 7.0e9), (2022, 8.0e9),
   ]
 
+  /// Atmospheric CO₂ (ppm) and global mean surface temperature (°C) by years ago, rough: CO₂ broadly
+  /// after Foster, Royer & Lunt (2017) and ice cores; temperature after Scotese et al. (2021).
+  static let climate: [(ago: Double, co2: Double, temp: Double)] = [
+    (5.4e8, 4500, 26), (4.45e8, 3000, 17), (4.0e8, 2000, 24), (3.6e8, 1000, 20), (3.0e8, 300, 14),
+    (2.52e8, 2000, 30), (2.0e8, 1500, 24), (1.5e8, 1200, 22), (9.0e7, 1000, 28), (6.6e7, 600, 22),
+    (5.6e7, 1500, 28), (5.0e7, 1000, 26), (3.4e7, 600, 20), (1.5e7, 400, 18), (3.0e6, 380, 16),
+    (2.6e6, 280, 15), (2.0e4, 185, 8), (1.0e4, 260, 14), (276, 280, 13.8), (126, 296, 13.9),
+    (76, 311, 14.0), (46, 339, 14.2), (26, 370, 14.5), (1, 425, 15.3),
+  ]
+
+  static func climate(ago: Double) -> (co2: Double, temp: Double)? {
+    let c = climate
+    guard ago <= c[0].ago else { return nil }
+    for (a, b) in zip(c, c.dropFirst()) where ago <= a.ago && ago >= b.ago {
+      let f = (log(a.ago) - log(max(ago, 1))) / (log(a.ago) - log(b.ago))
+      return (a.co2 + (b.co2 - a.co2) * f, a.temp + (b.temp - a.temp) * f)
+    }
+    return (c.last!.co2, c.last!.temp)
+  }
+
   /// The mass of the world's mammals (gigatonnes of carbon) by calendar year: wild ones (land and
   /// sea) and livestock. Today's split follows Bar-On, Phillips & Milo (2018): humans ~0.06,
   /// livestock ~0.1, wild mammals ~0.007 Gt C, with wild land mammals down roughly sevenfold and

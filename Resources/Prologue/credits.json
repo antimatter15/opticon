@@ -334,5 +334,17 @@
   "author": "Didier Descouens",
   "license": "CC BY-SA 4.0",
   "url": "https://commons.wikimedia.org/wiki/File:Sahelanthropus_tchadensis_-_TM_266-01-060-1.jpg"
+ },
+ "c-mitochondrion": {
+  "title": "Mitochondrion (illustration)",
+  "author": "Generated with OpenAI gpt-image-2 for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "c-dog": {
+  "title": "Ice Age dog (illustration)",
+  "author": "Generated with OpenAI gpt-image-2 for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
  }
 }

@@ -231,12 +231,11 @@ final class PlaybackModel: ObservableObject {
       }
     }
   }
-  /// How much of the history the prologue's timeline shows (axis units across the screen), set by
-  /// pinching while in it.
+  /// How much of the history the prologue's timeline shows (axis units across the screen).
   @Published var prologueSpan: Double = PlaybackModel.defaultPrologueSpan
   /// (Wide enough that a chapter is a fraction of the screen; scrolling at this zoom goes as far as it
   /// always has.)
-  nonisolated static let defaultPrologueSpan: Double = 90
+  nonisolated static let defaultPrologueSpan: Double = 200
 
   func setPrologue(_ p: Double) {
     // A selection belongs to the moment it was drawn on.
@@ -263,13 +262,8 @@ final class PlaybackModel: ObservableObject {
   /// timeline out toward a week, pinching out zooms back in.
   func pinch(total: CGFloat, ended: Bool) {
     guard bookmarks == nil else { return }
-    // In the history before your recordings, the pinch zooms that timeline instead: out to all of it.
-    if prologue != nil {
-      let base = pinchBase ?? prologueSpan
-      pinchBase = ended ? nil : base
-      prologueSpan = min(max(base * exp(-3 * Double(total)), 8), CosmicPrologue.end * 1.05)
-      return
-    }
+    // (Not in the history before your recordings: its timeline keeps one zoom.)
+    guard prologue == nil else { return }
     let base = pinchBase ?? timelineSpan
     pinchBase = ended ? nil : base
     setTimelineSpan(base * exp(-3 * Double(total)))

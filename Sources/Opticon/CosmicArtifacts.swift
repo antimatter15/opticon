@@ -156,6 +156,8 @@ enum Artifacts {
   private static let tools17c = tools17b + ["Bone needle.bone"]
 
   /// Chapter (index into `CosmicPrologue.chapters`) → event index → artifact.
+  static let cambrian = ["Anomalocaris", "Opabinia", "Hallucigenia", "Wiwaxia", "Marrella", "Pikaia", "Trilobites", "Brachiopods", "Sponges", "Comb jellies", "Priapulid worms", "Lobopodians"]
+
   static let table: [Int: [Int: Artifact]] = [
     10: [
       3: .photo("zircon", title: "Jack Hills zircons", date: "Up to 4.4 billion years old", place: "Jack Hills, Western Australia"),
@@ -169,16 +171,19 @@ enum Artifacts {
       13: .photo("bif", title: "Banded iron", date: "Laid down ~2.4 billion years ago", place: "Iron rusted out of the oceans"),
     ],
     12: [
-      0: .update("Cell", "2.0 (eukaryote)", ["Adds mitochondria for power", "Adds a nucleus to hold the DNA", "Supports cells up to 10,000× larger"]),
+      0: .contact("Mitochondrion", "Former free-living bacterium · moved in ~2 billion years ago",
+                  [("lives in", "nearly every one of your cells"), ("job", "power plant: makes ATP"), ("still has", "its own DNA (from your mother)")],
+                  photo: "c-mitochondrion"),
       2: .reminders("Things that happened, 1.8–0.8 Ga", ["Not much", "Still not much", "Oxygen stays low", "Climate stays stable"]),
-      4: .update("Algae", "1.0", ["Adds chloroplasts (a captured cyanobacterium)", "Solar powered", "Founds the plant lineage"]),
+      4: .messages("Cyanobacterium", [(false, "hey, can I move in?"), (true, "what do you bring?"), (false, "I turn sunlight into sugar ☀️"),
+                                       (true, "deal. you're a chloroplast now 🌱")], "~1.5 billion years ago"),
       11: .weather("Earth", from: 5, to: -50, cold: true, "Snowball Earth: ice to the equator"),
       12: .photo("dickinsonia", title: "Dickinsonia costata", date: "~558 million years old", place: "Flinders Ranges, South Australia"),
     ],
     13: [
-      0: .finder("Animals", ["Anomalocaris", "Opabinia", "Hallucigenia", "Wiwaxia", "Marrella", "Pikaia", "Trilobites", "Brachiopods", "Sponges", "Comb jellies", "Priapulid worms", "Lobopodians"], preview: nil),
+      0: .finder("Animals", cambrian, preview: nil),
       1: .photo("trilobite", title: "Elrathia kingii", date: "~507 million years old", place: "Wheeler Shale, Utah"),
-      3: .photo("burgess", title: "Marrella splendens", date: "~508 million years old", place: "Burgess Shale, British Columbia"),
+      3: .finder("Animals", cambrian, preview: "burgess"),  // Quick Look on Marrella, Burgess Shale
       6: .trash("About 85% of marine species will be deleted permanently.", ["Brachiopods (most)", "Trilobites (many)", "Graptolites", "Conodonts (many)"]),
       10: .photo("dunkleosteus", title: "Dunkleosteus terrelli", date: "~360 million years old", place: "Cleveland Shale, Ohio"),
       13: .photo("tiktaalik", title: "Tiktaalik roseae (reconstruction)", date: "~375 million years ago", place: "Ellesmere Island, Canada"),
@@ -218,9 +223,12 @@ enum Artifacts {
       14: .call("Eurasia, ~50,000 years ago", [("camera-off", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
       15: .finder("Tools", tools17c, preview: "handaxe"),
       18: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
+      16: .xtinction(XtinctionApp.iceAge),
       19: .photo("chauvet", title: "Chauvet Cave paintings (replica)", date: "~36,000 years old", place: "Ardèche, France"),
       21: .weather("Bering land bridge", from: 0, to: -20, cold: true, "Last Glacial Maximum: sea level 120 m lower"),
-      24: .photo("lascaux", title: "Lascaux: the bull", date: "~17,000 years old", place: "Dordogne, France"),
+      20: .contact("Dog", "Canis familiaris · formerly a wolf", [("moved in", "~30,000 to 15,000 years ago"),
+                  ("oldest grave", "Bonn-Oberkassel, ~14,000 years ago, buried with two people"), ("good boy", "yes")], photo: "c-dog"),
+      24: .preview("Lascaux, the Hall of the Bulls.pdf", photo: "lascaux"),
       25: .maps("Siberia", "the Americas", "Walking", "across Beringia"),
     ],
     18: [
@@ -368,7 +376,7 @@ enum Artifacts {
          15: ("Home", "flame.fill", "Controlled fire, first known use."),
          16: ("Population", "person.3.fill", "Breeding population: ~1,300? (disputed)")],
     17: [9: ("Volcano Alert", "exclamationmark.triangle.fill", "Toba supereruption, Sumatra."),
-         20: ("Pets", "pawprint.fill", "New pet: dog (formerly wolf)."),
+         16: ("Xtinction", "person.fill.xmark", "Most big mammals of Australia and the Americas have deactivated their accounts."),
          26: ("Home", "house.fill", "First villages, harvesting wild cereals.")],
     18: [10: ("Maps", "building.2.fill", "Uruk is now the world's first city."),
          12: ("Transport", "circle.dashed", "New: the wheel.")],
@@ -899,7 +907,18 @@ struct XtinctionApp: View {
     ],
     // End-Cretaceous.
     dmStage: following,
+    // The Ice Age megafauna, as people spread (Stone Age).
+    iceAge: [
+      Account(name: "Woolly mammoth", handle: "@mammuthus", image: "x-mammoth"),
+      Account(name: "Ground sloth", handle: "@megatherium", image: "x-sloth"),
+      Account(name: "Cave bear", handle: "@ursus_spelaeus", image: "x-cavebear"),
+      Account(name: "Sabre-tooth", handle: "@smilodon", image: "x-smilodon"),
+      Account(name: "Diprotodon", handle: "@giant_wombat", image: "x-diprotodon"),
+      Account(name: "Wolf", handle: "@canis_lupus", image: "x-wolf", survives: true, note: "became your dog 🐕"),
+    ],
   ]
+  /// The Ice Age cull's stage (apart from the Mesozoic's events).
+  static let iceAge = 100
 
   var body: some View {
     let load = stage == Self.posts.first!.stage || stage == Self.dmStage ? ease(t, 0.02, 0.2) : 1

@@ -452,7 +452,7 @@ private enum WinContent {
   case gadget(Int, Int, Double)
 }
 
-enum ChartKind { case population, mammals, elements }
+enum ChartKind { case population, mammals, elements, climate }
 
 private extension Win {
   var onTop: Bool { paper || topmost }
@@ -534,6 +534,11 @@ private struct Stage {
   var world: CGRect { CGRect(x: area.minX, y: area.minY + 4, width: area.width * 0.64, height: area.height * 0.94) }
   var map: CGRect { CGRect(x: area.minX + area.width * 0.67, y: area.minY + 4, width: area.width * 0.33, height: area.height * 0.44) }
   var gadget: CGRect { CGRect(x: area.minX + area.width * 0.67, y: map.maxY + 14, width: area.width * 0.33, height: area.height * 0.26) }
+  /// The climate gadget: under the globe, or under the other gadget when there is one.
+  func climate(belowGadget: Bool) -> CGRect {
+    let y = belowGadget ? gadget.maxY + 12 : gadget.minY
+    return CGRect(x: gadget.minX, y: y, width: gadget.width, height: min(gadget.height, area.maxY - y))
+  }
   var population: CGRect { CGRect(x: column, y: area.maxY - 2 * Self.chartHeight - 10, width: Self.notesWidth, height: Self.chartHeight) }
   var mammals: CGRect { CGRect(x: column, y: area.maxY - Self.chartHeight, width: Self.notesWidth, height: Self.chartHeight) }
   func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height) }
@@ -673,6 +678,12 @@ private enum Scenes {
       let gr = s.gadget
       globe.append(Win(id: "gadget", title: g, center: CGPoint(x: gr.midX, y: gr.midY), size: gr.size, content: .gadget(i, k, lu)))
     }
+    // CO₂ and temperature, from when there's a record of them (the Paleozoic) to today.
+    if Scenes.hasClimate(i) {
+      let cr = s.climate(belowGadget: Diorama.gadget(i) != nil)
+      globe.append(Win(id: "climate", title: "Climate", center: CGPoint(x: cr.midX, y: cr.midY), size: cr.size,
+                       content: .chart(.climate, CosmicPrologue.yearsAgo(at: p))))
+    }
     let at = f.windows.firstIndex { f.front.contains($0.id) } ?? f.windows.count
     f.windows.insert(contentsOf: globe, at: at)
     return f
@@ -685,6 +696,8 @@ private enum Scenes {
     16: "wall-hominins", 17: "wall-sapiens", 18: "wall-farming", 19: "wall-bronze", 20: "wall-antiquity",
     21: "wall-middle", 22: "wall-industrial", 23: "wall-city", 24: "wall-wafer",
   ]
+
+  static func hasClimate(_ i: Int) -> Bool { i >= 13 && i <= CosmicPrologue.lastHistoryChapter }
 
   /// Chapters that share one desktop: their windows carry on from one to the next and close
   /// together at the end. (The Earth and Moon runs straight into Microbial Earth.)
@@ -766,6 +779,9 @@ private enum Scenes {
     let places = Self.places(section: chapters, stage: s) {
       var fixed: [CGRect] = [s.map]
       if chapters.contains(where: { Diorama.gadget($0) != nil }) { fixed.append(s.gadget) }
+      if chapters.contains(where: Scenes.hasClimate) {
+        fixed.append(s.climate(belowGadget: chapters.contains { Diorama.gadget($0) != nil }))
+      }
       if early { fixed.append(CGRect(x: s.map.minX, y: s.map.maxY + 14, width: s.map.width, height: s.area.maxY - s.map.maxY - 14)) }
       var placed: [String: CGRect] = [:]
       for app in firstOrder {
@@ -1352,7 +1368,8 @@ struct CosmicScene: View {
           SceneLayer(frame: Scenes.frame(i, u, position, stage), stage: stage, clock: clock)
           // A quick crossfade from the end of the chapter before.
           // (Long enough to read as a scene change, not a flash.)
-          let fade = min(0.3, 3.2 / CosmicPrologue.chapters[i].length)
+          // (Shorter than a chapter's first event, which mustn't be lost under the last chapter.)
+          let fade = min(0.15, 1.6 / CosmicPrologue.chapters[i].length)
           // (Not from the Earth and Moon: its globe carries straight on into the next chapter.)
           if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap, !CosmicPrologue.chapters[i - 1].isEarth {
             SceneLayer(frame: Scenes.frame(i - 1, 1, CosmicPrologue.starts[i] - 0.001, stage), stage: stage, clock: clock)
@@ -1706,6 +1723,8 @@ private struct WindowContentView: View {
       MammalPie(year: 2026 - ago)
     case .chart(.elements, let seconds):
       UniverseContents(seconds: seconds)
+    case .chart(.climate, let ago):
+      ClimateContent(ago: ago)
     case .event(let symbol, let label, let accent):
       HStack(spacing: 10) {
         Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(accent).frame(width: 34)
@@ -1962,6 +1981,64 @@ private struct UniverseContents: View {
                footer: "Ordinary matter", compact: true)
     }
     .padding(.horizontal, 10).padding(.vertical, 8)
+  }
+}
+
+/// CO₂ and temperature on a log-time axis (540 million years ago to now), drawn up to the moment shown.
+private struct ClimateContent: View {
+  let ago: Double
+
+  var body: some View {
+    let now = CosmicHistory.climate(ago: ago)
+    HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text("CO₂").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.5))
+        Text(now.map { "≈ \(CosmicPrologue.group(($0.co2 / ($0.co2 >= 1000 ? 100 : 5)).rounded() * ($0.co2 >= 1000 ? 100 : 5))) ppm" } ?? "—")
+          .font(.system(size: 13, weight: .bold).monospacedDigit()).foregroundStyle(Color(red: 1, green: 0.6, blue: 0.4))
+        Text("Temperature").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.5))
+        Text(now.map { "≈ \(Int($0.temp.rounded())) °C" } ?? "—")
+          .font(.system(size: 13, weight: .bold).monospacedDigit()).foregroundStyle(Color(red: 0.5, green: 0.8, blue: 1))
+        Text("today: 425 ppm · 15 °C").font(.system(size: 8)).foregroundStyle(.white.opacity(0.4))
+      }
+      .fixedSize()
+      Canvas { ctx, size in
+        let pts = CosmicHistory.climate
+        let lo = log10(1.0), hi = log10(5.4e8)
+        let x: (Double) -> CGFloat = { CGFloat((hi - log10(max(1, $0))) / (hi - lo)) * size.width }
+        func line(_ value: (Double, Double, Double) -> Double, range: ClosedRange<Double>, log: Bool, color: Color) {
+          let y: (Double) -> CGFloat = { v in
+            let t = log ? (log10(v) - log10(range.lowerBound)) / (log10(range.upperBound) - log10(range.lowerBound))
+                        : (v - range.lowerBound) / (range.upperBound - range.lowerBound)
+            return size.height - 6 - CGFloat(t) * (size.height - 12)
+          }
+          var all = Path(), past = Path()
+          for (k, p) in pts.enumerated() {
+            let pt = CGPoint(x: x(p.ago), y: y(value(p.ago, p.co2, p.temp)))
+            if k == 0 { all.move(to: pt) } else { all.addLine(to: pt) }
+          }
+          var started = false
+          for p in pts where p.ago >= ago {
+            let pt = CGPoint(x: x(p.ago), y: y(value(p.ago, p.co2, p.temp)))
+            if started { past.addLine(to: pt) } else { past.move(to: pt); started = true }
+          }
+          if let c = CosmicHistory.climate(ago: ago), started {
+            let v = value(ago, c.co2, c.temp)
+            past.addLine(to: CGPoint(x: x(ago), y: y(v)))
+            ctx.fill(Path(ellipseIn: CGRect(x: x(ago) - 3, y: y(v) - 3, width: 6, height: 6)), with: .color(color))
+          }
+          ctx.stroke(all, with: .color(color.opacity(0.18)), lineWidth: 1)
+          ctx.stroke(past, with: .color(color), lineWidth: 1.8)
+        }
+        line({ _, co2, _ in co2 }, range: 150...5000, log: true, color: Color(red: 1, green: 0.6, blue: 0.4))
+        line({ _, _, temp in temp }, range: 6...32, log: false, color: Color(red: 0.5, green: 0.8, blue: 1))
+        for (a, label) in [(1e8, "100 Ma"), (1e6, "1 Ma"), (1e4, "10 ka"), (1e2, "100 yr")] {
+          ctx.draw(Text(label).font(.system(size: 7)).foregroundColor(.white.opacity(0.35)), at: CGPoint(x: x(a), y: size.height - 2), anchor: .bottom)
+        }
+      }
+      .background(Color.black.opacity(0.45))
+      .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+    .padding(8)
   }
 }
 
