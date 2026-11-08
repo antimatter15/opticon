@@ -26,6 +26,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   private var appSwitches: AppSwitchLog?
   private let settings = Settings.shared
 
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    // No "Emoji & Symbols" (⌃⌘Space) or "Start Dictation" added to the Edit menu by AppKit: with the
+    // Playback shortcut held, the character palette would pop up over the search field.
+    UserDefaults.standard.register(defaults: ["NSDisabledCharacterPaletteMenuItem": true, "NSDisabledDictationMenuItem": true])
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
     installMainMenu()

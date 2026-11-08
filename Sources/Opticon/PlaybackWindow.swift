@@ -1271,6 +1271,28 @@ final class PlaybackPanel: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
+  /// The text fields' editor, without the system's pop-ups over the search bar: no completion list,
+  /// no inline predictions, no Writing Tools button.
+  private lazy var quietFieldEditor: NSTextView = {
+    let editor = NSTextView()
+    editor.isFieldEditor = true
+    editor.isAutomaticTextCompletionEnabled = false
+    editor.isAutomaticSpellingCorrectionEnabled = false
+    editor.isAutomaticTextReplacementEnabled = false
+    editor.isAutomaticQuoteSubstitutionEnabled = false
+    editor.isAutomaticDashSubstitutionEnabled = false
+    editor.inlinePredictionType = .no
+    if #available(macOS 15.0, *) { editor.writingToolsBehavior = .none }
+    return editor
+  }()
+
+  override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+    object is NSTextField ? quietFieldEditor : super.fieldEditor(createFlag, for: object)
+  }
+
+  /// The Emoji & Symbols palette, however it's asked for (a shortcut held while swiping): not here.
+  @objc func orderFrontCharacterPalette(_ sender: Any?) {}
+
   /// Playback's own shortcuts come first: with the search field focused (a search typed, then a
   /// region or range picked), ⌘C would otherwise go to the Edit menu's Copy and copy the field's
   /// text instead. When there's nothing of Playback's to act on, onKey declines and the field copies.
