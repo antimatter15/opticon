@@ -53,7 +53,7 @@ enum Artifact {
     switch self {
     case .photo: return "photos"
     case .finder: return "finder"
-    case .book: return "books"
+    case .book(let t, _, _): return "books-" + t  // each book its own window
     case .messages(_, _, _, let app): return app.lowercased()
     case .safari: return "safari"
     case .weather(let place, _, _, _, _): return "weather-" + place  // each place its own window, side by side
@@ -68,7 +68,7 @@ enum Artifact {
     case .activity: return "activity"
     case .stocks: return "stocks"
     case .news: return "news"
-    case .textEdit: return "textedit"
+    case .textEdit(let t, _): return "textedit-" + t  // each document its own window
     case .music: return "music"
     case .voiceMemo: return "voicememos"
     case .diff: return "filemerge"

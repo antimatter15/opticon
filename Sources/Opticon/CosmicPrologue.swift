@@ -764,7 +764,10 @@ private enum Scenes {
       // side by side), so stale windows don't linger and new ones find room.
       // (Stalest first, and never down to fewer than two, so the desktop doesn't empty out.)
       let now = ordinal(c, e)
-      let stale = lastUse.filter { app, n in now - ordinal(done[n].chapter, done[n].event) > (app.hasPrefix("weather") ? 6 : 3) }
+      // (Documents stay open, like on a real desk, so the next one can open on top of them.)
+      let stale = lastUse.filter { app, n in
+        !app.hasPrefix("books-") && !app.hasPrefix("textedit-") && now - ordinal(done[n].chapter, done[n].event) > (app.hasPrefix("weather") ? 6 : 3)
+      }
         .sorted { $0.value < $1.value }.map(\.key)
       for app in stale where lastUse.count > 2 { lastUse[app] = nil }
       var recent = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
@@ -800,6 +803,14 @@ private enum Scenes {
           busy.append((CGRect(x: wr.minX, y: wr.maxY - ms.height * mk, width: ms.width * mk, height: ms.height * mk), 1.0))
         }
         var best = CGRect(x: room.minX, y: room.minY, width: w, height: h), bestCost = Double.infinity
+        // Another document of the same app already open: this one opens just below and to the right of
+        // it, overlapping a little, the way a Mac cascades new windows.
+        let family = app.split(separator: "-").first.map(String.init) ?? app
+        if ["books", "textedit"].contains(family), let sibling = open.last(where: { $0 != app && $0.hasPrefix(family + "-") }), let r = placed[sibling] {
+          let x = min(max(room.minX, r.minX + 40), room.maxX - w), y = min(max(room.minY, r.minY + 32), room.maxY - h)
+          placed[app] = CGRect(x: x, y: y, width: w, height: h)
+          continue
+        }
         let steps = 12
         for yi in 0...steps {
           for xi in 0...steps {
