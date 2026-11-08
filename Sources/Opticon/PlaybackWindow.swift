@@ -89,6 +89,25 @@ final class PlaybackModel: ObservableObject {
   /// The corner of the selection where the drag ended (where the mouse is), for placing the toolbar.
   @Published var selectionCorner: SelectionCorner = .bottomRight
   @Published private(set) var copyFeedback: String?
+
+  /// A click on the screen (not a drag): a moment's reminder of what to do instead.
+  @Published private(set) var clickHintShown = false
+  private var clickHintTask: Task<Void, Never>?
+
+  /// A plain click on the frame or the history: clears a selection, or (with none) shows the hint.
+  func clickedScreen() {
+    if selection != nil {
+      selection = nil
+      return
+    }
+    clickHintTask?.cancel()
+    withAnimation(.easeOut(duration: 0.15)) { clickHintShown = true }
+    clickHintTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 2_200_000_000)
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeIn(duration: 0.3)) { self?.clickHintShown = false }
+    }
+  }
   private var feedbackTask: Task<Void, Never>?
 
   // Deletion
@@ -1627,6 +1646,15 @@ struct PlaybackView: View {
       // screen. Under the controls, so it doesn't dim the timeline along the bottom.
       PlaybackEdgeGlow()
 
+      // After a click: how to leave, and how to select.
+      if model.clickHintShown {
+        ClickHint()
+          .frame(maxHeight: .infinity, alignment: .bottom)
+          .padding(.bottom, 156)  // just above the search bar
+          .allowsHitTesting(false)
+          .transition(.opacity.combined(with: .scale(scale: 0.96)))
+      }
+
       VStack(spacing: 0) {
         HStack(alignment: .top, spacing: 12) {
           // Close at the far left; bookmarks and delete stay at the right.
@@ -1797,7 +1825,7 @@ struct FrameWithHighlights: View {
           .frame(width: fw, height: fh)
           .offset(x: ox, y: oy)
           // A plain click on the frame clears the selection (the toolbar isn't inside this view).
-          .onTapGesture { model?.selection = nil }
+          .onTapGesture { model?.clickedScreen() }
         ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, r in
           RoundedRectangle(cornerRadius: 4)
             .strokeBorder(Color.orange, lineWidth: 2.5)
@@ -1943,7 +1971,7 @@ private struct PrologueSelectionLayer: View {
       }
       ZStack(alignment: .topLeading) {
         Color.clear.contentShape(Rectangle())
-          .onTapGesture { model.selection = nil }
+          .onTapGesture { model.clickedScreen() }
         // Search matches, as on a recording.
         ForEach(Array(model.prologueHighlights.enumerated()), id: \.offset) { _, r in
           MatchHighlight()
@@ -1976,6 +2004,32 @@ private struct PrologueSelectionLayer: View {
           }
       )
     }
+  }
+}
+
+/// "Press esc to exit · Drag to select a region", for a moment after a click.
+private struct ClickHint: View {
+  var body: some View {
+    HStack(spacing: 10) {
+      key("esc")
+      Text("to exit").foregroundStyle(.secondary)
+      Text("·").foregroundStyle(.tertiary)
+      Image(systemName: "rectangle.dashed").foregroundStyle(.secondary)
+      Text("Drag to select a region").foregroundStyle(.secondary)
+    }
+    .font(.system(size: 13))
+    .padding(.horizontal, 16).padding(.vertical, 10)
+    .background(Capsule().fill(.ultraThinMaterial))
+    .overlay(Capsule().strokeBorder(Color.white.opacity(0.12)))
+    .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+    .environment(\.colorScheme, .dark)
+  }
+
+  private func key(_ k: String) -> some View {
+    Text(k).font(.system(size: 12, weight: .medium))
+      .padding(.horizontal, 7).padding(.vertical, 3)
+      .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.12)))
+      .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.white.opacity(0.2)))
   }
 }
 

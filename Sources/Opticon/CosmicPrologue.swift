@@ -2208,6 +2208,8 @@ struct PrologueWelcomeCard: View {
       }
       instruction(keys: ["⇧", "⌘"], extra: "+ scroll sideways",
                   text: "To open Playback, hold Shift-Command and scroll horizontally on the trackpad.")
+      instruction(keys: ["drag"], extra: "on the screen",
+                  text: "Drag across the screen to select a region, then copy it (⌘C) or bookmark it (⌘B).")
       instruction(keys: ["esc"], extra: nil, text: "Press Esc to leave Playback.")
       Divider().overlay(Color.white.opacity(0.08))
       Text("This is where your recordings begin. Scroll back to see how we got here.")
