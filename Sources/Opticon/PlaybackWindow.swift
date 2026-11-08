@@ -104,11 +104,11 @@ final class PlaybackModel: ObservableObject {
     }
     clickHintAt = point
     clickHintTask?.cancel()
-    withAnimation(.easeOut(duration: 0.15)) { clickHintShown = true }
+    withAnimation(.easeOut(duration: 0.2)) { clickHintShown = true }
     clickHintTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 2_200_000_000)
       guard !Task.isCancelled else { return }
-      withAnimation(.easeIn(duration: 0.3)) { self?.clickHintShown = false }
+      withAnimation(.easeIn(duration: 0.35)) { self?.clickHintShown = false }
     }
   }
   private var feedbackTask: Task<Void, Never>?
@@ -1650,19 +1650,21 @@ struct PlaybackView: View {
       PlaybackEdgeGlow()
 
       // After a click: how to leave, and how to select.
-      // (Beside the pointer, like a tooltip, kept on screen; above the search bar if there's no point.)
+      // (Centred just below the pointer, kept on screen; above the search bar if there's no point.
+      // The zIndex lets it fade out, not just vanish, when it's removed.)
       if model.clickHintShown {
         GeometryReader { geo in
           let hint = CGSize(width: 330, height: 40)
-          let at = model.clickHintAt ?? CGPoint(x: geo.size.width / 2 - hint.width / 2, y: geo.size.height - 200)
+          let at = model.clickHintAt ?? CGPoint(x: geo.size.width / 2, y: geo.size.height - 220)
           ClickHint()
             .fixedSize()
-            .position(x: min(max(at.x + 18 + hint.width / 2, hint.width / 2 + 12), geo.size.width - hint.width / 2 - 12),
-                      y: min(max(at.y + 30, hint.height), geo.size.height - hint.height))
+            .position(x: min(max(at.x, hint.width / 2 + 12), geo.size.width - hint.width / 2 - 12),
+                      y: min(max(at.y + 38, hint.height), geo.size.height - hint.height))
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
-        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+        .transition(.opacity)
+        .zIndex(10)
       }
 
       VStack(spacing: 0) {
