@@ -523,7 +523,6 @@ private struct PhotosApp: View {
         GeometryReader { g in
           PhotoImage(key: key)
             .frame(width: g.size.width, height: g.size.height)
-            .scaleEffect(1.0 + 0.08 * ease(t, 0, 1))  // a slow Ken Burns push
             .clipped()
         }
         VStack(alignment: .leading, spacing: 3) {
