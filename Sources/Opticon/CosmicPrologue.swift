@@ -505,6 +505,8 @@ private struct SceneFrame {
   var gradientAlpha = 1.0
   /// A desktop picture for the era (in Resources/Prologue).
   var wallpaper: String?
+  /// Windows of the app in use: drawn above everything else on the desk, the globe included.
+  var front: Set<String> = []
   var emblem: String?
   /// Frost over everything (ice ages), a red flash (extinctions), an incoming asteroid (0...1).
   var frost = 0.0
@@ -659,15 +661,20 @@ private enum Scenes {
       f.stars = 0.8 * (1 - f.gradientAlpha)
     }
     addArtifact(&f, i, k, lu, s)
+    // The globe and its gadget over the apps sitting idle, under the one in use (which can spread
+    // over them).
+    var globe: [Win] = []
     if Diorama.hasMap(i) {
       let mr = s.map
-      f.windows.append(Win(id: "map", title: Diorama.geologic(i) ? "Earth" : "World", center: CGPoint(x: mr.midX, y: mr.midY), size: mr.size,
-                           content: .map(i, k, lu)))
+      globe.append(Win(id: "map", title: Diorama.geologic(i) ? "Earth" : "World", center: CGPoint(x: mr.midX, y: mr.midY), size: mr.size,
+                       content: .map(i, k, lu)))
     }
     if let g = Diorama.gadget(i) {
       let gr = s.gadget
-      f.windows.append(Win(id: "gadget", title: g, center: CGPoint(x: gr.midX, y: gr.midY), size: gr.size, content: .gadget(i, k, lu)))
+      globe.append(Win(id: "gadget", title: g, center: CGPoint(x: gr.midX, y: gr.midY), size: gr.size, content: .gadget(i, k, lu)))
     }
+    let at = f.windows.firstIndex { f.front.contains($0.id) } ?? f.windows.count
+    f.windows.insert(contentsOf: globe, at: at)
     return f
   }
 
@@ -807,7 +814,7 @@ private enum Scenes {
       let scale = min(r.width / size.width, r.height / size.height, 1)
       let center = CGPoint(x: r.midX, y: r.midY)
       let win = Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity))
-      if current { onTop.append(win) } else { f.windows.append(win) }
+      if current { onTop.append(win); f.front.insert(id) } else { f.windows.append(win) }
       // The cursor rests near the window's lower-right corner, clear of what it shows.
       if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.42, y: center.y + size.height * scale * 0.4) }
     }

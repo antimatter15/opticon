@@ -143,7 +143,7 @@ enum Artifact {
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
     case .latex: return CGSize(width: 680, height: 400)
-    case .code: return CGSize(width: 660, height: 420)
+    case .code: return CGSize(width: 900, height: 640)  // big: it takes over the desk while it's open
     }
   }
 }
@@ -1744,7 +1744,7 @@ private struct CodeApp: View {
     let typed = String(code.prefix(Int(Double(code.count) * ease(t, 0.03, 0.85))))
     let all = typed.components(separatedBy: "\n")
     // Scrolled to keep the line being typed in view.
-    let first = max(0, all.count - 21)
+    let first = max(0, all.count - 26)
     let lines = Array(all[first...])
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 6) {
@@ -1780,7 +1780,7 @@ private struct CodeApp: View {
           }
           Spacer(minLength: 0)
         }
-        .font(.system(size: 11.5, design: .monospaced))
+        .font(.system(size: 14, design: .monospaced))
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(red: 0.12, green: 0.12, blue: 0.13))
