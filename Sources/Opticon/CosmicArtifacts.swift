@@ -24,6 +24,12 @@ enum Artifact {
   case update(String, String, [String])
   case trash(String, [String])
   case calculator(String, String, String)
+  /// Activity Monitor's Energy tab: where the power comes from, steam overtaking muscle.
+  case activity
+  /// Stocks: a price chart (ticker, name, (year, price) points, note).
+  case stocks(String, String, [(Double, Double)], String)
+  /// A news app's front page: masthead, then (date, headline) items.
+  case news(String, [(String, String)])
   case textEdit(String, String)
   case music(String, String, photo: String)
   /// xtinction.com in a browser at event `k` of the Mesozoic: the feed scrolling on as things happen,
@@ -59,6 +65,9 @@ enum Artifact {
     case .update: return "update"
     case .trash: return "trash"
     case .calculator: return "calculator"
+    case .activity: return "activity"
+    case .stocks: return "stocks"
+    case .news: return "news"
     case .textEdit: return "textedit"
     case .music: return "music"
     case .voiceMemo: return "voicememos"
@@ -89,6 +98,9 @@ enum Artifact {
     case .update: return "Software Update"
     case .trash: return "Trash"
     case .calculator: return "Calculator"
+    case .activity: return "Activity Monitor — Energy"
+    case .stocks: return "Stocks"
+    case .news(let masthead, _): return masthead
     case .textEdit(let t, _): return "\(t).txt"
     case .music: return "Music"
     case .voiceMemo: return "Voice Memos"
@@ -119,6 +131,9 @@ enum Artifact {
     case .update: return CGSize(width: 520, height: 340)
     case .trash: return CGSize(width: 520, height: 360)
     case .calculator: return CGSize(width: 260, height: 400)
+    case .activity: return CGSize(width: 540, height: 330)
+    case .stocks: return CGSize(width: 480, height: 340)
+    case .news: return CGSize(width: 500, height: 420)
     case .textEdit: return CGSize(width: 540, height: 360)
     case .music: return CGSize(width: 520, height: 300)
     case .voiceMemo: return CGSize(width: 440, height: 260)
@@ -165,7 +180,11 @@ enum Artifacts {
       1: .photo("trilobite", title: "Elrathia kingii", date: "~507 million years old", place: "Wheeler Shale, Utah"),
       3: .photo("burgess", title: "Marrella splendens", date: "~508 million years old", place: "Burgess Shale, British Columbia"),
       6: .trash("About 85% of marine species will be deleted permanently.", ["Brachiopods (most)", "Trilobites (many)", "Graptolites", "Conodonts (many)"]),
+      10: .photo("dunkleosteus", title: "Dunkleosteus terrelli", date: "~360 million years old", place: "Cleveland Shale, Ohio"),
       13: .photo("tiktaalik", title: "Tiktaalik roseae (reconstruction)", date: "~375 million years ago", place: "Ellesmere Island, Canada"),
+      17: .weather("Carboniferous swamp", from: 22, to: 28, cold: false, "Oxygen ~30–35%: insects grow huge"),
+      19: .photo("meganeura", title: "Meganeura monyi", date: "~300 million years old · 70 cm wingspan", place: "Commentry, France"),
+      23: .photo("dimetrodon", title: "Dimetrodon (a synapsid: closer to us than to dinosaurs)", date: "~295 million years old", place: "Texas"),
       24: .trash("About 90% of marine species and 70% of land vertebrates will be deleted permanently.", ["Trilobites (all)", "Rugose and tabulate corals", "Blastoids", "Most synapsids", "Giant insects"]),
     ],
     14: [
@@ -173,7 +192,7 @@ enum Artifacts {
       6: .photo("brachiosaurus", title: "Giraffatitan (Brachiosaurus)", date: "~150 million years old", place: "Museum für Naturkunde, Berlin"),
       9: .photo("archaeopteryx", title: "Archaeopteryx (Berlin specimen)", date: "~150 million years old", place: "Solnhofen, Germany"),
       14: .photo("trex", title: "Sue the T. rex", date: "~67 million years old", place: "Field Museum, Chicago"),
-      1: .xtinction(1), 2: .xtinction(2), 3: .xtinction(3), 7: .xtinction(7), 8: .xtinction(8),
+      0: .xtinction(0), 1: .xtinction(1), 2: .xtinction(2), 3: .xtinction(3), 7: .xtinction(7), 8: .xtinction(8),
       10: .xtinction(10), 12: .xtinction(12), 13: .xtinction(13), 15: .xtinction(15), 16: .xtinction(16),
     ],
     15: [
@@ -182,6 +201,7 @@ enum Artifacts {
       13: .diff("human.genome", "chimpanzee.genome", "98.8% identical"),
     ],
     16: [
+      0: .photo("toumai", title: "Toumaï (Sahelanthropus tchadensis)", date: "~7 million years old", place: "Djurab Desert, Chad"),
       4: .contact("Lucy", "Australopithecus afarensis · AL 288-1", [("lived", "~3.2 million years ago"), ("found", "24 November 1974, Hadar, Ethiopia"), ("height", "~1.1 m"), ("brain", "~400–500 cc"), ("named after", "“Lucy in the Sky with Diamonds”")], photo: "lucy"),
       5: .photo("laetoli", title: "Laetoli footprints (cast)", date: "3.66 million years old", place: "Laetoli, Tanzania"),
       6: .finder("Tools", tools16a, preview: nil),
@@ -273,6 +293,8 @@ enum Artifacts {
       26: .book("Principia (1687)", "Axioms, or Laws of Motion", "Law I.\nEvery body perseveres in its state of rest, or of uniform motion in a right line, unless it is compelled to change that state by forces impressed thereon."),
     ],
     22: [
+      0: .activity,
+      4: .stocks("OIL", "Crude oil · Pennsylvania", [(1859, 20), (1860, 9.59), (1861, 0.49), (1862, 1.05), (1863, 3.15), (1864, 8.06), (1865, 6.59)], "Drake's well, Titusville, 27 August 1859: boom, glut, bust (and boom)"),
       1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
       2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
       3: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
@@ -285,6 +307,12 @@ enum Artifacts {
       6: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
     ],
     23: [
+      3: .news("The Times", [("28 July 1914", "Austria-Hungary declares war on Serbia; within a week, Europe is at war"),
+                             ("1 July 1916", "The Somme: 57,000 British casualties on the first day"),
+                             ("11 November 1918", "Armistice. About 20 million dead")]),
+      8: .news("The Times", [("1 September 1939", "Germany invades Poland"), ("7 December 1941", "Japan attacks Pearl Harbor"),
+                             ("6 June 1944", "D-Day: Allied landings in Normandy"),
+                             ("2 September 1945", "The war ends. About 70 to 85 million dead, most of them civilians")]),
       0: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
       1: .latex("relativity.tex", "Albert Einstein, 1905 & 1915", [
         "E = mc^2",
@@ -350,7 +378,7 @@ enum Artifacts {
          10: ("Athens", "checkmark.seal.fill", "Citizens can now vote.")],
     21: [10: ("Compass", "location.north.fill", "Now pointing north."),
          13: ("Health", "cross.case.fill", "Black Death: 30–50% of Europe has died.")],
-    22: [0: ("Activity", "bolt.fill", "Coal and steam: power output up 1,000%.")],
+    22: [6: ("Home", "lightbulb.fill", "Living room light turned on. (Edison's bulb, 1879; Pearl Street Station, 1882)")],
     23: [4: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
          6: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
          10: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions.")],
@@ -423,6 +451,9 @@ struct ArtifactView: View {
     case let .trash(message, items): TrashApp(message: message, items: items, t: t)
     case let .calculator(keys, result, note): CalculatorApp(keys: keys, result: result, note: note, t: t)
     case let .textEdit(title, text): TextEditApp(title: title, text: text, t: t)
+    case .activity: ActivityApp(t: t)
+    case let .stocks(ticker, name, points, note): StocksApp(ticker: ticker, name: name, points: points, note: note, t: t)
+    case let .news(masthead, items): NewsApp(masthead: masthead, items: items, t: t)
     case let .music(track, artist, photo): MusicApp(track: track, artist: artist, photo: photo, t: t)
     case .xtinction(let stage): XtinctionApp(stage: stage, t: t)
     case .voiceMemo(let title): VoiceMemoApp(title: title, t: t)
@@ -972,6 +1003,7 @@ struct XtinctionApp: View {
   }
   static let dmStage = 16
   static let posts: [Post] = [
+    Post(stage: 0, name: "Ichthyosaur", handle: "@back2sea", image: "x-ichthyosaur", when: "248 Ma", text: "reptile, but make it ocean 🌊 legs are so Permian", likes: "8.2K"),
     Post(stage: 1, name: "Eoraptor", handle: "@eoraptor", image: "x-eoraptor", when: "231 Ma", text: "f1rst p0st!!1 🦖", likes: "12"),
     Post(stage: 2, name: "Pterosaur", handle: "@wingspan7m", image: "x-pteranodon", when: "228 Ma", text: "WE CAN FLY. first vertebrates in the air, no big deal 🪽", likes: "3.4K"),
     Post(stage: 3, name: "Morganucodon", handle: "@tiny_mammal", image: "x-morganucodon", when: "205 Ma", text: "night shift again 🌙 hiding from dinosaurs til further notice. someday this will pay off", likes: "88"),
@@ -1296,6 +1328,126 @@ private struct TrashApp: View {
       .opacity(ease(t, 0.05, 0.15) * (1 - ease(t, 0.5, 0.56)))
       .scaleEffect(0.95 + 0.05 * ease(t, 0.05, 0.15))
     }
+  }
+}
+
+/// Activity Monitor's Energy tab, 1760 → 1840: muscle, water and wind, then coal-fired steam
+/// taking over (rough shares of Britain's mechanical power).
+private struct ActivityApp: View {
+  let t: Double
+  var body: some View {
+    let f = ease(t, 0.1, 0.85)
+    // (process, symbol, share in 1760, share in 1840)
+    let rows: [(String, String, Double, Double)] = [
+      ("Steam engines (coal)", "flame.fill", 0.05, 0.6), ("Horses", "hare.fill", 0.45, 0.2),
+      ("People", "figure.walk", 0.25, 0.1), ("Water wheels", "drop.fill", 0.15, 0.07), ("Windmills", "wind", 0.1, 0.03),
+    ]
+    VStack(spacing: 0) {
+      HStack {
+        ForEach(["CPU", "Memory", "Energy", "Disk", "Network"], id: \.self) { tab in
+          Text(tab).font(.system(size: 11, weight: tab == "Energy" ? .semibold : .regular))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 5).fill(tab == "Energy" ? Color.white.opacity(0.15) : .clear))
+        }
+      }
+      .padding(8).frame(maxWidth: .infinity).background(Color(white: 0.2))
+      HStack {
+        Text("Process Name").frame(width: 190, alignment: .leading)
+        Text("Energy Impact").frame(width: 100, alignment: .trailing)
+        Spacer()
+      }
+      .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 14).padding(.vertical, 6)
+      ForEach(Array(rows.sorted { ($0.2 + ($0.3 - $0.2) * f) > ($1.2 + ($1.3 - $1.2) * f) }.enumerated()), id: \.element.0) { k, r in
+        let share = r.2 + (r.3 - r.2) * f
+        HStack(spacing: 8) {
+          Image(systemName: r.1).frame(width: 18).foregroundStyle(r.0.hasPrefix("Steam") ? Color.orange : .white.opacity(0.7))
+          Text(r.0).frame(width: 164, alignment: .leading)
+          Text(String(format: "%.0f", share * 100)).monospacedDigit().frame(width: 100, alignment: .trailing)
+          GeometryReader { g in
+            RoundedRectangle(cornerRadius: 3).fill(r.0.hasPrefix("Steam") ? Color.orange : Color.blue.opacity(0.7))
+              .frame(width: g.size.width * share)
+          }
+          .frame(height: 10)
+        }
+        .font(.system(size: 12)).foregroundStyle(.white)
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(k % 2 == 0 ? Color.white.opacity(0.04) : .clear)
+        .animation(.easeInOut(duration: 0.3), value: k)
+      }
+      Spacer(minLength: 0)
+      Text(f < 0.5 ? "1760 · Britain" : "1840 · Britain: coal output up about fivefold")
+        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).padding(10)
+    }
+    .background(Color(white: 0.12))
+  }
+}
+
+/// Stocks: one ticker's price, drawn in as the years pass.
+private struct StocksApp: View {
+  let ticker, name: String
+  let points: [(Double, Double)]
+  let note: String
+  let t: Double
+  var body: some View {
+    let f = ease(t, 0.1, 0.8)
+    let shown = max(1, Int((Double(points.count - 1) * f).rounded()) + 1)
+    let last = points[min(points.count, shown) - 1]
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(ticker).font(.system(size: 22, weight: .bold))
+        Text(name).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+        Spacer()
+        Text(String(format: last.1 < 1 ? "$%.2f" : "$%.2f", last.1)).font(.system(size: 22, weight: .semibold).monospacedDigit())
+      }
+      Text(verbatim: "per barrel · \(Int(last.0))").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+      Canvas { ctx, size in
+        let x0 = points.first!.0, x1 = points.last!.0
+        let hi = points.map(\.1).max()!
+        let pt = { (p: (Double, Double)) in CGPoint(x: CGFloat((p.0 - x0) / (x1 - x0)) * size.width, y: size.height * (1 - CGFloat(p.1 / hi)) * 0.92 + 4) }
+        for g in 0...3 { ctx.fill(Path(CGRect(x: 0, y: size.height * CGFloat(g) / 3, width: size.width, height: 0.5)), with: .color(.white.opacity(0.1))) }
+        var line = Path()
+        for (k, p) in points.prefix(shown).enumerated() { if k == 0 { line.move(to: pt(p)) } else { line.addLine(to: pt(p)) } }
+        let falling = shown > 1 && points[shown - 1].1 < points[0].1
+        ctx.stroke(line, with: .color(falling ? .red : .green), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+        ctx.fill(Path(ellipseIn: CGRect(x: pt(last).x - 4, y: pt(last).y - 4, width: 8, height: 8)), with: .color(.white))
+        for (k, p) in points.enumerated() {
+          ctx.draw(Text(verbatim: String(Int(p.0))).font(.system(size: 9)).foregroundColor(.white.opacity(0.4)),
+                   at: CGPoint(x: pt(p).x, y: size.height - 2), anchor: k == 0 ? .bottomLeading : k == points.count - 1 ? .bottomTrailing : .bottom)
+        }
+      }
+      Text(note).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).opacity(ease(t, 0.75, 0.9))
+    }
+    .foregroundStyle(.white)
+    .padding(16)
+    .background(Color.black)
+  }
+}
+
+/// A news app's front page: each headline arrives in turn.
+private struct NewsApp: View {
+  let masthead: String
+  let items: [(String, String)]
+  let t: Double
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text(masthead).font(.custom("Times New Roman", size: 30).bold()).foregroundStyle(.black)
+        .frame(maxWidth: .infinity).padding(.vertical, 10)
+      Rectangle().fill(Color.black).frame(height: 2).padding(.horizontal, 16)
+      ForEach(Array(items.enumerated()), id: \.offset) { k, item in
+        let shown = ease(t, 0.08 + 0.7 * Double(k) / Double(max(1, items.count)), 0.16 + 0.7 * Double(k) / Double(max(1, items.count)))
+        VStack(alignment: .leading, spacing: 3) {
+          Text(item.0.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.4))
+          Text(item.1).font(.custom("Times New Roman", size: k == items.count - 1 ? 20 : 17).bold()).foregroundStyle(.black)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 9)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1).padding(.horizontal, 16) }
+        .opacity(shown).offset(y: 8 * (1 - shown))
+      }
+      Spacer(minLength: 0)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color(red: 0.97, green: 0.95, blue: 0.9))
   }
 }
 
@@ -1960,11 +2112,21 @@ struct EarthBirthView: View {
     // The Moon, when it's behind the Earth.
     let moonAngle = 2.3 + (u - 0.4) * 9
     let moonDist = R0 * CGFloat(1.75 + 0.6 * smooth(u, 0.45, 1)) * CGFloat(1 - 0.38 * shrunk)
-    let moonPos = CGPoint(x: c.x + CGFloat(cos(moonAngle)) * moonDist, y: c.y + CGFloat(sin(moonAngle)) * moonDist * 0.35)
-    let moonR = R0 * 0.27 * CGFloat(smooth(u, 0.38, 0.44))
-    let moonBehind = sin(moonAngle) < 0
+    let orbiting = CGPoint(x: c.x + CGFloat(cos(moonAngle)) * moonDist, y: c.y + CGFloat(sin(moonAngle)) * moonDist * 0.35)
+    // Once the oceans come, the Moon settles off to the upper right, clear of the planet (the globe
+    // that carries on into the next chapters keeps it there, not across the Earth's face).
+    let settle = smooth(u, 0.7, 0.85)
+    let parked = CGPoint(x: c.x + R0 * 1.18, y: c.y - R0 * 0.78)
+    let moonPos = CGPoint(x: orbiting.x + (parked.x - orbiting.x) * CGFloat(settle), y: orbiting.y + (parked.y - orbiting.y) * CGFloat(settle))
+    let moonR = R0 * 0.27 * CGFloat(smooth(u, 0.38, 0.44)) * CGFloat(1 - 0.25 * settle)
+    let moonBehind = sin(moonAngle) < 0 && settle < 0.5
+    // …and, its job done (the Moon really was drifting away), fades from view, so the young Earth
+    // carries on alone into the next chapters.
+    let moonFade = 1 - smooth(u, 0.86, 0.97)
     func drawMoon() {
-      guard u > 0.38 else { return }
+      guard u > 0.38, moonFade > 0 else { return }
+      var ctx = ctx
+      ctx.opacity = moonFade
       disc(ctx, moonPos, moonR, .radialGradient(Gradient(colors: [Color(white: 0.85), Color(white: 0.45)]), center: CGPoint(x: moonPos.x - moonR * 0.4, y: moonPos.y - moonR * 0.4), startRadius: 0, endRadius: moonR * 1.6))
     }
     if moonBehind { drawMoon() }
@@ -2048,7 +2210,7 @@ struct EarthBirthView: View {
     }
     if !moonBehind { drawMoon() }
     if u > 0.4 {
-      ctx.draw(Text("Moon").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(labels)), at: CGPoint(x: moonPos.x, y: moonPos.y - moonR - 12))
+      ctx.draw(Text("Moon").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(labels * moonFade)), at: CGPoint(x: moonPos.x, y: moonPos.y - moonR - 12))
     }
   }
 }

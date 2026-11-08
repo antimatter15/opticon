@@ -342,8 +342,10 @@ enum CosmicHistory {
      Y("1989 to 1991", 1989, "World Wide Web invented")],
   ]
 
-  /// World population (people) by calendar year (negative = BCE), rough consensus estimates.
+  /// World population (people) by calendar year (negative = BCE), rough consensus estimates; before
+  /// farming, very rough (tens to hundreds of thousands, with a squeeze around the Toba eruption).
   static let population: [(year: Double, people: Double)] = [
+    (-300_000, 1e5), (-100_000, 3e5), (-70_000, 1.5e5), (-50_000, 5e5), (-25_000, 1e6),
     (-10000, 4e6), (-8000, 5e6), (-5000, 5e6), (-4000, 7e6), (-3000, 14e6), (-2000, 27e6), (-1000, 50e6),
     (-500, 100e6), (-200, 150e6), (1, 200e6), (200, 210e6), (500, 200e6), (1000, 275e6), (1200, 400e6),
     (1340, 450e6), (1400, 375e6), (1500, 460e6), (1600, 550e6), (1700, 610e6), (1800, 980e6), (1850, 1.26e9),
@@ -478,5 +480,14 @@ enum CosmicHistory {
     (1.95e6, "Human brain", 1.5e5),
     (now - 1760, "Industrial society", 5e5),
     (now - 1950, "Technological society", 1.6e6),
+  ]
+
+  /// Human societies' free-energy rate density per person (Chaisson): it climbs through the human
+  /// era while the brain stays the headline.
+  static let societies: [(ago: Double, name: String, phi: Double)] = [
+    (3e5, "Hunter-gatherers with fire", 4e4),
+    (1.1e4, "Farmers", 1e5),
+    (now - 1760, "Industrial", 5e5),
+    (now - 1950, "Technological", 2e6),
   ]
 }

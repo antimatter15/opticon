@@ -518,6 +518,34 @@ struct DioramaMap: View {
     }
   }
 
+  /// The ice sheets as seen on the globe: everything within `north` / `south` degrees of the poles.
+  static func iceImage(size: Int, view: SIMD3<Double>, east: SIMD3<Double>, north up: SIMD3<Double>,
+                       north: Double, south: Double, opacity: Double) -> CGImage? {
+    guard size > 2, north > 0 || south > 0 else { return nil }
+    var px = [UInt8](repeating: 0, count: size * size * 4)
+    let soft = 4.0  // degrees of fringe
+    for j in 0..<size {
+      for i in 0..<size {
+        let x = (Double(i) + 0.5) / Double(size) * 2 - 1, y = 1 - (Double(j) + 0.5) / Double(size) * 2
+        let rr = x * x + y * y
+        guard rr < 1 else { continue }
+        let v = east * x + up * y + view * (1 - rr).squareRoot()
+        let lat = asin(max(-1, min(1, v.z))) * 180 / .pi
+        // Degrees inside each sheet (negative outside).
+        let inside = max(north > 0 ? (lat - (90 - north)) : -99, south > 0 ? ((-90 + south) - lat) : -99)
+        guard inside > -soft else { continue }
+        let a = (inside >= 0 ? 0.92 : 0.92 * (1 + inside / soft)) * opacity
+        let k = (j * size + i) * 4
+        // Premultiplied RGBA, a bluish white.
+        px[k] = UInt8(min(255, 242 * a)); px[k + 1] = UInt8(min(255, 247 * a)); px[k + 2] = UInt8(min(255, 255 * a)); px[k + 3] = UInt8(min(255, 255 * a))
+      }
+    }
+    return px.withUnsafeMutableBytes { buf in
+      CGContext(data: buf.baseAddress, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+    }
+  }
+
   private func place(_ name: String) -> SIMD3<Double>? {
     Diorama.places[name].map { PaleoCoastlines.vector($0.0, $0.1) }
   }
@@ -550,8 +578,9 @@ struct DioramaMap: View {
   private func draw(_ ctx: GraphicsContext, _ size: CGSize, _ st: DioramaState, _ time: Double) {
     let human = !Diorama.geologic(chapter)
     let ma = human ? 0 : self.ma
-    let slices = human ? nil : PaleoCoastlines.around(ma)
     let known = ma <= Double(PaleoCoastlines.oldest)
+    // (Before the oldest reconstruction, its land shows through as the young Earth fades away.)
+    let slices = human ? nil : PaleoCoastlines.around(min(ma, Double(PaleoCoastlines.oldest)))
 
     let (lonDeg, latDeg) = camera.update(time: time, focus: focus(st, human: human, slices: slices, known: known).map { ($0.lon + 15 * sin(time * 0.25), $0.lat) })
     let lon0 = lonDeg * .pi / 180, lat0 = latDeg * .pi / 180
@@ -585,8 +614,8 @@ struct DioramaMap: View {
     } else if slices != nil {
       // Sampled from the reconstructed land masks, blending between slices as time moves.
       let px = Int(r * 2)
-      if let img = PaleoCoastlines.globeImage(ma: ma, view: g.view, east: g.east, north: g.north, size: px,
-                                              color: rgb, opacity: known ? 1 : 0.3) {
+      if let img = PaleoCoastlines.globeImage(ma: min(ma, Double(PaleoCoastlines.oldest)), view: g.view, east: g.east,
+                                              north: g.north, size: px, color: rgb, opacity: 1) {
         ctx.draw(Image(decorative: img, scale: 1), in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
       }
     }
@@ -602,8 +631,14 @@ struct DioramaMap: View {
 
     // Ice, impacts, routes, empires, plagues, places.
     if st.iceCaps > 0 {
-      for pole in [SIMD3<Double>(0, 0, 1), SIMD3<Double>(0, 0, -1)] {
-        ctx.fill(g.cap(pole, (20 + 45 * st.iceCaps) * .pi / 180), with: .color(.white.opacity(0.75 * st.iceCaps)))
+      // How far the ice reaches from each pole (degrees): nearly to the equator in a Snowball Earth,
+      // just Antarctica when its sheet first forms, and down to ~50°N / 60°S in the ice ages.
+      let reach: (north: Double, south: Double) = human ? (40, 30) : ma > 600 ? (72, 72) : ma > 5 ? (0, 26) : (40, 30)
+      // Drawn pixel by pixel over the disc (like the land), so the sheets' edges are right from any
+      // angle, softened over a few degrees.
+      if let img = Self.iceImage(size: Int(r * 2), view: g.view, east: g.east, north: g.north,
+                                 north: reach.north * st.iceCaps, south: reach.south * st.iceCaps, opacity: st.iceCaps) {
+        ctx.draw(Image(decorative: img, scale: 1), in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
       }
     }
     if let b = st.bombard {
@@ -670,7 +705,7 @@ struct DioramaMap: View {
       if early >= 1 {
         caption = nil
       } else if !known {
-        caption = "Before 1 billion years ago: not reconstructed"
+        caption = "Rodinia assembling · \(Int(ma.rounded())) million years ago"
       } else {
         let name = ma >= 750 ? "Rodinia" : ma >= 600 ? "Rodinia breaking up" : ma > 335 ? "Gondwana" : ma >= 175 ? "Pangaea" : ma >= 100 ? "Pangaea breaking up" : nil
         caption = (name.map { "\($0) · " } ?? "") + "\(Int(ma.rounded())) million years ago"

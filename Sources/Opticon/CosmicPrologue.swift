@@ -40,10 +40,20 @@ enum CosmicPrologue {
     var length: Double { fixedLength ?? events.reduce(0) { $0 + $1.weight } * CosmicPrologue.unit }
   }
 
+  /// How long each chapter's events last, relative to the usual.
+  static let pace: [Int: Double] = [13: 0.85, 17: 0.75, 20: 0.85, 21: 0.8, 22: 2.0, 23: 1.5, 24: 2.2]
+
   static let chapters: [Chapter] = {
     let h = CosmicHistory.chapters
     func c(_ i: Int, _ title: String, _ color: Color, _ scene: SceneKind, symbol: String = "sparkle", charts: Bool = false, _ article: String) -> Chapter {
-      Chapter(title: title, color: color, scene: scene, article: article, events: h[i], symbol: symbol, charts: charts)
+      // Some chapters' events get more time (the modern ones, where a lot happens in each) and
+      // some less (long runs of similar events).
+      let events = h[i].map { e -> CosmicEvent in
+        var e = e
+        e.weight *= pace[i] ?? 1
+        return e
+      }
+      return Chapter(title: title, color: color, scene: scene, article: article, events: events, symbol: symbol, charts: charts)
     }
     return [
       c(0, "The Big Bang", Color(red: 1, green: 0.86, blue: 0.55), .bigBang, ""),
@@ -442,7 +452,7 @@ private enum WinContent {
   case gadget(Int, Int, Double)
 }
 
-enum ChartKind { case population, mammals, elements, cosmos }
+enum ChartKind { case population, mammals, elements }
 
 private extension Win {
   var onTop: Bool { paper || topmost }
@@ -541,11 +551,7 @@ private enum Scenes {
     // population too in the human era.
     let elements = i >= 1 && i < 10
     let mammals = i >= 15 && i <= CosmicPrologue.lastHistoryChapter
-    // And what the universe is made of (dark energy, dark matter, matter, radiation), alongside
-    // the elements (until the Earth and Moon).
-    let cosmos = elements
-    let bottomTaken = elements || mammals
-    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (bottomTaken ? 1 : 0) + (cosmos ? 1 : 0))
+    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (elements || mammals ? 1 : 0))
     // As tall as what's written, no taller (easing to the new height as the next event comes in).
     let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
     let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
@@ -564,13 +570,9 @@ private enum Scenes {
       f.windows.append(Win(id: "mammals", title: "Mammals by Weight", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
                            size: s.mammals.size, content: .chart(.mammals, ago), topmost: true))
     }
-    if cosmos {
-      let cr = bottomTaken ? s.population : s.mammals
-      f.windows.append(Win(id: "cosmos", title: "What the Universe Is Made Of", center: CGPoint(x: cr.midX, y: cr.midY),
-                           size: cr.size, content: .chart(.cosmos, CosmicPrologue.time(at: p)), topmost: true))
-    }
     if elements {
-      f.windows.append(Win(id: "elements", title: "Elements by Mass", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
+      // What the universe is made of: all its energy, and its ordinary matter by element.
+      f.windows.append(Win(id: "elements", title: "What the Universe Is Made Of", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
                            size: s.mammals.size, content: .chart(.elements, CosmicPrologue.time(at: p)), topmost: true))
     }
     return f
@@ -726,11 +728,23 @@ private enum Scenes {
     // The apps on screen after the uses up to (chapter c, event e): the four most recently used,
     // in the order they first opened (so windows keep their places). Opening a fifth closes the
     // one used longest ago.
+    // Events counted through the section, to tell how long an app has sat unused.
+    func ordinal(_ c: Int, _ e: Int) -> Int {
+      chapters.filter { $0 < c }.reduce(0) { $0 + CosmicPrologue.chapters[$1].events.count }
+        + min(e, CosmicPrologue.chapters[c].events.count - 1)
+    }
     func onScreen(through c: Int, _ e: Int) -> [String] {
       let done = uses.filter { $0.chapter < c || ($0.chapter == c && $0.event <= e) }
         .filter { $0.artifact.app != "maps" && !modal.contains($0.artifact.app) }
       var lastUse: [String: Int] = [:], firstUse: [String: Int] = [:]
       for (n, u) in done.enumerated() { lastUse[u.artifact.app] = n; firstUse[u.artifact.app] = firstUse[u.artifact.app] ?? n }
+      // An app left unused for a few events closes (weather a little later, so comparisons stay
+      // side by side), so stale windows don't linger and new ones find room.
+      // (Stalest first, and never down to fewer than two, so the desktop doesn't empty out.)
+      let now = ordinal(c, e)
+      let stale = lastUse.filter { app, n in now - ordinal(done[n].chapter, done[n].event) > (app.hasPrefix("weather") ? 6 : 3) }
+        .sorted { $0.value < $1.value }.map(\.key)
+      for app in stale where lastUse.count > 2 { lastUse[app] = nil }
       var recent = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
       recent = Array(recent.prefix(4)).sorted { firstUse[$0]! < firstUse[$1]! }
       return recent
@@ -755,7 +769,8 @@ private enum Scenes {
         let w = size.width * scale, h = size.height * scale
         // On screen just before it opens.
         let open = use.event > 0 ? onScreen(through: use.chapter, use.event - 1) : use.chapter > chapters.first! ? onScreen(through: use.chapter - 1, Int.max) : []
-        var busy = fixed.map { ($0, 3.0) } + open.compactMap { placed[$0] }.map { ($0, 1.0) }
+        // (The globe and its gadget matter most: they're always on screen.)
+        var busy = fixed.map { ($0, 8.0) } + open.compactMap { placed[$0] }.map { ($0, 1.0) }
         if let j = uses[..<first].last(where: { $0.artifact.app == "maps" }) {
           let ms = j.artifact.size, mk = min(1, room.width / ms.width)
           busy.append((CGRect(x: wr.minX, y: wr.maxY - ms.height * mk, width: ms.width * mk, height: ms.height * mk), 1.0))
@@ -793,7 +808,8 @@ private enum Scenes {
       let center = CGPoint(x: r.midX, y: r.midY)
       let win = Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity))
       if current { onTop.append(win) } else { f.windows.append(win) }
-      if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.22, y: center.y + size.height * scale * 0.18) }
+      // The cursor rests near the window's lower-right corner, clear of what it shows.
+      if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.42, y: center.y + size.height * scale * 0.4) }
     }
     var onTop: [Win] = []
     for app in before.filter({ !after.contains($0) }) + after {
@@ -1024,7 +1040,9 @@ private enum Scenes {
                                           ("Hydrogen atom", groupCenter(7, s), 2)]
     return homes.enumerated().map { i, h in
       let c = clumps[h.2]
-      let target = CGPoint(x: s.p(c.0, c.1).x + Double(i % 2 == 0 ? -40 : 40), y: s.p(c.0, c.1).y + Double(i % 3) * 20 - 20)
+      // Gathered: a neat cascade on top of the clump's dark matter, one step per atom already there.
+      let j = homes[..<i].filter { $0.2 == h.2 }.count
+      let target = CGPoint(x: s.p(c.0, c.1).x + Double(j) * 26 - 8, y: s.p(c.0, c.1).y + Double(j) * 22 - 6)
       let helium = h.0 == "Helium atom"
       return Win(id: helium ? "He" : "hadron\([0, 4, 1, -1, 7][i])", title: h.0, center: mix(h.1, target, gather),
                  size: helium ? CGSize(width: 200, height: 124) : CGSize(width: 150, height: 96),
@@ -1038,7 +1056,8 @@ private enum Scenes {
     (0..<6).map { i in
       let c = clumps[i / 2]
       let start = s.p(0.1 + 0.8 * rnd(i, 40), 0.1 + 0.8 * rnd(i, 41))
-      let target = CGPoint(x: s.p(c.0, c.1).x + (i % 2 == 0 ? -70 : 70), y: s.p(c.0, c.1).y + (i % 2 == 0 ? 30 : -30))
+      // Gathered: the clump's two halos, stepped back behind where its atoms will stack.
+      let target = CGPoint(x: s.p(c.0, c.1).x - (i % 2 == 0 ? 64 : 36), y: s.p(c.0, c.1).y - (i % 2 == 0 ? 50 : 28))
       return Win(id: "dm\(i)", title: "Dark matter", center: mix(start, target, gather), size: CGSize(width: 170, height: 120),
                  content: .darkMatter, opacity: opacity, dashed: true)
     }
@@ -1226,12 +1245,27 @@ private enum Scenes {
     let jolt = 22 * smooth(u, 0.2, 0.26) * (1 - smooth(u, 0.26, 0.4))
     let collapse = smooth(u, 0.25, 0.55)
     let born = u > 0.55
-    let size = born ? CGSize(width: 230, height: 180)
-      : CGSize(width: mix(560, 230, collapse), height: mix(360, 180, collapse))
+    let size = born ? CGSize(width: 280, height: 210)
+      : CGSize(width: mix(560, 280, collapse), height: mix(360, 210, collapse))
     let sunCenter = CGPoint(x: s.center.x + jolt, y: s.center.y)
     f.windows.append(Win(id: "cloud", title: born ? "The Sun" : (u > 0.42 ? "Protostar" : "Molecular cloud"), center: sunCenter, size: size,
                          content: born ? .sun : .cloud(smooth(u, 0.3, 0.55)), opacity: fade,
                          glow: born ? Color.orange.opacity(0.7) : nil))
+    // The leftover disk: dust sticks into pebbles and planetesimals swirling around the protostar,
+    // which gather into the planets.
+    let disk = smooth(u, 0.32, 0.45) * (1 - smooth(u, 0.62, 0.78))
+    if disk > 0 {
+      for k in 0..<6 {
+        // Spread evenly round a flattened ring, wide enough to clear the protostar and each other.
+        let rx = s.area.width * (0.3 + 0.04 * Double(k % 2)), ry = s.area.height * (0.3 + 0.04 * Double(k % 2))
+        let angle = Double(k) * .pi / 3 + u * 6
+        let big = k % 2 == 0
+        f.windows.append(Win(id: "pebble\(k)", title: big ? "Planetesimal" : "Pebbles", center: CGPoint(x: sunCenter.x + rx * cos(angle), y: sunCenter.y + ry * sin(angle)),
+                             size: CGSize(width: 132, height: 70),
+                             content: .symbol(big ? "●" : "• • •", big ? "km-sized" : "dust sticking together", Color(red: 0.8, green: 0.65, blue: 0.5)),
+                             opacity: disk, scale: 0.7 + 0.3 * disk))
+      }
+    }
     for (k, p) in planets.enumerated() {
       let a = smooth(u, 0.6 + 0.035 * Double(k), 0.7 + 0.035 * Double(k))
       guard a > 0 else { continue }
@@ -1663,9 +1697,7 @@ private struct WindowContentView: View {
     case .chart(.mammals, let ago):
       MammalPie(year: 2026 - ago)
     case .chart(.elements, let seconds):
-      ElementsPie(seconds: seconds)
-    case .chart(.cosmos, let seconds):
-      CosmosPie(seconds: seconds)
+      UniverseContents(seconds: seconds)
     case .event(let symbol, let label, let accent):
       HStack(spacing: 10) {
         Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(accent).frame(width: 34)
@@ -1782,6 +1814,12 @@ private struct MonitorContent: View {
         Text("erg/s/g").font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
         Text(now?.system ?? "No structure yet").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
           .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        // Human societies, per person, as they climb.
+        let ago = CosmicPrologue.yearsAgo(at: position)
+        if let soc = CosmicHistory.societies.last(where: { $0.ago >= ago }) {
+          Text("Society: \(CosmicPrologue.phiText(soc.phi)) · \(soc.name)").font(.system(size: 9)).foregroundStyle(.cyan.opacity(0.85))
+            .lineLimit(1).minimumScaleFactor(0.8)
+        }
       }
       .frame(width: 118, alignment: .leading)
       Canvas { ctx, size in
@@ -1813,7 +1851,7 @@ private struct ChartContent: View {
   let ago: Double
 
   private var points: [(ago: Double, value: Double)] { CosmicHistory.population.map { (2026 - $0.year, $0.people) } }
-  private var range: ClosedRange<Double> { 6...10 }
+  private var range: ClosedRange<Double> { 4...10 }
 
   /// The value at `a` years ago (log-interpolated), if the data reaches back that far.
   private func value(at a: Double) -> Double? {
@@ -1827,7 +1865,8 @@ private struct ChartContent: View {
   }
 
   private func caption(_ v: Double?) -> String {
-    guard let v else { return "Under 5 million (estimates start ~10,000 BC)" }
+    guard let v else { return "Before Homo sapiens" }
+    if ago > 12_000 { return "~\(CosmicPrologue.group((v / 1e4).rounded() * 1e4)) people (rough estimate)" }
     return v >= 1e9 ? String(format: "%.2f billion people", v / 1e9) : "\(CosmicPrologue.group((v / 1e6).rounded())) million people"
   }
 
@@ -1836,14 +1875,14 @@ private struct ChartContent: View {
     VStack(alignment: .leading, spacing: 4) {
       Text(caption(current)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.9))
       Canvas { ctx, size in
-        // x: log10(years ago) from 5 (100,000) at the left to 0 at the right.
-        let x: (Double) -> CGFloat = { CGFloat((5 - log10(max(1, min(1e5, $0)))) / 5) * size.width }
+        // x: log10(years ago) from 6 (a million) at the left to 0 at the right.
+        let x: (Double) -> CGFloat = { CGFloat((6 - log10(max(1, min(1e6, $0)))) / 6) * size.width }
         let lo = range.lowerBound, hi = range.upperBound
         let y: (Double) -> CGFloat = { size.height - CGFloat((log10($0) - lo) / (hi - lo)) * size.height }
         for g in stride(from: lo, through: hi, by: 1) {
           ctx.fill(Path(CGRect(x: 0, y: y(pow(10, g)), width: size.width, height: 0.5)), with: .color(.white.opacity(0.1)))
         }
-        for (a, label) in [(1e4, "10 ka"), (1e3, "1000 yr"), (1e2, "100 yr"), (1e1, "10 yr")] {
+        for (a, label) in [(1e5, "100 ka"), (1e4, "10 ka"), (1e3, "1000 yr"), (1e2, "100 yr"), (1e1, "10 yr")] {
           ctx.draw(Text(label).font(.system(size: 8)).foregroundColor(.white.opacity(0.4)), at: CGPoint(x: x(a), y: size.height - 5))
         }
         // The whole curve faintly, then up to now brightly.
@@ -1885,38 +1924,36 @@ private struct MammalPie: View {
       ("Wild", m.wild / total, Color(red: 0.35, green: 0.8, blue: 0.45)),
       ("Livestock", m.livestock / total, Color(red: 1, green: 0.6, blue: 0.3)),
       ("Hominids", m.hominids / total, Color.cyan),
-    ], footer: String(format: "%.3f Gt of carbon in all", total))
+    ], footer: m.livestock == 0 && m.hominids / total < 0.001 ? "Every mammal is wild (\(String(format: "%.3f", total)) Gt of carbon)"
+         : m.livestock == 0 ? "No livestock yet: we only hunt (\(String(format: "%.3f", total)) Gt C)"
+         : String(format: "%.3f Gt of carbon in all", total))
   }
 }
 
-/// Ordinary matter by mass: free protons and neutrons, then hydrogen and helium, then the heavier
-/// elements stars make.
-private struct ElementsPie: View {
-  let seconds: Double
-
-  var body: some View {
-    let e = CosmicHistory.elements(seconds: seconds)
-    PieChart(slices: [
-      ("Hydrogen", e.hydrogen, Color(red: 0.45, green: 0.65, blue: 1)),
-      ("Helium", e.helium, Color(red: 1, green: 0.82, blue: 0.35)),
-      ("Heavier elements", e.heavier, Color(red: 0.95, green: 0.4, blue: 0.35)),
-    ] + (e.neutrons > 0 ? [("Free neutrons", e.neutrons, Color(white: 0.6))] : []),
-             footer: seconds < 180 ? "Hydrogen nuclei are still bare protons" : "Of ordinary (not dark) matter")
-  }
-}
-
-/// The universe's energy by kind: radiation first, then matter (mostly dark), and now dark energy.
-private struct CosmosPie: View {
+/// Both at once, side by side and compact: all the energy there is, and what the ordinary part of
+/// the matter is made of.
+private struct UniverseContents: View {
   let seconds: Double
 
   var body: some View {
     let c = CosmicHistory.cosmicBudget(seconds: seconds)
-    PieChart(slices: [
-      ("Dark energy", c.darkEnergy, Color(red: 0.55, green: 0.4, blue: 0.95)),
-      ("Dark matter", c.darkMatter, Color(white: 0.45)),
-      ("Ordinary matter", c.matter, Color(red: 0.45, green: 0.65, blue: 1)),
-      ("Radiation", c.radiation, Color(red: 1, green: 0.85, blue: 0.4)),
-    ], footer: "Share of all the energy there is")
+    let e = CosmicHistory.elements(seconds: seconds)
+    HStack(alignment: .center, spacing: 8) {
+      PieChart(slices: [
+        ("Dark energy", c.darkEnergy, Color(red: 0.55, green: 0.4, blue: 0.95)),
+        ("Dark matter", c.darkMatter, Color(white: 0.45)),
+        ("Atoms", c.matter, Color(red: 0.45, green: 0.65, blue: 1)),
+        ("Light", c.radiation, Color(red: 1, green: 0.85, blue: 0.4)),
+      ], footer: "All energy", compact: true)
+      Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1)
+      PieChart(slices: [
+        ("Hydrogen", e.hydrogen, Color(red: 0.45, green: 0.65, blue: 1)),
+        ("Helium", e.helium, Color(red: 1, green: 0.82, blue: 0.35)),
+        ("Heavier", e.heavier, Color(red: 0.95, green: 0.4, blue: 0.35)),
+      ] + (e.neutrons > 0 ? [("Neutrons", e.neutrons, Color(white: 0.6))] : []),
+               footer: "Ordinary matter", compact: true)
+    }
+    .padding(.horizontal, 10).padding(.vertical, 8)
   }
 }
 
@@ -1924,6 +1961,8 @@ private struct CosmosPie: View {
 private struct PieChart: View {
   let slices: [(String, Double, Color)]
   let footer: String
+  /// Smaller, for two side by side.
+  var compact = false
 
   private func percent(_ v: Double) -> String {
     v >= 0.995 ? "100%" : v >= 0.095 ? "\(Int((v * 100).rounded()))%" : v >= 0.001 ? String(format: "%.1f%%", v * 100)
@@ -1931,7 +1970,7 @@ private struct PieChart: View {
   }
 
   var body: some View {
-    HStack(spacing: 14) {
+    HStack(spacing: compact ? 7 : 14) {
       Canvas { ctx, size in
         let r = min(size.width, size.height) / 2
         let c = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -1943,24 +1982,25 @@ private struct PieChart: View {
           p.addArc(center: c, radius: r, startAngle: .degrees(start), endAngle: .degrees(end), clockwise: false)
           p.closeSubpath()
           ctx.fill(p, with: .color(color))
-          if share < 0.999 { ctx.stroke(p, with: .color(.black.opacity(0.5)), lineWidth: 1) }
+          if share < 0.999 && share > 0.01 { ctx.stroke(p, with: .color(.black.opacity(0.5)), lineWidth: 1) }
           start = end
         }
       }
-      .frame(width: 92, height: 92)
-      VStack(alignment: .leading, spacing: 5) {
+      .frame(width: compact ? 46 : 92, height: compact ? 46 : 92)
+      VStack(alignment: .leading, spacing: compact ? 2 : 5) {
+        if compact { Text(footer).font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.55)) }
         ForEach(Array(slices.enumerated()).reversed(), id: \.offset) { _, s in
-          HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 2).fill(s.2).frame(width: 10, height: 10)
-            Text(s.0).font(.system(size: 11)).foregroundStyle(.white.opacity(0.85))
-            Spacer()
-            Text(percent(s.1)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+          HStack(spacing: compact ? 4 : 6) {
+            RoundedRectangle(cornerRadius: 2).fill(s.2).frame(width: compact ? 7 : 10, height: compact ? 7 : 10)
+            Text(s.0).font(.system(size: compact ? 9 : 11)).foregroundStyle(.white.opacity(0.85)).lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 2)
+            Text(percent(s.1)).font(.system(size: compact ? 9 : 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
           }
         }
-        Text(footer).font(.system(size: 9).monospacedDigit()).foregroundStyle(.white.opacity(0.45))
+        if !compact { Text(footer).font(.system(size: 9).monospacedDigit()).foregroundStyle(.white.opacity(0.45)) }
       }
     }
-    .padding(.horizontal, 14).padding(.vertical, 8)
+    .padding(.horizontal, compact ? 0 : 14).padding(.vertical, compact ? 0 : 8)
   }
 }
 
