@@ -442,25 +442,63 @@ struct DioramaMap: View {
     .background(Color(red: 0.03, green: 0.05, blue: 0.12))
   }
 
-  /// Where the globe faces (longitude, latitude) at this moment: what the event looks at (or the last
-  /// one that looked at something), turning there from where the previous event left off over the
-  /// first third of the event, the short way round. Only the position decides it.
+  /// Where the globe faces (longitude, latitude) at this moment. Each event's view is a keyframe at
+  /// its middle; the globe follows a smooth curve through them (speed changing gradually, never
+  /// turning then stopping), on into the neighbouring chapters. Only the position decides it.
   static func facing(chapter: Int, event: Int, lu: Double) -> (Double, Double) {
-    let target = look(chapter, event, lu)
-    let prev: (Double, Double)?
-    if event > 0 {
-      prev = look(chapter, event - 1, 1)
-    } else if chapter > 0, Diorama.hasMap(chapter - 1), !CosmicPrologue.chapters[chapter - 1].events.isEmpty {
-      prev = look(chapter - 1, CosmicPrologue.chapters[chapter - 1].events.count - 1, 1)
-    } else {
-      prev = nil
+    let keys = keyframes(chapter)
+    guard keys.count > 1 else { return keys.first.map { ($0.lon, $0.lat) } ?? (0, 15) }
+    let x = CosmicPrologue.position(chapter: chapter, event: event, lu: lu)
+    // The segment the position falls in (held at the ends).
+    guard x > keys.first!.pos else { return wrap(keys.first!.lon, keys.first!.lat) }
+    guard x < keys.last!.pos else { return wrap(keys.last!.lon, keys.last!.lat) }
+    let i = keys.lastIndex { $0.pos <= x }!
+    let a = keys[i], b = keys[i + 1]
+    // Hermite between the two, with Catmull-Rom tangents (slopes from the neighbours), so the turning
+    // speed carries smoothly through each keyframe.
+    func slope(_ j: Int, _ v: (Key) -> Double) -> Double {
+      let l = keys[max(0, j - 1)], r = keys[min(keys.count - 1, j + 1)]
+      return r.pos == l.pos ? 0 : (v(r) - v(l)) / (r.pos - l.pos)
     }
-    guard let prev else { return target }
-    let f = smooth(lu, 0, 0.35)
-    var d = (target.0 - prev.0).truncatingRemainder(dividingBy: 360)
-    if d > 180 { d -= 360 } else if d < -180 { d += 360 }
-    let lon = ((prev.0 + d * f) + 540).truncatingRemainder(dividingBy: 360) - 180
-    return (lon, prev.1 + (target.1 - prev.1) * f)
+    let h = b.pos - a.pos, t = (x - a.pos) / h
+    let h00 = 2 * t * t * t - 3 * t * t + 1, h10 = t * t * t - 2 * t * t + t, h01 = -2 * t * t * t + 3 * t * t, h11 = t * t * t - t * t
+    func interp(_ v: (Key) -> Double) -> Double {
+      h00 * v(a) + h10 * h * slope(i, v) + h01 * v(b) + h11 * h * slope(i + 1, v)
+    }
+    return wrap(interp(\.lon), max(-35, min(45, interp(\.lat))))
+  }
+
+  private struct Key { let pos: Double; let lon: Double; let lat: Double }
+  private static var keyCache: [Int: [Key]] = [:]
+  private static let keyLock = NSLock()
+
+  /// The views to pass through, for a chapter and the chapters either side (when they have a globe
+  /// too), with longitudes unwrapped so each step goes the short way round.
+  private static func keyframes(_ chapter: Int) -> [Key] {
+    keyLock.lock(); defer { keyLock.unlock() }
+    if let k = keyCache[chapter] { return k }
+    var raw: [(Double, Double, Double)] = []
+    for c in [chapter - 1, chapter, chapter + 1] where CosmicPrologue.chapters.indices.contains(c) && Diorama.hasMap(c) {
+      for k in CosmicPrologue.chapters[c].events.indices {
+        let v = look(c, k, 0.5)
+        raw.append((CosmicPrologue.position(chapter: c, event: k, lu: 0.5), v.0, v.1))
+      }
+    }
+    var keys: [Key] = []
+    for (pos, lon, lat) in raw {
+      var l = lon
+      if let prev = keys.last {
+        while l - prev.lon > 180 { l -= 360 }
+        while l - prev.lon < -180 { l += 360 }
+      }
+      keys.append(Key(pos: pos, lon: l, lat: lat))
+    }
+    keyCache[chapter] = keys
+    return keys
+  }
+
+  private static func wrap(_ lon: Double, _ lat: Double) -> (Double, Double) {
+    (((lon + 180).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) - 180, lat)
   }
 
   /// What event `k` looks at, at `lu` of the way through; failing that, what the last earlier one in the

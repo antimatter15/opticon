@@ -96,6 +96,21 @@ final class CosmicPrologueTests: XCTestCase {
       XCTAssertLessThan(d, 1, "\(i):\(k) longitude")
       XCTAssertEqual(end.1, start.1, accuracy: 1, "\(i):\(k) latitude")
     }
+    // The turning speed changes gradually (no turning, then stopping, then turning again).
+    let i = 21
+    var lons: [Double] = []
+    for k in 3..<9 {
+      for step in 0..<40 { lons.append(DioramaMap.facing(chapter: i, event: k, lu: Double(step) / 40).0) }
+    }
+    func diff(_ a: Double, _ b: Double) -> Double {
+      var d = (b - a).truncatingRemainder(dividingBy: 360)
+      if d > 180 { d -= 360 } else if d < -180 { d += 360 }
+      return d
+    }
+    let speeds = zip(lons, lons.dropFirst()).map { diff($0, $1) }
+    let biggest = speeds.map(abs).max() ?? 0
+    let jerk = zip(speeds, speeds.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+    XCTAssertLessThan(jerk, max(0.05, biggest * 0.25), "speed jumps: max step \(biggest), max change \(jerk)")
   }
 
   /// Every artifact belongs to a real event, and every picture it shows is bundled.
