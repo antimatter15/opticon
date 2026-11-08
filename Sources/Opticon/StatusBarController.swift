@@ -81,6 +81,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     menu.addItem(header)
     headerItem = header
 
+    // A new version, downloaded in the background: one click to restart into it (otherwise it
+    // installs when Opticon quits). Never a window.
+    switch UpdateController.shared.state {
+    case .ready(let version):
+      menu.addItem(item("Restart to Update to \(version)", #selector(installUpdate), icon: "arrow.down.circle.fill"))
+    case .downloading(let version):
+      let downloading = NSMenuItem(title: "Downloading Opticon \(version)…", action: nil, keyEquivalent: "")
+      downloading.isEnabled = false
+      downloading.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+      menu.addItem(downloading)
+    case .idle:
+      break
+    }
+
     // Agent questions running or waiting; click to see them in Playback.
     for task in AgentRunner.shared.activeTasks.prefix(4) {
       let prompt = task.prompt.count > 40 ? String(task.prompt.prefix(39)) + "…" : task.prompt
@@ -259,6 +273,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
   }
   @objc private func quit() { NSApp.terminate(nil) }
+  @objc private func installUpdate() { UpdateController.shared.installAndRelaunch() }
 }
 
 /// Row of equal-width pause buttons: [30m] [1h] [∞] and, on battery, [plug] (until plugged in) or,

@@ -6,6 +6,10 @@
 #   ./scripts/build.sh --dmg       build, then make build/Opticon-<version>.dmg (drag to Applications)
 #   ./scripts/build.sh --release   build for other Macs: Developer ID signed, notarized and stapled,
 #                                  checked with Gatekeeper, in a notarized build/Opticon-<version>.dmg
+#   ./scripts/build.sh --publish   --release, then put it up as an update: a zip signed with the
+#                                  Sparkle key (login keychain), a new appcast.xml, and the .dmg, in
+#                                  s3://opticon-updates (needs AWS credentials). Installed copies pick
+#                                  it up in the background and offer "Restart to Update" in the menu.
 #
 # Signing: a "Developer ID Application" certificate for the Eponymous Labs team (distributable,
 # notarizable) if one is in the keychain, otherwise the team's "Apple Development" certificate
@@ -20,6 +24,8 @@ TEAM_ID="${OPTICON_TEAM_ID:-VV9VCS7UWW}"   # Eponymous Labs, Inc
 NOTARY_PROFILE="${OPTICON_NOTARY_PROFILE:-opticon-notary}"
 APP=build/Opticon.app
 MODE="${1:-}"
+BUCKET="${OPTICON_UPDATE_BUCKET:-opticon-updates}"
+SPARKLE=.build/artifacts/sparkle/Sparkle
 
 ./scripts/build-webrtc-apm.sh   # Vendor/WebRTCAPM.xcframework, if missing
 swift build -c release --arch arm64 --arch x86_64 2>/dev/null || swift build -c release
@@ -38,6 +44,10 @@ cp -R Resources/WeSpeaker.mlmodelc "$APP/Contents/Resources/WeSpeaker.mlmodelc"
 cp Resources/paleo-coastlines.bin "$APP/Contents/Resources/paleo-coastlines.bin"
 rm -rf "$APP/Contents/Resources/Prologue"
 cp -R Resources/Prologue "$APP/Contents/Resources/Prologue"
+# Sparkle (updates). Opticon isn't sandboxed, so its XPC services aren't needed.
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$SPARKLE/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+rm -rf "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" "$APP/Contents/Frameworks/Sparkle.framework/XPCServices"
 # A unique build number per build, so copies sent out can be told apart.
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date +%Y%m%d%H%M)" "$APP/Contents/Info.plist"
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
@@ -58,7 +68,7 @@ if [ -n "${OPTICON_SIGN_IDENTITY:-}" ]; then
 else
   IDS=$(team_identities)
   PICK=$(printf '%s\n' "$IDS" | grep "Developer ID Application" | head -1 || true)
-  if [ -z "$PICK" ] && [ "$MODE" == "--release" ]; then
+  if [ -z "$PICK" ] && { [ "$MODE" == "--release" ] || [ "$MODE" == "--publish" ]; }; then
     cat >&2 <<MSG
 --release needs a "Developer ID Application" certificate for team $TEAM_ID, and there isn't one
 in the keychain. Other Macs refuse apps signed with "Apple Development".
@@ -79,6 +89,13 @@ fi
 
 SIGN_ARGS=(--force --options runtime --entitlements Resources/Opticon.entitlements --sign "$IDENTITY")
 [[ "$LABEL" == Developer\ ID* ]] && SIGN_ARGS+=(--timestamp)
+# Sparkle's pieces first (inside out), then the app.
+FW_SIGN=(--force --options runtime --sign "$IDENTITY")
+[[ "$LABEL" == Developer\ ID* ]] && FW_SIGN+=(--timestamp)
+FW="$APP/Contents/Frameworks/Sparkle.framework"
+codesign "${FW_SIGN[@]}" "$FW/Versions/B/Autoupdate"
+codesign "${FW_SIGN[@]}" "$FW/Versions/B/Updater.app"
+codesign "${FW_SIGN[@]}" "$FW"
 codesign "${SIGN_ARGS[@]}" "$APP"
 codesign --verify --strict "$APP"
 echo "Built $APP — $(defaults read "$PWD/$APP/Contents/Info" CFBundleIdentifier), signed by: $LABEL (team $TEAM_ID)"
@@ -191,13 +208,48 @@ notarize_dmg() {
     { echo "Gatekeeper doesn't accept the disk image as notarized." >&2; exit 1; }
 }
 
+# The update: the notarized app zipped and signed for Sparkle, a one-item appcast pointing at it, both
+# (and the .dmg, for new downloads) uploaded to the bucket. The appcast goes last, so it never points
+# at a zip that isn't there yet.
+publish() {
+  local build zip sig url now
+  build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
+  zip="build/Opticon-$VERSION-$build.zip"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$zip"
+  sig=$("$SPARKLE/bin/sign_update" "$zip")   # sparkle:edSignature="…" length="…"
+  url="https://$BUCKET.s3.amazonaws.com/$(basename "$zip")"
+  now=$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")
+  cat > build/appcast.xml <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Opticon</title>
+    <item>
+      <title>Opticon $VERSION</title>
+      <pubDate>$now</pubDate>
+      <sparkle:version>$build</sparkle:version>
+      <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="$url" $sig type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
+XML
+  aws s3 cp "$zip" "s3://$BUCKET/$(basename "$zip")" --only-show-errors
+  aws s3 cp "$DMG" "s3://$BUCKET/Opticon.dmg" --only-show-errors --content-type application/x-apple-diskimage
+  aws s3 cp build/appcast.xml "s3://$BUCKET/appcast.xml" --only-show-errors --content-type application/xml --cache-control "no-cache, max-age=0"
+  echo "Published Opticon $VERSION (build $build): https://$BUCKET.s3.amazonaws.com/appcast.xml"
+  echo "Download link for new users: https://$BUCKET.s3.amazonaws.com/Opticon.dmg"
+}
+
 DMG="build/Opticon-$VERSION.dmg"
-if [[ "$MODE" == "--release" ]]; then
+if [[ "$MODE" == "--release" || "$MODE" == "--publish" ]]; then
   notarize          # the app itself, stapled, so it's approved even after it's copied out of the image
   make_dmg "$DMG"
   notarize_dmg "$DMG"
   set_file_icon "$DMG"
   echo "Ready to send: $DMG ($(du -h "$DMG" | cut -f1)), build $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")"
+  [[ "$MODE" == "--publish" ]] && publish
 elif [[ "$MODE" == "--dmg" ]]; then
   make_dmg "$DMG"
   set_file_icon "$DMG"

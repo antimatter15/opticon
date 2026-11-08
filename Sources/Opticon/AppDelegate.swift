@@ -33,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
     controller = RecordingController()
     perms = PermissionState(incognito: controller.incognito)
+    // Updates in the background; a ready one shows in the menu bar menu.
+    UpdateController.shared.start()
     playback = PlaybackController(recorder: controller.recorder)
     audioCaptions = AudioCaptions()
     audioCaptions.isAllowed = { [weak self] in self?.controller.audioAllowed() ?? false }
