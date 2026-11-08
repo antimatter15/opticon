@@ -1033,7 +1033,7 @@ struct XtinctionApp: View {
       let step = 0.6 / Double(max(1, mine.count))
       return ease(t, 0.1 + step * Double(j), 0.1 + step * Double(j) + 0.08)
     }
-    let view: CGFloat = 600
+    let view: CGFloat = 540
     let height = posts.indices.reduce(CGFloat(0)) { $0 + posts[$1].height * CGFloat(shown($1)) }
     let scroll = max(0, height - view)
     return VStack(spacing: 0) {
@@ -1042,6 +1042,17 @@ struct XtinctionApp: View {
         Text("Following").font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).frame(maxWidth: .infinity)
       }
       .padding(.vertical, 10).background(Color.black).overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
+      .zIndex(1)
+      // Compose.
+      HStack(spacing: 10) {
+        Image(systemName: "person.crop.circle.fill").font(.system(size: 30)).foregroundStyle(Color(white: 0.45))
+        Text("What's happening?").font(.system(size: 15)).foregroundStyle(.white.opacity(0.4))
+        Spacer()
+        Text("Post").font(.system(size: 12, weight: .bold)).foregroundStyle(.black.opacity(0.6))
+          .padding(.horizontal, 14).padding(.vertical, 6).background(Capsule().fill(Color.white.opacity(0.5)))
+      }
+      .padding(.horizontal, 12).frame(height: 58).background(Color.black)
+      .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
       .zIndex(1)
       VStack(spacing: 0) {
         ForEach(posts.indices, id: \.self) { n in post(posts[n], shown: shown(n)) }
@@ -1077,10 +1088,38 @@ struct XtinctionApp: View {
           }
           .opacity(shown).offset(y: 6 * (1 - shown))
         }
+        // They're typing…
+        if t > 0.3 && t < 0.34 {
+          HStack {
+            Text("• • •").font(.system(size: 13, weight: .bold)).foregroundStyle(.white.opacity(0.6))
+              .padding(.horizontal, 12).padding(.vertical, 7).background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.2)))
+            Spacer()
+          }
+        }
         Spacer()
       }
       .padding(14)
+      // The message box: the reply types out here before it's sent.
+      let reply = lines[3].text
+      let typing = t > 0.17 && t < 0.265 ? String(reply.prefix(Int(Double(reply.count) * min(1, (t - 0.17) / 0.08)))) : ""
+      HStack(spacing: 12) {
+        Image(systemName: "photo").foregroundStyle(.blue)
+        Image(systemName: "face.smiling").foregroundStyle(.blue)
+        HStack(spacing: 0) {
+          Text(typing.isEmpty ? "Start a new message" : typing).font(.system(size: 13))
+            .foregroundStyle(typing.isEmpty ? Color.white.opacity(0.4) : .white)
+          if !typing.isEmpty { Rectangle().fill(Color.blue).frame(width: 1.5, height: 15) }
+          Spacer()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.14)))
+        Image(systemName: "paperplane.fill").foregroundStyle(typing.isEmpty ? Color.blue.opacity(0.4) : .blue)
+      }
+      .font(.system(size: 14))
+      .padding(12)
+      .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
     }
+    .frame(maxHeight: .infinity)
   }
 
   private func unfollowing(_ a: [Account], from start: Double) -> some View {

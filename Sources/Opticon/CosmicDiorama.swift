@@ -566,6 +566,10 @@ struct DioramaMap: View {
       if let sp = st.spreads.last(where: \.current), let v = place(sp.place) { let ll = Self.lonLat(v); return (ll.0, ll.1, ramp) }
       if let pl = st.plagues.last, let v = place(pl.0) { let ll = Self.lonLat(v); return (ll.0, ll.1, ramp) }
       if let dot = st.dots.last, let v = place(dot.0) { let ll = Self.lonLat(v); return (ll.0, ll.1, 0.6) }
+      // Nothing happening right now: keep looking at the latest place something did, rather than
+      // drifting.
+      if let route = st.routes.last, let p = route.points.last, let v = place(p) { let ll = Self.lonLat(v); return (ll.0, ll.1, 0.5) }
+      if let sp = st.spreads.last, let v = place(sp.place) { let ll = Self.lonLat(v); return (ll.0, ll.1, 0.5) }
       return nil
     }
     guard let (a, b, f) = slices, known else { return nil }
@@ -654,7 +658,8 @@ struct DioramaMap: View {
     }
     for sp in st.spreads {
       guard let v = place(sp.place) else { continue }
-      ctx.fill(g.cap(v, max(0.005, sp.radius * 2 * .pi * sp.progress)), with: .color(sp.color.opacity(sp.current ? 0.45 : 0.22)))
+      ctx.fill(g.cap(v, max(0.005, sp.radius * 2 * .pi * sp.progress)), with: .color(sp.color.opacity(sp.current ? 0.6 : 0.3)))
+      if sp.current { ctx.stroke(g.cap(v, max(0.005, sp.radius * 2 * .pi * sp.progress)), with: .color(sp.color.opacity(0.9)), lineWidth: 1.5) }
       let (pt, vis) = g.project(v)
       if vis && (sp.current || sp.progress >= 1) { ctx.text(sp.label, at: CGPoint(x: pt.x, y: pt.y - 10), size: 9, opacity: sp.current ? 1 : 0.6) }
     }
@@ -662,8 +667,9 @@ struct DioramaMap: View {
       let pts = route.points.compactMap(place)
       guard pts.count > 1 else { continue }
       let (path, tip) = g.line(pts, progress: route.progress)
-      ctx.stroke(path, with: .color(route.color.opacity(route.current ? 1 : 0.4)),
-                 style: StrokeStyle(lineWidth: route.current ? 2.5 : 1.5, lineCap: .round, dash: route.current ? [] : [3, 3]))
+      if route.current { ctx.stroke(path, with: .color(.black.opacity(0.35)), style: StrokeStyle(lineWidth: 5.5, lineCap: .round)) }
+      ctx.stroke(path, with: .color(route.color.opacity(route.current ? 1 : 0.55)),
+                 style: StrokeStyle(lineWidth: route.current ? 3.5 : 1.8, lineCap: .round, dash: route.current ? [] : [3, 3]))
       if route.current, route.progress < 1, let tip { ctx.circle(tip, 4, route.color) }
     }
     for (name, label, prog) in st.dots {

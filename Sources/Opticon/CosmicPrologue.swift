@@ -1351,7 +1351,8 @@ struct CosmicScene: View {
         } else {
           SceneLayer(frame: Scenes.frame(i, u, position, stage), stage: stage, clock: clock)
           // A quick crossfade from the end of the chapter before.
-          let fade = min(0.05, 1.2 / CosmicPrologue.chapters[i].length)
+          // (Long enough to read as a scene change, not a flash.)
+          let fade = min(0.3, 3.2 / CosmicPrologue.chapters[i].length)
           // (Not from the Earth and Moon: its globe carries straight on into the next chapter.)
           if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap, !CosmicPrologue.chapters[i - 1].isEarth {
             SceneLayer(frame: Scenes.frame(i - 1, 1, CosmicPrologue.starts[i] - 0.001, stage), stage: stage, clock: clock)
@@ -1740,7 +1741,7 @@ private struct NotesContent: View {
   /// The events listed: the one before the current one, then up to five more.
   static func shown(_ c: CosmicPrologue.Chapter, _ current: Int) -> Range<Int> {
     let lo = max(0, current - 1)
-    return lo..<min(c.events.count, lo + 6)
+    return lo..<min(c.events.count, lo + 4)
   }
 
   private static var heights: [Int: CGFloat] = [:]
@@ -1766,13 +1767,13 @@ private struct NotesContent: View {
       return ceil(min(r.height, maxLines > 0 && lines > maxLines ? CGFloat(maxLines) * line - spacing : r.height))
     }
     let inner = width - 28
-    var h: CGFloat = 14 + text(c.title, serif(17, .bold), inner)
-    if !c.article.isEmpty { h += 10 + text(c.article, serif(12, .regular), inner, spacing: 2) }
+    var h: CGFloat = 14 + text(c.title, serif(18, .bold), inner)
+    if !c.article.isEmpty { h += 10 + text(c.article, serif(13, .regular), inner, spacing: 2) }
     h += 10 + 1
     for k in shown(c, current) {
       let e = c.events[k]
-      h += 10 + 8 + 13 + 2
-        + text(e.text, serif(11.5, k == current ? .semibold : .regular), inner - 12, maxLines: k == current ? 6 : 2)
+      h += 10 + 8 + 14 + 2
+        + text(e.text, serif(12.5, k == current ? .semibold : .regular), inner - 12, maxLines: k == current ? 6 : 2)
     }
     h += 14 + 4
     heights[key] = h
@@ -1782,16 +1783,16 @@ private struct NotesContent: View {
   var body: some View {
     let c = CosmicPrologue.chapters[chapter]
     VStack(alignment: .leading, spacing: 10) {
-      Text(c.title).font(.system(size: 17, weight: .bold, design: .serif))
+      Text(c.title).font(.system(size: 18, weight: .bold, design: .serif))
       if !c.article.isEmpty {
-        Text(c.article).font(.system(size: 12, design: .serif)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+        Text(c.article).font(.system(size: 13, design: .serif)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
       }
       Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1)
       ForEach(Self.shown(c, current), id: \.self) { k in
         let e = c.events[k]
         VStack(alignment: .leading, spacing: 2) {
-          Text(e.when).font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundStyle(k == current ? c.color : Color.black.opacity(0.45))
-          Text(e.text).font(.system(size: 11.5, weight: k == current ? .semibold : .regular, design: .serif))
+          Text(e.when).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(k == current ? c.color : Color.black.opacity(0.45))
+          Text(e.text).font(.system(size: 12.5, weight: k == current ? .semibold : .regular, design: .serif))
             .lineLimit(k == current ? 6 : 2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4).padding(.horizontal, 6)
@@ -2190,8 +2191,15 @@ struct PrologueTimeline: View {
 
   private func timeRow(_ p: Double) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(CosmicPrologue.yearText(at: p, epochDate: epochDate)).font(.system(size: 13, weight: .semibold).monospacedDigit())
-      Text(CosmicPrologue.elapsedText(at: p)).font(.system(size: 13)).foregroundStyle(.secondary)
+      // In the first billion years every date reads "13,787,000,000 BC": lead with the time since the
+      // Big Bang instead, which is what changes.
+      if CosmicPrologue.time(at: p) < 1e9 * CosmicPrologue.yr, CosmicPrologue.locate(p).index < CosmicPrologue.chapters.count - 1 {
+        Text(CosmicPrologue.elapsedText(at: p)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+        Text(CosmicPrologue.agoText(CosmicPrologue.yearsAgo(at: p))).font(.system(size: 13)).foregroundStyle(.secondary)
+      } else {
+        Text(CosmicPrologue.yearText(at: p, epochDate: epochDate)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+        Text(CosmicPrologue.elapsedText(at: p)).font(.system(size: 13)).foregroundStyle(.secondary)
+      }
       Spacer()
       Text(model.frames.isEmpty ? "Esc to close" : "Scroll forward for your recordings")
         .font(.system(size: 12)).foregroundStyle(.secondary)
