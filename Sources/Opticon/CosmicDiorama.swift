@@ -492,58 +492,85 @@ struct DioramaMap: View {
 
   /// Where the globe faces (longitude, latitude) at this moment. Each event's view is a keyframe at
   /// its middle; the globe follows a smooth curve through them (speed changing gradually, never
-  /// turning then stopping), on into the neighbouring chapters. Only the position decides it.
+  /// turning then stopping), across all the globe chapters. Only the position decides it.
   static func facing(chapter: Int, event: Int, lu: Double) -> (Double, Double) {
-    let keys = keyframes(chapter)
+    let keys = keyframes
     guard keys.count > 1 else { return keys.first.map { ($0.lon, $0.lat) } ?? (0, 15) }
     let x = CosmicPrologue.position(chapter: chapter, event: event, lu: lu)
     // The segment the position falls in (held at the ends).
     guard x > keys.first!.pos else { return wrap(keys.first!.lon, keys.first!.lat) }
     guard x < keys.last!.pos else { return wrap(keys.last!.lon, keys.last!.lat) }
-    let i = keys.lastIndex { $0.pos <= x }!
+    var lo = 0, hi = keys.count - 1
+    while hi - lo > 1 { let m = (lo + hi) / 2; if keys[m].pos <= x { lo = m } else { hi = m } }
+    let i = lo
     let a = keys[i], b = keys[i + 1]
-    // Hermite between the two, with Catmull-Rom tangents (slopes from the neighbours), so the turning
-    // speed carries smoothly through each keyframe.
+    // Hermite between the two. Latitude uses Catmull-Rom tangents (slopes from the neighbours), so
+    // the speed carries smoothly through each keyframe. Longitude limits those tangents so the curve
+    // never overshoots a view and swings back: it only changes direction where the views do.
+    func secant(_ j: Int, _ v: (Key) -> Double) -> Double {
+      guard j >= 0, j + 1 < keys.count, keys[j + 1].pos > keys[j].pos else { return 0 }
+      return (v(keys[j + 1]) - v(keys[j])) / (keys[j + 1].pos - keys[j].pos)
+    }
     func slope(_ j: Int, _ v: (Key) -> Double) -> Double {
       let l = keys[max(0, j - 1)], r = keys[min(keys.count - 1, j + 1)]
       return r.pos == l.pos ? 0 : (v(r) - v(l)) / (r.pos - l.pos)
     }
+    func monotone(_ j: Int) -> Double {
+      let m = slope(j, \.lon)
+      let before = j > 0 ? secant(j - 1, \.lon) : secant(j, \.lon)
+      let after = j + 1 < keys.count ? secant(j, \.lon) : before
+      guard before * after > 0 else { return 0 }
+      let cap = 3 * min(abs(before), abs(after))
+      return max(-cap, min(cap, m))
+    }
     let h = b.pos - a.pos, t = (x - a.pos) / h
     let h00 = 2 * t * t * t - 3 * t * t + 1, h10 = t * t * t - 2 * t * t + t, h01 = -2 * t * t * t + 3 * t * t, h11 = t * t * t - t * t
-    func interp(_ v: (Key) -> Double) -> Double {
-      h00 * v(a) + h10 * h * slope(i, v) + h01 * v(b) + h11 * h * slope(i + 1, v)
-    }
-    return wrap(interp(\.lon), max(-35, min(45, interp(\.lat))))
+    let lon = h00 * a.lon + h10 * h * monotone(i) + h01 * b.lon + h11 * h * monotone(i + 1)
+    let lat = h00 * a.lat + h10 * h * slope(i, \.lat) + h01 * b.lat + h11 * h * slope(i + 1, \.lat)
+    return wrap(lon, max(-35, min(45, lat)))
   }
 
   private struct Key { let pos: Double; let lon: Double; let lat: Double }
-  private static var keyCache: [Int: [Key]] = [:]
-  private static let keyLock = NSLock()
 
-  /// The views to pass through, for a chapter and the chapters either side (when they have a globe
-  /// too), with longitudes unwrapped so each step goes the short way round.
-  private static func keyframes(_ chapter: Int) -> [Key] {
-    keyLock.lock(); defer { keyLock.unlock() }
-    if let k = keyCache[chapter] { return k }
-    var raw: [(Double, Double, Double)] = []
-    for c in [chapter - 1, chapter, chapter + 1] where CosmicPrologue.chapters.indices.contains(c) && Diorama.hasMap(c) {
+  /// The views to pass through, for every chapter with a globe, with longitudes unwrapped so the
+  /// globe keeps turning the way it was going where it can: each step goes the short way round
+  /// unless going the long way (when that isn't much further) saves reversing direction.
+  private static let keyframes: [Key] = {
+    var raw: [(pos: Double, lon: Double, lat: Double)] = []
+    for c in CosmicPrologue.chapters.indices where Diorama.hasMap(c) {
       for k in CosmicPrologue.chapters[c].events.indices {
         let v = look(c, k, 0.5)
         raw.append((CosmicPrologue.position(chapter: c, event: k, lu: 0.5), v.0, v.1))
       }
     }
-    var keys: [Key] = []
-    for (pos, lon, lat) in raw {
-      var l = lon
-      if let prev = keys.last {
-        while l - prev.lon > 180 { l -= 360 }
-        while l - prev.lon < -180 { l += 360 }
+    guard !raw.isEmpty else { return [] }
+    // Shortest-path search over each step's two ways round. State: the way it was last turning
+    // (-1, 0 none yet, +1). Cost: degrees turned, plus a penalty each time it reverses.
+    let reversal = 120.0, still = 2.0
+    struct Best { var cost: Double; var steps: [Double] }
+    var best: [Int: Best] = [0: Best(cost: 0, steps: [])]
+    for j in 1..<raw.count {
+      var s = (raw[j].lon - raw[j - 1].lon).truncatingRemainder(dividingBy: 360)
+      if s > 180 { s -= 360 } else if s < -180 { s += 360 }
+      let options = abs(s) < still ? [s] : [s, s > 0 ? s - 360 : s + 360]
+      var next: [Int: Best] = [:]
+      for (dir, b) in best {
+        for d in options {
+          let moving = abs(d) >= still
+          let newDir = moving ? (d > 0 ? 1 : -1) : dir
+          let cost = b.cost + abs(d) + (moving && dir != 0 && newDir != dir ? reversal : 0)
+          if next[newDir].map({ cost < $0.cost }) ?? true { next[newDir] = Best(cost: cost, steps: b.steps + [d]) }
+        }
       }
-      keys.append(Key(pos: pos, lon: l, lat: lat))
+      best = next
     }
-    keyCache[chapter] = keys
+    let steps = best.values.min { $0.cost < $1.cost }!.steps
+    var keys = [Key(pos: raw[0].pos, lon: raw[0].lon, lat: raw[0].lat)]
+    for (j, d) in steps.enumerated() {
+      keys.append(Key(pos: raw[j + 1].pos, lon: keys.last!.lon + d, lat: raw[j + 1].lat))
+    }
     return keys
-  }
+  }()
 
   private static func wrap(_ lon: Double, _ lat: Double) -> (Double, Double) {
     (((lon + 180).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) - 180, lat)

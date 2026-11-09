@@ -113,6 +113,30 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertLessThan(jerk, max(0.05, biggest * 0.25), "speed jumps: max step \(biggest), max change \(jerk)")
   }
 
+  /// The globe keeps turning the same way where it can: walking through every globe chapter, it seldom
+  /// reverses, and never wobbles back and forth around a view.
+  func testGlobeSeldomReversesDirection() {
+    func diff(_ a: Double, _ b: Double) -> Double {
+      var d = (b - a).truncatingRemainder(dividingBy: 360)
+      if d > 180 { d -= 360 } else if d < -180 { d += 360 }
+      return d
+    }
+    var lons: [Double] = []
+    for i in CosmicPrologue.chapters.indices where Diorama.hasMap(i) {
+      for k in CosmicPrologue.chapters[i].events.indices {
+        for step in 0..<20 { lons.append(DioramaMap.facing(chapter: i, event: k, lu: Double(step) / 20).0) }
+      }
+    }
+    var dir = 0.0, flips = 0
+    for d in zip(lons, lons.dropFirst()).map({ diff($0, $1) }) where abs(d) > 0.05 {
+      if dir != 0, (d > 0) != (dir > 0) { flips += 1 }
+      dir = d
+    }
+    let fastest = zip(lons, lons.dropFirst()).map { abs(diff($0, $1)) }.max() ?? 0
+    print("globe reversals: \(flips) over \(lons.count) samples, fastest \(fastest)°/step")
+    XCTAssertLessThan(flips, 60)
+  }
+
   /// Every artifact belongs to a real event, and every picture it shows is bundled.
   func testArtifactsPointAtRealEventsAndPhotos() {
     for (i, events) in Artifacts.table {
