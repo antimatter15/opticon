@@ -271,7 +271,7 @@ enum Diorama {
       [.map(.route(["spain", "westAfrica", "capeGoodHope", "eastAfricaCoast", "calicut"], .yellow))],
       [.map(.plague("mexico")), .map(.plague("peru"))],
       [.map(.route(["westAfrica", "brazil"], .red)), .map(.route(["westAfrica", "caribbean"], .red))],
-      [],
+      [.map(.spread("germany", 0.05, .orange, "Protestant Reformation"))],
       [.map(.route(["spain", "brazil", "straitMagellan", "philippines", "capeGoodHope", "spain"], .yellow))],
       [],
       [],
@@ -316,7 +316,11 @@ private func seeded(_ i: Int, _ salt: Int) -> Double {
 
 struct DioramaState {
   struct Route { var points: [String]; var color: Color; var progress: Double; var current: Bool }
-  struct Spread { var place: String; var radius: Double; var color: Color; var label: String; var progress: Double; var current: Bool }
+  struct Spread {
+    var place: String; var radius: Double; var color: Color; var label: String; var progress: Double; var current: Bool
+    /// How long ago (in events, with the fraction of this one) it was the news: past ones fade out.
+    var age: Double = 0
+  }
 
   var routes: [Route] = []
   var spreads: [Spread] = []
@@ -352,7 +356,9 @@ struct DioramaState {
           let prog = current ? smooth(lu, 0.05, 0.8) : 1
           switch m {
           case let .route(points, color): st.routes.append(Route(points: points, color: color, progress: prog, current: current))
-          case let .spread(place, r, color, label): st.spreads.append(Spread(place: place, radius: r, color: color, label: label, progress: prog, current: current))
+          case let .spread(place, r, color, label):
+            st.spreads.append(Spread(place: place, radius: r, color: color, label: label, progress: prog, current: current,
+                                     age: Double(k - j) + (current ? 0 : lu)))
           case .plague(let place): if current { st.plagues.append((place, lu)) }
           case let .dot(place, label): st.dots.append((place, label, prog))
           case .assemble(let name):
@@ -596,6 +602,82 @@ struct DioramaMap: View {
     }
   }
 
+  /// Rough outlines (longitude, latitude) of the spreads, by label: each at its greatest extent.
+  static let regions: [String: [(Double, Double)]] = [
+    "Neanderthal ancestors": [(-10, 36), (-10, 44), (-5, 50), (5, 53), (15, 55), (30, 55), (45, 52), (60, 50), (75, 45), (75, 38),
+                              (60, 35), (45, 33), (35, 31), (25, 35), (10, 37), (0, 36)],
+    "Fertile Crescent": [(31, 30), (34, 33), (36, 36.5), (40, 37.5), (44, 37.5), (47, 35), (48, 31), (47, 29.5), (44.5, 31), (42, 33.5),
+                         (39, 35), (37, 34), (35, 31.5), (33, 30)],
+    "Egypt": [(29.5, 31.6), (32.5, 31.4), (32.4, 30), (31.6, 28), (32.9, 25), (33.2, 22), (31.5, 21.8), (31.2, 24), (30.4, 27.5), (30.6, 30)],
+    "Akkad": [(38, 36.5), (42, 37.5), (46, 35.5), (48, 31.5), (47, 29.8), (44, 31.5), (41, 33.5), (38, 35)],
+    "Shang": [(110, 32), (110, 37), (114, 38.5), (118, 37), (117, 34), (114, 32)],
+    "Zhou": [(105, 33), (105, 38), (112, 40), (119, 38), (121, 35), (118, 31), (112, 30), (107, 31)],
+    "Persia": [(22, 40), (26, 42), (35, 41), (42, 41), (50, 40), (60, 40), (68, 42), (72, 38), (72, 30), (68, 24), (62, 25), (56, 25.5),
+               (52, 27), (48, 29.5), (44, 30), (37, 29), (34, 27), (31, 24), (25, 30), (28, 36)],
+    "Maurya": [(66, 30), (70, 35), (75, 35), (80, 30), (88, 27), (92, 25), (88, 21), (84, 18), (80, 14), (77, 13), (74, 14), (72, 20),
+               (68, 23), (64, 25)],
+    "Qin": [(103, 30), (103, 36), (108, 40), (117, 41), (121, 40), (122, 37), (121, 31), (119, 26), (116, 23), (110, 22), (106, 25)],
+    "Han": [(75, 40), (80, 43), (90, 43), (100, 42), (110, 42), (118, 42), (124, 41), (126, 38), (122, 32), (121, 28), (118, 24), (111, 21),
+            (106, 18), (104, 22), (100, 25), (98, 28), (95, 35), (90, 38), (83, 38)],
+    "Rome": [(-9, 37), (-9, 43), (-5, 44), (-2, 49), (-5, 50), (-4, 55.5), (0, 55), (2, 51), (6, 51.5), (8, 49), (12, 48), (16, 48),
+             (20, 46), (27, 47), (30, 46), (37, 45), (41, 41), (44, 40), (43, 37), (40, 33), (36, 30), (34, 27), (33, 22), (30, 22),
+             (29, 25), (25, 31), (20, 31), (15, 32), (10, 33), (10, 35), (5, 36), (-2, 35), (-6, 35)],
+    "Christianity": [(-9, 37), (-9, 43), (-2, 48), (2, 51), (8, 50), (14, 47), (20, 45), (27, 45), (34, 42), (40, 41), (45, 41), (45, 38),
+                     (40, 34), (36, 30), (35, 25), (38, 15), (40, 9), (36, 8), (33, 15), (31, 22), (29, 25), (25, 31), (15, 32),
+                     (10, 34), (5, 36), (-2, 35), (-6, 35)],
+    "Gupta": [(72, 28), (76, 31), (80, 30), (86, 27), (90, 25), (88, 22), (83, 21), (80, 20), (76, 21), (72, 22), (70, 24)],
+    "Islam": [(-9, 37), (-9, 43), (-2, 43.5), (2, 42), (-1, 38), (10, 37), (11, 33), (20, 31), (25, 31.5), (30, 31.5), (33, 31.5),
+              (36, 37), (40, 38), (44, 41), (48, 42), (55, 40), (60, 43), (68, 42), (73, 38), (71, 33), (70, 26), (66, 24), (58, 24),
+              (55, 22), (52, 17), (45, 12.5), (43, 15), (39, 21), (35, 28), (33, 22), (31, 22), (25, 27), (15, 30), (10, 30),
+              (-1, 30), (-10, 29)],
+    "Mongol Empire": [(22, 49), (30, 57), (45, 58), (60, 58), (75, 55), (90, 53), (105, 53), (120, 52), (135, 48), (130, 42), (125, 40),
+                      (122, 37), (121, 30), (118, 24), (110, 21), (102, 22), (98, 26), (92, 28), (80, 33), (70, 36), (62, 30), (56, 26),
+                      (50, 30), (45, 32), (40, 37), (36, 40), (30, 45), (24, 46)],
+    "Protestant Reformation": [(-6, 50), (-5, 58.5), (5, 62), (10, 64), (20, 68.5), (28, 70), (30, 66), (28, 60), (22, 56), (18, 54),
+                               (15, 50.5), (12, 48), (8, 47), (6, 46.5), (5, 49), (3, 51.5), (1, 51)],
+    "Aztec": [(-101, 21), (-97, 22), (-95, 19), (-92, 16.5), (-94, 15.5), (-97, 15.5), (-100, 17), (-102, 19)],
+    "Inca": [(-80.5, -1), (-78, 1), (-75, -3), (-74, -8), (-71, -12), (-68, -15), (-66, -19), (-66, -23), (-68, -27), (-70, -33),
+             (-71.5, -35), (-73, -30), (-71, -24), (-71, -18), (-76, -14), (-79, -7), (-81, -4)],
+  ]
+
+  /// A region on the globe: inside `outline` (longitude, latitude), and within reach of where it began
+  /// (`from`), the reach growing with `progress` until it covers the whole outline.
+  static func regionImage(size: Int, view: SIMD3<Double>, east: SIMD3<Double>, north: SIMD3<Double>, outline: [(Double, Double)],
+                          from: SIMD3<Double>, progress: Double, color: Color, opacity: Double) -> CGImage? {
+    guard size > 2, progress > 0 else { return nil }
+    let corners = outline.map { PaleoCoastlines.vector($0.0, $0.1) }
+    let farthest = corners.map { acos(max(-1, min(1, ($0 * from).sum()))) }.max() ?? 0
+    let reach = cos(min(.pi, (farthest + 0.05) * progress))
+    let rgb = NSColor(color).usingColorSpace(.deviceRGB) ?? .white
+    let (cr, cg, cb) = (rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+    var px = [UInt8](repeating: 0, count: size * size * 4)
+    for j in 0..<size {
+      for i in 0..<size {
+        let x = (Double(i) + 0.5) / Double(size) * 2 - 1, y = 1 - (Double(j) + 0.5) / Double(size) * 2
+        let rr = x * x + y * y
+        guard rr < 1 else { continue }
+        let v = east * x + north * y + view * (1 - rr).squareRoot()
+        guard (v * from).sum() >= reach else { continue }
+        let lon = atan2(v.y, v.x) * 180 / .pi, lat = asin(max(-1, min(1, v.z))) * 180 / .pi
+        // Inside the outline (even-odd ray cast).
+        var inside = false
+        var a = outline[outline.count - 1]
+        for b in outline {
+          if (b.1 > lat) != (a.1 > lat), lon < (a.0 - b.0) * (lat - b.1) / (a.1 - b.1) + b.0 { inside.toggle() }
+          a = b
+        }
+        guard inside else { continue }
+        let k = (j * size + i) * 4
+        px[k] = UInt8(255 * cr * opacity); px[k + 1] = UInt8(255 * cg * opacity); px[k + 2] = UInt8(255 * cb * opacity)
+        px[k + 3] = UInt8(255 * opacity)
+      }
+    }
+    return px.withUnsafeMutableBytes { buf in
+      CGContext(data: buf.baseAddress, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+    }
+  }
+
   /// The ice sheets as seen on the globe: everything within `north` / `south` degrees of the poles.
   static func iceImage(size: Int, view: SIMD3<Double>, east: SIMD3<Double>, north up: SIMD3<Double>,
                        north: Double, south: Double, opacity: Double) -> CGImage? {
@@ -734,12 +816,24 @@ struct DioramaMap: View {
       let (pt, vis) = g.project(PaleoCoastlines.vector(78, 14 - 12 * (1 - prog)))
       if vis { ctx.ring(pt, 10, .yellow.opacity(0.8), 2); ctx.text("\(name) meets Asia", at: CGPoint(x: pt.x, y: pt.y + 18), size: 9) }
     }
+    // Empires, faiths and cultures: their real extent (an outline of it, on land only), filling in
+    // outward from where they began.
+    var onLand = ctx
+    if human { onLand.clip(to: g.path(Self.present)) }
     for sp in st.spreads {
       guard let v = place(sp.place) else { continue }
-      ctx.fill(g.cap(v, max(0.005, sp.radius * 2 * .pi * sp.progress)), with: .color(sp.color.opacity(sp.current ? 0.6 : 0.3)))
-      if sp.current { ctx.stroke(g.cap(v, max(0.005, sp.radius * 2 * .pi * sp.progress)), with: .color(sp.color.opacity(0.9)), lineWidth: 1.5) }
+      // Past ones linger a few events, fading (an empire's moment passes), then are gone.
+      let fade = sp.current ? 1 : max(0, 1 - (sp.age - 1) / 3)
+      guard fade > 0 else { continue }
+      if let outline = Self.regions[sp.label],
+        let img = Self.regionImage(size: Int(r * 2), view: g.view, east: g.east, north: g.north, outline: outline,
+                                   from: v, progress: sp.progress, color: sp.color, opacity: sp.current ? 0.6 : 0.32 * fade) {
+        onLand.draw(Image(decorative: img, scale: 1), in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+      } else {
+        ctx.fill(g.cap(v, max(0.005, sp.radius * 2 * .pi * sp.progress)), with: .color(sp.color.opacity(sp.current ? 0.6 : 0.3 * fade)))
+      }
       let (pt, vis) = g.project(v)
-      if vis && (sp.current || sp.progress >= 1) { ctx.text(sp.label, at: CGPoint(x: pt.x, y: pt.y - 10), size: 9, opacity: sp.current ? 1 : 0.6) }
+      if vis && (sp.current || sp.progress >= 1) { ctx.text(sp.label, at: CGPoint(x: pt.x, y: pt.y - 10), size: 9, opacity: sp.current ? 1 : 0.6 * fade) }
     }
     for route in st.routes {
       let pts = route.points.compactMap(place)
