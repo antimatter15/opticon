@@ -279,9 +279,41 @@ enum Diorama {
       [],
       [],
     ],
-    22: Array(repeating: [], count: 7),
-    23: Array(repeating: [], count: 13),
-    24: Array(repeating: [], count: 6),
+    // The industrial revolution: where each thing happened.
+    22: [
+      [.map(.dot("manchester", "Manchester"))],
+      [.map(.dot("glasgow", "Watt, Glasgow")), .map(.dot("philadelphia", "Philadelphia"))],
+      [.map(.dot("paris", "Paris"))],
+      [.map(.route(["washington", "baltimore"], .yellow)), .map(.dot("washington", "Washington"))],
+      [.map(.dot("titusville", "Titusville"))],
+      [.map(.dot("london", "Maxwell, London"))],
+      [.map(.dot("boston", "Bell, Boston")), .map(.dot("menloPark", "Edison, Menlo Park"))],
+    ],
+    // Flight, war and the atom.
+    23: [
+      [.map(.dot("kittyHawk", "Kitty Hawk"))],
+      [.map(.dot("bern", "Einstein, Bern"))],
+      [.map(.dot("oppau", "Haber–Bosch, Oppau"))],
+      [.map(.dot("sarajevo", "Sarajevo")), .map(.dot("somme", "Western Front"))],
+      [.map(.plague("kansas")), .map(.plague("france")), .map(.plague("india"))],
+      [],
+      [.map(.dot("london", "Fleming, London"))],
+      [.map(.dot("mountWilson", "Hubble, Mount Wilson"))],
+      [.map(.dot("normandy", "Normandy")), .map(.dot("stalingrad", "Stalingrad")), .map(.dot("pearlHarbor", "Pearl Harbor"))],
+      [.map(.dot("trinity", "Trinity")), .map(.dot("hiroshima", "Hiroshima"))],
+      [.map(.dot("murrayHill", "Bell Labs"))],
+      [.map(.dot("pasadena", "Patterson, Caltech"))],
+      [.map(.dot("baikonur", "Baikonur"))],
+    ],
+    // The computer age.
+    24: [
+      [.map(.dot("sonora", "Sonora")), .map(.dot("punjab", "Punjab"))],
+      [.map(.dot("holmdel", "Holmdel horn antenna"))],
+      [.map(.dot("capeCanaveral", "Cape Canaveral")), .map(.route(["ucla", "sri"], .cyan))],
+      [.map(.dot("cern", "CERN"))],
+      [.map(.dot("merka", "Merka: the last case"))],
+      [.map(.dot("cern", "CERN: the web"))],
+    ],
   ]
 
   /// Places on the world map, as (longitude, latitude).
@@ -298,6 +330,15 @@ enum Diorama {
     "westAfrica": (-5, 10), "brazil": (-45, -10), "calicut": (76, 11), "capeGoodHope": (18, -34), "eastAfricaCoast": (40, -4),
     "spain": (-4, 40), "straitMagellan": (-70, -53), "mongolia": (105, 47), "constantinople": (29, 41), "germany": (10, 51),
     "nigeria": (8, 9), "yangtze": (112, 30), "newguinea": (143, -6), "alps": (11, 46), "mecca": (40, 21), "canada": (-115, 65), "panama": (-80, 9),
+    // The modern chapters' places.
+    "manchester": (-2.24, 53.48), "glasgow": (-4.25, 55.86), "philadelphia": (-75.17, 39.95), "paris": (2.35, 48.86),
+    "washington": (-77.04, 38.9), "baltimore": (-76.61, 39.29), "titusville": (-79.67, 41.63), "london": (-0.13, 51.51),
+    "boston": (-71.06, 42.36), "menloPark": (-74.33, 40.56), "kittyHawk": (-75.7, 36.06), "bern": (7.45, 46.95),
+    "oppau": (8.4, 49.5), "sarajevo": (18.41, 43.86), "somme": (2.7, 50.0), "kansas": (-97, 38.5), "mountWilson": (-118.06, 34.22),
+    "normandy": (-0.6, 49.3), "stalingrad": (44.5, 48.7), "pearlHarbor": (-157.95, 21.36), "trinity": (-106.48, 33.68),
+    "hiroshima": (132.46, 34.39), "murrayHill": (-74.4, 40.68), "pasadena": (-118.14, 34.15), "baikonur": (63.34, 45.92),
+    "sonora": (-109.9, 27.5), "punjab": (75.5, 31), "holmdel": (-74.17, 40.37), "capeCanaveral": (-80.6, 28.5),
+    "ucla": (-118.44, 34.07), "sri": (-122.18, 37.46), "cern": (6.05, 46.23), "merka": (44.77, 1.71),
   ]
 
 }
@@ -324,7 +365,8 @@ struct DioramaState {
 
   var routes: [Route] = []
   var spreads: [Spread] = []
-  var dots: [(String, String, Double)] = []
+  /// Places: (place, label, how far shown, events since it was the news).
+  var dots: [(String, String, Double, Double)] = []
   var plagues: [(String, Double)] = []
   /// The geologic globe: how close the continents are (0 apart … 1 one supercontinent), and its name.
   var together = 0.3
@@ -360,7 +402,7 @@ struct DioramaState {
             st.spreads.append(Spread(place: place, radius: r, color: color, label: label, progress: prog, current: current,
                                      age: Double(k - j) + (current ? 0 : lu)))
           case .plague(let place): if current { st.plagues.append((place, lu)) }
-          case let .dot(place, label): st.dots.append((place, label, prog))
+          case let .dot(place, label): st.dots.append((place, label, prog, Double(k - j) + (current ? 0 : lu)))
           case .assemble(let name):
             st.together += (1 - st.together) * prog
             st.supercontinent = name
@@ -844,12 +886,21 @@ struct DioramaMap: View {
                  style: StrokeStyle(lineWidth: route.current ? 3.5 : 1.8, lineCap: .round, dash: route.current ? [] : [3, 3]))
       if route.current, route.progress < 1, let tip { ctx.circle(tip, 4, route.color) }
     }
-    for (name, label, prog) in st.dots {
+    // Places: the current event's labelled; earlier ones a fading dot, then gone, so labels don't
+    // pile up (two at once alternate above and below their dots).
+    var labelled = 0
+    for (name, label, prog, age) in st.dots {
       guard let v = place(name) else { continue }
       let (pt, vis) = g.project(v)
       guard vis else { continue }
-      ctx.circle(pt, 3.5, Color.yellow.opacity(prog))
-      ctx.text(label, at: CGPoint(x: pt.x, y: pt.y - 9), size: 8, opacity: prog)
+      if age < 0.001 {
+        ctx.circle(pt, 3.5, Color.yellow.opacity(prog))
+        ctx.text(label, at: CGPoint(x: pt.x, y: pt.y + (labelled % 2 == 0 ? -9 : 11)), size: 8, opacity: prog)
+        labelled += 1
+      } else {
+        let fade = max(0, 1 - age / 3)
+        if fade > 0 { ctx.circle(pt, 2.5, Color.yellow.opacity(0.6 * fade)) }
+      }
     }
     for (name, u) in st.plagues {
       guard let v = place(name) else { continue }
