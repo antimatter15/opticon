@@ -80,6 +80,10 @@ final class CaptionTranscriber: @unchecked Sendable {
 
   /// A fixed language (tests); nil = `CaptionLanguage.locale` at each chunk.
   private let fixedLocale: Locale?
+  /// Only this engine (benchmarks); nil = the best one available.
+  var onlyEngine: Caption.Engine?
+  /// Add speaker voice embeddings to lines (off only to measure transcription alone).
+  var embedSpeakers = true
   private let queue = DispatchQueue(label: "opticon.captions")
   /// The chunk of audio being collected: from the first sound to the next pause.
   private var chunk: [AVAudioPCMBuffer] = []
@@ -190,24 +194,30 @@ final class CaptionTranscriber: @unchecked Sendable {
   /// Ends the current chunk and transcribes what it heard.
   func flush() { queue.async { [self] in finish() } }
 
+  /// Waits until everything appended so far has been transcribed (tests, benchmarks).
+  func waitUntilDone() {
+    queue.sync {}
+    Self.recognitions.sync {}
+  }
+
   /// Ends the current chunk and throws away what it heard (e.g. a private window just opened).
   func discard() { queue.async { [self] in reset() } }
 
   private func finish() {
     defer { reset() }
     guard let start = chunkStart, heardSpeech > 0.3 else { return }
-    let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale
+    let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale, only = onlyEngine, embed = embedSpeakers
     statsLock.withLock { _stats.chunks += 1 }
     Self.recognitions.async { [weak self] in
       let origin = start.timeIntervalSince1970
-      var lines = Self.recognize(buffers, locale: locale, startingAt: origin)
+      var lines = Self.recognize(buffers, locale: locale, only: only, startingAt: origin)
         .map { c -> Caption in
           var c = c
           c.source = source
           return c
         }
       // Who spoke each line: a voice embedding from the line's own audio.
-      if !lines.isEmpty, SpeakerEmbedder.shared.isAvailable {
+      if embed, !lines.isEmpty, SpeakerEmbedder.shared.isAvailable {
         lines = SpeakerEmbedder.shared.embed(lines: lines, audio: SpeakerEmbedder.mono16k(buffers), origin: origin)
       }
       if !lines.isEmpty {
@@ -235,10 +245,10 @@ final class CaptionTranscriber: @unchecked Sendable {
 
   /// Transcribes a chunk on device and waits for the result (on the `recognitions` queue): with the
   /// newer model if it's ready for this language, else with `SFSpeechRecognizer`.
-  private static func recognize(_ buffers: [AVAudioPCMBuffer], locale: Locale,
+  private static func recognize(_ buffers: [AVAudioPCMBuffer], locale: Locale, only: Caption.Engine?,
                                 startingAt origin: TimeInterval) -> [Caption] {
     guard !buffers.isEmpty else { return [] }
-    if #available(macOS 26, *), let words = ModernSpeech.shared.words(buffers, locale: locale) {
+    if only != .sfSpeechRecognizer, #available(macOS 26, *), let words = ModernSpeech.shared.words(buffers, locale: locale) {
       return lines(from: words, startingAt: origin).map { var c = $0; c.engine = .speechTranscriber; return c }
     }
     guard let recognizer = recognizer(for: locale), recognizer.isAvailable else { return [] }
