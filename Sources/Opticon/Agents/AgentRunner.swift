@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import SwiftUI
 import UserNotifications
 
@@ -17,7 +18,7 @@ final class AgentRunner: ObservableObject {
     didSet { UserDefaults.standard.set(selectedAgent.rawValue, forKey: "playbackAgent") }
   }
 
-  /// The user's login-shell PATH (apps launched from the Dock get a minimal one), found once.
+  /// The user's shell PATH (apps launched from the Dock get a minimal one), as last found.
   private var shellPath: String?
   private var detecting = false
 
@@ -35,16 +36,20 @@ final class AgentRunner: ObservableObject {
     }
   }
 
-  /// Looks for `claude` and `codex` (again, in case one was installed or removed since).
+  /// Looks for `claude` and `codex` (again, and with the PATH read again, in case one was installed or
+  /// removed since): `codex` inside the ChatGPT or Codex app first, then on the PATH; `claude` on the
+  /// PATH first, then the copy the Claude desktop app downloaded.
   func detect() {
     guard !detecting else { return }
     detecting = true
-    let known = shellPath
     Task.detached(priority: .utility) {
-      let path = known ?? Self.loginShellPath()
+      let path = Self.loginShellPath()
       var found: [AgentSkill.Agent: URL] = [:]
       for agent in AgentSkill.Agent.allCases {
-        if let url = Self.locate(agent.executableName, path: path) { found[agent] = url }
+        let url = agent == .codex
+          ? Self.bundled(agent) ?? Self.locate(agent.executableName, path: path)
+          : Self.locate(agent.executableName, path: path) ?? Self.bundled(agent)
+        if let url { found[agent] = url }
       }
       let result = found
       await MainActor.run {
@@ -55,33 +60,109 @@ final class AgentRunner: ObservableObject {
     }
   }
 
+  /// The PATH the user's terminal has. Read from an interactive login shell, so `.zshrc` (where nvm,
+  /// fnm, asdf, npm prefixes and the like usually set it up) counts, not just `.zprofile`; a plain
+  /// login shell if that one doesn't answer. Plus the usual places these tools get installed.
   nonisolated static func loginShellPath() -> String {
-    let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: shell)
-    p.arguments = ["-lc", "printf '%s' \"$PATH\""]
-    let out = Pipe()
-    p.standardOutput = out
-    p.standardError = FileHandle.nullDevice
-    p.standardInput = FileHandle.nullDevice
-    var path = ""
-    if (try? p.run()) != nil {
-      // Don't hang on a shell profile that waits for something.
-      let deadline = Date().addingTimeInterval(4)
-      while p.isRunning && Date() < deadline { usleep(20_000) }
-      if p.isRunning { p.terminate() } else {
-        path = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-      }
-    }
+    let path = shellPath(interactive: true) ?? shellPath(interactive: false) ?? ""
     let home = FileManager.default.homeDirectoryForCurrentUser.path
-    let extra = ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin",
-                 "\(home)/.npm-global/bin", "\(home)/.bun/bin", "\(home)/.volta/bin", "\(home)/.cargo/bin",
-                 "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    var extra = ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin",
+                 "\(home)/.npm-global/bin", "\(home)/.npm/bin", "\(home)/.bun/bin", "\(home)/.volta/bin",
+                 "\(home)/.cargo/bin", "\(home)/Library/pnpm", "\(home)/.yarn/bin",
+                 "\(home)/.asdf/shims", "\(home)/.local/share/mise/shims"]
+    // Node version managers keep a bin folder per version: the newest first.
+    extra += versionedBins("\(home)/.nvm/versions/node", sub: "bin")
+    extra += versionedBins("\(home)/Library/Application Support/fnm/node-versions", sub: "installation/bin")
+    extra += versionedBins("\(home)/.local/share/fnm/node-versions", sub: "installation/bin")
+    extra += versionedBins("\(home)/.fnm/node-versions", sub: "installation/bin")
+    extra += ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     var parts: [String] = []
     for dir in path.split(separator: ":").map(String.init) + extra where !dir.isEmpty && !parts.contains(dir) {
       parts.append(dir)
     }
     return parts.joined(separator: ":")
+  }
+
+  /// `$PATH` as the user's shell sets it up, or nil if it didn't answer in time.
+  nonisolated private static func shellPath(interactive: Bool) -> String? {
+    let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: shell)
+    // Between markers: an interactive shell's startup files may print things of their own.
+    p.arguments = [interactive ? "-ilc" : "-lc", "printf '\\n__OPTICON_PATH__%s__OPTICON_END__\\n' \"$PATH\""]
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    p.standardInput = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return nil }
+    // Read as it comes (a chatty profile could fill the pipe), and don't hang on one that waits.
+    let data = OSAllocatedUnfairLock(initialState: Data())
+    out.fileHandleForReading.readabilityHandler = { h in
+      let chunk = h.availableData
+      data.withLock { $0.append(chunk) }
+    }
+    let deadline = Date().addingTimeInterval(4)
+    while p.isRunning && Date() < deadline { usleep(20_000) }
+    if p.isRunning { p.terminate() }
+    usleep(50_000)
+    out.fileHandleForReading.readabilityHandler = nil
+    let text = data.withLock { String(decoding: $0, as: UTF8.self) }
+    guard let a = text.range(of: "__OPTICON_PATH__"),
+          let b = text.range(of: "__OPTICON_END__", range: a.upperBound..<text.endIndex) else { return nil }
+    let path = String(text[a.upperBound..<b.lowerBound])
+    return path.isEmpty ? nil : path
+  }
+
+  /// `<root>/<version>/<sub>` for each version installed under `root`, newest first.
+  nonisolated private static func versionedBins(_ root: String, sub: String) -> [String] {
+    let versions = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+    return versions.filter { !$0.hasPrefix(".") }
+      .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+      .map { "\(root)/\($0)/\(sub)" }
+  }
+
+  /// The command an installed app ships with. The ChatGPT (or Codex) app keeps `codex` up to date
+  /// inside itself, and it's there even when nothing is on the PATH. The Claude desktop app downloads
+  /// Claude Code into its own folder (once its Code tab has been used).
+  nonisolated static func bundled(_ agent: AgentSkill.Agent) -> URL? {
+    if agent == .claudeCode { return claudeDesktopCopy() }
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    var apps = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.openai.codex")
+    for dir in ["/Applications", "\(home)/Applications"] {
+      for name in ["ChatGPT.app", "Codex.app"] { apps.append(URL(fileURLWithPath: "\(dir)/\(name)")) }
+    }
+    for app in apps {
+      let cli = app.appendingPathComponent("Contents/Resources/codex-cli", isDirectory: true)
+      // Its package.json names the command ("entrypoint"); bin/codex if it can't be read.
+      var entry = "bin/codex"
+      if let data = try? Data(contentsOf: cli.appendingPathComponent("codex-package.json")),
+         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+         let e = json["entrypoint"] as? String, !e.isEmpty { entry = e }
+      let candidate = cli.appendingPathComponent(entry)
+      if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
+    }
+    return nil
+  }
+
+  /// The newest Claude Code the Claude desktop app has downloaded and checked:
+  /// `~/Library/Application Support/Claude/claude-code/<version>/<build>/claude.app/Contents/MacOS/claude`.
+  nonisolated private static func claudeDesktopCopy() -> URL? {
+    let fm = FileManager.default
+    let root = ClaudeDesktopConnector.supportFolder.appendingPathComponent("claude-code", isDirectory: true)
+    let versions = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? [])
+      .filter { $0.first?.isNumber == true }
+      .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+    for version in versions {
+      let dir = root.appendingPathComponent(version, isDirectory: true)
+      for build in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where !build.hasPrefix(".") {
+        let b = dir.appendingPathComponent(build, isDirectory: true)
+        let exe = b.appendingPathComponent("claude.app/Contents/MacOS/claude")
+        if fm.fileExists(atPath: b.appendingPathComponent(".verified").path), fm.isExecutableFile(atPath: exe.path) {
+          return exe
+        }
+      }
+    }
+    return nil
   }
 
   nonisolated static func locate(_ name: String, path: String) -> URL? {
@@ -462,10 +543,20 @@ final class AgentTask: ObservableObject, Identifiable {
   private func finish(_ s: State) {
     guard !state.isFinished else { return }
     state = s
+    // Claude Code that's never been signed in to (e.g. only the desktop app's copy): say how.
+    if agent == .claudeCode, case .failed(let m) = s, Self.needsSignIn(m) {
+      state = .failed(m + "\n\nTo sign in to Claude Code, open Terminal and run `claude` once (or `claude auth login`).")
+    }
     finished = Date()
     if let workDir { try? FileManager.default.removeItem(at: workDir) }
     onChange?()
     onFinish?()
+  }
+
+  nonisolated static func needsSignIn(_ message: String) -> Bool {
+    let m = message.lowercased()
+    return m.contains("/login") || m.contains("not logged in") || m.contains("invalid api key")
+      || m.contains("please log in") || m.contains("oauth token")
   }
 
   private func add(_ kind: Step.Kind, _ text: String) {
