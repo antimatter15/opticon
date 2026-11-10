@@ -233,7 +233,8 @@ final class TextDatabase: @unchecked Sendable {
         end REAL NOT NULL,
         text TEXT NOT NULL,
         source TEXT NOT NULL DEFAULT 'system',  -- 'system' (what the Mac played) or 'microphone' (meetings)
-        embedding BLOB         -- speaker voice embedding: 256 little-endian float32, unit length (or NULL)
+        embedding BLOB,        -- speaker voice embedding: 256 little-endian float32, unit length (or NULL)
+        engine TEXT            -- what transcribed it: 'SpeechTranscriber' or 'SFSpeechRecognizer'
       );
       CREATE INDEX IF NOT EXISTS captions_start ON captions(start);
       CREATE VIRTUAL TABLE IF NOT EXISTS captions_fts USING fts5(
@@ -282,6 +283,16 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("agent_tasks", "prologue", "REAL")
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
+      && addCaptionEngine()
+  }
+
+  /// `captions.engine`; every line from before it was kept came from SFSpeechRecognizer (the only
+  /// engine then), so those say so.
+  private func addCaptionEngine() -> Bool {
+    let has = query("SELECT 1 FROM pragma_table_info('captions') WHERE name = 'engine'", []) { _ in true }.first ?? false
+    if has { return true }
+    return exec("ALTER TABLE captions ADD COLUMN engine TEXT")
+      && exec("UPDATE captions SET engine = 'SFSpeechRecognizer' WHERE engine IS NULL")
   }
 
   /// SQL for "this segment (`s`) isn't one of these paths" (the segments still being written), with a
@@ -1062,8 +1073,8 @@ final class TextDatabase: @unchecked Sendable {
     queue.sync {
       exec("BEGIN")
       for c in lines {
-        run("INSERT INTO captions(start, end, text, source, embedding) VALUES (?,?,?,?,?)",
-            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerEmbedder.data)])
+        run("INSERT INTO captions(start, end, text, source, embedding, engine) VALUES (?,?,?,?,?,?)",
+            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerEmbedder.data), c.engine?.rawValue])
       }
       exec("COMMIT")
     }
@@ -1073,9 +1084,10 @@ final class TextDatabase: @unchecked Sendable {
   func captions(from: TimeInterval, to: TimeInterval) -> [Caption] {
     if let reader { return reader.captions(from: from, to: to) }
     return queue.sync {
-      query("SELECT start, end, text, source, embedding FROM captions WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
+      query("SELECT start, end, text, source, embedding, engine FROM captions WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
         Caption(start: double($0, 0), end: double($0, 1), text: string($0, 2) ?? "",
                 source: Caption.Source(rawValue: string($0, 3) ?? "") ?? .system,
+                engine: string($0, 5).flatMap(Caption.Engine.init),
                 embedding: blob($0, 4).flatMap(SpeakerEmbedder.vector))
       }
     }

@@ -328,6 +328,26 @@ final class RenderTests: XCTestCase {
                  size: NSSize(width: 620, height: 110), to: out.appendingPathComponent("agent-badge.png"))
   }
 
+  /// Settings › Captions' speech recognition engines, in each state.
+  func testRenderCaptionEngines() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    let states: [(String, CaptionEngines.Newer, Bool)] = [
+      ("installed", .installed, true), ("not-downloaded", .notDownloaded, true), ("downloading", .downloading(0.42), true),
+      ("downloading-elsewhere", .downloading(nil), true), ("failed", .failed("The network connection was lost."), true),
+      ("unsupported", .unsupported, true), ("old-macos", .needsNewerMacOS, true), ("neither", .unsupported, false),
+    ]
+    for light in [true, false] {
+      try snapshot(Form {
+                     ForEach(states, id: \.0) { name, newer, older in
+                       Section(name) { CaptionEnginesView(engines: CaptionEngines(showing: newer, olderAvailable: older)) }
+                     }
+                   }.formStyle(.grouped),
+                   size: NSSize(width: 620, height: 1700), to: out.appendingPathComponent("caption-engines-\(light ? "light" : "dark").png"), light: light)
+    }
+  }
+
   /// Playback's edge vignette over dark, mid and light screens.
   func testRenderEdgeGlow() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }

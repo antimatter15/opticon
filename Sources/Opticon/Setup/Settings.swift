@@ -144,6 +144,11 @@ final class Settings: ObservableObject {
     didSet { defaults.set(suggestedActions, forKey: "suggestedActions") }
   }
 
+  /// The language captions are transcribed in, as a locale identifier ("" = the system language).
+  @Published var captionLanguage: String {
+    didSet { defaults.set(captionLanguage, forKey: CaptionLanguage.key) }
+  }
+
   /// Keep the raw audio captions are made from (in <storage>/Audio). For testing; off by default.
   @Published var keepRawAudio: Bool {
     didSet { defaults.set(keepRawAudio, forKey: "keepRawAudio") }
@@ -227,6 +232,7 @@ final class Settings: ObservableObject {
     captureAudio = defaults.bool(forKey: "captureAudio")  // off by default
     captureMeetingAudio = defaults.bool(forKey: "captureMeetingAudio")  // off by default
     keepRawAudio = defaults.bool(forKey: "keepRawAudio")  // off by default
+    captionLanguage = defaults.string(forKey: CaptionLanguage.key) ?? ""
     suggestedActions = defaults.object(forKey: "suggestedActions") as? Bool ?? true
     redactPII = defaults.bool(forKey: "redactPII")  // off by default
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true

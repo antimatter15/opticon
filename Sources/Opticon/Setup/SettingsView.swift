@@ -181,6 +181,9 @@ struct SettingsView: View {
       if #available(macOS 14.2, *) { CaptionsToggle(settings: settings) }
       MeetingCaptionsToggle(settings: settings)
     }
+    Section("Speech recognition") {
+      CaptionEnginesView()
+    }
     if settings.captureAudio || settings.captureMeetingAudio || settings.keepRawAudio {
       Section("Raw audio") {
         Toggle(isOn: $settings.keepRawAudio) {

@@ -174,8 +174,10 @@ enum AgentSkill {
                                                       -- or an excluded app in front). New: older history has none
     captions(id, start REAL, end REAL, text TEXT,     -- speech, transcribed on device
              source TEXT,          -- 'system' (what the Mac played) or 'microphone' (the user, during a call)
-             embedding BLOB)       -- who spoke: WeSpeaker voice embedding, 256 little-endian float32, unit
+             embedding BLOB,       -- who spoke: WeSpeaker voice embedding, 256 little-endian float32, unit
                                    -- length; NULL for lines under 0.5 s. Same speaker ≈ cosine > 0.5
+             engine TEXT)          -- what transcribed it: 'SpeechTranscriber' (Apple's newer model, macOS 26+,
+                                   -- better on conversations) or 'SFSpeechRecognizer' (older dictation model)
     captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
     agent_tasks(id TEXT,           -- questions asked of an agent from Opticon (Playback's search bar, suggestions)
                 prompt TEXT,       -- the question

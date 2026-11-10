@@ -8,11 +8,15 @@ import os
 struct Caption: Sendable, Equatable, Identifiable {
   /// Where the speech came from: what the Mac played, or the microphone during a meeting.
   enum Source: String, Sendable { case system, microphone }
+  /// What transcribed it: Apple's newer SpeechAnalyzer model (macOS 26+) or the older recognizer.
+  enum Engine: String, Sendable { case speechTranscriber = "SpeechTranscriber", sfSpeechRecognizer = "SFSpeechRecognizer" }
 
   var start: TimeInterval   // Unix seconds
   var end: TimeInterval
   var text: String
   var source: Source = .system
+  /// Nil when unknown (read back from a row that didn't say).
+  var engine: Engine? = nil
   /// Who was speaking, as a unit-length WeSpeaker voice embedding (256 numbers); nil if the line was
   /// too short or the model isn't available. See `SpeakerEmbedder`.
   var embedding: [Float]? = nil
@@ -55,7 +59,18 @@ extension Caption {
   }
 }
 
-/// Turns streamed audio into caption lines with Apple's speech recognizer, on this Mac.
+/// The language captions are in: Settings › Captions' choice, else the system language. Read for each
+/// chunk (from any thread), so a change applies from the next one.
+enum CaptionLanguage {
+  static let key = "captionLanguage"
+  static var locale: Locale {
+    let id = UserDefaults.standard.string(forKey: key) ?? ""
+    return id.isEmpty ? .current : Locale(identifier: id)
+  }
+}
+
+/// Turns streamed audio into caption lines with Apple's speech recognition, on this Mac: the newer
+/// SpeechAnalyzer model on macOS 26 and later (see `ModernSpeech`), else `SFSpeechRecognizer`.
 /// Audio is fed to one recognition request at a time; a request is finished after a pause in speech
 /// (or after `maxRequest` seconds), which gives final, punctuated results, and the next buffer starts a
 /// new one. Thread-safe: `append` may be called from any one thread at a time.
@@ -63,7 +78,8 @@ final class CaptionTranscriber: @unchecked Sendable {
   /// Called with finished caption lines (on an arbitrary thread).
   var onCaptions: (([Caption]) -> Void)?
 
-  private let recognizer: SFSpeechRecognizer?
+  /// A fixed language (tests); nil = `CaptionLanguage.locale` at each chunk.
+  private let fixedLocale: Locale?
   private let queue = DispatchQueue(label: "opticon.captions")
   /// The chunk of audio being collected: from the first sound to the next pause.
   private var chunk: [AVAudioPCMBuffer] = []
@@ -107,11 +123,23 @@ final class CaptionTranscriber: @unchecked Sendable {
     }
   }
 
-  init(source: Caption.Source = .system, locale: Locale = .current) {
+  init(source: Caption.Source = .system, locale: Locale? = nil) {
     self.source = source
-    recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
-    // Results on a queue of their own: nothing here depends on the main thread.
-    recognizer?.queue = Self.callbacks
+    fixedLocale = locale
+  }
+
+  /// One older recognizer per language, made when first needed.
+  private static let recognizerLock = NSLock()
+  nonisolated(unsafe) private static var recognizers: [String: SFSpeechRecognizer] = [:]
+  private static func recognizer(for locale: Locale) -> SFSpeechRecognizer? {
+    recognizerLock.withLock {
+      if let r = recognizers[locale.identifier] { return r }
+      guard let r = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer() else { return nil }
+      // Results on a queue of their own: nothing here depends on the main thread.
+      r.queue = callbacks
+      recognizers[locale.identifier] = r
+      return r
+    }
   }
 
   static var isAuthorized: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
@@ -167,12 +195,12 @@ final class CaptionTranscriber: @unchecked Sendable {
 
   private func finish() {
     defer { reset() }
-    guard let start = chunkStart, heardSpeech > 0.3, let recognizer else { return }
-    let buffers = chunk, source = source
+    guard let start = chunkStart, heardSpeech > 0.3 else { return }
+    let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale
     statsLock.withLock { _stats.chunks += 1 }
     Self.recognitions.async { [weak self] in
       let origin = start.timeIntervalSince1970
-      var lines = Self.recognize(buffers, recognizer: recognizer, startingAt: origin)
+      var lines = Self.recognize(buffers, locale: locale, startingAt: origin)
         .map { c -> Caption in
           var c = c
           c.source = source
@@ -205,10 +233,15 @@ final class CaptionTranscriber: @unchecked Sendable {
     return q
   }()
 
-  /// Transcribes a chunk on device and waits for the result (on the `recognitions` queue).
-  private static func recognize(_ buffers: [AVAudioPCMBuffer], recognizer: SFSpeechRecognizer,
+  /// Transcribes a chunk on device and waits for the result (on the `recognitions` queue): with the
+  /// newer model if it's ready for this language, else with `SFSpeechRecognizer`.
+  private static func recognize(_ buffers: [AVAudioPCMBuffer], locale: Locale,
                                 startingAt origin: TimeInterval) -> [Caption] {
-    guard recognizer.isAvailable, !buffers.isEmpty else { return [] }
+    guard !buffers.isEmpty else { return [] }
+    if #available(macOS 26, *), let words = ModernSpeech.shared.words(buffers, locale: locale) {
+      return lines(from: words, startingAt: origin).map { var c = $0; c.engine = .speechTranscriber; return c }
+    }
+    guard let recognizer = recognizer(for: locale), recognizer.isAvailable else { return [] }
     let request = SFSpeechAudioBufferRecognitionRequest()
     // Never send audio off the Mac: on-device only (if this Mac can't, nothing is transcribed).
     request.requiresOnDeviceRecognition = true
@@ -225,7 +258,9 @@ final class CaptionTranscriber: @unchecked Sendable {
       }
       if let result, result.isFinal {
         let words = result.bestTranscription.segments.map { (text: $0.substring, start: $0.timestamp, duration: $0.duration) }
-        lock.withLock { lines = Self.lines(from: words, startingAt: origin) }
+        lock.withLock {
+          lines = Self.lines(from: words, startingAt: origin).map { var c = $0; c.engine = .sfSpeechRecognizer; return c }
+        }
       }
       if result?.isFinal == true || error != nil {
         let first = lock.withLock { () -> Bool in
