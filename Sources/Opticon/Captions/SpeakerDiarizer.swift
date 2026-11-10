@@ -18,6 +18,10 @@ import Foundation
 final class SpeakerDiarizer: @unchecked Sendable {
   static let shared = SpeakerDiarizer()
 
+  /// Where the models are (the app's, or another set for tests).
+  private let folder: URL?
+  init(folder: URL? = SpeakerDiarizer.folderURL) { self.folder = folder }
+
   static let sampleRate: Double = 16000
   static let windowSamples = 160_000
   static let stepSamples = 80_000
@@ -70,13 +74,13 @@ final class SpeakerDiarizer: @unchecked Sendable {
       if !loaded {
         loaded = true
         do {
-          guard let folder = Self.folderURL else { throw CocoaError(.fileNoSuchFile) }
+          guard let folder else { throw CocoaError(.fileNoSuchFile) }
           func model(_ name: String, _ units: MLComputeUnits) throws -> MLModel {
             let config = MLModelConfiguration()
             config.computeUnits = units
             return try MLModel(contentsOf: folder.appendingPathComponent(name + ".mlmodelc"), configuration: config)
           }
-          // The embedding model is fp16 and runs on the Neural Engine (one at a time: batches fall back
+          // The embedding model (weights palettized to 8 bits by Opticon) runs on the Neural Engine (one at a time: batches fall back
           // to the CPU); the other two are small and cheapest on the CPU.
           models = (try model("Segmentation", .cpuOnly), try model("FBank", .cpuOnly),
                     try model("Embedding", .cpuAndNeuralEngine), try Transform(folder: folder))

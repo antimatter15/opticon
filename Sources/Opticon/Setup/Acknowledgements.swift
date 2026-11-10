@@ -111,7 +111,8 @@ enum Acknowledgements {
         speaker embedding: WeSpeaker (Wang et al., ICASSP 2023); PLDA and x-vector transform: Brno University
         of Technology, BUT Speech@FIT (VBx: Landini et al., Computer Speech & Language 2022); Core ML
         conversion: Fluid Inference. The files are modified from the original (converted to Core ML, fixed
-        input shapes, mixed-precision weights, front end separated from the embedding model).
+        input shapes, mixed-precision weights, front end separated from the embedding model); Opticon further
+        palettized the embedding model's weights to 8 bits.
         """),
     Entry(
       name: "WebRTC audio processing",
