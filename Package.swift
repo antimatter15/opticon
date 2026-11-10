@@ -27,6 +27,8 @@ let package = Package(
         .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
       ]
     ),
+    // The microphone with voice processing, in its own process (see its main.swift for why).
+    .executableTarget(name: "OpticonMicHelper", path: "Sources/OpticonMicHelper"),
     .testTarget(name: "OpticonTests", dependencies: ["Opticon"], path: "Tests/OpticonTests"),
   ]
 )

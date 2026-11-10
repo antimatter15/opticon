@@ -333,7 +333,13 @@ final class AudioCaptions {
   private let echoOn = OSAllocatedUnfairLock(initialState: false)
   private var quietSince: Date?
   /// Meeting audio: the microphone, only while another app is recording from it.
-  private var mic: MicrophoneCapture?
+  private var mic: MicrophoneSource?
+  private var micMode = MicrophoneMode.plain
+  /// The voice-processing helper didn't work during the current call (reset when the call ends).
+  private var meetingVoiceProcessingFailed = false
+  private var micStartFailureNoted = false
+  /// Each microphone's usual number of channels (by device ID), noted while nothing is recording.
+  private var usualInputChannels: [String: Int] = [:]
   private let micTranscriber = CaptionTranscriber(source: .microphone)
   private var meetingEndedSince: Date?
   /// Where captions go (the current index), set by the app.
@@ -452,7 +458,7 @@ final class AudioCaptions {
   }
 
   private static func processName(_ pid: pid_t) -> String {
-    NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid \(pid)"
+    NSRunningApplication(processIdentifier: pid)?.localizedName ?? AudioActivity.executableName(pid) ?? "pid \(pid)"
   }
 
   /// A one-line status for diagnostics (`defaults read com.eponymous.opticon captionStatus`).
@@ -461,15 +467,19 @@ final class AudioCaptions {
     let status = String(format: "%@ system: %@ buffers %d loudest %.4f chunks %d recognized %d | mic: %@ buffers %d loudest %.4f chunks %d recognized %d",
                         ISO8601DateFormatter().string(from: Date()),
                         capture == nil ? "off" : "on", s.buffers, s.loudest, s.chunks, s.recognized,
-                        mic == nil ? "off" : "on", m.buffers, m.loudest, m.chunks, m.recognized)
+                        mic == nil ? "off" : micMode == .voiceProcessed ? "on (voice processing)" : "on", m.buffers, m.loudest, m.chunks, m.recognized)
     let echoState = echo == nil ? "unavailable"
       : echoOn.withLock { $0 } ? "running" : "enabled (waiting for a meeting)"
     UserDefaults.standard.set(status + " | echo cancel: \(echoState)" + (lastError.map { " | error: \($0)" } ?? ""),
                               forKey: "captionStatus")
   }
 
+  /// System services that hold the microphone without there being a call (Siri listening for its name).
+  static let ignoredRecorders: Set<String> = ["corespeechd"]
+
   /// Meeting audio: the microphone is captured only while some other app is recording from it (a
-  /// call), and stops a few seconds after that app does.
+  /// call), and stops a few seconds after that app does. How it's captured follows the calling app:
+  /// see `MicrophoneMode`.
   private func tickMeeting() {
     let allowed = settings.captureMeetingAudio && isAllowed()
       && CaptionTranscriber.isAuthorized && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -478,41 +488,86 @@ final class AudioCaptions {
       return
     }
     let own = ProcessInfo.processInfo.processIdentifier
-    let inMeeting = !AudioActivity.recordingPIDs().subtracting([own]).isEmpty
-    if inMeeting {
-      meetingEndedSince = nil
-      if mic == nil {
-        let m = MicrophoneCapture()
-        let t = micTranscriber, archive = micArchive, echo = echo
-        let cancel = echo != nil  // always on when the library loaded
-        echo?.reset()
-        echoOn.withLock { $0 = cancel }
-        m.onBuffer = { buffer, time in
-          archive.append(buffer, at: time)  // kept raw (testing): the echo canceller's input
-          if cancel {
-            if let (clean, start) = echo?.process(buffer, at: time) { t.append(clean, at: start) }
-          } else {
-            t.append(buffer, at: time)
-          }
-        }
-        do {
-          try m.start()
-          mic = m
-          note("mic started (recording: \(AudioActivity.recordingPIDs().subtracting([own]).sorted().map(Self.processName)))")
-        } catch {
-          lastError = "Couldn't capture the microphone (\(error))"
-          NSLog("Opticon: \(lastError!)")
-        }
-      }
-    } else if mic != nil {
+    let helper = (mic as? VoiceProcessedMicrophone)?.pid
+    let everyone = AudioActivity.recordingProcesses()
+    let others = everyone.filter {
+      $0.pid != own && $0.pid != helper && !Self.ignoredRecorders.contains(AudioActivity.executableName($0.pid) ?? "")
+    }
+    // What the microphone normally looks like, noted while nobody is using it.
+    let input = AudioActivity.defaultInput()
+    // (The fewest seen: an app setting up voice processing changes the microphone a moment before it
+    // shows up as recording.)
+    if mic == nil, everyone.allSatisfy({ $0.pid == own }), let input {
+      usualInputChannels[input.uid] = min(input.channels, usualInputChannels[input.uid] ?? .max)
+    }
+
+    guard !others.isEmpty else {
+      meetingVoiceProcessingFailed = false
+      micStartFailureNoted = false
+      guard mic != nil else { return }
+      // With voice processing on, Opticon would be the one keeping the microphone in that mode: stop at once.
+      if micMode == .voiceProcessed { return stopMic(keep: true) }
       if meetingEndedSince == nil { meetingEndedSince = Date() }
       if let e = meetingEndedSince, Date().timeIntervalSince(e) >= 3 { stopMic(keep: true) }
+      return
+    }
+    meetingEndedSince = nil
+
+    // The helper stopped delivering audio: the ordinary way for the rest of this call.
+    if let vp = mic as? VoiceProcessedMicrophone, !vp.isHealthy {
+      meetingVoiceProcessingFailed = true
+      note("mic: voice processing delivered no audio, back to plain")
+    }
+    let raised = input.map { $0.channels > (usualInputChannels[$0.uid] ?? ($0.isBuiltIn ? 1 : .max)) } ?? false
+    let signature = others.contains(where: AudioActivity.usesVoiceProcessing)
+    let mode = MicrophoneMode.choose(current: mic == nil ? nil : micMode, callUsesVoiceProcessing: signature,
+                                     inputChannelsRaised: raised, failed: meetingVoiceProcessingFailed)
+    // What was seen, for the log: the apps, and the two signs of voice processing.
+    let names = others.map(\.pid).sorted().map(Self.processName)
+      + ["voice processing: \(signature ? "yes" : "no")",
+         "channels: \(input?.channels ?? 0), usually \(input.flatMap { usualInputChannels[$0.uid] }.map(String.init) ?? "?")"]
+    if mic != nil, mode != micMode {
+      // The calling app turned voice processing on or off (or the helper failed): follow it.
+      stopMic(keep: true, reason: "switching to \(mode.rawValue)")
+    }
+    if mic == nil { startMic(mode, recorders: names) }
+  }
+
+  private func startMic(_ mode: MicrophoneMode, recorders: [String]) {
+    let m: MicrophoneSource = mode == .voiceProcessed ? VoiceProcessedMicrophone() : MicrophoneCapture()
+    let t = micTranscriber, archive = micArchive, echo = echo
+    let cancel = echo != nil  // always on when the library loaded
+    echo?.reset()
+    echoOn.withLock { $0 = cancel }
+    m.onBuffer = { buffer, time in
+      archive.append(buffer, at: time)  // kept raw (testing): the echo canceller's input
+      if cancel {
+        if let (clean, start) = echo?.process(buffer, at: time) { t.append(clean, at: start) }
+      } else {
+        t.append(buffer, at: time)
+      }
+    }
+    do {
+      try m.start()
+      mic = m
+      micMode = mode
+      micStartFailureNoted = false
+      note("mic started (\(mode == .voiceProcessed ? "voice processing" : "plain"); recording: \(recorders))")
+    } catch {
+      echoOn.withLock { $0 = false }
+      lastError = "Couldn't capture the microphone (\(error.localizedDescription))"
+      NSLog("Opticon: \(lastError!)")
+      // Once per call, not every tick it's retried.
+      if !micStartFailureNoted { note("mic failed to start (\(mode.rawValue)): \(error.localizedDescription)") }
+      micStartFailureNoted = true
+      // Without the helper, the ordinary way is better than nothing.
+      if mode == .voiceProcessed { meetingVoiceProcessingFailed = true }
     }
   }
 
-  private func stopMic(keep: Bool) {
+  private func stopMic(keep: Bool, reason: String? = nil) {
     guard let m = mic else { return }
-    note("mic stopped (\(keep ? "meeting ended" : "not allowed"))")
+    note("mic stopped (\(reason ?? (keep ? "meeting ended" : "not allowed")))")
     m.stop()
     mic = nil
     meetingEndedSince = nil

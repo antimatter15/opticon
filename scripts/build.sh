@@ -28,15 +28,19 @@ BUCKET="${OPTICON_UPDATE_BUCKET:-opticon-updates}"
 SPARKLE=.build/artifacts/sparkle/Sparkle
 
 ./scripts/build-webrtc-apm.sh   # Vendor/WebRTCAPM.xcframework, if missing
-swift build -c release --arch arm64 --arch x86_64 2>/dev/null || swift build -c release
-BIN=$(swift build -c release --show-bin-path 2>/dev/null)
-[ -f .build/apple/Products/Release/Opticon ] && BIN=.build/apple/Products/Release
+# Universal if the toolchain can, else this Mac's architecture. The products folder is asked for with
+# the same flags as the build that worked (it has moved between toolchains: a fixed path here once
+# picked up a stale binary from an older one).
+ARCHS=(--arch arm64 --arch x86_64)
+swift build -c release "${ARCHS[@]}" 2>/dev/null || { ARCHS=(); swift build -c release; }
+BIN=$(swift build -c release "${ARCHS[@]}" --show-bin-path)
 
 [ -f Resources/AppIcon.icns ] || swift scripts/make-icon.swift .
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Opticon" "$APP/Contents/MacOS/Opticon"
+cp "$BIN/OpticonMicHelper" "$APP/Contents/MacOS/OpticonMicHelper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 rm -rf "$APP/Contents/Resources/WeSpeaker.mlmodelc"
@@ -96,6 +100,7 @@ FW="$APP/Contents/Frameworks/Sparkle.framework"
 codesign "${FW_SIGN[@]}" "$FW/Versions/B/Autoupdate"
 codesign "${FW_SIGN[@]}" "$FW/Versions/B/Updater.app"
 codesign "${FW_SIGN[@]}" "$FW"
+codesign "${SIGN_ARGS[@]}" "$APP/Contents/MacOS/OpticonMicHelper"
 codesign "${SIGN_ARGS[@]}" "$APP"
 codesign --verify --strict "$APP"
 echo "Built $APP — $(defaults read "$PWD/$APP/Contents/Info" CFBundleIdentifier), signed by: $LABEL (team $TEAM_ID)"

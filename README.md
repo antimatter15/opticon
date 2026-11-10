@@ -9,6 +9,9 @@ with local text search and a full-screen Playback.
   while recording and something (not excluded) is playing, so macOS's purple audio dot isn't up all day.
 - **Meeting captions** (beta, off by default): the microphone is transcribed the same way, but only while another app
   (a call) is recording from it; these lines are stored with `source = 'microphone'` and shown with a mic icon.
+  During calls in apps that use Apple's voice processing (FaceTime, WhatsApp…) macOS gives ordinary recorders of the
+  built-in microphone near-silence, so Opticon then captures it with voice processing too, in a small helper process
+  (`OpticonMicHelper`), and only then: beside a calling app that doesn't use it, it could disturb that app's microphone.
 - **Mouse input** (on by default, Settings › Recording): each frame stores the pointer's movement, drags, clicks
   (with what was clicked, via Accessibility) and scrolling since the previous frame in `frames.input`: a JSONB list
   of compact integer arrays `[event, ms, x, y, ...]` in frame pixels. Straight, steady movement is thinned to its ends. Nothing is kept over windows left out of the

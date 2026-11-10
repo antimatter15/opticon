@@ -161,19 +161,81 @@ final class SystemAudioCapture: @unchecked Sendable {
 /// permission needed: nothing is captured to read it.
 enum AudioActivity {
   /// PIDs of processes currently sending audio to an output device.
-  static func playingPIDs() -> Set<pid_t> { pids(where: kAudioProcessPropertyIsRunningOutput) }
+  static func playingPIDs() -> Set<pid_t> { Set(processes(where: kAudioProcessPropertyIsRunningOutput).map(\.pid)) }
 
   /// PIDs of processes currently recording from an input device (e.g. a call app using the microphone).
-  static func recordingPIDs() -> Set<pid_t> { pids(where: kAudioProcessPropertyIsRunningInput) }
+  static func recordingPIDs() -> Set<pid_t> { Set(recordingProcesses().map(\.pid)) }
 
-  private static func pids(where flag: AudioObjectPropertySelector) -> Set<pid_t> {
+  /// A process as Core Audio knows it.
+  struct AudioProcess {
+    var pid: pid_t
+    var object: AudioObjectID
+  }
+
+  /// Processes currently recording from an input device.
+  static func recordingProcesses() -> [AudioProcess] { processes(where: kAudioProcessPropertyIsRunningInput) }
+
+  /// Whether a recording process captures with Apple's voice processing (FaceTime, WhatsApp…): such a
+  /// process lists an output device among the devices it records from (voice processing listens to
+  /// what's played, to cancel it), which an ordinary recorder never does. Observed behaviour, not a
+  /// documented API.
+  static func usesVoiceProcessing(_ process: AudioProcess) -> Bool {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyDevices, mScope: kAudioObjectPropertyScopeInput,
+                                          mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(process.object, &addr, 0, nil, &size) == noErr, size > 0 else { return false }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(process.object, &addr, 0, nil, &size, &devices) == noErr else { return false }
+    return devices.contains { inputChannels(of: $0) == 0 }
+  }
+
+  /// The default microphone: its ID, how many channels it has right now, and whether it's built in.
+  static func defaultInput() -> (uid: String, channels: Int, isBuiltIn: Bool)? {
+    var dev = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                          mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr,
+      dev != kAudioObjectUnknown
+    else { return nil }
+    var uid: CFString = "" as CFString
+    size = UInt32(MemoryLayout<CFString>.size)
+    addr.mSelector = kAudioDevicePropertyDeviceUID
+    guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &uid) == noErr else { return nil }
+    var transport: UInt32 = 0
+    size = UInt32(MemoryLayout<UInt32>.size)
+    addr.mSelector = kAudioDevicePropertyTransportType
+    _ = AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &transport)
+    return (uid as String, inputChannels(of: dev), transport == kAudioDeviceTransportTypeBuiltIn)
+  }
+
+  private static func inputChannels(of device: AudioObjectID) -> Int {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
+                                          mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, raw) == noErr else { return 0 }
+    return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+      .reduce(0) { $0 + Int($1.mNumberChannels) }
+  }
+
+  /// The name of a process's executable (works for system services, which aren't "running applications").
+  static func executableName(_ pid: pid_t) -> String? {
+    var buffer = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+    return (String(cString: buffer) as NSString).lastPathComponent
+  }
+
+  private static func processes(where flag: AudioObjectPropertySelector) -> [AudioProcess] {
     var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
                                           mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     var size: UInt32 = 0
     guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
     var procs = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
     guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &procs) == noErr else { return [] }
-    var out = Set<pid_t>()
+    var out: [AudioProcess] = []
     for p in procs {
       var running: UInt32 = 0
       var s = UInt32(MemoryLayout<UInt32>.size)
@@ -183,7 +245,7 @@ enum AudioActivity {
       var pid: pid_t = 0
       s = UInt32(MemoryLayout<pid_t>.size)
       a.mSelector = kAudioProcessPropertyPID
-      if AudioObjectGetPropertyData(p, &a, 0, nil, &s, &pid) == noErr { out.insert(pid) }
+      if AudioObjectGetPropertyData(p, &a, 0, nil, &s, &pid) == noErr { out.append(AudioProcess(pid: pid, object: p)) }
     }
     return out
   }
