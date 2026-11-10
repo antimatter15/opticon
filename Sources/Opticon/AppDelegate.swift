@@ -84,9 +84,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
     hotkey.onTrigger = { [weak self] delta in
       guard let self, self.settings.playbackGestureEnabled else { return false }
-      // Let scrolls through to the playback panel itself once it's up. With the pointer on another
-      // display the scroll would go to the app there instead, so drive Playback from here.
-      if self.playback.isUnderMouse { return false }
+      // Already up: the swipe drives Playback from here, and never reaches anything else. (Left to
+      // find its own way to Playback's window, it would go to the app underneath while that window
+      // is still fading in, or to the app on another display when the pointer is there: a sideways
+      // swipe in a browser starts going back a page.)
+      if self.playback.isVisible, self.playback.scrollsItsOwnContent { return false }
+      self.playback.show(initialScroll: delta)
+      return true
+    }
+    // The rest of a swipe after the keys are let go, while Playback is still opening.
+    hotkey.onOtherScroll = { [weak self] delta in
+      guard let self, self.playback.isOpening else { return false }
       self.playback.show(initialScroll: delta)
       return true
     }
@@ -328,6 +336,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   func deleteRecordings(_ range: ClosedRange<Date>) async -> String? {
     // The segment being written may overlap; close it so it can be edited.
     await controller.recorder.finishSegment()
+    // The newest frame kept in memory (for opening Playback quickly) may be among those deleted.
+    controller.recorder.sink.forgetNewestFrame()
     let folder = settings.storageFolder
     let indexer = indexBox.indexer
     let db = indexer?.db

@@ -333,6 +333,14 @@ final class PlaybackModel: ObservableObject {
     frames.indices.contains(position) ? Date(timeIntervalSince1970: frames[position].time) : nil
   }
 
+  /// Shows the newest frame right away as Playback opens (the recorder still has it in memory), so
+  /// there's something on screen, and under the pointer, before the recordings are even listed.
+  func showWhileOpening(_ newest: CGImage) {
+    guard image == nil, prologue == nil else { return }
+    image = newest
+    hasShownFrame = true
+  }
+
   func load(folder: URL) async {
     self.folder = folder
     loading = true
@@ -1398,11 +1406,16 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
   var isVisible: Bool { panel?.isVisible == true }
 
-  /// The pointer is over Playback (it covers one display; with several, it may be on another).
-  var isUnderMouse: Bool {
-    guard let panel, panel.isVisible else { return false }
-    return NSMouseInRect(NSEvent.mouseLocation, panel.frame, false)
+  /// Playback is showing something that scrolls by itself (the bookmarks grid).
+  var scrollsItsOwnContent: Bool { model?.bookmarks != nil }
+
+  /// Just opened: its window may not be taking scrolls yet (it fades in, and is see-through until
+  /// there's a frame to show), so they'd fall through to the app underneath.
+  var isOpening: Bool {
+    guard isVisible, !scrollsItsOwnContent else { return false }
+    return model?.hasShownFrame != true || Date().timeIntervalSince(openedAt) < 0.4
   }
+  private var openedAt = Date.distantPast
 
   /// The app that was in front when Playback opened; it gets focus back when Playback closes.
   private var previousApp: NSRunningApplication?
@@ -1467,6 +1480,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     model.dismiss = { [weak self] in self?.close() }
     model.startIndexPolling()
     if atBeginning { model.setPrologue(CosmicPrologue.epoch) }
+    // The newest frame at once (unless opening somewhere else: a moment, a bookmark, the beginning).
+    if !atBeginning, pendingMoment == nil, let newest = recorder.sink.newestFrame { model.showWhileOpening(newest) }
+    openedAt = Date()
     self.model = model
     let panel = PlaybackPanel(
       contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -1477,6 +1493,8 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.backgroundColor = .clear
     panel.hasShadow = false
     panel.isReleasedWhenClosed = false
+    // Takes clicks and scrolls everywhere from the start, see-through or not.
+    panel.ignoresMouseEvents = false
     panel.delegate = self
     // Full size from the start, and never sized to fit its content: otherwise the first layout can
     // happen at a smaller size and then grow (corner buttons sliding outward) as Playback opens.

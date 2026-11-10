@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import os
 @preconcurrency import ScreenCaptureKit
 
 /// Something excluded is on screen, so recording pauses (no frame is taken) until it's gone.
@@ -427,6 +428,12 @@ final class SegmentSink: @unchecked Sendable {
   /// video instead of starting a new file every time (a frame of another size can't join a video).
   private var writers: [String: SegmentWriter] = [:]
   private var lastAppend: [String: Date] = [:]
+  /// The newest frame written (as saved: after any redaction), for Playback to show the instant it
+  /// opens, before the recordings are listed and the frame is decoded from its video.
+  var newestFrame: CGImage? { newest.withLock { $0 } }
+  private let newest = OSAllocatedUnfairLock<CGImage?>(initialState: nil)
+  /// Forgets it (recordings were deleted).
+  func forgetNewestFrame() { newest.withLock { $0 = nil } }
   /// A display's video is closed once nothing has been added to it for this long.
   static let closeUnusedAfter: TimeInterval = 120
 
@@ -504,6 +511,7 @@ final class SegmentSink: @unchecked Sendable {
       }
       if let w = writers[key], w.append(image) {
         lastAppend[key] = capturedAt
+        newest.withLock { $0 = image }
         if let onFramePrepared {
           onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt,
                           FrameInfo(context: context, axText: axText, input: input, display: display), p.ocr)

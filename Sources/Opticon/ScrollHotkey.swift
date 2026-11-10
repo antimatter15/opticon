@@ -8,6 +8,9 @@ import CoreGraphics
 final class ScrollHotkey {
   /// Called with the scroll delta (positive = back in time). Return true to swallow the event.
   var onTrigger: (CGFloat) -> Bool = { _ in false }
+  /// Called with every other scroll (no ⌘⇧: the keys were let go while the swipe coasts on). Return
+  /// true to swallow it, so it doesn't reach the app underneath while Playback is still opening.
+  var onOtherScroll: (CGFloat) -> Bool = { _ in false }
 
   private var tap: CFMachPort?
   private var source: CFRunLoopSource?
@@ -68,14 +71,14 @@ final class ScrollHotkey {
       if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
       return Unmanaged.passUnretained(event)
     }
-    guard type == .scrollWheel,
-      Self.matches(NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)))
-    else { return Unmanaged.passUnretained(event) }
-
+    guard type == .scrollWheel else { return Unmanaged.passUnretained(event) }
     let dy = CGFloat(event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1))
     let dx = CGFloat(event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2))
     let precise = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
-    return onTrigger(playbackDelta(dy: dy, dx: dx, precise: precise)) ? nil : Unmanaged.passUnretained(event)
+    let delta = playbackDelta(dy: dy, dx: dx, precise: precise)
+    let swallow = Self.matches(NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)))
+      ? onTrigger(delta) : onOtherScroll(delta)
+    return swallow ? nil : Unmanaged.passUnretained(event)
   }
 
   private static func matches(_ flags: NSEvent.ModifierFlags) -> Bool {
