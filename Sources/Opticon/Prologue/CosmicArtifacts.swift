@@ -400,7 +400,7 @@ enum ProloguePhotos {
 
   static func folder() -> URL? {
     if let u = Bundle.main.url(forResource: "Prologue", withExtension: nil) { return u }
-    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent("Resources/Prologue")
     return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
   }

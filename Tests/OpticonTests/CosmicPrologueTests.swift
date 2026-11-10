@@ -36,8 +36,13 @@ final class CosmicPrologueTests: XCTestCase {
   }
 
   @MainActor
-  func testScrollingPastTheFirstFrameEntersThePrologueAndBack() {
+  func testScrollingPastTheFirstFrameEntersThePrologueAndBack() async {
     let model = PlaybackModel()
+    // (Scrolling waits for the recordings to be listed; here there are none.)
+    let empty = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-empty-\(UUID())")
+    try? FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: empty) }
+    await model.load(folder: empty)
     // Nothing recorded: scrolling back goes into the prologue, and forward stops at its end.
     model.scroll(delta: 40, precise: true)
     XCTAssertEqual(model.prologue, CosmicPrologue.end)

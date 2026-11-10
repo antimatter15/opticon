@@ -104,6 +104,17 @@ final class SegmentTests: XCTestCase {
       db.addSegment(path: RecordingEditor.relativePath(url, in: folder), start: start.timeIntervalSince1970,
                     times: (0..<5).map { start.timeIntervalSince1970 + Double($0) * 10 })
     }
+    // Swiping back while Playback is still opening counts from the newest frame once the recordings
+    // are listed; it doesn't go "past the first frame" into the history before them.
+    let eager = PlaybackModel()
+    eager.database = db
+    eager.scroll(delta: 14, precise: true)
+    eager.scroll(delta: 14, precise: true)  // 28 points: 7 frames back
+    XCTAssertNil(eager.prologue)
+    await eager.load(folder: folder)
+    XCTAssertNil(eager.prologue)
+    XCTAssertEqual(eager.position, 2)
+
     let model = PlaybackModel()
     model.database = db
     await model.load(folder: folder)

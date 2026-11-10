@@ -81,7 +81,7 @@ enum PaleoCoastlines {
   private static func url() -> URL? {
     if let u = Bundle.main.url(forResource: "paleo-coastlines", withExtension: "bin") { return u }
     // Running from the package (tests, debug builds): the repo's Resources folder.
-    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent("Resources/paleo-coastlines.bin")
     return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
   }

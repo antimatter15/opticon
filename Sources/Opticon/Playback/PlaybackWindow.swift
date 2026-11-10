@@ -205,6 +205,11 @@ final class PlaybackModel: ObservableObject {
   private var decoding = false
   private var pendingPosition: Int?
   private var scrollAccumulator: CGFloat = 0
+  /// The recordings have been listed (`load` finished at least once).
+  private var loaded = false
+  /// Scrolling that arrived before then, applied once they are.
+  private var scrollBeforeLoaded: CGFloat?
+  private var scrollBeforeLoadedPrecise = true
   private var searchTask: Task<Void, Never>?
   private var overlayTask: Task<Void, Never>?
 
@@ -351,8 +356,14 @@ final class PlaybackModel: ObservableObject {
     segmentByPath = Dictionary(relativePaths.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
     loading = false
     if frs.isEmpty { image = nil }
+    loaded = true
     if prologue == nil {
       seek(to: max(0, frs.count - 1))
+      // Scrolling done while it was opening counts from the newest frame.
+      if let held = scrollBeforeLoaded {
+        scrollBeforeLoaded = nil
+        scroll(delta: held, precise: scrollBeforeLoadedPrecise)
+      }
     } else if !frs.isEmpty {
       // Opening on the prologue: the first frame comes next.
       position = 0
@@ -402,6 +413,14 @@ final class PlaybackModel: ObservableObject {
 
   /// Positive delta moves back in time.
   func scroll(delta: CGFloat, precise: Bool) {
+    // Still opening (the recordings aren't listed yet): hold the scrolling until they are. Taken now,
+    // with no frames, a swipe back would count as going past the first one, into the history before
+    // the recordings, and Playback would open at the beginning instead of the newest frame.
+    if !loaded, prologue == nil {
+      scrollBeforeLoaded = (scrollBeforeLoaded ?? 0) + delta
+      scrollBeforeLoadedPrecise = precise
+      return
+    }
     if let p = prologue {
       scrollAccumulator = 0
       // Zoomed out, each point of scrolling covers proportionally more history.

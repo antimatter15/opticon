@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// Makes Resources/two-finger-trackpad.svg (and Sources/Opticon/TwoFingerTrackpadSVG.swift, which embeds
+// Makes Resources/two-finger-trackpad.svg (and Sources/Opticon/Setup/TwoFingerTrackpadSVG.swift, which embeds
 // it): SF Symbols' "rectangle.and.hand.point.up.left" with the middle finger extended too, as one
 // vector path. Run from the repo root: swift scripts/make-two-finger-icon.swift
 //
@@ -96,5 +96,5 @@ enum TwoFingerTrackpadSVG {
 }
 
 """
-try swift.write(toFile: "Sources/Opticon/TwoFingerTrackpadSVG.swift", atomically: true, encoding: .utf8)
+try swift.write(toFile: "Sources/Opticon/Setup/TwoFingerTrackpadSVG.swift", atomically: true, encoding: .utf8)
 print("wrote Resources/two-finger-trackpad.svg (\(svg.count) bytes), bounds \(b)")
