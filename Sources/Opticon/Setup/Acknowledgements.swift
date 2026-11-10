@@ -110,6 +110,26 @@ enum Acknowledgements {
         modified from the original (converted to Core ML, front end fused, weights palettized to 8 bits).
         """),
     Entry(
+      name: "pyannote speaker-diarization-community-1",
+      url: URL(string: "https://huggingface.co/pyannote/speaker-diarization-community-1")!,
+      note: """
+        Speaker changes in captions come from pyannote's community-1 pipeline: its segmentation model, \
+        WeSpeaker ResNet34 embeddings and the x-vector/PLDA transforms by BUT Speech@FIT. Opticon includes \
+        Fluid Inference's modified Core ML conversions (FluidInference/speaker-diarization-coreml: \
+        Segmentation, FBank, Embedding, plda-parameters.json, xvector-transform.json).
+        """,
+      license: """
+        Creative Commons Attribution 4.0 International (CC BY 4.0)
+        https://creativecommons.org/licenses/by/4.0/
+
+        Pipeline and models: pyannote (speaker-diarization-community-1; segmentation: Plaquet & Bredin,
+        "Powerset multi-class cross entropy loss for neural speaker diarization", Interspeech 2023);
+        speaker embedding: WeSpeaker (Wang et al., ICASSP 2023); PLDA and x-vector transform: Brno University
+        of Technology, BUT Speech@FIT (VBx: Landini et al., Computer Speech & Language 2022); Core ML
+        conversion: Fluid Inference. The files are modified from the original (converted to Core ML, fixed
+        input shapes, mixed-precision weights, front end separated from the embedding model).
+        """),
+    Entry(
       name: "WebRTC audio processing",
       url: URL(string: "https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing")!,
       note: "Echo cancellation (AEC3) and noise suppression for meeting captions, from the WebRTC project as packaged by freedesktop.org's webrtc-audio-processing.",

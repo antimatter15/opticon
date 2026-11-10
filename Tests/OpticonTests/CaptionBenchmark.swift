@@ -3,7 +3,9 @@ import XCTest
 @testable import Opticon
 
 /// Old vs new speech engine on recorded audio. Opt in: OPTICON_BENCH_ENGINE=old|new,
-/// OPTICON_BENCH_FILES=<.caf paths, colon separated>, OPTICON_BENCH_OUT=<json path>.
+/// OPTICON_BENCH_FILES=<.caf paths, colon separated>, OPTICON_BENCH_OUT=<json path>; OPTICON_BENCH_EMBED=1
+/// to include speakers: OPTICON_BENCH_SPEAKERS=changes (SpeakerDiarizer) or lines (an embedding per line,
+/// the default).
 final class CaptionBenchmark: XCTestCase {
   func testTranscribeRecordedAudio() throws {
     let env = ProcessInfo.processInfo.environment
@@ -42,7 +44,10 @@ final class CaptionBenchmark: XCTestCase {
 
     let transcriber = CaptionTranscriber(source: .system, locale: locale)
     transcriber.onlyEngine = engine
-    transcriber.embedSpeakers = false
+    transcriber.embedSpeakers = env["OPTICON_BENCH_EMBED"] == "1"
+    transcriber.speakerChanges = env["OPTICON_BENCH_SPEAKERS"] == "changes"
+    // Load the models before timing.
+    if transcriber.embedSpeakers { _ = transcriber.speakerChanges! ? SpeakerDiarizer.shared.isAvailable : SpeakerEmbedder.shared.isAvailable }
     let lock = NSLock()
     var lines: [Caption] = []
     transcriber.onCaptions = { new in lock.withLock { lines += new } }
@@ -69,7 +74,14 @@ final class CaptionBenchmark: XCTestCase {
       "chunks_with_text": stats.recognized, "lines": all.count,
       "words": all.reduce(0) { $0 + $1.text.split(separator: " ").count },
       "engines_used": Dictionary(grouping: all, by: { $0.engine?.rawValue ?? "?" }).mapValues(\.count),
-      "captions": all.map { ["start": $0.start, "end": $0.end, "text": $0.text] },
+      "embedded_lines": all.filter { $0.embedding != nil }.count,
+      "speakers": Set(all.compactMap(\.speaker)).count,
+      "captions": all.map { c -> [String: Any] in
+        var d: [String: Any] = ["start": c.start, "end": c.end, "text": c.text]
+        if let s = c.speaker { d["speaker"] = s }
+        if let e = c.embedding { d["embedding"] = e }
+        return d
+      },
     ]
     try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
       .write(to: URL(fileURLWithPath: outPath))

@@ -17,9 +17,13 @@ struct Caption: Sendable, Equatable, Identifiable {
   var source: Source = .system
   /// Nil when unknown (read back from a row that didn't say).
   var engine: Engine? = nil
-  /// Who was speaking, as a unit-length WeSpeaker voice embedding (256 numbers); nil if the line was
-  /// too short or the model isn't available. See `SpeakerEmbedder`.
+  /// Who was speaking, as a unit-length voice embedding: 128 numbers (PLDA space, from
+  /// `SpeakerDiarizer`) or, for lines from before it or with Speaker changes off, 256 (raw WeSpeaker, from
+  /// `SpeakerEmbedder`). Only embeddings of the same length can be compared. Nil if unknown.
   var embedding: [Float]? = nil
+  /// The speaker's number (`SpeakerTracker`): lines with the same number were matched to the same voice.
+  /// Nil when unknown (too little speech, or speaker changes off).
+  var speaker: Int? = nil
   var id: String { "\(start)-\(source.rawValue)" }
 }
 
@@ -33,12 +37,14 @@ extension Caption {
     var voice: [Float]?  // sum of the group's embeddings
     for c in lines {
       if var last = out.last, last.source == c.source, c.start - last.end <= maxGap,
-        c.end - last.start <= maxLength, sameVoice(voice, c.embedding, minSimilarity)
+        c.end - last.start <= maxLength,
+        last.speaker != nil && c.speaker != nil ? last.speaker == c.speaker : sameVoice(voice, c.embedding, minSimilarity)
       {
         last.end = max(last.end, c.end)
         last.text += " " + c.text
-        if let e = c.embedding { voice = voice.map { zip($0, e).map { $0 + $1 } } ?? e }
+        if let e = c.embedding, voice == nil || voice?.count == e.count { voice = voice.map { zip($0, e).map { $0 + $1 } } ?? e }
         last.embedding = voice.map(normalized)
+        last.speaker = last.speaker ?? c.speaker
         out[out.count - 1] = last
       } else {
         out.append(c)
@@ -69,6 +75,13 @@ enum CaptionLanguage {
   }
 }
 
+/// Whether captions find speaker changes (Settings › Speech recognition), read for each chunk from any
+/// thread. On by default.
+enum SpeakerChanges {
+  static let key = "speakerChanges"
+  static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+}
+
 /// Turns streamed audio into caption lines with Apple's speech recognition, on this Mac: the newer
 /// SpeechAnalyzer model on macOS 26 and later (see `ModernSpeech`), else `SFSpeechRecognizer`.
 /// Audio is fed to one recognition request at a time; a request is finished after a pause in speech
@@ -84,6 +97,11 @@ final class CaptionTranscriber: @unchecked Sendable {
   var onlyEngine: Caption.Engine?
   /// Add speaker voice embeddings to lines (off only to measure transcription alone).
   var embedSpeakers = true
+  /// Whether to find speaker changes (`SpeakerDiarizer`) rather than embed each line (`SpeakerEmbedder`);
+  /// nil = Settings' choice at each chunk.
+  var speakerChanges: Bool?
+  /// The voices this source has heard lately (used on the `recognitions` queue only).
+  private let speakers = SpeakerTracker()
   private let queue = DispatchQueue(label: "opticon.captions")
   /// The chunk of audio being collected: from the first sound to the next pause.
   private var chunk: [AVAudioPCMBuffer] = []
@@ -207,22 +225,41 @@ final class CaptionTranscriber: @unchecked Sendable {
     defer { reset() }
     guard let start = chunkStart, heardSpeech > 0.3 else { return }
     let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale, only = onlyEngine, embed = embedSpeakers
+    let changes = speakerChanges ?? SpeakerChanges.isOn
     statsLock.withLock { _stats.chunks += 1 }
     Self.recognitions.async { [weak self] in
+      guard let self else { return }
       let origin = start.timeIntervalSince1970
-      var lines = Self.recognize(buffers, locale: locale, only: only, startingAt: origin)
-        .map { c -> Caption in
+      let (words, engine) = Self.recognize(buffers, locale: locale, only: only)
+      var lines: [Caption] = []
+      if !words.isEmpty, embed, changes, let result = SpeakerDiarizer.shared.diarize(SpeakerEmbedder.mono16k(buffers)) {
+        // Who spoke each word, from the chunk's speakers; a line ends where the speaker changes.
+        let ids = speakers.identify(result.voices, at: start)
+        let who = words.map { result.speaker(from: $0.start, to: $0.start + $0.duration) }
+        lines = Self.lines(from: words, startingAt: origin, speakers: who).map { c in
           var c = c
-          c.source = source
+          if let s = c.speaker {
+            c.embedding = result.voices[s]
+            c.speaker = ids[s]
+          }
           return c
         }
-      // Who spoke each line: a voice embedding from the line's own audio.
-      if embed, !lines.isEmpty, SpeakerEmbedder.shared.isAvailable {
-        lines = SpeakerEmbedder.shared.embed(lines: lines, audio: SpeakerEmbedder.mono16k(buffers), origin: origin)
+      } else {
+        lines = Self.lines(from: words, startingAt: origin)
+        // Who spoke each line: a voice embedding from the line's own audio.
+        if embed, !lines.isEmpty, SpeakerEmbedder.shared.isAvailable {
+          lines = SpeakerEmbedder.shared.embed(lines: lines, audio: SpeakerEmbedder.mono16k(buffers), origin: origin)
+        }
+      }
+      lines = lines.map { c in
+        var c = c
+        c.source = source
+        c.engine = engine
+        return c
       }
       if !lines.isEmpty {
-        self?.statsLock.withLock { self?._stats.recognized += 1 }
-        self?.onCaptions?(lines)
+        statsLock.withLock { self._stats.recognized += 1 }
+        onCaptions?(lines)
       }
     }
   }
@@ -236,22 +273,21 @@ final class CaptionTranscriber: @unchecked Sendable {
   }
 
   /// One recognition at a time, for every transcriber in the app.
-  private static let recognitions = DispatchQueue(label: "opticon.captions.recognize", qos: .utility)
+  private static let recognitions = DispatchQueue(label: "opticon.captions.recognize", qos: .utility, autoreleaseFrequency: .workItem)
   private static let callbacks: OperationQueue = {
     let q = OperationQueue()
     q.name = "opticon.captions.results"
     return q
   }()
 
-  /// Transcribes a chunk on device and waits for the result (on the `recognitions` queue): with the
-  /// newer model if it's ready for this language, else with `SFSpeechRecognizer`.
-  private static func recognize(_ buffers: [AVAudioPCMBuffer], locale: Locale, only: Caption.Engine?,
-                                startingAt origin: TimeInterval) -> [Caption] {
-    guard !buffers.isEmpty else { return [] }
+  /// Transcribes a chunk on device and waits for the words (times from the chunk's start), on the
+  /// `recognitions` queue: with the newer model if it's ready for this language, else with `SFSpeechRecognizer`.
+  private static func recognize(_ buffers: [AVAudioPCMBuffer], locale: Locale, only: Caption.Engine?) -> (words: [Word], engine: Caption.Engine) {
+    guard !buffers.isEmpty else { return ([], .sfSpeechRecognizer) }
     if only != .sfSpeechRecognizer, #available(macOS 26, *), let words = ModernSpeech.shared.words(buffers, locale: locale) {
-      return lines(from: words, startingAt: origin).map { var c = $0; c.engine = .speechTranscriber; return c }
+      return (words, .speechTranscriber)
     }
-    guard let recognizer = recognizer(for: locale), recognizer.isAvailable else { return [] }
+    guard let recognizer = recognizer(for: locale), recognizer.isAvailable else { return ([], .sfSpeechRecognizer) }
     let request = SFSpeechAudioBufferRecognitionRequest()
     // Never send audio off the Mac: on-device only (if this Mac can't, nothing is transcribed).
     request.requiresOnDeviceRecognition = true
@@ -260,16 +296,15 @@ final class CaptionTranscriber: @unchecked Sendable {
     request.taskHint = .dictation
     let done = DispatchSemaphore(value: 0)
     let lock = NSLock()
-    var lines: [Caption] = []
+    var words: [Word] = []
     var finished = false
     let task = recognizer.recognitionTask(with: request) { result, error in
       if let error, (error as NSError).code != 1110 {  // 1110: no speech detected
         NSLog("Opticon: speech recognition failed: \(error)")
       }
       if let result, result.isFinal {
-        let words = result.bestTranscription.segments.map { (text: $0.substring, start: $0.timestamp, duration: $0.duration) }
         lock.withLock {
-          lines = Self.lines(from: words, startingAt: origin).map { var c = $0; c.engine = .sfSpeechRecognizer; return c }
+          words = result.bestTranscription.segments.map { (text: $0.substring, start: $0.timestamp, duration: $0.duration) }
         }
       }
       if result?.isFinal == true || error != nil {
@@ -286,7 +321,7 @@ final class CaptionTranscriber: @unchecked Sendable {
       task.cancel()
       NSLog("Opticon: speech recognition timed out")
     }
-    return lock.withLock { lines }
+    return (lock.withLock { words }, .sfSpeechRecognizer)
   }
 
   typealias Word = (text: String, start: TimeInterval, duration: TimeInterval)
@@ -297,17 +332,30 @@ final class CaptionTranscriber: @unchecked Sendable {
   /// - a line that gets too long (`maxDuration` / `maxCharacters`) is split at the best place inside
   ///   it: a sentence end, else a comma/semicolon/colon, else the longest pause between words, never
   ///   leaving a tiny fragment. The words after the split carry on into the next line.
+  /// - with `speakers` (each word's, where known), a change of speaker ends a line; each line's
+  ///   `speaker` is then its words' (a word whose speaker isn't known goes with the one before it).
   /// Times are offsets into the request, added to `origin`.
-  static func lines(from words: [Word], startingAt origin: TimeInterval,
+  static func lines(from words: [Word], startingAt origin: TimeInterval, speakers: [Int?]? = nil,
                     maxDuration: TimeInterval = 10, maxPause: TimeInterval = 0.8, maxCharacters: Int = 120,
                     sentenceLength: Int = 25, minPart: Int = 15) -> [Caption] {
     var out: [Caption] = []
     var current: [Word] = []
+    // Each word's speaker: unknown ones go with the word before (or, at the start, the first known).
+    var who: [Int?] = []
+    if let speakers, speakers.count == words.count {
+      var last = speakers.first { $0 != nil } ?? nil
+      who = speakers.map { s in
+        if let s { last = s }
+        return last
+      }
+    }
+    var speakerOf: [Int?] = []   // `current`'s words' speakers
+    var lineSpeaker: Int? { speakerOf.first ?? nil }
     func text(_ ws: ArraySlice<Word>) -> String { ws.map(\.text).joined(separator: " ") }
     func emit(_ ws: ArraySlice<Word>) {
       let t = text(ws).trimmingCharacters(in: .whitespaces)
       guard !t.isEmpty, let first = ws.first, let last = ws.last else { return }
-      out.append(Caption(start: origin + first.start, end: origin + last.start + last.duration, text: t))
+      out.append(Caption(start: origin + first.start, end: origin + last.start + last.duration, text: t, speaker: lineSpeaker))
     }
     func endsSentence(_ w: String) -> Bool { w.hasSuffix(".") || w.hasSuffix("?") || w.hasSuffix("!") }
     func endsClause(_ w: String) -> Bool { w.hasSuffix(",") || w.hasSuffix(";") || w.hasSuffix(":") || w.hasSuffix("—") }
@@ -326,21 +374,28 @@ final class CaptionTranscriber: @unchecked Sendable {
       return max(0, best)
     }
 
-    for w in words where !w.text.isEmpty {
-      if let last = current.last, w.start - (last.start + last.duration) > maxPause {
+    for (i, w) in words.enumerated() where !w.text.isEmpty {
+      let speaker = who.isEmpty ? nil : who[i]
+      if let last = current.last,
+        w.start - (last.start + last.duration) > maxPause || speaker != lineSpeaker
+      {
         emit(current[...])
         current.removeAll()
+        speakerOf.removeAll()
       }
       current.append(w)
+      speakerOf.append(speaker)
       let length = text(current[...]).count
       let duration = w.start + w.duration - current[0].start
       if endsSentence(w.text) && length >= sentenceLength {
         emit(current[...])
         current.removeAll()
+        speakerOf.removeAll()
       } else if (duration > maxDuration || length > maxCharacters) && current.count > 1 {
         let k = bestSplit(current)
         emit(current[...k])
         current = Array(current[(k + 1)...])
+        speakerOf = Array(speakerOf[(k + 1)...])
       }
     }
     emit(current[...])

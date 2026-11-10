@@ -38,7 +38,8 @@ final class SpeakerEmbedder: @unchecked Sendable {
         loaded = true
         if let url = Self.modelURL {
           let config = MLModelConfiguration()
-          config.computeUnits = .all
+          // fp32, so it can't use the Neural Engine; the GPU costs more CPU and memory than it saves.
+          config.computeUnits = .cpuOnly
           do { model = try MLModel(contentsOf: url, configuration: config) } catch {
             NSLog("Opticon: couldn't load the speaker model (\(error))")
           }
@@ -137,11 +138,11 @@ final class SpeakerEmbedder: @unchecked Sendable {
 
   // MARK: Storing
 
-  /// Little-endian Float32 bytes (256 × 4 = 1 KB), as stored in `captions.embedding`.
+  /// Little-endian Float32 bytes (256 × 4 = 1 KB, or 128 × 4 from `SpeakerDiarizer`), as stored in `captions.embedding`.
   static func data(_ v: [Float]) -> Data { v.withUnsafeBufferPointer { Data(buffer: $0) } }
 
   static func vector(_ d: Data) -> [Float]? {
-    guard d.count == dimensions * 4 else { return nil }
+    guard d.count == dimensions * 4 || d.count == SpeakerDiarizer.dimensions * 4 else { return nil }
     return d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
   }
 

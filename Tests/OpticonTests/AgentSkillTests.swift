@@ -31,7 +31,7 @@ final class AgentSkillTests: XCTestCase {
       "line_spans": ["id", "line_id", "segment_id", "start", "end", "x", "y", "w", "h", "fast"],
       "bookmarks": ["id", "segment_id", "time", "x", "y", "w", "h", "kind", "text", "created"],
       "idle_periods": ["segment_id", "start", "end"],
-      "captions": ["id", "start", "end", "text", "source", "embedding", "engine"],
+      "captions": ["id", "start", "end", "text", "source", "embedding", "engine", "speaker"],
       "app_switches": ["time", "app", "bundle_id"],
     ]
     let path = dir.appendingPathComponent("opticon.sqlite").path

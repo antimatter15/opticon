@@ -174,10 +174,12 @@ enum AgentSkill {
                                                       -- or an excluded app in front). New: older history has none
     captions(id, start REAL, end REAL, text TEXT,     -- speech, transcribed on device
              source TEXT,          -- 'system' (what the Mac played) or 'microphone' (the user, during a call)
-             embedding BLOB,       -- who spoke: WeSpeaker voice embedding, 256 little-endian float32, unit
-                                   -- length; NULL for lines under 0.5 s. Same speaker ≈ cosine > 0.5
-             engine TEXT)          -- what transcribed it: 'SpeechTranscriber' (Apple's newer model, macOS 26+,
+             embedding BLOB,       -- who spoke: voice embedding, little-endian float32, unit length: 128 numbers
+                                   -- (newer) or 256 (older lines); compare only equal lengths. NULL = unknown
+             engine TEXT,          -- what transcribed it: 'SpeechTranscriber' (Apple's newer model, macOS 26+,
                                    -- better on conversations) or 'SFSpeechRecognizer' (older dictation model)
+             speaker INTEGER)      -- the speaker's number: lines with the same number were matched to the same
+                                   -- voice while listening; NULL = unknown (and for older lines)
     captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
     agent_tasks(id TEXT,           -- questions asked of an agent from Opticon (Playback's search bar, suggestions)
                 prompt TEXT,       -- the question
@@ -367,12 +369,19 @@ enum AgentSkill {
     ```
     Lines are split at pauses and sentence ends and are at most ~10 s long, so one sentence can span two rows.
 
-    ### Who spoke: speaker embeddings
+    ### Who spoke: speaker numbers and embeddings
 
-    `captions.embedding` is a voice fingerprint for the line (WeSpeaker ResNet34-LM): 256 little-endian float32,
-    unit length, so the dot product of two is their cosine similarity. NULL for lines under 0.5 s. Same voice is
-    typically > 0.5, different voices < 0.3; short or noisy lines are less reliable. Use it to tell apart the
-    several people on the `system` side of a call, or to find where a known voice spoke:
+    Newer lines are split where the speaker changes, and `captions.speaker` numbers the voice: lines with the
+    same number (and source) were matched to the same voice while Opticon listened. Start from it. The numbers
+    are matched automatically and can be wrong: one person can get two numbers (their audio changed, or after a
+    long gap: a voice not heard for 30 minutes gets a new number), and two similar voices can share one.
+
+    `captions.embedding` is the line's voice fingerprint, unit-length little-endian float32, so the dot product
+    of two is their cosine similarity. Lines with a `speaker` have 128 numbers (pyannote community-1 WeSpeaker
+    embeddings after its PLDA transform): same voice is typically > 0.6, different < 0.45. Older lines have 256
+    (raw WeSpeaker ResNet34-LM; NULL under 0.5 s): same voice > 0.5, different < 0.3. Never compare embeddings of
+    different lengths. Use them to check or merge speaker numbers, to group older lines, or to find where a known
+    voice spoke (here, lines of one length):
     ```python
     import sqlite3, numpy as np
     db = sqlite3.connect("file:{{STORAGE}}/opticon.sqlite?mode=ro", uri=True)
@@ -399,8 +408,8 @@ enum AgentSkill {
     1. **The stretch.** Find when it happened: the call app's or meeting page's frames (Zoom, Meet, Teams,
        FaceTime, Webex…) and the captions in that time. `microphone` lines are the user; `system` lines are
        everyone else (or whatever the Mac was playing).
-    2. **Voices.** Group the `system` lines with the embedding recipe above. A line without an embedding
-       (under 0.5 s) goes with a neighboring speaker only when the content clearly continues their sentence;
+    2. **Voices.** Group the `system` lines by `speaker`, merging numbers whose embeddings match, or for older
+       lines with the embedding recipe above. A line without either goes with a neighboring speaker only when the content clearly continues their sentence;
        otherwise leave it unattributed. If two groups turn out to be one person (their mic changed, they moved),
        merge them and say so; don't split or merge voices to fit a guess.
     3. **Names, from evidence (strongest first):**

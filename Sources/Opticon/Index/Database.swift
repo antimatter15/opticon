@@ -233,8 +233,9 @@ final class TextDatabase: @unchecked Sendable {
         end REAL NOT NULL,
         text TEXT NOT NULL,
         source TEXT NOT NULL DEFAULT 'system',  -- 'system' (what the Mac played) or 'microphone' (meetings)
-        embedding BLOB,        -- speaker voice embedding: 256 little-endian float32, unit length (or NULL)
-        engine TEXT            -- what transcribed it: 'SpeechTranscriber' or 'SFSpeechRecognizer'
+        embedding BLOB,        -- speaker voice embedding: 128 (or, older, 256) little-endian float32, unit length
+        engine TEXT,           -- what transcribed it: 'SpeechTranscriber' or 'SFSpeechRecognizer'
+        speaker INTEGER        -- the speaker's number: same number, same voice (NULL = unknown)
       );
       CREATE INDEX IF NOT EXISTS captions_start ON captions(start);
       CREATE VIRTUAL TABLE IF NOT EXISTS captions_fts USING fts5(
@@ -275,7 +276,7 @@ final class TextDatabase: @unchecked Sendable {
         cg_id INTEGER,              -- its CGDirectDisplayID when last seen (can change across reboots)
         name TEXT                   -- e.g. 'Built-in Retina Display', 'LG UltraFine'
       );
-      """) && addColumnIfMissing("captions", "embedding", "BLOB")
+      """) && addColumnIfMissing("captions", "embedding", "BLOB") && addColumnIfMissing("captions", "speaker", "INTEGER")
       && addColumnIfMissing("contexts", "document", "TEXT")
       // The front window's bounds in the frame (normalized, top-left origin; outside 0–1 = another display).
       && addColumnIfMissing("frames", "win_x", "REAL") && addColumnIfMissing("frames", "win_y", "REAL")
@@ -1073,8 +1074,8 @@ final class TextDatabase: @unchecked Sendable {
     queue.sync {
       exec("BEGIN")
       for c in lines {
-        run("INSERT INTO captions(start, end, text, source, embedding, engine) VALUES (?,?,?,?,?,?)",
-            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerEmbedder.data), c.engine?.rawValue])
+        run("INSERT INTO captions(start, end, text, source, embedding, engine, speaker) VALUES (?,?,?,?,?,?,?)",
+            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerEmbedder.data), c.engine?.rawValue, c.speaker])
       }
       exec("COMMIT")
     }
@@ -1084,11 +1085,12 @@ final class TextDatabase: @unchecked Sendable {
   func captions(from: TimeInterval, to: TimeInterval) -> [Caption] {
     if let reader { return reader.captions(from: from, to: to) }
     return queue.sync {
-      query("SELECT start, end, text, source, embedding, engine FROM captions WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
+      query("SELECT start, end, text, source, embedding, engine, speaker FROM captions WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
         Caption(start: double($0, 0), end: double($0, 1), text: string($0, 2) ?? "",
                 source: Caption.Source(rawValue: string($0, 3) ?? "") ?? .system,
                 engine: string($0, 5).flatMap(Caption.Engine.init),
-                embedding: blob($0, 4).flatMap(SpeakerEmbedder.vector))
+                embedding: blob($0, 4).flatMap(SpeakerEmbedder.vector),
+                speaker: sqlite3_column_type($0, 6) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 6)))
       }
     }
   }
