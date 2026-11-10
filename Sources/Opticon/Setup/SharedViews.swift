@@ -287,7 +287,7 @@ struct MeetingCaptionsToggle: View {
       }
     })) {
       VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) { Text("Caption meeting audio"); BetaBadge() }
+        Text("Caption meeting audio")
         Text("Your microphone is transcribed on this Mac only while another app, like a video call, is recording from it. Sound from your speakers is removed from it, so the other side isn't transcribed twice (this uses System Audio Recording). " + (settings.keepRawAudio ? "The audio is kept (Keep raw audio is on)." : "The audio isn't kept."))
           .font(.caption).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
