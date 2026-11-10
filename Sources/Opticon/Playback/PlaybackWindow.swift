@@ -1514,6 +1514,13 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.onPinch = { [weak model] total, ended in model?.pinch(total: total, ended: ended) }
     panel.onKey = { [weak self, weak model] e in
       guard let model else { return false }
+      // ⌘K: bookmarks (and back), as in the menu bar's menu.
+      if e.modifierFlags.contains(.command), !e.modifierFlags.contains(.shift), e.charactersIgnoringModifiers?.lowercased() == "k",
+        model.prologue == nil || model.bookmarks != nil
+      {
+        model.toggleBookmarks()
+        return true
+      }
       // The bookmarks grid handles its own keys; Esc that reaches here leaves it.
       if model.bookmarks != nil {
         if e.keyCode == 53 { model.toggleBookmarks(); return true }
@@ -1725,7 +1732,7 @@ struct PlaybackView: View {
           if model.prologue == nil || model.bookmarks != nil {
           HStack(spacing: 10) {
             CircleButton(symbol: model.bookmarks == nil ? "bookmark" : "bookmark.fill",
-                         help: model.bookmarks == nil ? "Show bookmarks" : "Back to Playback (Esc)",
+                         help: model.bookmarks == nil ? "Show bookmarks (⌘K)" : "Back to Playback (Esc)",
                          active: model.bookmarks != nil) {
               model.toggleBookmarks()
             }
