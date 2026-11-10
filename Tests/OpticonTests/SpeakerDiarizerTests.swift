@@ -16,7 +16,7 @@ final class SpeakerDiarizerTests: XCTestCase {
     let file = try AVAudioFile(forReading: url)
     let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
     try file.read(into: buf)
-    return SpeakerEmbedder.mono16k([buf])
+    return SpeakerDiarizer.mono16k([buf])
   }
 
   static let conversation: [(String, String)] = [
@@ -119,10 +119,14 @@ final class SpeakerDiarizerTests: XCTestCase {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let db = try XCTUnwrap(TextDatabase(folder: dir))
     let e = SpeakerDiarizer.normalized((0..<128).map { Float($0) })
+    let old = SpeakerDiarizer.normalized((0..<256).map { Float($0 % 7) })  // as stored before 0.4.4
     db.addCaptions([Caption(start: 10, end: 12, text: "hello", embedding: e, speaker: 42),
-                    Caption(start: 13, end: 14, text: "hi")])
+                    Caption(start: 13, end: 14, text: "hi"),
+                    Caption(start: 15, end: 17, text: "older", embedding: old)])
     let back = db.captions(from: 0, to: 100)
-    XCTAssertEqual(back.map(\.speaker), [42, nil])
+    XCTAssertEqual(back.map(\.speaker), [42, nil, nil])
     XCTAssertEqual(back[0].embedding, e)
+    XCTAssertNil(back[1].embedding)
+    XCTAssertEqual(back[2].embedding, old)
   }
 }

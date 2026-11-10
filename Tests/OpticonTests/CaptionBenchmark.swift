@@ -4,8 +4,7 @@ import XCTest
 
 /// Old vs new speech engine on recorded audio. Opt in: OPTICON_BENCH_ENGINE=old|new,
 /// OPTICON_BENCH_FILES=<.caf paths, colon separated>, OPTICON_BENCH_OUT=<json path>; OPTICON_BENCH_EMBED=1
-/// to include speakers: OPTICON_BENCH_SPEAKERS=changes (SpeakerDiarizer) or lines (an embedding per line,
-/// the default).
+/// to include speakers (SpeakerDiarizer).
 final class CaptionBenchmark: XCTestCase {
   func testTranscribeRecordedAudio() throws {
     let env = ProcessInfo.processInfo.environment
@@ -45,9 +44,7 @@ final class CaptionBenchmark: XCTestCase {
     let transcriber = CaptionTranscriber(source: .system, locale: locale)
     transcriber.onlyEngine = engine
     transcriber.embedSpeakers = env["OPTICON_BENCH_EMBED"] == "1"
-    transcriber.speakerChanges = env["OPTICON_BENCH_SPEAKERS"] == "changes"
-    // Load the models before timing.
-    if transcriber.embedSpeakers { _ = transcriber.speakerChanges! ? SpeakerDiarizer.shared.isAvailable : SpeakerEmbedder.shared.isAvailable }
+    if transcriber.embedSpeakers { _ = SpeakerDiarizer.shared.isAvailable }  // load the models before timing
     let lock = NSLock()
     var lines: [Caption] = []
     transcriber.onCaptions = { new in lock.withLock { lines += new } }

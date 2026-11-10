@@ -1075,7 +1075,7 @@ final class TextDatabase: @unchecked Sendable {
       exec("BEGIN")
       for c in lines {
         run("INSERT INTO captions(start, end, text, source, embedding, engine, speaker) VALUES (?,?,?,?,?,?,?)",
-            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerEmbedder.data), c.engine?.rawValue, c.speaker])
+            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerDiarizer.data), c.engine?.rawValue, c.speaker])
       }
       exec("COMMIT")
     }
@@ -1089,7 +1089,7 @@ final class TextDatabase: @unchecked Sendable {
         Caption(start: double($0, 0), end: double($0, 1), text: string($0, 2) ?? "",
                 source: Caption.Source(rawValue: string($0, 3) ?? "") ?? .system,
                 engine: string($0, 5).flatMap(Caption.Engine.init),
-                embedding: blob($0, 4).flatMap(SpeakerEmbedder.vector),
+                embedding: blob($0, 4).flatMap(SpeakerDiarizer.vector),
                 speaker: sqlite3_column_type($0, 6) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 6)))
       }
     }

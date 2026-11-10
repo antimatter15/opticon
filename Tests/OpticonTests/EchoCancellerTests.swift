@@ -15,7 +15,7 @@ final class EchoCancellerTests: XCTestCase {
     let file = try AVAudioFile(forReading: url)
     let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
     try file.read(into: buf)
-    return SpeakerEmbedder.mono16k([buf])
+    return SpeakerDiarizer.mono16k([buf])
   }
 
   private func energy(_ x: ArraySlice<Float>) -> Float { x.reduce(0) { $0 + $1 * $1 } / Float(max(1, x.count)) }
@@ -91,7 +91,7 @@ final class KeptAudioEchoTests: XCTestCase {
           let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))
         else { continue }
         try file.read(into: buf)
-        let s = SpeakerEmbedder.mono16k([buf])
+        let s = SpeakerDiarizer.mono16k([buf])
         let offset = Int(((start - from) * sr).rounded())
         for (i, v) in s.enumerated() where offset + i >= 0 && offset + i < out.count { out[offset + i] = v }
       }

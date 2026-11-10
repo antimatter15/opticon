@@ -94,22 +94,6 @@ enum Acknowledgements {
       SOFTWARE.
       """#),
     Entry(
-      name: "WeSpeaker ResNet34-LM speaker model",
-      url: URL(string: "https://huggingface.co/FluidInference/speaker-diarization-coreml")!,
-      note: """
-        Caption lines carry a voice embedding from WeSpeaker's VoxCeleb ResNet34-LM, as packaged by \
-        pyannote (pyannote/wespeaker-voxceleb-resnet34-LM). Opticon includes Fluid Inference's modified \
-        Core ML conversion (wespeaker_v2: fbank front end fused in, 8-bit palettized weights).
-        """,
-      license: """
-        Creative Commons Attribution 4.0 International (CC BY 4.0)
-        https://creativecommons.org/licenses/by/4.0/
-
-        Model: WeSpeaker (wenet-e2e/wespeaker), trained on VoxCeleb; pyannote.audio packaging
-        (pyannote/wespeaker-voxceleb-resnet34-LM); Core ML conversion by Fluid Inference. The files are
-        modified from the original (converted to Core ML, front end fused, weights palettized to 8 bits).
-        """),
-    Entry(
       name: "pyannote speaker-diarization-community-1",
       url: URL(string: "https://huggingface.co/pyannote/speaker-diarization-community-1")!,
       note: """

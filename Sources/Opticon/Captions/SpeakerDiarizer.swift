@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreML
 import Foundation
 
@@ -283,6 +284,47 @@ final class SpeakerDiarizer: @unchecked Sendable {
   }
 
   static func cosine(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).reduce(0) { $0 + $1.0 * $1.1 } }
+
+  /// Buffers (any format) as one stream of 16 kHz mono samples.
+  static func mono16k(_ buffers: [AVAudioPCMBuffer]) -> [Float] {
+    guard let first = buffers.first,
+      let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+      let converter = AVAudioConverter(from: first.format, to: target)
+    else { return [] }
+    converter.downmix = true
+    var out: [Float] = []
+    var queue = buffers[...]
+    let ratio = sampleRate / first.format.sampleRate
+    while true {
+      let capacity = AVAudioFrameCount(Double(queue.first?.frameLength ?? 4096) * ratio) + 1024
+      guard let buf = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { break }
+      var err: NSError?
+      let status = converter.convert(to: buf, error: &err) { _, inputStatus in
+        guard let next = queue.popFirst() else {
+          inputStatus.pointee = .endOfStream
+          return nil
+        }
+        inputStatus.pointee = .haveData
+        return next
+      }
+      if let p = buf.floatChannelData?[0], buf.frameLength > 0 {
+        out.append(contentsOf: UnsafeBufferPointer(start: p, count: Int(buf.frameLength)))
+      }
+      if status == .endOfStream || status == .error || (status == .inputRanDry && queue.isEmpty) { break }
+    }
+    return out
+  }
+
+  // MARK: Storing
+
+  /// Little-endian Float32 bytes, as stored in `captions.embedding` (128 × 4; lines from before 0.4.4
+  /// have 256 × 4, from the per-line WeSpeaker model Opticon used then).
+  static func data(_ v: [Float]) -> Data { v.withUnsafeBufferPointer { Data(buffer: $0) } }
+
+  static func vector(_ d: Data) -> [Float]? {
+    guard d.count == dimensions * 4 || d.count == 256 * 4 else { return nil }
+    return d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+  }
 
   /// Agglomerative clustering, average linkage, until no two groups are more alike than `threshold`;
   /// groups containing a cannot-link pair are never joined. Groups in order of their first member.

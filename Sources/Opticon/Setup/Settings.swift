@@ -149,12 +149,6 @@ final class Settings: ObservableObject {
     didSet { defaults.set(captionLanguage, forKey: CaptionLanguage.key) }
   }
 
-  /// Find who speaks when in captioned audio and start a new line when the speaker changes
-  /// (`SpeakerDiarizer`); off: one voice embedding per line (`SpeakerEmbedder`). On by default.
-  @Published var speakerChanges: Bool {
-    didSet { defaults.set(speakerChanges, forKey: SpeakerChanges.key) }
-  }
-
   /// Keep the raw audio captions are made from (in <storage>/Audio). For testing; off by default.
   @Published var keepRawAudio: Bool {
     didSet { defaults.set(keepRawAudio, forKey: "keepRawAudio") }
@@ -239,7 +233,6 @@ final class Settings: ObservableObject {
     captureMeetingAudio = defaults.bool(forKey: "captureMeetingAudio")  // off by default
     keepRawAudio = defaults.bool(forKey: "keepRawAudio")  // off by default
     captionLanguage = defaults.string(forKey: CaptionLanguage.key) ?? ""
-    speakerChanges = defaults.object(forKey: SpeakerChanges.key) as? Bool ?? true
     suggestedActions = defaults.object(forKey: "suggestedActions") as? Bool ?? true
     redactPII = defaults.bool(forKey: "redactPII")  // off by default
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true

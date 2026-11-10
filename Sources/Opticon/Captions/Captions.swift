@@ -18,8 +18,8 @@ struct Caption: Sendable, Equatable, Identifiable {
   /// Nil when unknown (read back from a row that didn't say).
   var engine: Engine? = nil
   /// Who was speaking, as a unit-length voice embedding: 128 numbers (PLDA space, from
-  /// `SpeakerDiarizer`) or, for lines from before it or with Speaker changes off, 256 (raw WeSpeaker, from
-  /// `SpeakerEmbedder`). Only embeddings of the same length can be compared. Nil if unknown.
+  /// `SpeakerDiarizer`) or, read back from lines older than it, 256 (raw WeSpeaker). Only embeddings of the
+  /// same length can be compared. Nil if unknown.
   var embedding: [Float]? = nil
   /// The speaker's number (`SpeakerTracker`): lines with the same number were matched to the same voice.
   /// Nil when unknown (too little speech, or speaker changes off).
@@ -75,13 +75,6 @@ enum CaptionLanguage {
   }
 }
 
-/// Whether captions find speaker changes (Settings › Speech recognition), read for each chunk from any
-/// thread. On by default.
-enum SpeakerChanges {
-  static let key = "speakerChanges"
-  static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
-}
-
 /// Turns streamed audio into caption lines with Apple's speech recognition, on this Mac: the newer
 /// SpeechAnalyzer model on macOS 26 and later (see `ModernSpeech`), else `SFSpeechRecognizer`.
 /// Audio is fed to one recognition request at a time; a request is finished after a pause in speech
@@ -95,11 +88,8 @@ final class CaptionTranscriber: @unchecked Sendable {
   private let fixedLocale: Locale?
   /// Only this engine (benchmarks); nil = the best one available.
   var onlyEngine: Caption.Engine?
-  /// Add speaker voice embeddings to lines (off only to measure transcription alone).
+  /// Find who spoke when (`SpeakerDiarizer`; off only to measure transcription alone).
   var embedSpeakers = true
-  /// Whether to find speaker changes (`SpeakerDiarizer`) rather than embed each line (`SpeakerEmbedder`);
-  /// nil = Settings' choice at each chunk.
-  var speakerChanges: Bool?
   /// The voices this source has heard lately (used on the `recognitions` queue only).
   private let speakers = SpeakerTracker()
   private let queue = DispatchQueue(label: "opticon.captions")
@@ -225,14 +215,13 @@ final class CaptionTranscriber: @unchecked Sendable {
     defer { reset() }
     guard let start = chunkStart, heardSpeech > 0.3 else { return }
     let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale, only = onlyEngine, embed = embedSpeakers
-    let changes = speakerChanges ?? SpeakerChanges.isOn
     statsLock.withLock { _stats.chunks += 1 }
     Self.recognitions.async { [weak self] in
       guard let self else { return }
       let origin = start.timeIntervalSince1970
       let (words, engine) = Self.recognize(buffers, locale: locale, only: only)
       var lines: [Caption] = []
-      if !words.isEmpty, embed, changes, let result = SpeakerDiarizer.shared.diarize(SpeakerEmbedder.mono16k(buffers)) {
+      if !words.isEmpty, embed, let result = SpeakerDiarizer.shared.diarize(SpeakerDiarizer.mono16k(buffers)) {
         // Who spoke each word, from the chunk's speakers; a line ends where the speaker changes.
         let ids = speakers.identify(result.voices, at: start)
         let who = words.map { result.speaker(from: $0.start, to: $0.start + $0.duration) }
@@ -246,10 +235,6 @@ final class CaptionTranscriber: @unchecked Sendable {
         }
       } else {
         lines = Self.lines(from: words, startingAt: origin)
-        // Who spoke each line: a voice embedding from the line's own audio.
-        if embed, !lines.isEmpty, SpeakerEmbedder.shared.isAvailable {
-          lines = SpeakerEmbedder.shared.embed(lines: lines, audio: SpeakerEmbedder.mono16k(buffers), origin: origin)
-        }
       }
       lines = lines.map { c in
         var c = c

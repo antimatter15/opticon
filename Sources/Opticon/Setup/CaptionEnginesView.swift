@@ -179,13 +179,6 @@ struct CaptionEnginesView: View {
       row("SFSpeechRecognizer", "Apple's older on-device dictation model. Used when the newer one isn't available.") {
         olderStatus
       }
-      Toggle(isOn: $settings.speakerChanges) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Detect speaker changes")
-          Text("Tells voices apart moment to moment and starts a new line when someone else speaks, so quick back-and-forth isn't merged into one speaker. Off: one voice per line.")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-      }
     }
   }
 
