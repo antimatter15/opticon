@@ -27,7 +27,7 @@ final class SpeakerEmbedder: @unchecked Sendable {
   /// The compiled model: in the app's Resources, or the repo's (tests and `swift run`).
   static var modelURL: URL? {
     if let u = Bundle.main.url(forResource: "WeSpeaker", withExtension: "mlmodelc") { return u }
-    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent("Resources/WeSpeaker.mlmodelc")
     return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
   }
