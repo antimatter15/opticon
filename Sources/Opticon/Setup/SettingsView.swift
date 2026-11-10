@@ -245,6 +245,9 @@ struct SettingsView: View {
       Text("Opticon also saves the app, window title and browser URL for each frame. URLs need Accessibility access.")
         .font(.caption).foregroundStyle(.secondary)
     }
+    Section("Suggested questions") {
+      SuggestedQuestionsToggle(settings: settings)
+    }
     Section("Playback") {
       Toggle("⌘⇧ + trackpad swipe opens Playback", isOn: $settings.playbackGestureEnabled)
       Toggle("Bookmark anything copied from Playback", isOn: $settings.bookmarkCopies)
@@ -264,9 +267,6 @@ struct SettingsView: View {
       Text("Agents")
     } footer: {
       AgentSkillsFooter(storage: settings.storageFolder)
-    }
-    Section("Suggested questions") {
-      SuggestedQuestionsToggle(settings: settings)
     }
   }
 
