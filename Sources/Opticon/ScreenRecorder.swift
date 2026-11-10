@@ -22,6 +22,25 @@ enum ExclusionReason: Equatable {
   }
 }
 
+/// The display a frame was captured from, as stored with it.
+struct DisplayInfo: Sendable, Hashable {
+  /// Persistent across reboots and reconnects (unlike the CGDirectDisplayID).
+  var uuid: String
+  var cgID: CGDirectDisplayID
+  var name: String?
+
+  @MainActor init?(_ id: CGDirectDisplayID) {
+    guard let ref = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+      let str = CFUUIDCreateString(nil, ref) as String?
+    else { return nil }
+    uuid = str
+    cgID = id
+    name = NSScreen.screens.first {
+      ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == id
+    }?.localizedName
+  }
+}
+
 /// Takes a screenshot of the display under the mouse every `captureInterval` seconds and
 /// appends it to the current HEVC segment.
 @MainActor
@@ -264,7 +283,7 @@ final class ScreenRecorder {
                                 hiddenPIDs: hiddenPIDs, hiddenWindows: blockedWindows)
       let folder = settings.storageFolder
       sink.append(image, capturedAt: capturedAt, folder: folder, context: context, axText: snapshot?.text ?? [],
-                  input: inputJSON)
+                  input: inputJSON, display: DisplayInfo(display.displayID))
       onError(nil)
     } catch {
       NSLog("Opticon: capture failed: \(error.localizedDescription)")
@@ -311,6 +330,26 @@ final class ScreenRecorder {
     })
   }
 
+  /// Takes one small screenshot and throws it away. Granting Screen Recording in System Settings isn't
+  /// the last prompt: the first real capture brings up macOS's "requesting to bypass the system private
+  /// window picker" alert, so setup does this to get that over with while the user is there.
+  nonisolated static func testCapture() async throws {
+    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    guard let display = content.displays.first else { throw TestCaptureError.noDisplay }
+    let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+    let config = SCStreamConfiguration()
+    config.width = 64
+    config.height = 64
+    _ = try await SCScreenshotManager.captureImage(
+      contentFilter: SCContentFilter(display: display, excludingApplications: own, exceptingWindows: []),
+      configuration: config)
+  }
+
+  enum TestCaptureError: LocalizedError {
+    case noDisplay
+    var errorDescription: String? { "No display to capture." }
+  }
+
   private func shareableContent() async throws -> SCShareableContent {
     if let c = cachedContent, Date().timeIntervalSince(contentFetchedAt) < 60 { return c }
     let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -350,6 +389,8 @@ final class SegmentSink: @unchecked Sendable {
     var axText: [AXTextItem]
     /// Mouse input since the previous frame (JSON), if recorded.
     var input: String?
+    /// The display it was captured from.
+    var display: DisplayInfo?
   }
 
   /// Called on the encode queue after each frame is written: image, segment URL, segment start,
@@ -389,7 +430,7 @@ final class SegmentSink: @unchecked Sendable {
   static let maxBacklog = 3
 
   func append(_ image: CGImage, capturedAt: Date, folder: URL, context: AppContext? = nil, axText: [AXTextItem] = [],
-              input: String? = nil) {
+              input: String? = nil, display: DisplayInfo? = nil) {
     let accepted = backlogLock.withLock { () -> Bool in
       guard backlog < Self.maxBacklog else { return false }
       backlog += 1
@@ -412,9 +453,9 @@ final class SegmentSink: @unchecked Sendable {
       if let w = writer, w.append(image) {
         if let onFramePrepared {
           onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt,
-                          FrameInfo(context: context, axText: axText, input: input), p.ocr)
+                          FrameInfo(context: context, axText: axText, input: input, display: display), p.ocr)
         } else {
-          onFrame?(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, FrameInfo(context: context, axText: axText, input: input))
+          onFrame?(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, FrameInfo(context: context, axText: axText, input: input, display: display))
         }
       }
     }

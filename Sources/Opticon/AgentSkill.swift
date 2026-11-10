@@ -142,8 +142,13 @@ enum AgentSkill {
            context_id INTEGER,      -- what was on screen (contexts.id), may be NULL
            ocr_state INTEGER,       -- 0 not read yet, 1 read, 2 failed, 3 read with fast (low-power) OCR
            input,                   -- mouse input since the previous frame (JSONB or JSON; read with json(input)), or NULL
-           win_x, win_y, win_w, win_h REAL) -- the front window's bounds in the frame (normalized 0–1, top-left;
+           win_x, win_y, win_w, win_h REAL, -- the front window's bounds in the frame (normalized 0–1, top-left;
                                     -- outside 0–1 = on another display), NULL if unknown or not recorded
+           display_id INTEGER)      -- the display it was captured from (displays.id); NULL in older history.
+                                    -- One display per frame: the one under the mouse at the time
+    displays(id, uuid TEXT,         -- a monitor, by its persistent ID
+             cg_id INTEGER,         -- its CGDirectDisplayID when last seen
+             name TEXT)             -- e.g. 'Built-in Retina Display'
     contexts(id, hash, app TEXT,    -- frontmost app name, e.g. 'Google Chrome'
              bundle_id TEXT,        -- e.g. 'com.google.Chrome'
              window TEXT,           -- frontmost window title
@@ -170,6 +175,16 @@ enum AgentSkill {
              embedding BLOB)       -- who spoke: WeSpeaker voice embedding, 256 little-endian float32, unit
                                    -- length; NULL for lines under 0.5 s. Same speaker ≈ cosine > 0.5
     captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
+    agent_tasks(id TEXT,           -- questions asked of an agent from Opticon (Playback's search bar, suggestions)
+                prompt TEXT,       -- the question
+                agent TEXT,        -- 'claudeCode' | 'codex'
+                asked REAL, started REAL, finished REAL,
+                state TEXT,        -- 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+                answer TEXT,       -- JSON {"blocks":[{"type":"text","text":"…"}, {"type":"moment","time":…}, …]};
+                                   -- the error message instead when failed
+                steps TEXT,        -- JSON [{"kind":"tool"|"thinking"|"info","text":"…"}]: what the agent did
+                collapsed INTEGER,
+                prologue REAL)     -- asked while Playback showed the history before the recordings; else NULL
     ```
 
     Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering
@@ -476,6 +491,22 @@ enum AgentSkill {
     ```
     Without ffmpeg, decode the frame with `AVAssetImageGenerator` (zero tolerance) and crop
     `x*W, y*H, w*W, h*H` in pixels.
+
+    ## Earlier questions and answers
+
+    The user may have asked this before: day summaries, weekly time reports, meeting transcripts and other
+    questions asked from Opticon are kept in `agent_tasks` with their answers. Check before redoing the work, and
+    say when you're building on an earlier answer (and from when: the history may have changed since).
+    ```sql
+    -- Earlier questions or answers mentioning a word, newest first; text blocks of the answer only
+    SELECT datetime(asked, 'unixepoch', 'localtime') AS asked, state, prompt,
+           (SELECT group_concat(b.value ->> '$.text', char(10)) FROM json_each(answer, '$.blocks') b
+            WHERE b.value ->> '$.type' = 'text') AS answer
+    FROM agent_tasks
+    WHERE state = 'done' AND (prompt LIKE '%standup%' OR answer LIKE '%standup%')
+    ORDER BY asked DESC LIMIT 5;
+    ```
+    (Over the MCP connector, the `agent_tasks` tool does this, with the answers as text.)
 
     ## Linking to a moment
 

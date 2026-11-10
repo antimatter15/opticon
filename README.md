@@ -3,7 +3,7 @@
 A minimal menu-bar screen recorder for macOS 14+: periodic ScreenCaptureKit screenshots saved as HEVC segments,
 with local text search and a full-screen Playback.
 
-- **System audio captions** (beta, off by default, Settings › Recording): speech in what the Mac plays (not microphones) is captured through a Core
+- **System audio captions** (off by default, Settings › Recording): speech in what the Mac plays (not microphones) is captured through a Core
   Audio process tap (macOS 14.2+, "System Audio Recording" permission) and transcribed on device with Apple's speech
   recognizer into a `captions` table; Playback shows them subtitle-style. The audio isn't kept. Capture only runs
   while recording and something (not excluded) is playing, so macOS's purple audio dot isn't up all day.

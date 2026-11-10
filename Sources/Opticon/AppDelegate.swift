@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     controller.recorder.sink.onSegmentFinished = { [indexBox] in indexBox.indexer?.segmentFinished() }
     controller.recorder.sink.onFrame = { [indexBox] image, url, start, index, time, info in
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
-                                      context: info.context, axText: info.axText, input: info.input)
+                                      context: info.context, axText: info.axText, input: info.input, display: info.display)
     }
     settings.$recordInput.dropFirst().sink { [weak self] _ in
       DispatchQueue.main.async { self?.controller.recorder.inputSettingChanged() }
@@ -84,8 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
     hotkey.onTrigger = { [weak self] delta in
       guard let self, self.settings.playbackGestureEnabled else { return false }
-      // Let scrolls through to the playback panel itself once it's up.
-      if self.playback.isVisible { return false }
+      // Let scrolls through to the playback panel itself once it's up. With the pointer on another
+      // display the scroll would go to the app there instead, so drive Playback from here.
+      if self.playback.isUnderMouse { return false }
       self.playback.show(initialScroll: delta)
       return true
     }
@@ -298,7 +299,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     }
     sink.setPrepare(prepare) { [indexBox] image, url, start, index, time, info, ocr in
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
-                                      context: info.context, axText: info.axText, input: info.input, precomputedOCR: ocr)
+                                      context: info.context, axText: info.axText, input: info.input, display: info.display,
+                                      precomputedOCR: ocr)
     }
   }
 

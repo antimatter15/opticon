@@ -85,6 +85,7 @@ enum MCPServer {
         case "sql": return text(try sql(args))
         case "get_frame": return try frame(args)
         case "guide": return text(AgentSkill.contents(storage: storage))
+        case "agent_tasks": return text(try agentTasks(args))
         default: throw ToolError("Unknown tool: \(name)")
         }
       } catch {
@@ -106,8 +107,12 @@ enum MCPServer {
         throw ToolError("`query` is required.")
       }
       let limit = min(max((args["limit"] as? Int) ?? 20, 1), 100)
-      let hits = try database().searchAll(q, limit: limit).hits
-      guard !hits.isEmpty else { return "No matches for “\(q)”." }
+      let db = try database()
+      let hits = db.searchAll(q, limit: limit).hits
+      let tasks = Self.matchingTasks(db.agentTasks(), q)
+      let more = tasks.isEmpty ? "" : "\n\n\(tasks.count) earlier question\(tasks.count == 1 ? "" : "s") asked of an agent from Opticon "
+        + "match too (call `agent_tasks` with this query for the answers)."
+      guard !hits.isEmpty else { return "No matches for “\(q)” in the screen history." + more }
       let f = DateFormatter()
       f.dateFormat = "yyyy-MM-dd HH:mm:ss"
       var out = "\(hits.count) result\(hits.count == 1 ? "" : "s") for “\(q)”, newest first (times local; "
@@ -119,7 +124,50 @@ enum MCPServer {
         let ctx = [h.app, h.window, h.url].compactMap { $0 }.joined(separator: " · ")
         out += "\n- \(when)\(start) — \(source)\(ctx.isEmpty ? "" : " — \(ctx)")\n  \(h.snippet)\n  time: \(String(format: "%.3f", h.time))"
       }
+      return out + more
+    }
+
+    // MARK: agent tasks
+
+    /// Questions asked of an agent from Opticon (Playback's search bar, suggestions) and their answers.
+    private func agentTasks(_ args: [String: Any]) throws -> String {
+      let q = (args["query"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+      let limit = min(max((args["limit"] as? Int) ?? 10, 1), 50)
+      let all = try database().agentTasks()
+      let found = Array((q.isEmpty ? all.reversed() : Self.matchingTasks(all, q)).prefix(limit))
+      guard !found.isEmpty else {
+        return q.isEmpty ? "No questions have been asked of an agent yet." : "No earlier questions or answers match “\(q)”."
+      }
+      let f = DateFormatter()
+      f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+      var out = "\(found.count) question\(found.count == 1 ? "" : "s") asked of an agent"
+        + (q.isEmpty ? "" : " matching “\(q)”") + ", newest first (times local):\n"
+      // One answer in full; several shortened (ask again with a narrower query for the rest).
+      let maxAnswer = found.count == 1 ? 20_000 : 1_500
+      for t in found {
+        let answer = Self.answerText(t)
+        let short = answer.count > maxAnswer ? String(answer.prefix(maxAnswer)) + " …" : answer
+        out += "\n## \(f.string(from: Date(timeIntervalSince1970: t.asked))) — \(t.agent), \(t.state)\n"
+          + "Question: \(t.prompt)\n" + (short.isEmpty ? "" : "Answer:\n\(short)\n")
+      }
       return out
+    }
+
+    /// The answer as text (Markdown, moments as local times, charts as lists); an error as written.
+    private static func answerText(_ t: TextDatabase.AgentTaskRecord) -> String {
+      guard let raw = t.answer, !raw.isEmpty else { return "" }
+      return t.state == "failed" ? raw : AgentAnswer.parse(raw).plainText
+    }
+
+    /// Tasks whose question or answer has every word of `query` (case- and accent-insensitive), newest first.
+    static func matchingTasks(_ tasks: [TextDatabase.AgentTaskRecord], _ query: String) -> [TextDatabase.AgentTaskRecord] {
+      let words = query.split(whereSeparator: \.isWhitespace)
+        .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"*")) }.filter { !$0.isEmpty && $0 != "OR" }
+      guard !words.isEmpty else { return [] }
+      return tasks.reversed().filter { t in
+        let text = t.prompt + "\n" + answerText(t)
+        return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+      }
     }
 
     // MARK: sql
@@ -272,7 +320,9 @@ enum MCPServer {
     (OCR), the front app, window title and browser URL, mouse clicks, and optionally transcribed audio. Use it \
     when the user asks what they saw, read, did or worked on, or how they spent their time. Start with `search` \
     for words or names; use `get_frame` to look at a moment (and to check what OCR text means); use `sql` for \
-    timelines and time-per-app questions — call `guide` first for the schema and ready-made queries. Times are \
+    timelines and time-per-app questions — call `guide` first for the schema and ready-made queries. The user's \
+    earlier questions to an agent from Opticon (day summaries, transcripts…) and their answers are in \
+    `agent_tasks`: check there before redoing work. Times are \
     Unix seconds; tell the user local times. For a transcript of a meeting or call, follow the guide's \
     "Transcripts" steps: group voices by their speaker embeddings, then name speakers from the call window in the \
     frames (name tiles, the highlighted speaker), on-screen text and what's said. This is private data: answer \
@@ -314,7 +364,7 @@ enum MCPServer {
     [
       "name": "sql",
       "title": "Query the screen history database",
-      "description": "Run one read-only SQL query (SQLite) against Opticon's database: frames, contexts (app/window/URL/document), line_spans + lines (text and where/when it was on screen), captions, bookmarks, app_switches, idle_periods. Call `guide` first for the schema and example queries. Results are tab-separated.",
+      "description": "Run one read-only SQL query (SQLite) against Opticon's database: frames, contexts (app/window/URL/document), line_spans + lines (text and where/when it was on screen), captions, bookmarks, app_switches, idle_periods, displays, agent_tasks (earlier questions and answers). Call `guide` first for the schema and example queries. Results are tab-separated.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -322,6 +372,19 @@ enum MCPServer {
           "max_rows": ["type": "integer", "description": "Most rows to return (default 100, max 1000)"],
         ],
         "required": ["query"],
+      ],
+      "annotations": ["readOnlyHint": true, "openWorldHint": false],
+    ],
+    [
+      "name": "agent_tasks",
+      "title": "Earlier questions and answers",
+      "description": "Questions the user asked an agent from Opticon (Playback's search bar, suggested questions such as day summaries and meeting transcripts) and the answers, newest first. With `query`, only those whose question or answer contains every word. Check here before redoing work that may already have been answered.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "query": ["type": "string", "description": "Words to find in the question or answer; omit for the most recent"],
+          "limit": ["type": "integer", "description": "Most to return (default 10, max 50); a single result's answer is given in full"],
+        ],
       ],
       "annotations": ["readOnlyHint": true, "openWorldHint": false],
     ],

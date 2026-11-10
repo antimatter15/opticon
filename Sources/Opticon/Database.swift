@@ -268,12 +268,20 @@ final class TextDatabase: @unchecked Sendable {
         bundle_id TEXT         -- (recording paused or stopped, or an excluded app came to the front)
       );
       CREATE INDEX IF NOT EXISTS app_switches_time ON app_switches(time);
+      CREATE TABLE IF NOT EXISTS displays(
+        id INTEGER PRIMARY KEY,
+        uuid TEXT NOT NULL UNIQUE,  -- the monitor's persistent ID (CGDisplayCreateUUIDFromDisplayID)
+        cg_id INTEGER,              -- its CGDirectDisplayID when last seen (can change across reboots)
+        name TEXT                   -- e.g. 'Built-in Retina Display', 'LG UltraFine'
+      );
       """) && addColumnIfMissing("captions", "embedding", "BLOB")
       && addColumnIfMissing("contexts", "document", "TEXT")
       // The front window's bounds in the frame (normalized, top-left origin; outside 0–1 = another display).
       && addColumnIfMissing("frames", "win_x", "REAL") && addColumnIfMissing("frames", "win_y", "REAL")
       && addColumnIfMissing("frames", "win_w", "REAL") && addColumnIfMissing("frames", "win_h", "REAL")
       && addColumnIfMissing("agent_tasks", "prologue", "REAL")
+      // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
+      && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
   }
 
   /// Adds a column to a table made before it existed.
@@ -288,18 +296,37 @@ final class TextDatabase: @unchecked Sendable {
   @discardableResult
   /// `input`: mouse input since the previous frame (JSON); stored as JSONB where SQLite has it.
   func insertFrame(segmentPath: String, segmentStart: TimeInterval, index: Int, time: TimeInterval,
-                   context: AppContext?, input: String? = nil) -> Int64? {
+                   context: AppContext?, input: String? = nil, display: DisplayInfo? = nil) -> Int64? {
     queue.sync {
       guard let segID = segmentID(path: segmentPath, start: segmentStart) else { return nil }
       let ctxID = context.flatMap { $0.isEmpty ? nil : contextID($0) }
+      let dispID = display.flatMap { displayRowID($0) }
       let w = context?.windowFrame
       run(supportsJSONB
-            ? "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h) VALUES (?,?,?,?,jsonb(?),?,?,?,?)"
-            : "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h) VALUES (?,?,?,?,?,?,?,?,?)",
+            ? "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h, display_id) VALUES (?,?,?,?,jsonb(?),?,?,?,?,?)"
+            : "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h, display_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
           [segID, index, time, ctxID, input,
-           w.map { Double($0.minX) }, w.map { Double($0.minY) }, w.map { Double($0.width) }, w.map { Double($0.height) }])
+           w.map { Double($0.minX) }, w.map { Double($0.minY) }, w.map { Double($0.width) }, w.map { Double($0.height) },
+           dispID])
       return queryOne("SELECT id FROM frames WHERE segment_id=? AND frame_index=?", [segID, index]) { int64($0, 0) }
     }
+  }
+
+  /// Rows of `displays` already looked up, by everything stored in them (so a renamed or renumbered
+  /// display gets its row updated once).
+  private var displayRows: [DisplayInfo: Int64] = [:]
+
+  /// The `displays` row for a display, added or brought up to date. On the database queue.
+  private func displayRowID(_ d: DisplayInfo) -> Int64? {
+    if let id = displayRows[d] { return id }
+    guard run("""
+      INSERT INTO displays(uuid, cg_id, name) VALUES (?,?,?)
+      ON CONFLICT(uuid) DO UPDATE SET cg_id = excluded.cg_id, name = excluded.name
+      """, [d.uuid, Int64(d.cgID), d.name]),
+      let id = queryOne("SELECT id FROM displays WHERE uuid=?", [d.uuid], { int64($0, 0) })
+    else { return nil }
+    displayRows[d] = id
+    return id
   }
 
   private func contextID(_ c: AppContext) -> Int64? {

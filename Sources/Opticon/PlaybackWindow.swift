@@ -468,9 +468,9 @@ final class PlaybackModel: ObservableObject {
     searchTask?.cancel()
     let q = query.trimmingCharacters(in: .whitespaces)
     // Single letters match nearly everything: wait for something more specific.
-    // The history before your recordings is searchable too (instantly: it's all in memory).
-    let history = TextDatabase.isSearchable(q) ? CosmicPrologue.search(q) : []
-    // In the history, only the history.
+    // The two are searched apart: in the history before your recordings, only the history (instantly:
+    // it's all in memory); in the recordings, only the recordings.
+    let history = prologue != nil && TextDatabase.isSearchable(q) ? CosmicPrologue.search(q) : []
     guard !q.isEmpty, TextDatabase.isSearchable(q), prologue == nil, let db = database else {
       hits = history
       matchRanges = []
@@ -487,8 +487,7 @@ final class PlaybackModel: ObservableObject {
       let (h, t) = await Task.detached(priority: .userInitiated) { db.searchAll(q) }.value
       guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
       let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
-      // Newest first: the history's matches go after your recordings'.
-      self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil } + history
+      self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
       self.matchRanges = t
       // Keep the same result selected if it's still there (results can land after ↑/↓ was pressed).
       self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
@@ -1374,6 +1373,12 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   var indexPausedReason: () -> String? = { nil }
 
   var isVisible: Bool { panel?.isVisible == true }
+
+  /// The pointer is over Playback (it covers one display; with several, it may be on another).
+  var isUnderMouse: Bool {
+    guard let panel, panel.isVisible else { return false }
+    return NSMouseInRect(NSEvent.mouseLocation, panel.frame, false)
+  }
 
   /// The app that was in front when Playback opened; it gets focus back when Playback closes.
   private var previousApp: NSRunningApplication?

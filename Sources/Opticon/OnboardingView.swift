@@ -43,6 +43,10 @@ struct OnboardingView: View {
   var restoresProgress = true
   @State private var launchAtLogin = true
   @State private var requestedScreen = false
+  /// A screenshot was actually taken (after the grant, macOS can still ask once more on the first one).
+  @State private var captureVerified = false
+  @State private var verifyingCapture = false
+  @State private var captureError: String?
 
   var body: some View {
     HStack(spacing: 0) {
@@ -120,10 +124,12 @@ struct OnboardingView: View {
           .keyboardShortcut(.defaultAction)
           .controlSize(.large)
       } else {
-        Button(step == .welcome ? "Get Started" : nextLabel) { go(1) }
+        Button(step == .welcome ? "Get Started" : nextLabel) {
+          if step == .screen && !captureVerified { verifyCapture() } else { go(1) }
+        }
           .keyboardShortcut(.defaultAction)
           .controlSize(.large)
-          .disabled(!canContinue)
+          .disabled(!canContinue || verifyingCapture)
       }
     }
   }
@@ -140,7 +146,29 @@ struct OnboardingView: View {
   }
 
   private var blockingHint: String? {
-    step == .screen && !perms.screenRecording ? "Screen Recording access is required" : nil
+    guard step == .screen else { return nil }
+    if !perms.screenRecording { return "Screen Recording access is required" }
+    if verifyingCapture { return "Checking that Opticon can take a screenshot…" }
+    return nil
+  }
+
+  /// Continue on Permissions: takes a test screenshot first, so macOS's last screen prompt ("…requesting
+  /// to bypass the system private window picker…") comes up now rather than once recording starts.
+  private func verifyCapture() {
+    verifyingCapture = true
+    captureError = nil
+    Task {
+      do {
+        try await ScreenRecorder.testCapture()
+        captureVerified = true
+        verifyingCapture = false
+        go(1)
+      } catch {
+        verifyingCapture = false
+        captureError = error.localizedDescription
+        perms.refresh()
+      }
+    }
   }
 
   private func go(_ d: Int) {
@@ -216,6 +244,11 @@ struct OnboardingView: View {
               .font(.callout).foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
           }
+        } else if let captureError {
+          Text("Opticon couldn't take a test screenshot (\(captureError)). If macOS asked whether Opticon may access your screen, click Allow, then Continue again. Otherwise use Quit & Reopen.")
+            .font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          Button("Quit & Reopen") { relaunch() }
         }
       }
       card {
@@ -261,7 +294,7 @@ struct OnboardingView: View {
         Picker("Keep recordings for", selection: $settings.retentionDays) {
           ForEach(Settings.retentionOptions, id: \.self) { Text(Settings.label(forRetention: $0)).tag($0) }
         }
-        Text(String(format: "Roughly %.1f GB per 8-hour day at these settings.",
+        Text(String(format: "Roughly %.1f GB per day (12 hours of use) at these settings, including the search index.",
                     estimatedGBPerDay(interval: settings.captureInterval, quality: settings.quality)))
           .font(.caption).foregroundStyle(.secondary)
       }
@@ -334,7 +367,7 @@ struct OnboardingView: View {
 
   private var audio: some View {
     stepLayout(
-      title: "Captions (optional)",
+      title: "Captions",
       subtitle: "Opticon can also keep a transcript of what was said (in videos your Mac plays, and in your meetings), so you can search it, not just what was on screen. You can skip this and turn it on later in Settings › Recording."
     ) {
       card {

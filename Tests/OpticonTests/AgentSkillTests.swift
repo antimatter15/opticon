@@ -22,7 +22,10 @@ final class AgentSkillTests: XCTestCase {
     let expected: [String: [String]] = [
       "segments": ["id", "path", "start", "compacted"],
       "frames": ["id", "segment_id", "frame_index", "time", "context_id", "ocr_state", "input",
-                 "win_x", "win_y", "win_w", "win_h"],
+                 "win_x", "win_y", "win_w", "win_h", "display_id"],
+      "displays": ["id", "uuid", "cg_id", "name"],
+      "agent_tasks": ["id", "prompt", "agent", "asked", "started", "finished", "state", "answer", "steps",
+                      "collapsed", "prologue"],
       "contexts": ["id", "hash", "app", "bundle_id", "window", "url", "windows_json", "document"],
       "lines": ["id", "hash", "text"],
       "line_spans": ["id", "line_id", "segment_id", "start", "end", "x", "y", "w", "h", "fast"],

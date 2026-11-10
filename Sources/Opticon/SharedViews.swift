@@ -131,17 +131,25 @@ struct FolderPicker: View {
   }
 }
 
-/// Rough disk estimate for the selected interval and quality (HEVC screenshots).
-func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, hours: Double = 8) -> Double {
-  // Measured-ish: ~50 KB per 1080p frame of typical desktop content, scaling with pixels.
-  let perFrameKB: Double
-  switch quality {
-  case .standard: perFrameKB = 45
-  case .high: perFrameKB = 75
-  case .native: perFrameKB = 120
+/// Rough disk use per day for the selected interval and quality: the HEVC video plus the search index.
+/// Measured on a MacBook (Standard, every 2 s, Nov 2026): 11–22 KB per 1668×1080 frame, ~14 KB on
+/// average, i.e. ~8 KB per megapixel; the index added ~20% on top. Rounded up for busier screens
+/// (video, lots of scrolling). Recording usually runs 12+ hours a day, not 8.
+func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, hours: Double = 12,
+                       screenPixels: CGSize? = nil) -> Double {
+  let kbPerMegapixel = 10.0
+  let indexOverhead = 1.25
+  // The frame size as captured: the main display's pixels, scaled down to the quality's height.
+  let screen = screenPixels ?? NSScreen.main.map {
+    CGSize(width: $0.frame.width * $0.backingScaleFactor, height: $0.frame.height * $0.backingScaleFactor)
+  } ?? CGSize(width: 2880, height: 1800)
+  var (w, h) = (Double(screen.width), Double(screen.height))
+  if let maxH = quality.maxHeight.map(Double.init), h > maxH {
+    w *= maxH / h
+    h = maxH
   }
   let frames = hours * 3600 / interval
-  return frames * perFrameKB / 1_000_000
+  return frames * w * h / 1_000_000 * kbPerMegapixel * indexOverhead / 1_000_000
 }
 
 func formatBytes(_ b: Int64) -> String {
@@ -243,7 +251,7 @@ struct CaptionsToggle: View {
         }
       })) {
         VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) { Text("Caption your Mac's system audio"); BetaBadge() }
+          Text("Caption your Mac's system audio")
           Text("Speech in audio your Mac plays, like videos, is transcribed on this Mac and shown as captions in Playback. Doesn't include any microphones. " + (settings.keepRawAudio ? "The audio is kept (Keep raw audio is on)." : "The audio isn't kept."))
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
