@@ -284,6 +284,12 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
   }
 
+  /// SQL for "this segment (`s`) isn't one of these paths" (the segments still being written), with a
+  /// placeholder per path.
+  private static func notAmong(_ paths: [String]) -> String {
+    paths.isEmpty ? "1" : "s.path NOT IN (" + paths.map { _ in "?" }.joined(separator: ",") + ")"
+  }
+
   /// Adds a column to a table made before it existed.
   private func addColumnIfMissing(_ table: String, _ column: String, _ type: String) -> Bool {
     let has = query("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", [table, column]) { _ in true }.first ?? false
@@ -435,12 +441,12 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Picks the newest finished segment that has fast-read frames, deletes its fast text, and
   /// marks those frames pending so the backlog re-reads them at full quality. False if none.
-  func requeueFastSegment(excluding activePath: String?) -> Bool {
+  func requeueFastSegment(excluding active: [String] = []) -> Bool {
     queue.sync {
       guard let segID = queryOne("""
         SELECT f.segment_id FROM frames f JOIN segments s ON s.id = f.segment_id
-        WHERE f.ocr_state = 3 AND s.path != ? ORDER BY f.time DESC LIMIT 1
-        """, [activePath ?? ""], { int64($0, 0) })
+        WHERE f.ocr_state = 3 AND \(Self.notAmong(active)) ORDER BY f.time DESC LIMIT 1
+        """, active, { int64($0, 0) })
       else { return false }
       openSpans[segID] = nil
       exec("BEGIN")
@@ -711,12 +717,12 @@ final class TextDatabase: @unchecked Sendable {
 
   // MARK: Reads
 
-  func pendingFrames(limit: Int, excludingSegment active: String?) -> [PendingFrame] {
+  func pendingFrames(limit: Int, excludingSegments active: [String] = []) -> [PendingFrame] {
     queue.sync {
       query("""
         SELECT f.id, s.path, f.frame_index FROM frames f JOIN segments s ON s.id = f.segment_id
-        WHERE f.ocr_state = 0 AND s.path != ? ORDER BY f.time DESC LIMIT ?
-        """, [active ?? "", limit]) {
+        WHERE f.ocr_state = 0 AND \(Self.notAmong(active)) ORDER BY f.time DESC LIMIT ?
+        """, active + [limit]) {
         PendingFrame(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2)))
       }
     }
@@ -990,14 +996,14 @@ final class TextDatabase: @unchecked Sendable {
   // MARK: Inactive stretches
 
   /// A finished, fully indexed segment that hasn't been checked for inactive stretches yet.
-  func nextSegmentToCompact(excluding activePath: String?) -> String? {
+  func nextSegmentToCompact(excluding active: [String] = []) -> String? {
     queue.sync {
       queryOne("""
         SELECT s.path FROM segments s
-        WHERE s.compacted = 0 AND s.path != ?
+        WHERE s.compacted = 0 AND \(Self.notAmong(active))
           AND NOT EXISTS (SELECT 1 FROM frames f WHERE f.segment_id = s.id AND f.ocr_state IN (0, 3))
         ORDER BY s.start DESC LIMIT 1
-        """, [activePath ?? ""]) { string($0, 0) } ?? nil
+        """, active) { string($0, 0) } ?? nil
     }
   }
 

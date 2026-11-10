@@ -144,7 +144,7 @@ final class IndexTests: XCTestCase {
     XCTAssertFalse(db.search("roadrnap").isEmpty)
 
     // On power with the backlog clear: the fast segment is queued for a full-quality read.
-    XCTAssertTrue(db.requeueFastSegment(excluding: nil))
+    XCTAssertTrue(db.requeueFastSegment())
     XCTAssertEqual(db.fastCount(), 0)
     XCTAssertEqual(db.stats().pending, 3)
     XCTAssertTrue(db.search("roadrnap").isEmpty)     // misread text is gone
@@ -152,7 +152,7 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(db.stats().pending, 0)
     XCTAssertEqual(db.spanCount(), 1)               // one accurate span for the whole stretch
     XCTAssertEqual(db.search("roadmap").first?.start, 2000)
-    XCTAssertFalse(db.requeueFastSegment(excluding: nil))
+    XCTAssertFalse(db.requeueFastSegment())
   }
 
   func testTileOCRReusesUnchangedRegions() throws {
@@ -240,7 +240,7 @@ final class IndexTests: XCTestCase {
   func testBurstOfFramesIsFullyIndexedViaSpill() async throws {
     let folder = tempFolder()
     let idx = try XCTUnwrap(TextIndexer(folder: folder))
-    idx.activeSegmentPath = { "2026-01-01/active.mp4" }  // pretend the segment is still open
+    idx.activeSegmentPaths = { ["2026-01-01/active.mp4"] }  // pretend the segment is still open
     let segment = folder.appendingPathComponent("2026-01-01/active.mp4")
     // 12 frames at once: live OCR takes 3, the rest must be spilled, not left for the segment to close.
     for i in 0..<12 {
@@ -726,7 +726,7 @@ final class IdleCompactionTests: XCTestCase {
       db.setText(frameID: id, boxes: [.init(text: line, rect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.05))])
     }
     db.addBookmark(segmentPath: rel, time: t[40], region: CGRect(x: 0, y: 0, width: 0.5, height: 0.5), kind: .bookmark)
-    XCTAssertEqual(db.nextSegmentToCompact(excluding: nil), rel)
+    XCTAssertEqual(db.nextSegmentToCompact(), rel)
 
     let removed = try IdleCompactor.compact(segmentPath: rel, folder: folder, db: db)
     XCTAssertEqual(removed, 68)                                   // frames 11...78
@@ -742,7 +742,7 @@ final class IdleCompactionTests: XCTestCase {
     XCTAssertEqual(hit.time, t[79])
     XCTAssertEqual(db.bookmarks().first?.time, t[10])
     XCTAssertEqual(db.boxes(segmentPath: rel, frameIndex: 11).map(\.text), ["Static document text"])
-    XCTAssertNil(db.nextSegmentToCompact(excluding: nil))         // done; not checked again
+    XCTAssertNil(db.nextSegmentToCompact())         // done; not checked again
     // The rewritten video still decodes at its last frame.
     let last = await FrameDecoder().image(segment: seg, index: 31)
     XCTAssertNotNil(last)

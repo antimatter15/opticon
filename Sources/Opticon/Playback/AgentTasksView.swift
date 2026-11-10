@@ -99,7 +99,7 @@ struct AgentTasksColumn: View {
   var body: some View {
     if !runner.tasks.isEmpty {
       // Grows with its cards up to a limit, then scrolls (newest at the bottom, by the search bar).
-      let maxHeight = max(240, (NSScreen.main?.visibleFrame.height ?? 900) - 320)
+      let maxHeight = max(240, (PlaybackController.screen?.visibleFrame.height ?? 900) - 320)
       ScrollView(showsIndicators: false) {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(runner.tasks) { task in

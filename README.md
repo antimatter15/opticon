@@ -16,7 +16,8 @@ with local text search and a full-screen Playback.
   (with what was clicked, via Accessibility) and scrolling since the previous frame in `frames.input`: a JSONB list
   of compact integer arrays `[event, ms, x, y, ...]` in frame pixels. Straight, steady movement is thinned to its ends. Nothing is kept over windows left out of the
   image or while paused, and the keyboard is never watched.
-- Captures the display under your mouse every 1–30 s into `<folder>/<yyyy-MM-dd>/<HH-mm-ss>.mp4`
+- Captures the display you're working on (the focused window's, or the pointer's if you used that last; each display
+  keeps its own video files) every 1–30 s into `<folder>/<yyyy-MM-dd>/<HH-mm-ss>.mp4`
   (a timelapse at 15 fps). Each frame's capture time is recorded in `<folder>/opticon.sqlite` (`frames` table)
   as it's captured; that's the only record of when frames were taken.
 - **Pauses automatically while a private browsing window is open**: Chrome Incognito, Safari Private Browsing,

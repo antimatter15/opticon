@@ -143,11 +143,9 @@ func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, hours: D
   let screen = screenPixels ?? NSScreen.main.map {
     CGSize(width: $0.frame.width * $0.backingScaleFactor, height: $0.frame.height * $0.backingScaleFactor)
   } ?? CGSize(width: 2880, height: 1800)
-  var (w, h) = (Double(screen.width), Double(screen.height))
-  if let maxH = quality.maxHeight.map(Double.init), h > maxH {
-    w *= maxH / h
-    h = maxH
-  }
+  let frame = ScreenRecorder.outputSize(pixelWidth: Int(screen.width), pixelHeight: Int(screen.height),
+                                        maxShortSide: quality.maxHeight)
+  let (w, h) = (Double(frame.width), Double(frame.height))
   let frames = hours * 3600 / interval
   return frames * w * h / 1_000_000 * kbPerMegapixel * indexOverhead / 1_000_000
 }

@@ -145,7 +145,9 @@ enum AgentSkill {
            win_x, win_y, win_w, win_h REAL, -- the front window's bounds in the frame (normalized 0–1, top-left;
                                     -- outside 0–1 = on another display), NULL if unknown or not recorded
            display_id INTEGER)      -- the display it was captured from (displays.id); NULL in older history.
-                                    -- One display per frame: the one under the mouse at the time
+                                    -- One display per frame: the one being worked on (the focused window's,
+                                    -- or the pointer's if that was used last). Each display has its own
+                                    -- segments, so segments of different displays can overlap in time
     displays(id, uuid TEXT,         -- a monitor, by its persistent ID
              cg_id INTEGER,         -- its CGDirectDisplayID when last seen
              name TEXT)             -- e.g. 'Built-in Retina Display'

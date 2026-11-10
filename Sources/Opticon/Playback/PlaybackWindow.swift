@@ -827,9 +827,9 @@ final class PlaybackModel: ObservableObject {
   /// selection from (as an image, or its text read off it like a recording's).
   private func prologueImage() -> CGImage? {
     guard let p = prologue else { return nil }
-    let size = prologueSceneSize.width > 0 ? prologueSceneSize : (NSScreen.main?.frame.size ?? CGSize(width: 1440, height: 900))
+    let size = prologueSceneSize.width > 0 ? prologueSceneSize : (PlaybackController.screen?.frame.size ?? CGSize(width: 1440, height: 900))
     let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))
-    renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+    renderer.scale = PlaybackController.screen?.backingScaleFactor ?? 2
     return renderer.cgImage
   }
 
@@ -1068,7 +1068,7 @@ final class PlaybackModel: ObservableObject {
     do {
       if let history {
         // The history isn't recorded: each frame is drawn, the way it's shown.
-        let size = prologueSceneSize.width > 0 ? prologueSceneSize : (NSScreen.main?.frame.size ?? CGSize(width: 1440, height: 900))
+        let size = prologueSceneSize.width > 0 ? prologueSceneSize : (PlaybackController.screen?.frame.size ?? CGSize(width: 1440, height: 900))
         try await ClipExporter.exportHistory(history, size: size, crop: crop, to: url) { [weak self] done in
           self?.showFeedback("Exporting video… \(Int(done * 100))%", sticky: true)
         }
@@ -1379,6 +1379,11 @@ final class PlaybackPanel: NSPanel {
 
 @MainActor
 final class PlaybackController: NSObject, NSWindowDelegate {
+  /// The screen Playback is open on (the one the pointer was on), for sizing things to it; the main
+  /// screen when it isn't open.
+  static var screen: NSScreen? { openOn ?? NSScreen.main }
+  private static var openOn: NSScreen?
+
   private var panel: PlaybackPanel?
   private var model: PlaybackModel?
   private let recorder: ScreenRecorder
@@ -1452,6 +1457,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     onVisibilityChange(true)
     let mouse = NSEvent.mouseLocation
     let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main!
+    Self.openOn = screen
 
     let model = PlaybackModel()
     model.database = database()
@@ -1597,6 +1603,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     model?.stopIndexPolling()
+    Self.openOn = nil
     panel = nil
     model = nil
     onVisibilityChange(false)
@@ -2471,7 +2478,7 @@ private struct SearchPanel: View {
     DragGesture(minimumDistance: 2, coordinateSpace: .global)
       .updating($dragging) { v, state, _ in state = v.translation }
       .onEnded { v in
-        let screen = NSScreen.main?.frame.size ?? CGSize(width: 1440, height: 900)
+        let screen = PlaybackController.screen?.frame.size ?? CGSize(width: 1440, height: 900)
         let x = model.searchOffset.width + v.translation.width
         let y = model.searchOffset.height + v.translation.height
         let maxX = max(0, screen.width / 2 - 320)

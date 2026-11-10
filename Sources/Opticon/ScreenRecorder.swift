@@ -29,6 +29,12 @@ struct DisplayInfo: Sendable, Hashable {
   var cgID: CGDirectDisplayID
   var name: String?
 
+  init(uuid: String, cgID: CGDirectDisplayID, name: String?) {
+    self.uuid = uuid
+    self.cgID = cgID
+    self.name = name
+  }
+
   @MainActor init?(_ id: CGDirectDisplayID) {
     guard let ref = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
       let str = CFUUIDCreateString(nil, ref) as String?
@@ -41,8 +47,8 @@ struct DisplayInfo: Sendable, Hashable {
   }
 }
 
-/// Takes a screenshot of the display under the mouse every `captureInterval` seconds and
-/// appends it to the current HEVC segment.
+/// Takes a screenshot of the display being worked on (`DisplayChoice`) every `captureInterval` seconds
+/// and appends it to that display's current HEVC segment.
 @MainActor
 final class ScreenRecorder {
   /// Called right before each capture and again before the frame is written.
@@ -116,7 +122,7 @@ final class ScreenRecorder {
 
   private func finishSegment() { sink.finish() }
 
-  var activeSegmentURL: URL? { sink.activeSegmentURL }
+  var activeSegmentURLs: [URL] { sink.activeSegmentURLs }
 
   /// Blocks until the current segment is written. Used at app termination.
   func finishSegmentSync() { sink.finishSync() }
@@ -171,7 +177,13 @@ final class ScreenRecorder {
         contentFetchedAt = .distantPast
         content = try await shareableContent()
       }
-      guard let display = displayUnderMouse(in: content) else {
+      // A display connected since the list was fetched isn't in it yet: fetch again rather than
+      // capture some other display for the minute the list is kept.
+      if let id = DisplayChoice.current(ownPID: ownPID), !content.displays.contains(where: { $0.displayID == id }) {
+        contentFetchedAt = .distantPast
+        content = try await shareableContent()
+      }
+      guard let display = displayToCapture(in: content) else {
         contentFetchedAt = .distantPast
         return
       }
@@ -271,6 +283,24 @@ final class ScreenRecorder {
                    width: r.width / d.width, height: r.height / d.height)
           : nil
       }
+      // The focused window is on another display (the pointer is being used on this one): the frame
+      // shows something else, so it's labelled with what's in front here instead. No URL or document:
+      // those were the focused window's.
+      if let r = snapshot?.context.windowFrame, !CGRect(x: 0, y: 0, width: 1, height: 1).contains(CGPoint(x: r.midX, y: r.midY)) {
+        let d = CGDisplayBounds(display.displayID)
+        let shown = DisplayChoice.frontWindow(on: d, excluding: hiddenPIDs.union([ownPID]))
+        let app = shown.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
+        snapshot?.context.app = app?.localizedName
+        snapshot?.context.bundleID = app?.bundleIdentifier
+        snapshot?.context.window = shown.map(\.title).flatMap { $0.isEmpty ? nil : $0 }
+        snapshot?.context.url = nil
+        snapshot?.context.document = nil
+        snapshot?.context.windowFrame = shown.flatMap { w in
+          d.width > 0 && d.height > 0
+            ? CGRect(x: (w.frame.minX - d.minX) / d.width, y: (w.frame.minY - d.minY) / d.height,
+                     width: w.frame.width / d.width, height: w.frame.height / d.height) : nil
+        }
+      }
       let context = snapshot?.context
 
       // State may have changed while we were capturing (paused, incognito window opened).
@@ -301,10 +331,14 @@ final class ScreenRecorder {
     let since = max(inputTakenUpTo, time - settings.captureInterval * 2 - 1)
     inputTakenUpTo = time
     let hiddenRects = Self.windowRects(pids: hiddenPIDs, ids: hiddenWindows)
+    // Only what happened on the captured display: the rest (the pointer was on another display for
+    // part of the interval) has no place in this frame.
+    let bounds = CGDisplayBounds(display)
     let events = input.take(upTo: time, since: since).filter { e in
-      !hiddenRects.contains { $0.contains(CGPoint(x: e.x, y: e.y)) }
+      let point = CGPoint(x: e.x, y: e.y)
+      return bounds.contains(point) && !hiddenRects.contains { $0.contains(point) }
     }
-    return InputRecorder.json(InputRecorder.simplify(events), frameTime: time, display: CGDisplayBounds(display),
+    return InputRecorder.json(InputRecorder.simplify(events), frameTime: time, display: bounds,
                               frameSize: frameSize)
   }
 
@@ -358,20 +392,27 @@ final class ScreenRecorder {
     return c
   }
 
-  private func displayUnderMouse(in content: SCShareableContent) -> SCDisplay? {
-    let mouse = NSEvent.mouseLocation
-    let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-    let id = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+  /// The display to capture: the one being worked on (see `DisplayChoice`).
+  private func displayToCapture(in content: SCShareableContent) -> SCDisplay? {
+    let id = DisplayChoice.current(ownPID: ownPID)
     return content.displays.first { $0.displayID == id } ?? content.displays.first
   }
 
   private func outputSize(for display: SCDisplay) -> (width: Int, height: Int) {
     let mode = CGDisplayCopyDisplayMode(display.displayID)
-    var w = mode?.pixelWidth ?? display.width * 2
-    var h = mode?.pixelHeight ?? display.height * 2
-    if let maxH = settings.quality.maxHeight, h > maxH {
-      w = Int((Double(w) * Double(maxH) / Double(h)).rounded())
-      h = maxH
+    return Self.outputSize(pixelWidth: mode?.pixelWidth ?? display.width * 2, pixelHeight: mode?.pixelHeight ?? display.height * 2,
+                           maxShortSide: settings.quality.maxHeight)
+  }
+
+  /// The frame size for a display: its pixels, scaled down so the shorter side is at most the
+  /// quality's limit ("1080p" is the height of a landscape display, and the width of one turned
+  /// upright, which would otherwise come out a third the size).
+  nonisolated static func outputSize(pixelWidth: Int, pixelHeight: Int, maxShortSide: Int?) -> (width: Int, height: Int) {
+    var w = pixelWidth, h = pixelHeight
+    if let limit = maxShortSide, min(w, h) > limit {
+      let scale = Double(limit) / Double(min(w, h))
+      w = Int((Double(w) * scale).rounded())
+      h = Int((Double(h) * scale).rounded())
     }
     // HEVC wants even dimensions.
     return (w & ~1, h & ~1)
@@ -381,7 +422,13 @@ final class ScreenRecorder {
 /// Owns the current SegmentWriter; every access happens on its serial queue.
 final class SegmentSink: @unchecked Sendable {
   private let queue = DispatchQueue(label: "opticon.encode", qos: .utility)
-  private var writer: SegmentWriter?
+  /// The open video of each display that's been captured lately (by the display's persistent ID, ""
+  /// when unknown). One per display, so going back and forth between displays continues each one's
+  /// video instead of starting a new file every time (a frame of another size can't join a video).
+  private var writers: [String: SegmentWriter] = [:]
+  private var lastAppend: [String: Date] = [:]
+  /// A display's video is closed once nothing has been added to it for this long.
+  static let closeUnusedAfter: TimeInterval = 120
 
   /// What's stored with a frame besides the image.
   struct FrameInfo: Sendable {
@@ -442,15 +489,21 @@ final class SegmentSink: @unchecked Sendable {
       var p = Prepared(image: image, ocr: nil, context: context, axText: axText)
       if let prepare { p = prepare(image, context, axText) }
       let image = p.image, context = p.context, axText = p.axText
-      if let w = writer, w.needsRotation(width: image.width, height: image.height) || w.hasFailed {
-        finishLocked()
+      let key = display?.uuid ?? ""
+      // Videos of displays that haven't been captured for a while are closed (readable, and safe from a crash).
+      for (other, last) in lastAppend where other != key && capturedAt.timeIntervalSince(last) > Self.closeUnusedAfter {
+        finishLocked(key: other)
       }
-      if writer == nil {
+      if let w = writers[key], w.needsRotation(width: image.width, height: image.height) || w.hasFailed {
+        finishLocked(key: key)
+      }
+      if writers[key] == nil {
         let url = SegmentFormat.newSegmentURL(in: folder, at: capturedAt)
-        writer = SegmentWriter(url: url, width: image.width, height: image.height)
-        if writer == nil { NSLog("Opticon: could not create segment at \(url.path)") }
+        writers[key] = SegmentWriter(url: url, width: image.width, height: image.height)
+        if writers[key] == nil { NSLog("Opticon: could not create segment at \(url.path)") }
       }
-      if let w = writer, w.append(image) {
+      if let w = writers[key], w.append(image) {
+        lastAppend[key] = capturedAt
         if let onFramePrepared {
           onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt,
                           FrameInfo(context: context, axText: axText, input: input, display: display), p.ocr)
@@ -478,16 +531,22 @@ final class SegmentSink: @unchecked Sendable {
     }
   }
 
-  /// Path of the segment being written, so retention never deletes it.
-  var activeSegmentURL: URL? { queue.sync { writer?.url } }
+  /// The segments being written (one per display captured lately), so retention never deletes them
+  /// and the index leaves them alone until they're closed.
+  var activeSegmentURLs: [URL] { queue.sync { writers.values.map(\.url) } }
 
   /// Called (on the encode queue) after a segment is closed and readable.
   var onSegmentFinished: (() -> Void)?
 
+  /// Closes every open segment.
   private func finishLocked() {
-    guard let w = writer else { return }
+    for key in Array(writers.keys) { finishLocked(key: key) }
+  }
+
+  private func finishLocked(key: String) {
+    lastAppend[key] = nil
+    guard let w = writers.removeValue(forKey: key) else { return }
     w.finish()
-    writer = nil
     onSegmentFinished?()
   }
 }

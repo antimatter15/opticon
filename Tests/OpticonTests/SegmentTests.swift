@@ -79,7 +79,7 @@ final class SegmentTests: XCTestCase {
     let todayDir = folder.appendingPathComponent(SegmentFormat.dayFormatter.string(from: Date()))
     try fm.createDirectory(at: oldDir, withIntermediateDirectories: true)
     try fm.createDirectory(at: todayDir, withIntermediateDirectories: true)
-    RecordingsLibrary.applyRetention(folder: folder, days: 7, active: nil)
+    RecordingsLibrary.applyRetention(folder: folder, days: 7)
     XCTAssertFalse(fm.fileExists(atPath: oldDir.path))
     XCTAssertTrue(fm.fileExists(atPath: todayDir.path))
   }
@@ -318,5 +318,45 @@ final class SegmentTests: XCTestCase {
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     ctx.draw(img, in: CGRect(x: -CGFloat(img.width / 2), y: -CGFloat(img.height / 2), width: CGFloat(img.width), height: CGFloat(img.height)))
     return CGFloat(px[1]) / 255
+  }
+
+  /// With two displays captured in turn, each keeps one video: going back and forth continues it
+  /// instead of starting a new file every time (as a frame of another size used to).
+  func testEachDisplayKeepsItsOwnSegment() throws {
+    let folder = tempFolder()
+    let sink = SegmentSink()
+    let lock = NSLock()
+    var written: [(url: URL, index: Int, display: String?)] = []
+    sink.onFrame = { _, url, _, index, _, info in
+      lock.withLock { written.append((url, index, info.display?.uuid)) }
+    }
+    let laptop = DisplayInfo(uuid: "A", cgID: 1, name: "Laptop"), monitor = DisplayInfo(uuid: "B", cgID: 2, name: "Monitor")
+    let start = Date()
+    for i in 0..<8 {
+      let onLaptop = i % 2 == 0
+      sink.append(solidImage(onLaptop ? 320 : 480, onLaptop ? 200 : 270, gray: CGFloat(i) / 8),
+                  capturedAt: start.addingTimeInterval(Double(i) * 2), folder: folder, display: onLaptop ? laptop : monitor)
+      // (The sink drops frames when more than a few are waiting; these are handed over one at a time.)
+      _ = sink.activeSegmentURLs
+    }
+    XCTAssertEqual(sink.activeSegmentURLs.count, 2)
+    sink.finishSync()
+    XCTAssertEqual(sink.activeSegmentURLs.count, 0)
+    let frames = lock.withLock { written }
+    XCTAssertEqual(frames.count, 8)
+    XCTAssertEqual(Set(frames.map(\.url)).count, 2)
+    for uuid in ["A", "B"] {
+      let own = frames.filter { $0.display == uuid }
+      XCTAssertEqual(Set(own.map(\.url)).count, 1, uuid)
+      XCTAssertEqual(own.map(\.index), [0, 1, 2, 3], uuid)
+    }
+    // A display not captured for a while has its video closed when another display's frame comes in.
+    let later = SegmentSink()
+    later.append(solidImage(320, 200, gray: 0.2), capturedAt: start, folder: folder, display: laptop)
+    _ = later.activeSegmentURLs
+    later.append(solidImage(480, 270, gray: 0.4), capturedAt: start.addingTimeInterval(SegmentSink.closeUnusedAfter + 5),
+                 folder: folder, display: monitor)
+    XCTAssertEqual(later.activeSegmentURLs.count, 1)
+    later.finishSync()
   }
 }

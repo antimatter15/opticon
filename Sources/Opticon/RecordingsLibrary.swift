@@ -45,10 +45,10 @@ enum RecordingsLibrary {
     return out
   }
 
-  /// Deletes recordings older than `days`. Never touches the segment currently being written.
+  /// Deletes recordings older than `days`. Never touches the segments currently being written.
   /// Returns the names of the day folders removed.
   @discardableResult
-  static func applyRetention(folder: URL, days: Int, active: URL?) -> [String] {
+  static func applyRetention(folder: URL, days: Int, active: [URL] = []) -> [String] {
     guard days > 0 else { return [] }
     let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date())!
     let fm = FileManager.default
@@ -58,19 +58,20 @@ enum RecordingsLibrary {
       guard let date = SegmentFormat.dayFormatter.date(from: dir.lastPathComponent) else { continue }
       // A day folder is expired once its whole day is older than the cutoff.
       guard let endOfDay = Calendar.current.date(byAdding: .day, value: 1, to: date), endOfDay < cutoff else { continue }
-      if let active, active.path.hasPrefix(dir.path) { continue }
+      if active.contains(where: { $0.path.hasPrefix(dir.path) }) { continue }
       if (try? fm.removeItem(at: dir)) != nil { removed.append(dir.lastPathComponent) }
     }
     return removed
   }
 
   /// Deletes every video in the day folders (and folders left empty), except the one being written.
-  static func removeAllVideos(in folder: URL, except active: URL?) {
+  static func removeAllVideos(in folder: URL, except active: [URL] = []) {
+    let keep = Set(active.map(\.standardizedFileURL))
     let fm = FileManager.default
     for day in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
     where SegmentFormat.dayFormatter.date(from: day.lastPathComponent) != nil {
       for f in (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)) ?? []
-      where f.standardizedFileURL != active?.standardizedFileURL {
+      where !keep.contains(f.standardizedFileURL) {
         try? fm.removeItem(at: f)
       }
       if (try? fm.contentsOfDirectory(atPath: day.path))?.isEmpty == true { try? fm.removeItem(at: day) }

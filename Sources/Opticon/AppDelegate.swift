@@ -314,7 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       return
     }
     let sink = controller.recorder.sink
-    idx.activeSegmentPath = { [weak idx] in sink.activeSegmentURL.flatMap { idx?.relativePath($0) } }
+    idx.activeSegmentPaths = { [weak idx] in sink.activeSegmentURLs.compactMap { idx?.relativePath($0) } }
     idx.mode = { [indexBox] in indexBox.mode }
     let playbackOpen = PlaybackOpenFlag.shared
     idx.holdRewrites = { playbackOpen.isOpen }
@@ -403,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       let err = await deleteRecordings(Date.distantPast...Date())
       if let spill = indexBox.indexer?.spillFolder { try? FileManager.default.removeItem(at: spill) }
       // Videos the index never knew about (e.g. recorded while it couldn't be opened).
-      let active = controller.recorder.activeSegmentURL
+      let active = controller.recorder.activeSegmentURLs
       let db = indexBox.indexer?.db
       await onBackgroundThread {
         RecordingsLibrary.removeAllVideos(in: folder, except: active)
@@ -454,12 +454,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       guard let self else { return }
       let folder = self.settings.storageFolder
       let days = self.settings.retentionDays
-      let active = self.controller.recorder.activeSegmentURL
+      let active = self.controller.recorder.activeSegmentURLs
       let indexer = self.indexBox.indexer
       let db = indexer?.db
       DispatchQueue.global(qos: .utility).async {
         let removed = RecordingsLibrary.applyRetention(folder: folder, days: days, active: active)
-        RecordingsLibrary.applyRetention(folder: AudioArchive.folder(in: folder), days: days, active: nil)
+        RecordingsLibrary.applyRetention(folder: AudioArchive.folder(in: folder), days: days)
         for day in removed { db?.deleteSegments(pathPrefix: day + "/") }
         // Captions, app switches and agent answers older than the oldest day kept.
         if days > 0, let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) {

@@ -236,7 +236,7 @@ private struct BookmarkTile: View {
   /// with the height from the cropped image itself (the bookmark may come from another display,
   /// so the main screen's proportions can't be assumed).
   private var size: CGSize {
-    let screen = NSScreen.main?.frame.size ?? CGSize(width: 1512, height: 982)
+    let screen = PlaybackController.screen?.frame.size ?? CGSize(width: 1512, height: 982)
     let width = max(24, (bookmark.region.width * screen.width).rounded())
     if let image, image.width > 0 {
       return CGSize(width: width, height: max(24, (width * CGFloat(image.height) / CGFloat(image.width)).rounded()))

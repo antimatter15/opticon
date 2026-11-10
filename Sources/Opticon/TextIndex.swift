@@ -296,7 +296,8 @@ final class TextIndexer: @unchecked Sendable {
   let db: TextDatabase
   let folder: URL
   /// Path (relative to `folder`) of the segment being written; it can't be decoded yet.
-  var activeSegmentPath: () -> String? = { nil }
+  /// The segments still being written (one per display captured lately).
+  var activeSegmentPaths: () -> [String] = { [] }
   /// How to read text right now (decided by settings and power state).
   var mode: () -> OCRMode = { .accurate }
   /// True while heavy rewriting must wait (e.g. Playback is open and reading the files).
@@ -307,7 +308,17 @@ final class TextIndexer: @unchecked Sendable {
 
   private let liveQueue = DispatchQueue(label: "opticon.ocr.live", qos: .utility)
   private let backfillQueue = DispatchQueue(label: "opticon.ocr.backfill", qos: .utility)
-  private let liveEngine = TileOCREngine()
+  /// One per frame size: a frame is compared with the last one of its size, so with several displays
+  /// (captured in turn) each keeps its own unchanged-tile cache. On the live OCR queue.
+  private var liveEngines: [String: TileOCREngine] = [:]
+  private func liveEngine(for image: CGImage) -> TileOCREngine {
+    let key = "\(image.width)x\(image.height)"
+    if let e = liveEngines[key] { return e }
+    if liveEngines.count >= 4 { liveEngines.removeAll() }  // displays come and go
+    let e = TileOCREngine()
+    liveEngines[key] = e
+    return e
+  }
   private let lock = NSLock()
   private var liveBacklog = 0
   private var backfillRunning = false
@@ -381,7 +392,7 @@ final class TextIndexer: @unchecked Sendable {
     liveQueue.async { [self] in
       autoreleasepool {
         do {
-          let ocr = try liveEngine.recognize(image, context: app, level: m == .fast ? .fast : .accurate)
+          let ocr = try liveEngine(for: image).recognize(image, context: app, level: m == .fast ? .fast : .accurate)
           db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: m == .fast)
         } catch {
           NSLog("Opticon: OCR failed: \(error)")
@@ -408,7 +419,7 @@ final class TextIndexer: @unchecked Sendable {
   /// queue so it shares the tile cache with normal indexing.
   func recognizeNow(_ image: CGImage, app: String?) -> [TextDatabase.TextBox] {
     let level: TileOCREngine.Level = mode() == .fast ? .fast : .accurate
-    return liveQueue.sync { (try? liveEngine.recognize(image, context: app, level: level)) ?? [] }
+    return liveQueue.sync { (try? liveEngine(for: image).recognize(image, context: app, level: level)) ?? [] }
   }
 
   /// OCR lines corrected with (and completed by) the Accessibility text read at capture time.
@@ -516,8 +527,9 @@ final class TextIndexer: @unchecked Sendable {
   /// Only the last segments written can have been cut off by a crash or force-quit: make the
   /// index match what their video files actually hold.
   private func repairRecentSegments() {
-    let active = activeSegmentPath()
-    for seg in RecordingsLibrary.loadSegments(in: folder, db: db).suffix(3) where relativePath(seg.url) != active {
+    // (A few more than the open ones: with several displays, as many segments can be recent.)
+    let active = Set(activeSegmentPaths())
+    for seg in RecordingsLibrary.loadSegments(in: folder, db: db).suffix(3 + active.count) where !active.contains(relativePath(seg.url)) {
       RecordingEditor.repair(segment: seg, folder: folder, db: db)
     }
   }
@@ -538,8 +550,8 @@ final class TextIndexer: @unchecked Sendable {
   /// missing, e.g. an external drive that isn't connected.
   private func forgetMissingSegments() {
     guard FileManager.default.fileExists(atPath: folder.path) else { return }
-    let active = activeSegmentPath()
-    for path in db.segmentPaths() where path != active {
+    let active = Set(activeSegmentPaths())
+    for path in db.segmentPaths() where !active.contains(path) {
       if !FileManager.default.fileExists(atPath: folder.appendingPathComponent(path).path) {
         db.deleteSegments(pathPrefix: path)
       }
@@ -568,12 +580,12 @@ final class TextIndexer: @unchecked Sendable {
         liveQueue.sync { drainSpilled(limit: 10) }
         continue
       }
-      let batch = db.pendingFrames(limit: 20, excludingSegment: activeSegmentPath())
+      let batch = db.pendingFrames(limit: 20, excludingSegments: activeSegmentPaths())
       if batch.isEmpty {
         // Backlog done: re-read one segment of battery-time (fast) text at full quality.
-        if db.requeueFastSegment(excluding: activeSegmentPath()) { continue }
+        if db.requeueFastSegment(excluding: activeSegmentPaths()) { continue }
         // Then collapse long stretches where the screen didn't change (one segment at a time).
-        if !holdRewrites(), let seg = db.nextSegmentToCompact(excluding: activeSegmentPath()) {
+        if !holdRewrites(), let seg = db.nextSegmentToCompact(excluding: activeSegmentPaths()) {
           do {
             let removed = try IdleCompactor.compact(segmentPath: seg, folder: folder, db: db)
             if removed > 0 { NSLog("Opticon: compacted \(seg), removed \(removed) unchanged frames") }
