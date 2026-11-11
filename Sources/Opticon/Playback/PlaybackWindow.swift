@@ -134,6 +134,8 @@ final class PlaybackModel: ObservableObject {
     didSet { if deleting != oldValue { deleteMessage = nil } }  // an old error doesn't carry over
   }
   @Published var pendingDeleteRange: ClosedRange<Date>?
+  /// The delete card opens on "Oldest" (asked for from the menu, when the disk is nearly full).
+  var deletingOldest = false
   @Published private(set) var deleteMessage: String?
 
   var database: TextDatabase?
@@ -1231,6 +1233,7 @@ final class PlaybackModel: ObservableObject {
   /// Puts the delete card away without deleting.
   func cancelDelete() {
     deleting = false
+    deletingOldest = false
     pendingDeleteRange = nil
   }
 
@@ -1751,17 +1754,22 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
   private var pendingMoment: (time: TimeInterval, region: CGRect?)?
 
-  /// Opens Playback with the delete card up, set to the last 5 minutes of the frame shown.
-  func showForDeleting() {
+  /// Opens Playback with the delete card up, set to the last 5 minutes of the frame shown, or
+  /// (`oldest`) to the oldest recordings.
+  func showForDeleting(oldest: Bool = false) {
     show()
     pendingDeleting = true
+    pendingDeletingOldest = oldest
     if let model, !model.frames.isEmpty { startDeleting(model) }
   }
 
   private var pendingDeleting = false
+  private var pendingDeletingOldest = false
 
   private func startDeleting(_ model: PlaybackModel) {
     pendingDeleting = false
+    model.deletingOldest = pendingDeletingOldest
+    pendingDeletingOldest = false
     model.pendingDeleteRange = model.currentTime.map { $0.addingTimeInterval(-300)...$0 }
     model.deleting = true
   }
@@ -3570,6 +3578,10 @@ private struct DeleteRangeCard: View {
   @State private var from = Date()
   @State private var to = Date()
   @State private var confirming = false
+  /// "Oldest": the range is the oldest recordings, up to a share of them picked with a slider
+  /// (instead of two dates).
+  @State private var oldest = false
+  @State private var oldestShare = 0.25
   /// The range picked, whichever way round the two times are.
   private var range: ClosedRange<Date> { min(from, to)...max(from, to) }
 
@@ -3591,16 +3603,42 @@ private struct DeleteRangeCard: View {
         preset("Last hour") { last(3600) }
         // The whole day you're looking at (deleting everything lives in Settings).
         preset(dayLabel) { viewedDay() }
+        // To make room: the oldest recordings, as many as the slider says.
+        Button("Oldest") {
+          oldest = true
+          pickOldest()
+        }
+        .controlSize(.small)
+        .disabled(model.frames.isEmpty)
       }
 
-      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-        GridRow {
-          Text("From").foregroundStyle(.secondary)
-          DatePicker("", selection: $from, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+      if oldest {
+        VStack(alignment: .leading, spacing: 6) {
+          Slider(value: $oldestShare, in: 0...1) {
+            Text("How much")
+          } minimumValueLabel: {
+            Text("None").font(.caption).foregroundStyle(.secondary)
+          } maximumValueLabel: {
+            Text("All").font(.caption).foregroundStyle(.secondary)
+          }
+          .labelsHidden()
+          .accessibilityLabel("How much of the oldest recordings to delete")
+          .onChange(of: oldestShare) { _, _ in pickOldest() }
+          Text(count == 0 ? "Nothing selected"
+               : "Removes \(Self.span.string(from: range.lowerBound, to: range.upperBound)), freeing about \(formatBytes(bytes))")
+            .font(.callout).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
         }
-        GridRow {
-          Text("To").foregroundStyle(.secondary)
-          DatePicker("", selection: $to, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+      } else {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+          GridRow {
+            Text("From").foregroundStyle(.secondary)
+            DatePicker("", selection: $from, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+          }
+          GridRow {
+            Text("To").foregroundStyle(.secondary)
+            DatePicker("", selection: $to, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+          }
         }
       }
 
@@ -3636,6 +3674,10 @@ private struct DeleteRangeCard: View {
         from = r.lowerBound
         to = r.upperBound
       }
+      if model.deletingOldest {
+        oldest = true
+        pickOldest()
+      }
     }
     .onChange(of: from) { _, _ in sync() }
     .onChange(of: to) { _, _ in sync() }
@@ -3644,6 +3686,23 @@ private struct DeleteRangeCard: View {
   private func sync() {
     confirming = false
     model.pendingDeleteRange = range
+  }
+
+  /// "Nov 3, 9:14 AM – Nov 9, 6:02 PM".
+  private static let span: DateIntervalFormatter = {
+    let f = DateIntervalFormatter()
+    f.dateTemplate = "MMMdjmm"
+    return f
+  }()
+
+  /// Sets the range to the oldest recordings: from the first frame through the slider's share of them.
+  private func pickOldest() {
+    let frames = model.frames
+    guard let first = frames.first else { return }
+    let n = min(frames.count, Int((oldestShare * Double(frames.count)).rounded()))
+    from = Date(timeIntervalSince1970: first.time - 1)
+    // (Nothing picked: a range that ends before the first frame.)
+    to = n == 0 ? from : Date(timeIntervalSince1970: frames[n - 1].time + 0.01)
   }
 
   private func around(_ seconds: TimeInterval) -> ClosedRange<Date>? {
@@ -3671,6 +3730,7 @@ private struct DeleteRangeCard: View {
 
   private func preset(_ title: String, _ range: @escaping () -> ClosedRange<Date>?) -> some View {
     Button(title) {
+      oldest = false
       if let r = range() {
         from = r.lowerBound
         to = r.upperBound

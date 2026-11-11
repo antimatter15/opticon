@@ -44,7 +44,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     case .pausedByUser, .pausedSystem, .pausedPlayback: symbol = "pause.circle"
     case .pausedIncognito, .pausedFolder, .pausedExcluded: symbol = "eye.slash.circle"
     case .pausedChromePermission, .pausedChromeUnresponsive, .pausedFinderPermission, .pausedFinderUnresponsive,
-      .needsScreenPermission, .notSetUp:
+      .needsScreenPermission, .notSetUp, .pausedDiskFull:
       symbol = "exclamationmark.circle"
     }
     let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
@@ -161,7 +161,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     menu.addItem(playback)
     menu.addItem(item("Bookmarks…", #selector(openBookmarks), key: "k", icon: "bookmark"))
     menu.addItem(item("Open Recordings Folder", #selector(openFolder), icon: "folder"))
-    let deleteItem = NSMenuItem(title: "Delete Recent", action: nil, keyEquivalent: "")
+    let deleteItem = NSMenuItem(title: "Delete Recordings", action: nil, keyEquivalent: "")
     deleteItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
     let sub = NSMenu()
     for (title, secs) in [("Last 5 Minutes", 300.0), ("Last 15 Minutes", 900.0), ("Last Hour", 3600.0)] {
@@ -179,6 +179,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     sub.addItem(custom)
     deleteItem.submenu = sub
     menu.addItem(deleteItem)
+    // The disk is nearly full and recordings are a good part of what's on it: the way to make room.
+    if StorageFit.isRunningLow(folder: Settings.shared.storageFolder) {
+      let old = item("Delete Old Recordings…", #selector(openPlaybackToDeleteOldest), icon: "exclamationmark.triangle")
+      old.toolTip = "This disk is almost full"
+      menu.addItem(old)
+    }
 
     menu.addItem(.separator())
     menu.addItem(item("Settings…", #selector(openSettings), key: ",", icon: "gearshape"))
@@ -240,7 +246,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     countdownTimer = nil
   }
   @objc private func openPlayback() { actions.showPlayback() }
-  @objc private func openPlaybackToDelete() { actions.showPlaybackToDelete() }
+  @objc private func openPlaybackToDelete() { actions.showPlaybackToDelete(oldest: false) }
+  @objc private func openPlaybackToDeleteOldest() { actions.showPlaybackToDelete(oldest: true) }
   @objc private func openBookmarks() { actions.showBookmarks() }
   @objc private func openSettings() { actions.showSettings() }
   @objc private func showOnboarding() { actions.showOnboarding() }
@@ -334,8 +341,8 @@ struct PauseStrip: View {
 @MainActor
 protocol AppActions: AnyObject {
   func showPlayback()
-  /// Playback with the range-delete card open.
-  func showPlaybackToDelete()
+  /// Playback with the range-delete card open; `oldest`: set to delete the oldest recordings.
+  func showPlaybackToDelete(oldest: Bool)
   func showBookmarks()
   func showSettings()
   func showOnboarding()

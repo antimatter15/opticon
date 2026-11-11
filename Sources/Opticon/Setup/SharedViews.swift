@@ -140,6 +140,23 @@ enum StorageFit {
     return try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
   }
 
+  /// The disk is nearly full (under 1 GB free) and the recordings take more than 2 GB of it: deleting
+  /// old ones would help. The recordings are only measured when the disk is that full.
+  static func isRunningLow(folder: URL) -> Bool {
+    guard let free = freeBytes(at: folder), free < 1_000_000_000 else { return false }
+    return isRunningLow(freeBytes: free, recordingsBytes: RecordingsLibrary.totalSize(of: folder))
+  }
+
+  /// Too little room to go on recording: under 1 GB free. Once stopped for that, recording waits for
+  /// a little more than that (1.2 GB), so it doesn't start and stop right at the line.
+  static func isFull(freeBytes: Int64, wasFull: Bool) -> Bool {
+    freeBytes < (wasFull ? 1_200_000_000 : 1_000_000_000)
+  }
+
+  static func isRunningLow(freeBytes: Int64, recordingsBytes: Int64) -> Bool {
+    freeBytes < 1_000_000_000 && recordingsBytes > 2_000_000_000
+  }
+
   /// What to say, and whether there's room. `retentionDays` 0 is forever: then how long the free space lasts.
   static func note(freeBytes: Int64, gbPerDay: Double, retentionDays: Int) -> (text: String, enough: Bool) {
     let freeGB = Double(freeBytes) / 1_000_000_000
@@ -168,7 +185,7 @@ enum StorageFit {
 }
 
 func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, screenPixels: CGSize? = nil) -> Double {
-  let hours: Double = 12
+  let hours: Double = 8
   let kbPerMegapixel = 10.0
   let indexOverhead = 1.25
   // The frame size as captured: the main display's pixels, scaled down to the quality's height.

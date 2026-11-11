@@ -284,7 +284,7 @@ struct OnboardingView: View {
         Picker("Keep recordings for", selection: $settings.retentionDays) {
           ForEach(Settings.retentionOptions, id: \.self) { Text(Settings.label(forRetention: $0)).tag($0) }
         }
-        Text(String(format: "Roughly %.1f GB per day (12 hours of use) at these settings, including the search index.",
+        Text(String(format: "Roughly %.1f GB per day (8 hours of use) at these settings.",
                     estimatedGBPerDay(interval: settings.captureInterval, quality: settings.quality)))
           .font(.caption).foregroundStyle(.secondary)
         // Whether this disk has room for that, for as long as recordings are kept.

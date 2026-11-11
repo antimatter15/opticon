@@ -197,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   // MARK: AppActions
 
   func showPlayback() { playback.show() }
-  func showPlaybackToDelete() { playback.showForDeleting() }
+  func showPlaybackToDelete(oldest: Bool) { playback.showForDeleting(oldest: oldest) }
 
   func showBookmarks() {
     guard let db = indexBox.indexer?.db else {
@@ -452,7 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     }
   }
 
-  /// Tray "Delete Recent" items. Confirms first.
+  /// Tray "Delete Recordings" items. Confirms first.
   func confirmDelete(last seconds: TimeInterval?, label: String) {
     let alert = NSAlert()
     alert.messageText = "Delete recordings from \(label)?"

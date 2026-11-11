@@ -18,6 +18,7 @@ final class RecordingController: ObservableObject {
     case pausedFinderUnresponsive
     case pausedSystem           // asleep, locked, screensaver
     case pausedPlayback           // Playback is open
+    case pausedDiskFull           // under 1 GB free where the recordings go
     case needsScreenPermission
     case notSetUp
 
@@ -36,6 +37,7 @@ final class RecordingController: ObservableObject {
       case .pausedFinderUnresponsive: return "Paused — Finder isn't responding"
       case .pausedSystem: return "Paused — screen locked"
       case .pausedPlayback: return "Paused — Playback is open"
+      case .pausedDiskFull: return "Paused — disk almost full"
       case .needsScreenPermission: return "Screen Recording permission needed"
       case .notSetUp: return "Setup not finished"
       }
@@ -149,6 +151,7 @@ final class RecordingController: ObservableObject {
     folders.$status.dropFirst().sink { [weak self] _ in self?.updateSoon() }.store(in: &bag)
 
     observeSystem()
+    watchDiskSpace()
     if settings.pauseForIncognito { incognito.start() }
 
     // Notice when Screen Recording permission is granted or revoked.
@@ -211,7 +214,7 @@ final class RecordingController: ObservableObject {
   /// user, screen not locked or asleep, no private window, excluded folder or unchecked windows), except that
   /// Playback being open doesn't stop them; Playback only pauses screenshots.
   func audioAllowed() -> Bool {
-    guard settings.onboardingComplete, !isUserPaused, !systemPaused else { return false }
+    guard settings.onboardingComplete, !isUserPaused, !systemPaused, !diskFull else { return false }
     if settings.pauseForIncognito {
       incognito.refresh()
       guard incognito.status == .clear, !incognito.hasUncheckedWindows else { return false }
@@ -272,6 +275,8 @@ final class RecordingController: ObservableObject {
       newState = .pausedPlayback
     } else if systemPaused {
       newState = .pausedSystem
+    } else if diskFull {
+      newState = .pausedDiskFull
     } else if settings.pauseForIncognito && incognito.privateWindowVisible {
       // Only while one can be seen: covered, minimized or on another Space, it's left out of the frame.
       newState = .pausedIncognito
@@ -306,6 +311,29 @@ final class RecordingController: ObservableObject {
       saveProblem = nil
     }
     refreshProblem()
+  }
+
+  /// The disk the recordings go to has under 1 GB free: nothing more is recorded until there's room
+  /// again (the tray menu offers to delete old recordings).
+  private var diskFull = false
+  private var diskTimer: Timer?
+
+  private func watchDiskSpace() {
+    checkDiskSpace()
+    let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkDiskSpace() }
+    }
+    t.tolerance = 5
+    RunLoop.main.add(t, forMode: .common)
+    diskTimer = t
+  }
+
+  private func checkDiskSpace() {
+    guard let free = StorageFit.freeBytes(at: settings.storageFolder) else { return }
+    let full = StorageFit.isFull(freeBytes: free, wasFull: diskFull)
+    guard full != diskFull else { return }
+    diskFull = full
+    update()
   }
 
   private func observeSystem() {

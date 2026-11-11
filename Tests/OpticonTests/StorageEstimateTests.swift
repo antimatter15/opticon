@@ -5,11 +5,12 @@ final class StorageEstimateTests: XCTestCase {
   private let laptop = CGSize(width: 2880, height: 1864)
 
   /// Measured: every 2 s at Standard on a 2880×1864 MacBook, ~0.35 GB/day (video + index) over
-  /// 12–16 h days. The estimate should be in that range, rounded up a little, not 2–4× off.
+  /// 12–16 h days, so 0.18–0.23 GB for the 8 hours of use the estimate is for. It should be in that
+  /// range, rounded up a little, not 2–4× off.
   func testStandardMatchesMeasuredUse() {
     let gb = estimatedGBPerDay(interval: 2, quality: .standard, screenPixels: laptop)
-    XCTAssertGreaterThan(gb, 0.35)
-    XCTAssertLessThan(gb, 0.6)
+    XCTAssertGreaterThan(gb, 0.23)
+    XCTAssertLessThan(gb, 0.4)
   }
 
   /// The quality's limit applies to a display's shorter side, so one turned upright keeps its detail.
@@ -55,6 +56,17 @@ final class StorageEstimateTests: XCTestCase {
     XCTAssertTrue(forever.enough)
     XCTAssertTrue(forever.text.contains("room for about 7 months"), forever.text)
     XCTAssertFalse(StorageFit.note(freeBytes: 12 * gb, gbPerDay: 0.9, retentionDays: 0).enough)
+
+    // Nearly full, and the recordings are a good part of it: the menu offers to delete old ones.
+    XCTAssertTrue(StorageFit.isRunningLow(freeBytes: gb / 2, recordingsBytes: 3 * gb))
+    XCTAssertFalse(StorageFit.isRunningLow(freeBytes: gb / 2, recordingsBytes: gb))
+    XCTAssertFalse(StorageFit.isRunningLow(freeBytes: 5 * gb, recordingsBytes: 30 * gb))
+
+    // Recording stops under 1 GB free and starts again with a little more than that.
+    XCTAssertTrue(StorageFit.isFull(freeBytes: gb - 1, wasFull: false))
+    XCTAssertFalse(StorageFit.isFull(freeBytes: gb, wasFull: false))
+    XCTAssertTrue(StorageFit.isFull(freeBytes: gb + gb / 10, wasFull: true))
+    XCTAssertFalse(StorageFit.isFull(freeBytes: gb + gb / 4, wasFull: true))
 
     XCTAssertEqual(StorageFit.duration(days: 1), "1 day")
     XCTAssertEqual(StorageFit.duration(days: 45), "1 month")
