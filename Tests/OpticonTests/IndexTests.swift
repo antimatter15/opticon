@@ -810,4 +810,28 @@ final class IdleCompactionTests: XCTestCase {
     let last = await FrameDecoder().image(segment: seg, index: 31)
     XCTAssertNotNil(last)
   }
+
+  /// A page's address is found by any part of it, however it is typed: with "www." or another
+  /// scheme the recorded one lacks, from the middle of a word, with a trailing slash.
+  func testAddressesAreFoundByAnyPart() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-url-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let id = try XCTUnwrap(db.insertFrame(
+      segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: 0, time: 1000,
+      context: AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Pull request",
+                          url: "https://github.com/antimatter15/opticon/pull/42?tab=files#diff-9")))
+    db.setText(frameID: id, boxes: [.init(text: "Files changed", rect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.05))])
+    for q in ["github.com", "www.github.com", "http://github.com/", "hub.com", "matter15", "com/anti",
+              "opticon/pull/42", "https://github.com/antimatter15/opticon/pull/42?tab=files#diff-9"] {
+      let hits = db.searchAll(q).hits
+      XCTAssertEqual(hits.count, 1, q)
+      XCTAssertTrue(hits.first?.matchedContext ?? false, q)
+      XCTAssertTrue(hits.first?.snippet.contains("antimatter15") ?? false, "\(q): the address is what's shown")
+    }
+    XCTAssertTrue(db.searchAll("gitlab.com/antimatter15").hits.isEmpty)
+    XCTAssertTrue(db.searchAll("100%_off").hits.isEmpty, "% and _ are not wildcards")
+    XCTAssertNil(TextDatabase.urlPart("two words"))
+  }
 }

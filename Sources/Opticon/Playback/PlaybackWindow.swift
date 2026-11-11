@@ -3388,6 +3388,9 @@ private struct SearchPanel: View {
                   text: $model.query)
           .disabled(model.deleting)
           .textFieldStyle(.plain)
+          // Said to hold something AutoFill has nothing for; left unsaid, macOS offers to fill in a
+          // verification code from Messages here.
+          .textContentType(.flightNumber)
           .font(.system(size: 15))
           .focused($focused)
           .onSubmit { model.submitSearchOrAsk() }

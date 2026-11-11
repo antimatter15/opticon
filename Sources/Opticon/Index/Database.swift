@@ -928,13 +928,15 @@ final class TextDatabase: @unchecked Sendable {
     if let reader { return reader.searchAll(raw, limit: limit) }
     let terms = Self.queryTerms(raw)
     guard let match = Self.ftsQuery(raw) else { return ([], []) }
+    let urlPart = Self.urlPart(raw)
     return queue.sync {
       let textIntervals = textIntervals(terms)
       let ctxFrames: [MatchInterval] = query("""
         SELECT f.time, f.segment_id FROM frames f
-        WHERE f.context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?)
+        WHERE f.context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?
+                               UNION SELECT id FROM contexts WHERE url LIKE ? ESCAPE '\\')
         ORDER BY f.time DESC LIMIT ?
-        """, [match, Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 0), segmentID: int64($0, 1), lineIDs: []) }
+        """, [match, urlPart.map(Self.likePattern), Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 0), segmentID: int64($0, 1), lineIDs: []) }
         .reversed()
 
       var hits: [SearchHit] = []
@@ -961,7 +963,8 @@ final class TextDatabase: @unchecked Sendable {
         // Already covered by a screen-text result.
         if textRanges.contains(where: { $0.overlaps(g.start...g.end) }) { continue }
         guard let frame = frameAt(segmentID: g.segmentID, time: g.end) else { continue }
-        let label = [frame.window, frame.url].compactMap { $0 }.first { s in terms.allSatisfy { s.lowercased().contains($0) } }
+        let label = frame.url.flatMap { u in urlPart.flatMap { u.lowercased().contains($0) ? u : nil } }
+          ?? [frame.window, frame.url].compactMap { $0 }.first { s in terms.allSatisfy { s.lowercased().contains($0) } }
           ?? frame.window ?? frame.url ?? frame.app ?? ""
         var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
                             app: frame.app, window: frame.window, url: frame.url,
@@ -1628,6 +1631,25 @@ final class TextDatabase: @unchecked Sendable {
     let words = queryTerms(raw)
     guard !words.isEmpty else { return nil }
     return words.map { "\"\($0)\"*" }.joined(separator: " ")  // (letters and digits only: nothing to escape)
+  }
+
+  /// What to look for anywhere inside a page's address, when the query is one unbroken piece
+  /// ("x.com/home", "www.github.com", part of a path): without the scheme, a leading "www." or a
+  /// trailing slash, which the address as recorded may not have. The index only finds whole words
+  /// from their start, and skips single letters.
+  static func urlPart(_ raw: String) -> String? {
+    var q = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !q.contains(where: \.isWhitespace) else { return nil }
+    if let scheme = q.range(of: "://") { q = String(q[scheme.upperBound...]) }
+    if q.hasPrefix("www.") { q.removeFirst(4) }
+    while q.hasSuffix("/") { q.removeLast() }
+    return q.count >= 3 ? q : nil
+  }
+
+  /// `text` anywhere, for LIKE with ESCAPE '\\'.
+  static func likePattern(_ text: String) -> String {
+    "%" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%")
+      .replacingOccurrences(of: "_", with: "\\_") + "%"
   }
 
   /// The words actually searched: single letters and digits are skipped (they match nearly
