@@ -330,9 +330,7 @@ struct AgentTaskCard: View {
   /// The latest thing the agent did; click the header for all of them.
   @ViewBuilder private var progress: some View {
     if !task.showsSteps, let step = task.latestStep {
-      StepRow(step: step, lines: 3)
-        .transition(.opacity)
-        .id(step.id)
+      StepTicker(step: step)
     }
   }
 
@@ -345,6 +343,33 @@ struct AgentTaskCard: View {
     }
     .defaultScrollAnchor(.bottom)
     .frame(maxHeight: 220)
+  }
+}
+
+/// A running task's latest step on one line that never changes height (longer steps end in "…"); each
+/// new step slides in from below, pushing the last one up.
+private struct StepTicker: View {
+  let step: AgentTask.Step
+
+  var body: some View {
+    ZStack(alignment: .leading) {
+      HStack(spacing: 6) {
+        Image(systemName: StepRow.symbol(step.kind)).font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(.tertiary).frame(width: 12)
+        Text(step.text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
+          .font(step.kind == .tool ? .system(size: 11, design: .monospaced) : .system(size: 12))
+          .italic(step.kind == .thinking)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .id(step.id)
+      .transition(.push(from: .bottom))
+    }
+    .frame(height: 16)
+    .clipped()
+    .animation(.easeOut(duration: 0.25), value: step.id)
   }
 }
 
@@ -365,8 +390,10 @@ private struct StepRow: View {
     }
   }
 
-  private var symbol: String {
-    switch step.kind {
+  private var symbol: String { Self.symbol(step.kind) }
+
+  static func symbol(_ kind: AgentTask.Step.Kind) -> String {
+    switch kind {
     case .thinking: return "brain"
     case .tool: return "terminal"
     case .text: return "text.bubble"
@@ -380,6 +407,8 @@ private struct StepRow: View {
 struct AgentAnswerView: View {
   let answer: AgentAnswer
   @ObservedObject var model: PlaybackModel
+  /// Taller answers scroll.
+  var maxHeight: CGFloat = 460
   @State private var contentHeight: CGFloat = 0
 
   /// Blocks, with runs of moments grouped into one row of thumbnails.
@@ -435,7 +464,7 @@ struct AgentAnswerView: View {
           .onChange(of: g.size.height) { _, h in contentHeight = h }
       })
     }
-    .frame(height: min(460, max(contentHeight, 1)))
+    .frame(height: min(maxHeight, max(contentHeight, 1)))
   }
 
   @ViewBuilder private func blockView(_ b: AgentAnswer.Block) -> some View {

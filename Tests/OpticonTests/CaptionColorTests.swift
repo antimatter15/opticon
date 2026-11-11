@@ -43,6 +43,25 @@ final class CaptionColorTests: XCTestCase {
     XCTAssertEqual(slots, Caption.speakerSlots(lines.reversed(), slots: CaptionText.speakerColors.count), "deterministic")
   }
 
+  /// A name colors every line it's on (given or suggested) alike, even across voice numbers: the color
+  /// its voice has most often. The microphone stays white.
+  func testNamesSetTheColor() {
+    let lines = [
+      Caption(start: 0, end: 1, text: "a", speaker: 1, speakerName: "Priya", speakerNameSource: .user),
+      Caption(start: 1, end: 2, text: "b", speaker: 1),
+      Caption(start: 2, end: 3, text: "c", speaker: 1),
+      Caption(start: 3, end: 4, text: "d", speaker: 5, speakerName: "Priya", speakerNameSource: .agent),
+      Caption(start: 4, end: 5, text: "e", source: .microphone, speakerName: "Me", speakerNameSource: .user),
+    ]
+    let names = SpeakerNames(lines)
+    let colors = SpeakerColors(slots: [1: 2, 5: 4], captions: lines, names: names)
+    XCTAssertEqual(colors.byName["Priya"], 2)
+    XCTAssertEqual(colors.color(for: lines[3], name: "Priya"), CaptionText.color(slot: 2), "the name's color, not voice 5's")
+    XCTAssertEqual(colors.color(for: lines[1], name: names.name(for: lines[1])?.name), CaptionText.color(slot: 2))
+    XCTAssertEqual(colors.color(for: lines[4], name: "Me"), .white)
+    XCTAssertEqual(colors.color(for: Caption(start: 6, end: 7, text: "f", speaker: 5), name: nil), CaptionText.color(slot: 4))
+  }
+
   func testSpeakersGetColorsAndUnknownIsWhite() {
     XCTAssertEqual(CaptionText.color(forSpeaker: nil), .white)
     XCTAssertNotEqual(CaptionText.color(forSpeaker: 7), CaptionText.color(forSpeaker: 8))

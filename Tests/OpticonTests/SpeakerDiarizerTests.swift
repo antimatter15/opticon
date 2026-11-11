@@ -222,35 +222,6 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertNil(back[0].speakerNameSource)
   }
 
-  /// A database from when refined text sat beside the original: it becomes the text (and searchable),
-  /// the original moving to `original_text`.
-  func testMigratesRefinedText() throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    do {
-      let db = try XCTUnwrap(TextDatabase(folder: dir))
-      db.addCaptions([Caption(start: 1, end: 2, text: "helo wrld"), Caption(start: 3, end: 4, text: "untouched")])
-    }
-    var handle: OpaquePointer?
-    sqlite3_open(dir.appendingPathComponent("opticon.sqlite").path, &handle)
-    func exec(_ sql: String) { XCTAssertEqual(sqlite3_exec(handle, sql, nil, nil, nil), SQLITE_OK, sql) }
-    exec("ALTER TABLE captions ADD COLUMN refined_text TEXT")
-    exec("UPDATE captions SET refined_text = 'Hello, world.' WHERE text = 'helo wrld'")
-    sqlite3_close(handle)
-    let db = try XCTUnwrap(TextDatabase(folder: dir))
-    let back = db.captions(from: 0, to: 10)
-    XCTAssertEqual(back.map(\.text), ["Hello, world.", "untouched"])
-    XCTAssertEqual(back.map(\.originalText), ["helo wrld", nil])
-    sqlite3_open(dir.appendingPathComponent("opticon.sqlite").path, &handle)
-    defer { sqlite3_close(handle) }
-    var stmt: OpaquePointer?
-    sqlite3_prepare_v2(handle, "SELECT (SELECT count(*) FROM captions_fts WHERE captions_fts MATCH 'world'), (SELECT count(*) FROM captions_fts WHERE captions_fts MATCH 'wrld'), (SELECT count(*) FROM pragma_table_info('captions') WHERE name = 'refined_text')", -1, &stmt, nil)
-    defer { sqlite3_finalize(stmt) }
-    XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
-    XCTAssertEqual([sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1), sqlite3_column_int(stmt, 2)], [1, 0, 0])
-  }
-
   /// Embeddings of either length survive the database; the speaker number does too.
   func testStoresSpeakerNumbers() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

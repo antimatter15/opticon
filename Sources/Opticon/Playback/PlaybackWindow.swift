@@ -189,6 +189,15 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var indexPending = 0
   /// Why indexing isn't running right now (battery, Low Power Mode, turned off), if it isn't.
   @Published private(set) var indexPausedReason: String?
+  /// The frame shown still needs a full-quality read (not read yet, or read fast on battery).
+  @Published private(set) var frameAwaitsFullRead = false
+
+  /// Why indexing is paused, as Playback says it: a power reason ("waiting for power", Low Power Mode)
+  /// only on frames that are waiting for it; others (text reading off) on every frame.
+  var shownPausedReason: String? {
+    guard let r = indexPausedReason else { return nil }
+    return r.localizedCaseInsensitiveContains("power") && !frameAwaitsFullRead ? nil : r
+  }
   @Published private(set) var indexETA: TimeInterval?
   var pausedReason: () -> String? = { nil }
   private var indexPoll: Task<Void, Never>?
@@ -215,12 +224,19 @@ final class PlaybackModel: ObservableObject {
 
   /// Transcribed speech from the Mac's audio on the day shown.
   @Published private(set) var dayCaptions: [Caption] = [] {
-    didSet { speakerNames = SpeakerNames(dayCaptions) }
+    didSet {
+      speakerNames = SpeakerNames(dayCaptions)
+      speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames)
+    }
   }
   /// Names for the day's speakers: given to lines, or suggested for others of the same voice.
   @Published private(set) var speakerNames = SpeakerNames()
   /// Each speaker's color (a slot in `CaptionText.speakerColors`), from their voice.
-  @Published private(set) var speakerSlots: [Int: Int] = [:]
+  @Published private(set) var speakerSlots: [Int: Int] = [:] {
+    didSet { speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames) }
+  }
+  /// Colors for the day's lines: by name where they have one (given or suggested), else by voice.
+  @Published private(set) var speakerColors = SpeakerColors()
 
   /// The transcript card is open around this moment (a caption was clicked).
   @Published var transcriptTime: TimeInterval? {
@@ -314,7 +330,8 @@ final class PlaybackModel: ObservableObject {
   /// capture (frames are seconds apart, so a line said in between still shows), newest last.
   var captionsNow: [Caption] {
     guard let t = currentTime?.timeIntervalSince1970 else { return [] }
-    return Array(dayCaptions.filter { $0.end >= t - 2.5 && $0.start <= t + 0.5 }.suffix(2))
+    // Consecutive lines by one speaker read as one (their name once), as in the transcript.
+    return Caption.mergedBySpeaker(Array(dayCaptions.filter { $0.end >= t - 2.5 && $0.start <= t + 0.5 }.suffix(2)))
   }
 
   /// Regions bookmarked on the frame shown (outlined on it).
@@ -823,12 +840,14 @@ final class PlaybackModel: ObservableObject {
     let frameImage = image
     overlayTask = Task { [weak self] in
       // Database lookups are quick; do them first so the app/URL chip updates right away.
-      let (ctx, lines) = await Task.detached(priority: .userInitiated) { () -> (AppContext?, [TextDatabase.TextBox]) in
+      let (ctx, lines, awaits) = await Task.detached(priority: .userInitiated) { () -> (AppContext?, [TextDatabase.TextBox], Bool) in
         (db.context(segmentPath: path, frameIndex: ref.index),
-         terms.isEmpty ? [] : db.boxes(segmentPath: path, frameIndex: ref.index))
+         terms.isEmpty ? [] : db.boxes(segmentPath: path, frameIndex: ref.index),
+         db.awaitsFullRead(segmentPath: path, frameIndex: ref.index) ?? false)
       }.value
       guard let self, !Task.isCancelled, self.position == pos else { return }
       self.context = ctx
+      self.frameAwaitsFullRead = awaits
       guard !terms.isEmpty else {
         self.highlights = []
         return
@@ -1865,7 +1884,7 @@ struct PlaybackView: View {
                   model.hits.isEmpty || model.query.isEmpty
                     || model.selectedHit.map { model.hits.indices.contains($0) && model.hits[$0].fromCaption } == true
                 {
-                  CaptionsView(lines: model.captionsNow, terms: TextDatabase.queryTerms(model.query), slots: model.speakerSlots,
+                  CaptionsView(lines: model.captionsNow, terms: TextDatabase.queryTerms(model.query), colors: model.speakerColors,
                                names: model.speakerNames) { c in
                     withAnimation(.easeOut(duration: 0.15)) { model.transcriptTime = c.start }
                   }
@@ -2404,8 +2423,8 @@ private struct CaptionsView: View {
   let lines: [Caption]
   /// Search words to pick out in the captions.
   var terms: [String] = []
-  /// Each speaker's color slot (`PlaybackModel.speakerSlots`).
-  var slots: [Int: Int] = [:]
+  /// Speakers' colors (`PlaybackModel.speakerColors`).
+  var colors = SpeakerColors()
   /// Speakers' names (given or suggested).
   var names = SpeakerNames()
   /// A line was clicked: open the full transcript there.
@@ -2415,11 +2434,11 @@ private struct CaptionsView: View {
   var body: some View {
     VStack(spacing: 2) {
       ForEach(lines) { c in
-        CaptionText.line(c, terms: terms, slots: slots, name: names.name(for: c))
+        CaptionText.line(c, terms: terms, colors: colors, name: names.name(for: c))
           .font(.system(size: 17, weight: .medium))
           .foregroundStyle(.white)
           .multilineTextAlignment(.center)
-          .lineLimit(2)
+          .lineLimit(3)
           .onTapGesture { open?(c) }
       }
     }
@@ -2433,24 +2452,55 @@ private struct CaptionsView: View {
   }
 }
 
+/// The colors of a day's speakers: lines with a name (given or suggested) take that name's color, so
+/// a name looks the same everywhere, even across voice numbers; others take their voice's
+/// (`Caption.speakerSlots`). A name's color is the one its voice has on most of its lines.
+struct SpeakerColors: Equatable {
+  var bySpeaker: [Int: Int] = [:]
+  var byName: [String: Int] = [:]
+
+  init() {}
+
+  init(slots: [Int: Int], captions: [Caption], names: SpeakerNames) {
+    bySpeaker = slots
+    var votes: [String: [Int: Int]] = [:]
+    for c in captions where c.source == .system {
+      guard let s = c.speaker, let n = names.name(for: c)?.name else { continue }
+      let slot = slots[s] ?? CaptionText.fallbackSlot(s)
+      votes[n, default: [:]][slot, default: 0] += 1
+    }
+    byName = votes.mapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }!.key }
+  }
+
+  /// White for the microphone (the user) and unknown speakers.
+  func color(for c: Caption, name: String?) -> Color {
+    guard c.source == .system else { return .white }
+    if let name, let slot = byName[name] { return CaptionText.color(slot: slot) }
+    return CaptionText.color(forSpeaker: c.speaker, slots: bySpeaker)
+  }
+}
+
 /// Caption text in its speaker's color, with search words picked out.
 enum CaptionText {
   /// Your side of a meeting: a mic, in white. What the Mac played: no icon, in the speaker's color
   /// (white when the speaker isn't known). With a `name`, it comes first ("Priya: …"): solid when the
   /// user gave it, faded when it's suggested (or an agent's guess). Refined text replaces the original.
-  static func line(_ c: Caption, terms: [String], slots: [Int: Int] = [:], name: (name: String, kind: SpeakerNames.Kind)? = nil) -> Text {
-    let color = c.source == .microphone ? Color.white : color(forSpeaker: c.speaker, slots: slots)
+  /// `showsName` false: the name only sets the color (the transcript shows names in a column of their own).
+  static func line(_ c: Caption, terms: [String], colors: SpeakerColors = SpeakerColors(),
+                   name: (name: String, kind: SpeakerNames.Kind)? = nil, showsName: Bool = true) -> Text {
+    let color = colors.color(for: c, name: name?.name)
     var out = Text("")
     if c.source == .microphone {
       out = Text(Image(systemName: "mic.fill")).foregroundColor(Color.white.opacity(0.7)) + Text(" ")
     }
-    if let name { out = out + label(name.name, kind: name.kind, color: color) + Text(" ") }
+    if let name, showsName { out = out + label(name.name, kind: name.kind, color: color) + Text(" ") }
     return out + highlighted(c.text, terms: terms, color: color)
   }
 
-  /// A speaker's name as it leads their line: bold, faded unless the user gave it.
-  static func label(_ name: String, kind: SpeakerNames.Kind, color: Color) -> Text {
-    Text(name + ":").bold().foregroundColor(kind == .user ? color : color.opacity(0.5))
+  /// A speaker's name as it leads their line ("Priya:"; in the transcript's names column, without the
+  /// colon): bold, faded unless the user gave it.
+  static func label(_ name: String, kind: SpeakerNames.Kind, color: Color, colon: Bool = true) -> Text {
+    Text(colon ? name + ":" : name).bold().foregroundColor(kind == .user ? color : color.opacity(0.5))
   }
 
   /// Light tints that stay readable on the captions' dark backing even over a white frame (WCAG AA,
@@ -2467,8 +2517,15 @@ enum CaptionText {
   /// A speaker's color: their slot from their voice (`Caption.speakerSlots`), else one from their number.
   static func color(forSpeaker speaker: Int?, slots: [Int: Int] = [:]) -> Color {
     guard let speaker else { return .white }
-    let n = speakerColors.count
-    let c = speakerColors[slots[speaker].map { $0 % n } ?? ((speaker % n) + n) % n]
+    return color(slot: slots[speaker] ?? fallbackSlot(speaker))
+  }
+
+  static func fallbackSlot(_ speaker: Int) -> Int {
+    ((speaker % speakerColors.count) + speakerColors.count) % speakerColors.count
+  }
+
+  static func color(slot: Int) -> Color {
+    let c = speakerColors[slot % speakerColors.count]
     return Color(.sRGB, red: c.r, green: c.g, blue: c.b)
   }
 
@@ -2517,7 +2574,7 @@ private struct TranscriptCard: View {
   private var nameWidth: CGFloat {
     let font = NSFont.boldSystemFont(ofSize: 14)
     let widest = lines.compactMap { model.speakerNames.name(for: $0)?.name }
-      .map { ($0 + ":" as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+      .map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
     return min(170, max(46, ceil(widest) + 2))
   }
 
@@ -2556,32 +2613,45 @@ private struct TranscriptCard: View {
   @State private var naming: String?
 
   /// The speaker's name before a line, or "Name…" while the pointer is over an unnamed one: click to
-  /// name them. A name the user gave is solid; a suggested one (same voice) is faded.
+  /// name them, right there (a popover would point at the wrong place once the line scrolls). A name the
+  /// user gave is solid; a suggested one (same voice) is faded.
   @ViewBuilder private func nameButton(_ c: Caption) -> some View {
     let name = model.speakerNames.name(for: c)
-    let color = c.source == .microphone ? Color.white : CaptionText.color(forSpeaker: c.speaker, slots: model.speakerSlots)
     Button { naming = c.id } label: {
       if let name {
-        CaptionText.label(name.name, kind: name.kind, color: color).font(.system(size: 14))
+        CaptionText.label(name.name, kind: name.kind, color: model.speakerColors.color(for: c, name: name.name), colon: false)
+          .font(.system(size: 14))
           .fixedSize(horizontal: false, vertical: true)
       } else {
         Text("Name…").font(.system(size: 12)).foregroundStyle(.secondary)
-          .opacity(hovered == c.id || naming == c.id ? 1 : 0)
+          .opacity(hovered == c.id ? 1 : 0)
       }
     }
     .buttonStyle(.plain)
+    .opacity(naming == c.id ? 0 : 1)
     .help(name.map { $0.kind == .user ? "\($0.name) (named by you). Click to change." : "Probably \($0.name) (same voice). Click to confirm or change." }
           ?? "Name this speaker")
-    .popover(isPresented: Binding(get: { naming == c.id }, set: { if !$0, naming == c.id { naming = nil } })) {
-      SpeakerNameEditor(initial: name?.name ?? "", isGiven: name?.kind == .user, known: model.speakerNames.all) { new in
+  }
+
+  /// The panel for naming a line's speaker, over its name.
+  private func nameEditor(_ c: Caption) -> some View {
+    let name = model.speakerNames.name(for: c)
+    return SpeakerNameEditor(initial: name?.name ?? "", isGiven: name?.kind == .user, known: model.speakerNames.all) { new in
+      if let new {
         // Picked lines including this one: name them all; else just this line.
         let rows = model.transcriptSelection.contains(c.id) && model.transcriptSelection.count > 1
           ? lines.filter { model.transcriptSelection.contains($0.id) }.flatMap(\.rowIDs) : c.rowIDs
-        model.nameSpeaker(new, rows: rows)
-        naming = nil
+        model.nameSpeaker(new.name, rows: rows)
       }
+      naming = nil
     }
+    .frame(width: 220)
+    .padding(8)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.17)))
+    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.12)))
+    .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
   }
+
   /// Each shown row's frame in the list (for dragging over lines to pick them).
   @State private var rowFrames: [String: CGRect] = [:]
   /// A drag over the lines: the line it started on, and the lines picked before it (kept with ⌘).
@@ -2615,6 +2685,9 @@ private struct TranscriptCard: View {
     f.dateFormat = "h:mm:ss a"
     return f
   }()
+  /// The lines' or summary's height when there are both (the card's most, less its header).
+  private static let tabbedHeight: CGFloat = 460
+
   private static let range: DateFormatter = {
     let f = DateFormatter()
     f.dateFormat = "MMM d, h:mm a"
@@ -2654,8 +2727,12 @@ private struct TranscriptCard: View {
         Text(error).font(.caption).foregroundStyle(.orange).padding(.horizontal, 16).padding(.bottom, 8)
       }
       Divider()
+      // With a summary, both tabs get the same height, so switching between them doesn't move the card.
+      let tabbed = refineTask?.answer.map { !$0.blocks.isEmpty } ?? false
       if model.transcriptTab == .summary, let answer = refineTask?.answer {
-        AgentAnswerView(answer: answer, model: model).padding(16)
+        AgentAnswerView(answer: answer, model: model, maxHeight: Self.tabbedHeight - 28)
+          .padding(.horizontal, 16).padding(.vertical, 14)
+          .frame(height: Self.tabbedHeight, alignment: .top)
       } else {
       ScrollViewReader { proxy in
         ScrollView {
@@ -2663,6 +2740,7 @@ private struct TranscriptCard: View {
             ForEach(lines) { c in
               row(c, terms: terms, isNow: c.id == current)
                 .id(c.id)
+                .zIndex(naming == c.id ? 1 : 0)
                 .background(GeometryReader { g in
                   Color.clear.preference(key: RowFrames.self, value: [c.id: g.frame(in: .named("transcriptLines"))])
                 })
@@ -2694,6 +2772,7 @@ private struct TranscriptCard: View {
           }
         }
       }
+      .frame(height: tabbed ? Self.tabbedHeight : nil)
       }
     }
     .frame(width: 640)
@@ -2711,12 +2790,17 @@ private struct TranscriptCard: View {
         .frame(width: 78, alignment: .trailing)
       nameButton(c)
         .frame(width: nameWidth, alignment: .leading)
-      CaptionText.line(c, terms: terms, slots: model.speakerSlots)
+      CaptionText.line(c, terms: terms, colors: model.speakerColors, name: model.speakerNames.name(for: c), showsName: false)
         .font(.system(size: 14))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     .onHover { if $0 { hovered = c.id } else if hovered == c.id { hovered = nil } }
     .padding(.horizontal, 16).padding(.vertical, 6)
+    // Naming: a small panel over the name and the text beside it (on top of the row, which doesn't move),
+    // lined up with the names column (row padding, time column, spacing).
+    .overlay(alignment: .topLeading) {
+      if naming == c.id { nameEditor(c).padding(.leading, 16 + 78 + 12 - 8) }
+    }
     .background(model.transcriptSelection.contains(c.id) ? Color.accentColor.opacity(0.4)
                 : isNow ? Color.white.opacity(0.1) : Color.clear)
     .contentShape(Rectangle())
@@ -2750,42 +2834,39 @@ private struct TranscriptCard: View {
   }
 }
 
-/// Names the speaker of a transcript line: type a name (or pick one already used), or remove it.
+/// Names the speaker of a transcript line, in place: type a name (Return), pick one already used, or
+/// remove it; Esc cancels. `apply` gets the new name (nil inside: remove it), or nil to cancel.
 private struct SpeakerNameEditor: View {
+  struct Choice { let name: String? }
   let initial: String
   /// The line's name was given by the user (so it can be removed).
   let isGiven: Bool
   let known: [String]
-  let apply: (String?) -> Void
+  let apply: (Choice?) -> Void
   @State private var text = ""
   @FocusState private var focused: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Who's speaking?").font(.headline)
+    VStack(alignment: .leading, spacing: 4) {
       TextField("Name", text: $text)
         .textFieldStyle(.roundedBorder)
-        .frame(width: 220)
+        .font(.system(size: 13))
         .focused($focused)
-        .onSubmit { if !text.trimmingCharacters(in: .whitespaces).isEmpty { apply(text) } }
-      let others = known.filter { $0 != text && (text.isEmpty || $0.localizedCaseInsensitiveContains(text)) }.prefix(6)
-      if !others.isEmpty {
-        VStack(alignment: .leading, spacing: 2) {
-          ForEach(Array(others), id: \.self) { n in
-            Button(n) { apply(n) }.buttonStyle(.plain).padding(.vertical, 2)
-          }
+        .onSubmit {
+          let t = text.trimmingCharacters(in: .whitespaces)
+          apply(t.isEmpty ? (isGiven ? Choice(name: nil) : nil) : Choice(name: t))
         }
+        .onExitCommand { apply(nil) }
+      let others = known.filter { $0 != text && (text.isEmpty || $0.localizedCaseInsensitiveContains(text)) }.prefix(5)
+      ForEach(Array(others), id: \.self) { n in
+        Button(n) { apply(Choice(name: n)) }.buttonStyle(.plain).font(.system(size: 12))
       }
-      HStack {
-        if isGiven { Button("Remove Name") { apply(nil) } }
-        Spacer()
-        Button("Name") { apply(text) }
-          .keyboardShortcut(.defaultAction)
-          .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+      HStack(spacing: 10) {
+        if isGiven { Button("Remove") { apply(Choice(name: nil)) }.buttonStyle(.plain) }
+        Button("Cancel") { apply(nil) }.buttonStyle(.plain)
       }
-      Text("Other lines in this voice will suggest the name.").font(.caption).foregroundStyle(.secondary)
+      .font(.system(size: 11)).foregroundStyle(.secondary)
     }
-    .padding(12)
     .onAppear {
       text = initial
       focused = true
@@ -3025,7 +3106,7 @@ private struct IndexingIndicator: View {
       ZStack {
         Circle().stroke(Color.white.opacity(0.15), lineWidth: 2.5)
         Circle().trim(from: 0, to: model.indexFraction)
-          .stroke(model.indexPausedReason == nil ? Color.accentColor : Color.orange,
+          .stroke(model.shownPausedReason == nil ? Color.accentColor : Color.orange,
                   style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
           .rotationEffect(.degrees(-90))
           .animation(.easeOut(duration: 0.4), value: model.indexFraction)
@@ -3035,11 +3116,14 @@ private struct IndexingIndicator: View {
     .help(help)
   }
 
-  private var percent: String { "\(Int((model.indexFraction * 100).rounded(.down)))%" }
-
+  /// "1,234 Pending" (frames whose text isn't read at full quality yet); on a frame waiting for power,
+  /// "Low Power OCR · 1,234 Pending".
   private var label: String {
-    let progress = "Indexing \(percent)"
-    if let reason = model.indexPausedReason { return "\(reason.prefix(1).uppercased() + reason.dropFirst()) · \(progress)" }
+    let progress = "\(model.indexPending.formatted()) Pending"
+    if let reason = model.shownPausedReason {
+      let r = reason.localizedCaseInsensitiveContains("power") ? "Low Power OCR" : reason.prefix(1).uppercased() + reason.dropFirst()
+      return "\(r) · \(progress)"
+    }
     if let eta = model.indexETA { return "\(Self.duration(eta)) left · \(progress)" }
     return progress
   }
@@ -3047,7 +3131,7 @@ private struct IndexingIndicator: View {
   private var help: String {
     let done = model.indexTotal - model.indexPending
     var s = "Text indexed for \(done.formatted()) of \(model.indexTotal.formatted()) frames."
-    if let r = model.indexPausedReason { s += " \(r)." }
+    if let r = model.shownPausedReason { s += " \(r)." }
     if !model.query.isEmpty { s += " Results may be incomplete until indexing finishes." }
     return s
   }

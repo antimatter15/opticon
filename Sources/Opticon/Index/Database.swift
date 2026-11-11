@@ -287,7 +287,6 @@ final class TextDatabase: @unchecked Sendable {
       """) && addColumnIfMissing("captions", "embedding", "BLOB") && addColumnIfMissing("captions", "speaker", "INTEGER")
       && addColumnIfMissing("captions", "speaker_name", "TEXT") && addColumnIfMissing("captions", "speaker_name_source", "TEXT")
       && addColumnIfMissing("captions", "original_text", "TEXT") && addColumnIfMissing("captions", "refine_task", "TEXT")
-      && moveRefinedText()
       && addColumnIfMissing("contexts", "document", "TEXT")
       // The front window's bounds in the frame (normalized, top-left origin; outside 0–1 = another display).
       && addColumnIfMissing("frames", "win_x", "REAL") && addColumnIfMissing("frames", "win_y", "REAL")
@@ -296,19 +295,6 @@ final class TextDatabase: @unchecked Sendable {
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
-  }
-
-  /// Refined text used to be kept beside the original (`captions.refined_text`); now it's the text itself
-  /// (so search finds it) and the original moves to `original_text`. Search follows (`captions_au`).
-  private func moveRefinedText() -> Bool {
-    let has = query("SELECT 1 FROM pragma_table_info('captions') WHERE name = 'refined_text'", []) { _ in true }.first ?? false
-    guard has else { return true }
-    return exec("""
-      BEGIN;
-      UPDATE captions SET original_text = text, text = refined_text WHERE refined_text IS NOT NULL;
-      ALTER TABLE captions DROP COLUMN refined_text;
-      COMMIT;
-      """)
   }
 
   /// `captions.engine`; every line from before it was kept came from SFSpeechRecognizer (the only
@@ -964,6 +950,17 @@ final class TextDatabase: @unchecked Sendable {
 
   /// When the query was on screen (text or context), for timeline markers.
   /// Every line on screen at a frame, for highlighting and inference.
+  /// Whether a frame's text still needs a full-quality read: not read yet (`ocr_state` 0), or read fast on
+  /// battery (3). Nil if the frame isn't known.
+  func awaitsFullRead(segmentPath: String, frameIndex: Int) -> Bool? {
+    if let reader { return reader.awaitsFullRead(segmentPath: segmentPath, frameIndex: frameIndex) }
+    return queue.sync {
+      queryOne("""
+        SELECT f.ocr_state FROM frames f JOIN segments s ON s.id = f.segment_id WHERE s.path = ? AND f.frame_index = ?
+        """, [segmentPath, frameIndex]) { int64($0, 0) == 0 || int64($0, 0) == 3 }
+    }
+  }
+
   func boxes(segmentPath: String, frameIndex: Int) -> [TextBox] {
     if let reader { return reader.boxes(segmentPath: segmentPath, frameIndex: frameIndex) }
     return queue.sync {
