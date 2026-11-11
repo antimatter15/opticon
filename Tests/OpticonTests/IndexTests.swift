@@ -900,4 +900,34 @@ final class IdleCompactionTests: XCTestCase {
     XCTAssertTrue(db.searchAll("100%_off").hits.isEmpty, "% and _ are not wildcards")
     XCTAssertNil(TextDatabase.urlPart("two words"))
   }
+
+  /// Searching for a site's address lists the times that site was open first, ahead of newer pages that
+  /// only mention it or have it inside a longer address.
+  func testASiteSearchFavorsThatSite() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-site-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    func page(_ index: Int, _ time: Double, _ url: String, text: String) throws {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: index, time: time,
+                                            context: AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Page", url: url)))
+      db.setText(frameID: id, boxes: [.init(text: text, rect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.05))])
+    }
+    try page(0, 1000, "https://www.ups.com/track?loc=en_US", text: "Track a package")
+    try page(1, 2000, "https://startups.com/library", text: "Founders")              // "ups.com" inside a longer host
+    try page(2, 3000, "https://mail.example.com/inbox", text: "Your parcel: ups.com")  // only mentions it
+
+    let hits = db.searchAll("ups.com").hits
+    XCTAssertEqual(hits.count, 3)
+    XCTAssertEqual(hits.first?.url, "https://www.ups.com/track?loc=en_US", "the site itself comes first, though it's the oldest")
+    XCTAssertEqual(hits.map(\.onSearchedSite), [true, false, false])
+    XCTAssertEqual(hits.dropFirst().map(\.time), [3000, 2000], "the rest newest first")
+
+    XCTAssertTrue(TextDatabase.isOnSite("https://tracking.ups.com/x", "ups.com"))
+    XCTAssertTrue(TextDatabase.isOnSite("https://www.ups.com/track/now", "ups.com/track"))
+    XCTAssertFalse(TextDatabase.isOnSite("https://www.ups.com/ship", "ups.com/track"))
+    XCTAssertFalse(TextDatabase.isOnSite("https://groups.com/", "ups.com"))
+    // (A plain word isn't an address: nothing is favored.)
+    XCTAssertFalse(db.searchAll("package").hits.contains(where: \.onSearchedSite))
+  }
 }

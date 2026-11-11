@@ -309,8 +309,9 @@ final class PlaybackModel: ObservableObject {
   /// Opens the transcript at `time` (the frame there too), on its lines.
   func openTranscript(at time: TimeInterval) {
     seek(toTime: time + 0.5)
-    transcriptTime = time
     transcriptTab = .transcript
+    // (The card fades in, as it does when opened from a caption; the frame behind it just changes.)
+    withAnimation(.easeOut(duration: 0.25)) { transcriptTime = time }
   }
   /// Lines picked in the transcript card (`Caption.id`s), for ⌘C.
   @Published var transcriptSelection: Set<String> = []
@@ -2255,6 +2256,7 @@ struct PlaybackView: View {
 
       if let t = model.transcriptTime {
         Color.black.opacity(0.35).ignoresSafeArea()
+          .transition(.opacity)
           .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.transcriptTime = nil } }
         TranscriptCard(model: model, lines: model.transcriptLines, focus: t)
           .transition(.opacity.combined(with: .scale(scale: 0.98)))
@@ -2997,7 +2999,8 @@ private struct TranscriptCard: View {
 
   /// Refine (an agent cleans up the text and names the speakers) while nothing here is refined, and its
   /// progress while it runs; Transcript/Summary once it's done.
-  @ViewBuilder private var refineControls: some View {
+  /// Transcript or Summary, once there's a summary (a refined transcript's).
+  @ViewBuilder private var tabPicker: some View {
     if let answer = refineTask?.answer, !answer.blocks.isEmpty {
       Picker("", selection: $model.transcriptTab) {
         Text("Transcript").tag(PlaybackModel.TranscriptTab.transcript)
@@ -3007,6 +3010,15 @@ private struct TranscriptCard: View {
       .labelsHidden()
       .fixedSize()
     }
+  }
+
+  /// The summary, when its tab is the one showing.
+  private var summaryShown: AgentAnswer? {
+    guard model.transcriptTab == .summary, let answer = refineTask?.answer, !answer.blocks.isEmpty else { return nil }
+    return answer
+  }
+
+  @ViewBuilder private var refineControls: some View {
     if lines.contains(where: { $0.rowIDs.contains(where: refinements.refining.contains) }) {
       HStack(spacing: 4) {
         ProgressView().controlSize(.small)
@@ -3118,17 +3130,26 @@ private struct TranscriptCard: View {
         }
         Spacer()
         refineControls
+        // On the Summary tab the button copies the summary, whatever lines are picked in the transcript.
         Button {
-          model.copyTranscript(all: model.transcriptSelection.isEmpty)
+          if let summary = summaryShown {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(summary.plainText, forType: .string)
+          } else {
+            model.copyTranscript(all: model.transcriptSelection.isEmpty)
+          }
         } label: {
-          Label(model.transcriptSelection.isEmpty ? "Copy All" : model.transcriptSelection.count == 1 ? "Copy Line" : "Copy \(model.transcriptSelection.count) Lines",
+          Label(summaryShown != nil ? "Copy Summary"
+                : model.transcriptSelection.isEmpty ? "Copy All" : model.transcriptSelection.count == 1 ? "Copy Line" : "Copy \(model.transcriptSelection.count) Lines",
                 systemImage: "doc.on.doc")
             .font(.callout)
         }
         .buttonStyle(.borderless)
-        .help(model.transcriptSelection.isEmpty
+        .help(summaryShown != nil ? "Copy the summary"
+              : model.transcriptSelection.isEmpty
               ? "Copy the whole transcript. Click a line to pick it, drag over lines or ⇧-click for a range, ⌘-click to add or remove lines, ⌘A for all."
               : "Copy the picked lines (⌘C)")
+        tabPicker
         Button { model.transcriptTime = nil } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)) }
           .buttonStyle(.plain)
           .help("Close (Esc)")

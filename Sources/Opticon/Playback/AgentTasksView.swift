@@ -298,7 +298,8 @@ struct AgentTaskCard: View {
     switch task.state {
     case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
     case .running: ProgressView().controlSize(.small).scaleEffect(0.8)
-    case .done: Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+    // (A finished transcript is marked as speech, not as an answer.)
+    case .done: Image(systemName: task.transcript != nil ? "waveform" : "sparkles").foregroundStyle(Color.accentColor)
     case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
     case .cancelled: Image(systemName: "stop.circle").foregroundStyle(.secondary)
     }

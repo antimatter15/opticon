@@ -70,6 +70,8 @@ final class TextDatabase: @unchecked Sendable {
     /// years ago") in place of a time.
     var prologue: Double? = nil
     var when: String? = nil
+    /// The query was a site's address ("ups.com") and this frame was on that very site: listed first.
+    var onSearchedSite = false
     var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)#\(prologue ?? -1)" }
   }
 
@@ -1005,12 +1007,19 @@ final class TextDatabase: @unchecked Sendable {
         hits.append(hit)
       }
 
+      // A search for a site's address favors the times that site itself was open, over pages that
+      // merely show its name or have it inside a longer address ("groups.com" for "ups.com").
+      if let site = urlPart, site.contains(".") {
+        for n in hits.indices { hits[n].onSearchedSite = Self.isOnSite(hits[n].url, site) }
+      }
       var seen = Set<String>()
-      // Matches in bookmarked regions first (they sit next to the search bar), then the rest,
-      // each newest first.
+      // Matches in bookmarked regions first (they sit next to the search bar), then the searched site's
+      // own pages, then the rest, each newest first.
       let deduped = Array(hits.sorted { a, b in
         let am = a.bookmarkTime != nil, bm = b.bookmarkTime != nil
-        return am != bm ? am : a.time > b.time
+        if am != bm { return am }
+        if a.onSearchedSite != b.onSearchedSite { return a.onSearchedSite }
+        return a.time > b.time
       }.filter { seen.insert($0.id).inserted }.prefix(limit))
       let ranges = group(textIntervals + ctxFrames + captionIntervals, gap: 5).map { $0.start...$0.end }
       return (deduped, ranges)
@@ -1660,6 +1669,21 @@ final class TextDatabase: @unchecked Sendable {
     if q.hasPrefix("www.") { q.removeFirst(4) }
     while q.hasSuffix("/") { q.removeLast() }
     return q.count >= 3 ? q : nil
+  }
+
+  /// Whether the page at `url` is on the site (and under the path, if any) that `part` names: its host
+  /// is that one or a subdomain of it ("ups.com": ups.com, www.ups.com, tracking.ups.com; not groups.com).
+  static func isOnSite(_ url: String?, _ part: String) -> Bool {
+    guard var u = url?.lowercased(), !u.isEmpty else { return false }
+    if let scheme = u.range(of: "://") { u = String(u[scheme.upperBound...]) }
+    let hostEnd = u.firstIndex { "/?#".contains($0) } ?? u.endIndex
+    var host = String(u[..<hostEnd])
+    if let port = host.firstIndex(of: ":") { host = String(host[..<port]) }
+    let rest = String(u[hostEnd...])
+    let slash = part.firstIndex(of: "/") ?? part.endIndex
+    let site = String(part[..<slash]), path = String(part[slash...])
+    guard host == site || host.hasSuffix("." + site) else { return false }
+    return path.isEmpty || rest.hasPrefix(path)
   }
 
   /// `text` anywhere, for LIKE with ESCAPE '\\'.
