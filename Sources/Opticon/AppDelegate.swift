@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     audioCaptions.store = { [indexBox] lines in
       DispatchQueue.global(qos: .utility).async { indexBox.indexer?.db.addCaptions(lines) }
     }
+    audioCaptions.storedCaptions = { [indexBox] from, to in indexBox.indexer?.db.captions(from: from, to: to) }
     audioCaptions.start()
     playback.onVisibilityChange = { [weak self] visible in
       self?.controller.playbackActive = visible

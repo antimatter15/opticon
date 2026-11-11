@@ -374,12 +374,14 @@ enum AgentSkill {
     Newer lines are split where the speaker changes, and `captions.speaker` numbers the voice: lines with the
     same number (and source) were matched to the same voice while Opticon listened. Start from it. The numbers
     are matched automatically and can be wrong: one person can get two numbers (their audio changed, or after a
-    long gap: a voice not heard for 30 minutes gets a new number), and two similar voices can share one.
+    long gap: a voice not heard for 30 minutes needs a closer match to get its number back, and after a day it
+    always gets a new one), and two similar voices can share one.
 
     `captions.embedding` is the line's voice fingerprint, unit-length little-endian float32, so the dot product
     of two is their cosine similarity. Lines with a `speaker` have 128 numbers (pyannote community-1 WeSpeaker
-    embeddings after its PLDA transform): same voice is typically > 0.6, different < 0.45. Older lines have 256
-    (raw WeSpeaker ResNet34-LM; NULL under 0.5 s): same voice > 0.5, different < 0.3. Never compare embeddings of
+    embeddings after its PLDA transform): same voice is typically > 0.8, but different voices can reach 0.75 in
+    real audio (videos, calls); subtracting the mean of the stretch's embeddings first separates them much
+    better. Older lines have 256 (raw WeSpeaker ResNet34-LM; NULL under 0.5 s): same voice > 0.5, different < 0.3. Never compare embeddings of
     different lengths. Use them to check or merge speaker numbers, to group older lines, or to find where a known
     voice spoke (here, lines of one length):
     ```python

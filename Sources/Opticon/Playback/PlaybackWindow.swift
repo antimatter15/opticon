@@ -215,9 +215,34 @@ final class PlaybackModel: ObservableObject {
 
   /// Transcribed speech from the Mac's audio on the day shown.
   @Published private(set) var dayCaptions: [Caption] = []
+  /// Each speaker's color (a slot in `CaptionText.speakerColors`), from their voice.
+  @Published private(set) var speakerSlots: [Int: Int] = [:]
 
   /// The transcript card is open around this moment (a caption was clicked).
-  @Published var transcriptTime: TimeInterval?
+  @Published var transcriptTime: TimeInterval? {
+    didSet { if transcriptTime != oldValue { transcriptSelection = [] } }
+  }
+  /// Lines picked in the transcript card (`Caption.id`s), for ⌘C.
+  @Published var transcriptSelection: Set<String> = []
+
+  /// The transcript card's lines (consecutive lines by the same speaker shown as one).
+  var transcriptLines: [Caption] {
+    transcriptTime.map { Caption.mergedBySpeaker(transcript(around: $0)) } ?? []
+  }
+
+  /// Copies the transcript's selected lines (or, with `all`, every line). False if there was nothing to copy.
+  @discardableResult
+  func copyTranscript(all: Bool = false) -> Bool {
+    let lines = transcriptLines
+    let picked = all ? lines : lines.filter { transcriptSelection.contains($0.id) }
+    guard !picked.isEmpty else { return false }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(Caption.transcriptText(picked, numberingFrom: lines), forType: .string)
+    return true
+  }
+
+  func selectAllTranscript() { transcriptSelection = Set(transcriptLines.map(\.id)) }
   /// Where the user dragged the search bar, from its usual place. The model is made fresh each time
   /// Playback opens, so the bar always starts back in its usual place.
   @Published var searchOffset: CGSize = .zero
@@ -1153,10 +1178,13 @@ final class PlaybackModel: ObservableObject {
         let samples = db.appSamples(from: lo - pad, to: hi + pad)
         let (r, _) = PlaybackModel.buildRuns(samples)
         let (_, l) = PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi })
-        return (r, l, db.bookmarks(from: lo - pad, to: hi + pad), db.idlePeriods(from: lo - pad, to: hi + pad), db.captions(from: lo, to: hi))
+        let captions = db.captions(from: lo, to: hi)
+        return (r, l, db.bookmarks(from: lo - pad, to: hi + pad), db.idlePeriods(from: lo - pad, to: hi + pad),
+                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count)))
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
-      self.dayCaptions = captions
+      self.dayCaptions = captions.0
+      self.speakerSlots = captions.1
       self.dayBookmarks = marks
       self.dayIdle = idle
       self.dayRuns = runs
@@ -1341,7 +1369,7 @@ final class PlaybackPanel: NSPanel {
   /// text instead. When there's nothing of Playback's to act on, onKey declines and the field copies.
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     if event.type == .keyDown, event.modifierFlags.contains(.command),
-      ["c", "s", "b", "f"].contains(event.charactersIgnoringModifiers?.lowercased() ?? ""),
+      ["c", "s", "b", "f", "a", "k"].contains(event.charactersIgnoringModifiers?.lowercased() ?? ""),
       onKey?(event) == true
     {
       return true
@@ -1537,6 +1565,14 @@ final class PlaybackController: NSObject, NSWindowDelegate {
           model.pendingDeleteRange = nil
         }
         return true
+      }
+      // The transcript is open: ⌘C copies its picked lines, ⌘A picks them all.
+      if model.transcriptTime != nil, e.modifierFlags.contains(.command), !e.modifierFlags.contains(.shift) {
+        switch e.charactersIgnoringModifiers?.lowercased() {
+        case "c": if model.copyTranscript() { return true }
+        case "a": model.selectAllTranscript(); return true
+        default: break
+        }
       }
       if model.transcriptTime != nil, e.keyCode == 53 {
         model.transcriptTime = nil
@@ -1769,7 +1805,7 @@ struct PlaybackView: View {
                   model.hits.isEmpty || model.query.isEmpty
                     || model.selectedHit.map { model.hits.indices.contains($0) && model.hits[$0].fromCaption } == true
                 {
-                  CaptionsView(lines: model.captionsNow, terms: TextDatabase.queryTerms(model.query)) { c in
+                  CaptionsView(lines: model.captionsNow, terms: TextDatabase.queryTerms(model.query), slots: model.speakerSlots) { c in
                     withAnimation(.easeOut(duration: 0.15)) { model.transcriptTime = c.start }
                   }
                   // Above the suggestion pills when they're showing (they float just over the search bar).
@@ -1825,7 +1861,7 @@ struct PlaybackView: View {
       if let t = model.transcriptTime {
         Color.black.opacity(0.35).ignoresSafeArea()
           .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.transcriptTime = nil } }
-        TranscriptCard(model: model, lines: model.transcript(around: t), focus: t)
+        TranscriptCard(model: model, lines: model.transcriptLines, focus: t)
           .transition(.opacity.combined(with: .scale(scale: 0.98)))
       }
     }
@@ -2307,6 +2343,8 @@ private struct CaptionsView: View {
   let lines: [Caption]
   /// Search words to pick out in the captions.
   var terms: [String] = []
+  /// Each speaker's color slot (`PlaybackModel.speakerSlots`).
+  var slots: [Int: Int] = [:]
   /// A line was clicked: open the full transcript there.
   var open: ((Caption) -> Void)? = nil
   @State private var hover = false
@@ -2314,7 +2352,7 @@ private struct CaptionsView: View {
   var body: some View {
     VStack(spacing: 2) {
       ForEach(lines) { c in
-        CaptionText.line(c, terms: terms)
+        CaptionText.line(c, terms: terms, slots: slots)
           .font(.system(size: 17, weight: .medium))
           .foregroundStyle(.white)
           .multilineTextAlignment(.center)
@@ -2332,23 +2370,45 @@ private struct CaptionsView: View {
   }
 }
 
-/// Caption text with its source icon and search words picked out.
+/// Caption text in its speaker's color, with search words picked out.
 enum CaptionText {
-  /// A speaker for what the Mac played, a mic for your side of a meeting.
-  static func line(_ c: Caption, terms: [String]) -> Text {
-    let symbol = c.source == .microphone ? "mic.fill" : "speaker.wave.2.fill"
-    let icon = Text(Image(systemName: symbol)).foregroundColor(Color.white.opacity(0.7))
-    return icon + Text(" ") + highlighted(c.text, terms: terms)
+  /// Your side of a meeting: a mic, in white. What the Mac played: no icon, in the speaker's color
+  /// (white when the speaker isn't known).
+  static func line(_ c: Caption, terms: [String], slots: [Int: Int] = [:]) -> Text {
+    if c.source == .microphone {
+      return Text(Image(systemName: "mic.fill")).foregroundColor(Color.white.opacity(0.7)) + Text(" ")
+        + highlighted(c.text, terms: terms, color: .white)
+    }
+    return highlighted(c.text, terms: terms, color: color(forSpeaker: c.speaker, slots: slots))
   }
 
-  /// Words that start with a search term in bold yellow, like the result previews.
-  static func highlighted(_ text: String, terms: [String]) -> Text {
-    guard !terms.isEmpty else { return Text(text) }
+  /// Light tints that stay readable on the captions' dark backing even over a white frame (WCAG AA,
+  /// 4.5:1) and on the transcript card (7:1); see `CaptionColorTests`. No yellow: that's search hits.
+  static let speakerColors: [(r: Double, g: Double, b: Double)] = [
+    (0.55, 0.83, 1.00),  // sky
+    (1.00, 0.70, 0.84),  // pink
+    (0.56, 0.95, 0.70),  // mint
+    (1.00, 0.76, 0.55),  // peach
+    (0.80, 0.74, 1.00),  // lavender
+    (0.55, 0.95, 0.95),  // aqua
+  ]
+
+  /// A speaker's color: their slot from their voice (`Caption.speakerSlots`), else one from their number.
+  static func color(forSpeaker speaker: Int?, slots: [Int: Int] = [:]) -> Color {
+    guard let speaker else { return .white }
+    let n = speakerColors.count
+    let c = speakerColors[slots[speaker].map { $0 % n } ?? ((speaker % n) + n) % n]
+    return Color(.sRGB, red: c.r, green: c.g, blue: c.b)
+  }
+
+  /// Words that start with a search term in bold yellow, like the result previews; the rest in `color`.
+  static func highlighted(_ text: String, terms: [String], color: Color = .white) -> Text {
+    guard !terms.isEmpty else { return Text(text).foregroundColor(color) }
     var out = Text("")
     for (i, word) in text.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
       let w = String(word)
       let hit = terms.contains { w.lowercased().drop { !$0.isLetter && !$0.isNumber }.hasPrefix($0) }
-      out = out + Text(i == 0 ? "" : " ") + (hit ? Text(w).bold().foregroundColor(.yellow) : Text(w))
+      out = out + Text(i == 0 ? "" : " ") + (hit ? Text(w).bold().foregroundColor(.yellow) : Text(w).foregroundColor(color))
     }
     return out
   }
@@ -2358,17 +2418,32 @@ enum CaptionText {
 /// line at the frame shown is highlighted, and clicking a line goes there.
 private struct TranscriptCard: View {
   @ObservedObject var model: PlaybackModel
-  /// Consecutive lines by the same speaker are shown as one.
+  /// Consecutive lines by the same speaker already shown as one (`PlaybackModel.transcriptLines`).
   let lines: [Caption]
   let focus: TimeInterval
   /// The line last clicked, and the frame that click went to: it stays highlighted while that
   /// frame is shown (the nearest frame can be closer to a neighboring line, or outside it).
   @State private var picked: (id: String, position: Int)?
+  /// Where a ⇧-click range starts: the line last clicked (or ⌘-clicked).
+  @State private var anchor: String?
+  /// Each shown row's frame in the list (for dragging over lines to pick them).
+  @State private var rowFrames: [String: CGRect] = [:]
+  /// A drag over the lines: the line it started on, and the lines picked before it (kept with ⌘).
+  @State private var drag: (start: String, kept: Set<String>)?
 
-  init(model: PlaybackModel, lines: [Caption], focus: TimeInterval) {
-    self.model = model
-    self.lines = Caption.mergedBySpeaker(lines)
-    self.focus = focus
+  private struct RowFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+      value.merge(nextValue()) { $1 }
+    }
+  }
+
+  /// The line at a height in the list (the first or last one when above or below them all).
+  private func line(atY y: CGFloat) -> String? {
+    let shown = lines.compactMap { c in rowFrames[c.id].map { (c.id, $0) } }
+    if let hit = shown.first(where: { y >= $0.1.minY && y < $0.1.maxY }) { return hit.0 }
+    guard let top = shown.min(by: { $0.1.minY < $1.1.minY }), let bottom = shown.max(by: { $0.1.maxY < $1.1.maxY }) else { return nil }
+    return y < top.1.minY ? top.0 : y >= bottom.1.maxY ? bottom.0 : nil
   }
 
   /// The one line to highlight: the clicked one while its frame is shown, else the latest line
@@ -2402,6 +2477,17 @@ private struct TranscriptCard: View {
             .font(.callout).foregroundStyle(.secondary)
         }
         Spacer()
+        Button {
+          model.copyTranscript(all: model.transcriptSelection.isEmpty)
+        } label: {
+          Label(model.transcriptSelection.isEmpty ? "Copy All" : model.transcriptSelection.count == 1 ? "Copy Line" : "Copy \(model.transcriptSelection.count) Lines",
+                systemImage: "doc.on.doc")
+            .font(.callout)
+        }
+        .buttonStyle(.borderless)
+        .help(model.transcriptSelection.isEmpty
+              ? "Copy the whole transcript. Click a line to pick it, drag over lines or ⇧-click for a range, ⌘-click to add or remove lines, ⌘A for all."
+              : "Copy the picked lines (⌘C)")
         Button { model.transcriptTime = nil } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)) }
           .buttonStyle(.plain)
           .help("Close (Esc)")
@@ -2414,8 +2500,29 @@ private struct TranscriptCard: View {
             ForEach(lines) { c in
               row(c, terms: terms, isNow: c.id == current)
                 .id(c.id)
+                .background(GeometryReader { g in
+                  Color.clear.preference(key: RowFrames.self, value: [c.id: g.frame(in: .named("transcriptLines"))])
+                })
             }
           }
+          .coordinateSpace(name: "transcriptLines")
+          .onPreferenceChange(RowFrames.self) { rowFrames = $0 }
+          // Drag over lines to pick them (with ⌘, added to those already picked).
+          .gesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .named("transcriptLines"))
+              .onChanged { v in
+                if drag == nil, let start = line(atY: v.startLocation.y) {
+                  drag = (start, NSEvent.modifierFlags.contains(.command) ? model.transcriptSelection : [])
+                  anchor = start
+                }
+                guard let d = drag, let end = line(atY: v.location.y),
+                  let i = lines.firstIndex(where: { $0.id == d.start }), let j = lines.firstIndex(where: { $0.id == end })
+                else { return }
+                model.transcriptSelection = d.kept.union(lines[min(i, j)...max(i, j)].map(\.id))
+                proxy.scrollTo(end)  // past the top or bottom: bring the next lines in
+              }
+              .onEnded { _ in drag = nil }
+          )
           .padding(.vertical, 6)
         }
         .onAppear {
@@ -2438,14 +2545,36 @@ private struct TranscriptCard: View {
       Text(Self.time.string(from: Date(timeIntervalSince1970: c.start)))
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
         .frame(width: 78, alignment: .trailing)
-      CaptionText.line(c, terms: terms)
+      CaptionText.line(c, terms: terms, slots: model.speakerSlots)
         .font(.system(size: 14))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(.horizontal, 16).padding(.vertical, 6)
-    .background(isNow ? Color.accentColor.opacity(0.3) : Color.clear)
+    .background(model.transcriptSelection.contains(c.id) ? Color.accentColor.opacity(0.4)
+                : isNow ? Color.white.opacity(0.1) : Color.clear)
     .contentShape(Rectangle())
+    .contextMenu {
+      let inSelection = model.transcriptSelection.contains(c.id) && model.transcriptSelection.count > 1
+      Button(inSelection ? "Copy \(model.transcriptSelection.count) Lines" : "Copy Line") {
+        if !inSelection { model.transcriptSelection = [c.id] }
+        model.copyTranscript()
+      }
+      Button("Copy Transcript") { model.copyTranscript(all: true) }
+    }
     .onTapGesture {
+      let flags = NSEvent.modifierFlags
+      if flags.contains(.shift), let a = anchor, let i = lines.firstIndex(where: { $0.id == a }),
+        let j = lines.firstIndex(where: { $0.id == c.id })
+      {
+        model.transcriptSelection = Set(lines[min(i, j)...max(i, j)].map(\.id))
+        return
+      }
+      anchor = c.id
+      if flags.contains(.command) {
+        if model.transcriptSelection.remove(c.id) == nil { model.transcriptSelection.insert(c.id) }
+        return
+      }
+      model.transcriptSelection = [c.id]
       model.seek(toTime: c.start + 0.5)
       picked = (c.id, model.position)
     }

@@ -52,10 +52,10 @@ final class SpeakerDiarizerTests: XCTestCase {
     while chunkStart < audio.count {
       let end = min(audio.count, chunkStart + 30 * 16000)
       let result = try XCTUnwrap(d.diarize(Array(audio[chunkStart..<end])))
-      let ids = tracker.identify(result.voices, at: Date())
+      let ids = tracker.identify(result.voices, evidence: result.evidence, at: Date())
       let offset = Double(chunkStart) / 16000
       for (i, t) in turns.enumerated() where t.start >= offset && t.end <= Double(end) / 16000 {
-        assigned[i] = result.speaker(from: t.start - offset, to: t.end - offset).map { ids[$0] }
+        assigned[i] = result.speaker(from: t.start - offset, to: t.end - offset).flatMap { ids[$0] }
       }
       chunkStart = end
     }
@@ -65,6 +65,9 @@ final class SpeakerDiarizerTests: XCTestCase {
     let name = votes.mapValues { $0.max { $0.value < $1.value }!.key }
     let right = turns.indices.filter { assigned[$0].flatMap { name[$0] } == turns[$0].speaker }.count
     print("speakers: \(Set(assigned.compactMap { $0 }).count), turns right: \(right)/\(turns.count)")
+    for (i, t) in turns.enumerated() where assigned[i].flatMap({ name[$0] }) != t.speaker {
+      print(String(format: "  missed: %@ %.1f–%.1f s (%@) → %@", t.speaker, t.start, t.end, Self.conversation[i].1, assigned[i].map(String.init) ?? "none"))
+    }
     XCTAssertEqual(Set(name.values), ["A", "B"])
     XCTAssertGreaterThanOrEqual(right, turns.count - 1)
   }
@@ -97,6 +100,24 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertEqual(merged.map(\.speaker), [7, 8, 7])
   }
 
+  /// Copied transcript text: one line is just its words; several get times and speakers, numbered in
+  /// the order they first speak in the whole transcript.
+  func testTranscriptText() {
+    let t0 = Date(timeIntervalSince1970: 0).timeIntervalSince1970 + 3600 * 12
+    let all = [
+      Caption(start: t0, end: t0 + 2, text: "Did you see it?", speaker: 41),
+      Caption(start: t0 + 3, end: t0 + 4, text: "Yeah.", speaker: 57),
+      Caption(start: t0 + 5, end: t0 + 6, text: "Me too.", source: .microphone),
+      Caption(start: t0 + 7, end: t0 + 8, text: "Older line."),
+    ]
+    XCTAssertEqual(Caption.transcriptText([all[1]], numberingFrom: all), "Yeah.")
+    let f = DateFormatter()
+    f.dateFormat = "h:mm:ss a"
+    func at(_ t: Double) -> String { f.string(from: Date(timeIntervalSince1970: t)) }
+    XCTAssertEqual(Caption.transcriptText(Array(all[1...]), numberingFrom: all),
+                   "\(at(t0 + 3))  Speaker 2: Yeah.\n\(at(t0 + 5))  Me: Me too.\n\(at(t0 + 7))  Older line.")
+  }
+
   /// The tracker keeps a voice's number from chunk to chunk, never gives two voices of one chunk the
   /// same number, and forgets voices after a long silence.
   func testTrackerKeepsNumbers() {
@@ -110,6 +131,29 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertFalse(first.contains(mixed[1]))
     let later = t.identify([v(0)], at: now.addingTimeInterval(20 + SpeakerTracker.forgetAfter + 1))
     XCTAssertFalse(first.contains(later[0]))
+  }
+
+  /// After a relaunch, voices from recent captions keep their numbers; old or unnumbered ones don't come back.
+  func testSeedKeepsNumbersAcrossRelaunch() {
+    func v(_ k: Int) -> [Float] { (0..<128).map { $0 == k ? 1 : 0 } }
+    let now = Date()
+    let recent = [
+      Caption(start: now.timeIntervalSince1970 - 60, end: now.timeIntervalSince1970 - 55, text: "a", embedding: v(0), speaker: 41),
+      Caption(start: now.timeIntervalSince1970 - 50, end: now.timeIntervalSince1970 - 45, text: "b", embedding: v(1), speaker: 42),
+      Caption(start: now.timeIntervalSince1970 - 7200, end: now.timeIntervalSince1970 - 7195, text: "c", embedding: v(2), speaker: 43),
+      Caption(start: now.timeIntervalSince1970 - 90000, end: now.timeIntervalSince1970 - 89995, text: "e", embedding: v(3), speaker: 44),
+      Caption(start: now.timeIntervalSince1970 - 40, end: now.timeIntervalSince1970 - 35, text: "d"),
+    ]
+    let t = SpeakerTracker()
+    t.seed(from: recent, now: now)
+    XCTAssertEqual(Set(t.voices.map(\.id)), [41, 42, 43], "voices from the last day come back; older ones don't")
+    XCTAssertEqual(t.identify([v(1), v(0)], at: now), [42, 41])
+    // Two hours ago: back only on a close match (0.85), where a recent voice needs 0.8.
+    func near(_ k: Int, _ cos: Float) -> [Float] { (0..<128).map { $0 == k ? cos : $0 == 100 ? (1 - cos * cos).squareRoot() : 0 } }
+    func fresh() -> SpeakerTracker { let t = SpeakerTracker(); t.seed(from: recent, now: now); return t }
+    XCTAssertNotEqual(fresh().identify([near(2, 0.82)], at: now), [43])
+    XCTAssertEqual(fresh().identify([near(2, 0.9)], at: now), [43])
+    XCTAssertEqual(fresh().identify([near(0, 0.82)], at: now), [41], "a recent voice at 0.82 keeps its number")
   }
 
   /// Embeddings of either length survive the database; the speaker number does too.

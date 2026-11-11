@@ -54,6 +54,79 @@ extension Caption {
     return out
   }
 
+  /// Lines as text to copy: one line is just its words; several get a line each with the time and
+  /// who spoke ("2:03:15 PM  Speaker 1: …"; "Me" for the microphone). Speakers are numbered in the
+  /// order they first speak in `context` (the whole transcript), so a part copied matches the whole.
+  static func transcriptText(_ lines: [Caption], numberingFrom context: [Caption]? = nil) -> String {
+    if lines.count == 1 { return lines[0].text }
+    var order: [Int: Int] = [:]
+    for c in context ?? lines where c.source == .system {
+      if let s = c.speaker, order[s] == nil { order[s] = order.count + 1 }
+    }
+    let f = DateFormatter()
+    f.dateFormat = "h:mm:ss a"
+    return lines.map { c in
+      let who = c.source == .microphone ? "Me: " : c.speaker.flatMap { order[$0] }.map { "Speaker \($0): " } ?? ""
+      return f.string(from: Date(timeIntervalSince1970: c.start)) + "  " + who + c.text
+    }.joined(separator: "\n")
+  }
+
+  /// A color slot (0..<`slots`) for each speaker number in `lines`, from their voice, so a voice tends
+  /// to keep its color even under another number (another meeting, or after a relaunch):
+  /// - each speaker's voice is the average of their lines' embeddings, less the average voice of all the
+  ///   speakers here (voices in one kind of audio share a lot; what's left tells them apart);
+  /// - the slots are ranked by how close the voice is to a fixed direction for each;
+  /// - speakers in the same conversation (lines no more than `maxGap` apart) never share a slot while
+  ///   there are enough; those who talk most choose first.
+  static func speakerSlots(_ lines: [Caption], slots: Int, maxGap: TimeInterval = 120) -> [Int: Int] {
+    guard slots > 0 else { return [:] }
+    let dims = SpeakerDiarizer.dimensions
+    var sums: [Int: [Float]] = [:], talk: [Int: Double] = [:]
+    for c in lines {
+      guard let s = c.speaker, let e = c.embedding, e.count == dims else { continue }
+      sums[s] = sums[s].map { zip($0, e).map(+) } ?? e
+      talk[s, default: 0] += c.end - c.start
+    }
+    guard !sums.isEmpty else { return [:] }
+    let voices = sums.mapValues(SpeakerDiarizer.normalized)
+    var center = [Float](repeating: 0, count: dims)
+    if voices.count > 1 {
+      for v in voices.values { for i in 0..<dims { center[i] += v[i] / Float(voices.count) } }
+    }
+    // Fixed directions, one per slot (the same on every Mac and launch).
+    var seed: UInt64 = 0x0971_C0DE_5EED_0001
+    func next() -> Float {
+      seed &+= 0x9E37_79B9_7F4A_7C15
+      var z = seed
+      z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+      z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+      return Float(Double(z ^ (z >> 31)) / Double(UInt64.max)) * 2 - 1
+    }
+    let anchors = (0..<slots).map { _ in SpeakerDiarizer.normalized((0..<dims).map { _ in next() }) }
+    let preference: [Int: [Int]] = voices.mapValues { v in
+      let d = zip(v, center).map(-)
+      let x = d.reduce(0) { $0 + $1 * $1 } > 1e-8 ? SpeakerDiarizer.normalized(d) : v
+      let score = anchors.map { SpeakerDiarizer.cosine($0, x) }
+      return (0..<slots).sorted { score[$0] > score[$1] }
+    }
+    // Who's in a conversation with whom.
+    var together: [Int: Set<Int>] = [:]
+    var stretch = Set<Int>(), last: TimeInterval?
+    func close() { for s in stretch { together[s, default: []].formUnion(stretch.subtracting([s])) } }
+    for c in lines.sorted(by: { $0.start < $1.start }) {
+      if let l = last, c.start - l > maxGap { close(); stretch = [] }
+      if let s = c.speaker, voices[s] != nil { stretch.insert(s) }
+      last = max(last ?? c.end, c.end)
+    }
+    close()
+    var out: [Int: Int] = [:]
+    for s in voices.keys.sorted(by: { (talk[$0] ?? 0, $1) > (talk[$1] ?? 0, $0) }) {
+      let taken = Set((together[s] ?? []).compactMap { out[$0] })
+      out[s] = preference[s]!.first { !taken.contains($0) } ?? preference[s]![0]
+    }
+    return out
+  }
+
   private static func sameVoice(_ group: [Float]?, _ e: [Float]?, _ threshold: Float) -> Bool {
     guard let group, let e, group.count == e.count else { return true }
     return zip(normalized(group), e).reduce(0) { $0 + $1.0 * $1.1 } >= threshold
@@ -90,8 +163,19 @@ final class CaptionTranscriber: @unchecked Sendable {
   var onlyEngine: Caption.Engine?
   /// Find who spoke when (`SpeakerDiarizer`; off only to measure transcription alone).
   var embedSpeakers = true
+  /// For tuning: each chunk's words and speaker analysis (times from `origin`), as they're made.
+  var onAnalysis: ((_ words: [Word], _ analysis: SpeakerDiarizer.Analysis?, _ origin: TimeInterval) -> Void)?
+  /// For tuning: local speakers need this many frames alone for an embedding, and their speech is
+  /// split at pauses this long.
+  var analysisMinFrames = SpeakerDiarizer.minFrames
+  var analysisSplitAtPause = SpeakerDiarizer.splitAtPause
   /// The voices this source has heard lately (used on the `recognitions` queue only).
   private let speakers = SpeakerTracker()
+  /// This source's captions from the last `SpeakerTracker.forgetAfter` (the database's), or nil while
+  /// they can't be read: read once, before the first chunk's speakers are matched, so voices heard
+  /// before a relaunch keep their numbers.
+  var recentCaptions: ((_ from: TimeInterval, _ to: TimeInterval) -> [Caption]?)?
+  private var seeded = false
   private let queue = DispatchQueue(label: "opticon.captions")
   /// The chunk of audio being collected: from the first sound to the next pause.
   private var chunk: [AVAudioPCMBuffer] = []
@@ -221,15 +305,26 @@ final class CaptionTranscriber: @unchecked Sendable {
       let origin = start.timeIntervalSince1970
       let (words, engine) = Self.recognize(buffers, locale: locale, only: only)
       var lines: [Caption] = []
-      if !words.isEmpty, embed, let result = SpeakerDiarizer.shared.diarize(SpeakerDiarizer.mono16k(buffers)) {
+      let analysis = !words.isEmpty && embed ? SpeakerDiarizer.shared.analyze(SpeakerDiarizer.mono16k(buffers), minFrames: analysisMinFrames, splitAtPause: analysisSplitAtPause) : nil
+      onAnalysis?(words, analysis, origin)
+      if let analysis {
+        let result = SpeakerDiarizer.combine(analysis)
         // Who spoke each word, from the chunk's speakers; a line ends where the speaker changes.
-        let ids = speakers.identify(result.voices, at: start)
-        let who = words.map { result.speaker(from: $0.start, to: $0.start + $0.duration) }
+        if !seeded, let read = recentCaptions {
+          if let recent = read(start.timeIntervalSince1970 - SpeakerTracker.forgetAfter, start.timeIntervalSince1970) {
+            speakers.seed(from: recent.filter { $0.source == source }, now: start)
+            seeded = true
+          }
+        }
+        let ids = speakers.identify(result.voices, evidence: result.evidence, at: start)
+        // (A voice without a number, too little of it to tell, counts as unknown: its words go with the
+        // speaker before them.)
+        let who = words.map { w in result.speaker(from: w.start, to: w.start + w.duration).flatMap { ids[$0] == nil ? nil : $0 } }
         lines = Self.lines(from: words, startingAt: origin, speakers: who).map { c in
           var c = c
           if let s = c.speaker {
             c.embedding = result.voices[s]
-            c.speaker = ids[s]
+            c.speaker = ids[s]!
           }
           return c
         }
@@ -429,6 +524,14 @@ final class AudioCaptions {
   private var meetingEndedSince: Date?
   /// Where captions go (the current index), set by the app.
   var store: (([Caption]) -> Void)?
+  /// Captions already stored in a time range (nil while the index isn't open), set by the app: speakers
+  /// heard before a relaunch keep their numbers.
+  var storedCaptions: ((_ from: TimeInterval, _ to: TimeInterval) -> [Caption]?)? {
+    didSet {
+      transcriber.recentCaptions = storedCaptions
+      micTranscriber.recentCaptions = storedCaptions
+    }
+  }
   /// Last problem, for Settings.
   private(set) var lastError: String?
   /// Raw audio kept for testing (Settings › Keep raw audio); the folder is nil while that's off.
