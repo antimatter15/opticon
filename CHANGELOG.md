@@ -3,7 +3,7 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
-## Unreleased
+## 0.4.5 — 2026-11-11
 
 Lighter on the battery, speakers with names, and a recorder that says when something is wrong.
 
