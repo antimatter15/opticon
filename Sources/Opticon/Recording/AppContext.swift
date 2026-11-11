@@ -17,6 +17,9 @@ struct AppContext: Codable, Hashable, Sendable {
   /// The file open in the front window (Accessibility's AXDocument), as a path (or URL if not a file).
   var document: String? = nil
   var windows: [VisibleWindow] = []
+  /// The Mac's time zone when the frame was captured ("Asia/Tokyo"), so Playback can say what time it
+  /// was there when that isn't the time zone it's being watched in.
+  var timeZone: String? = nil
   /// The front window's bounds: global screen points (top-left origin) when read, then normalized to
   /// the frame by the recorder. Stored on the frame, not in `contexts` (it changes as windows move).
   var windowFrame: CGRect? = nil
@@ -83,6 +86,7 @@ final class ContextReader: @unchecked Sendable {
   /// Synchronous read; AX calls are bounded by a messaging timeout, Apple Events by `with timeout`.
   func current(excluding excluded: [String] = [], passwordManagers: Bool = true, hiddenWindows: Set<CGWindowID> = []) -> AppContext {
     var ctx = AppContext()
+    ctx.timeZone = TimeZone.current.identifier
     let front = NSWorkspace.shared.frontmostApplication
     ctx.app = front?.localizedName
     ctx.bundleID = front?.bundleIdentifier

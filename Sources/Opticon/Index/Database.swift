@@ -176,6 +176,7 @@ final class TextDatabase: @unchecked Sendable {
         window TEXT,
         url TEXT,
         windows_json TEXT          -- every visible window: [{"app":…,"title":…}]
+                                   -- (added later: document, time_zone)
       );
       CREATE VIRTUAL TABLE IF NOT EXISTS contexts_fts USING fts5(
         app, window, url, content='contexts', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
@@ -299,6 +300,8 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("captions", "speaker_name", "TEXT") && addColumnIfMissing("captions", "speaker_name_source", "TEXT")
       && addColumnIfMissing("captions", "original_text", "TEXT") && addColumnIfMissing("captions", "refine_task", "TEXT")
       && addColumnIfMissing("contexts", "document", "TEXT")
+      // The Mac's time zone when captured ("Asia/Tokyo"); NULL for contexts from before this was kept.
+      && addColumnIfMissing("contexts", "time_zone", "TEXT")
       // The front window's bounds in the frame (normalized, top-left origin; outside 0–1 = another display).
       && addColumnIfMissing("frames", "win_x", "REAL") && addColumnIfMissing("frames", "win_y", "REAL")
       && addColumnIfMissing("frames", "win_w", "REAL") && addColumnIfMissing("frames", "win_h", "REAL")
@@ -370,14 +373,15 @@ final class TextDatabase: @unchecked Sendable {
 
   private func contextID(_ c: AppContext) -> Int64? {
     let windowsJSON = (try? JSONEncoder().encode(c.windows)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-    // (The document is only part of the key when there is one, so existing contexts keep their hashes.)
+    // (The document and time zone are only part of the key when there is one, so existing contexts keep
+    // their hashes.)
     let key = [c.app, c.bundleID, c.window, c.url].map { $0 ?? "" }.joined(separator: "\u{1}") + "\u{1}" + windowsJSON
-      + (c.document.map { "\u{1}" + $0 } ?? "")
+      + (c.document.map { "\u{1}" + $0 } ?? "") + (c.timeZone.map { "\u{1}tz:" + $0 } ?? "")
     let hash = Self.hash(key)
     if let id = queryOne("SELECT id FROM contexts WHERE hash=?", [hash], { int64($0, 0) }) { return id }
     // On failure there's no new row: don't hand back the ID of whatever was inserted last.
-    guard run("INSERT INTO contexts(hash, app, bundle_id, window, url, windows_json, document) VALUES (?,?,?,?,?,?,?)",
-              [hash, c.app, c.bundleID, c.window, c.url, windowsJSON, c.document])
+    guard run("INSERT INTO contexts(hash, app, bundle_id, window, url, windows_json, document, time_zone) VALUES (?,?,?,?,?,?,?,?)",
+              [hash, c.app, c.bundleID, c.window, c.url, windowsJSON, c.document, c.timeZone])
     else { return nil }
     return sqlite3_last_insert_rowid(db)
   }
@@ -1142,12 +1146,13 @@ final class TextDatabase: @unchecked Sendable {
     if let reader { return reader.context(segmentPath: segmentPath, frameIndex: frameIndex) }
     return queue.sync {
       queryOne("""
-        SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json, c.document, f.win_x, f.win_y, f.win_w, f.win_h FROM frames f
-        JOIN segments s ON s.id = f.segment_id JOIN contexts c ON c.id = f.context_id
+        SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json, c.document, f.win_x, f.win_y, f.win_w, f.win_h, c.time_zone
+        FROM frames f JOIN segments s ON s.id = f.segment_id JOIN contexts c ON c.id = f.context_id
         WHERE s.path = ? AND f.frame_index = ?
         """, [segmentPath, frameIndex]) { st in
         var c = AppContext(app: string(st, 0), bundleID: string(st, 1), window: string(st, 2), url: string(st, 3),
                            document: string(st, 5))
+        c.timeZone = string(st, 10)
         if let j = string(st, 4)?.data(using: .utf8) {
           c.windows = (try? JSONDecoder().decode([AppContext.VisibleWindow].self, from: j)) ?? []
         }

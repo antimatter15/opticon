@@ -159,7 +159,9 @@ enum AgentSkill {
              url TEXT,              -- browser page URL when the front app is a browser
              document TEXT,         -- the file open in the front window (path), when the app says (Xcode, Pages,
                                     -- Preview, TextEdit, many editors); NULL otherwise
-             windows_json TEXT)     -- every visible window: [{"app":"…","title":"…"}]
+             windows_json TEXT,     -- every visible window: [{"app":"…","title":"…"}]
+             time_zone TEXT)        -- the Mac's time zone when captured, e.g. 'Asia/Tokyo' (the user may have been
+                                    -- travelling: 'localtime' in SQL is today's zone, not this one). NULL in older history
     contexts_fts(app, window, url)  -- FTS5 over contexts (rowid = contexts.id)
     lines(id, hash, text TEXT)      -- each distinct line of on-screen text, stored once
     lines_fts(text)                 -- FTS5 over lines (rowid = lines.id)

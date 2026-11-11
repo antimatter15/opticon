@@ -26,7 +26,7 @@ final class AgentSkillTests: XCTestCase {
       "displays": ["id", "uuid", "cg_id", "name"],
       "agent_tasks": ["id", "prompt", "agent", "asked", "started", "finished", "state", "answer", "steps",
                       "collapsed", "prologue", "transcript"],
-      "contexts": ["id", "hash", "app", "bundle_id", "window", "url", "windows_json", "document"],
+      "contexts": ["id", "hash", "app", "bundle_id", "window", "url", "windows_json", "document", "time_zone"],
       "lines": ["id", "hash", "text"],
       "line_spans": ["id", "line_id", "segment_id", "start", "end", "x", "y", "w", "h", "fast"],
       "bookmarks": ["id", "segment_id", "time", "x", "y", "w", "h", "kind", "text", "created"],

@@ -35,6 +35,29 @@ final class ContextMetadataTests: XCTestCase {
     XCTAssertEqual(raw[2][2], "", "no bounds: NULL")
   }
 
+  /// A frame keeps the time zone the Mac was in; Playback says what time it was there when that differs.
+  func testTimeZoneIsKeptAndShownWhenElsewhere() throws {
+    let (db, folder) = try tempDB()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var ctx = AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Docs", url: nil)
+    db.insertFrame(segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: 0, time: 1000, context: ctx)
+    ctx.timeZone = "Asia/Tokyo"
+    db.insertFrame(segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: 1, time: 1002, context: ctx)
+    db.insertFrame(segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: 2, time: 1004, context: ctx)
+    XCTAssertNil(db.context(segmentPath: "2026-11-06/10-00-00.mp4", frameIndex: 0)?.timeZone)
+    XCTAssertEqual(db.context(segmentPath: "2026-11-06/10-00-00.mp4", frameIndex: 1)?.timeZone, "Asia/Tokyo")
+    let raw = try sqliteRows(folder, "SELECT context_id FROM frames ORDER BY frame_index")
+    XCTAssertNotEqual(raw[0][0], raw[1][0], "another time zone is another context")
+    XCTAssertEqual(raw[1][0], raw[2][0])
+
+    let la = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+    let noon = Date(timeIntervalSince1970: 1_794_427_200)  // 2026-11-11 12:00 PST
+    XCTAssertEqual(TimeFormat.elsewhere(noon, zone: "Asia/Tokyo", here: la), "Thu 5:00 AM in Tokyo")
+    XCTAssertEqual(TimeFormat.elsewhere(noon, zone: "America/New_York", here: la), "3:00 PM in New York")
+    XCTAssertNil(TimeFormat.elsewhere(noon, zone: "America/Tijuana", here: la), "same clock: nothing to add")
+    XCTAssertNil(TimeFormat.elsewhere(noon, zone: nil, here: la))
+  }
+
   func testAppSwitches() throws {
     let (db, folder) = try tempDB()
     defer { try? FileManager.default.removeItem(at: folder) }

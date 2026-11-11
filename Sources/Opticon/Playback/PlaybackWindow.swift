@@ -1992,6 +1992,25 @@ enum TimeFormat {
   /// "Nov 10, 4:02 PM"
   static let dayMinutes = make("MMM d, h:mm a")
 
+  /// "11:02 PM in Tokyo" ("Wed 11:02 PM in Tokyo" when it was another day there): the time a frame was
+  /// captured in the time zone the Mac was set to then, when the clock there read differently from how
+  /// `date` reads here. nil when it read the same, or the zone isn't known.
+  static func elsewhere(_ date: Date, zone identifier: String?, here: TimeZone = .current) -> String? {
+    guard let identifier, let zone = TimeZone(identifier: identifier),
+      zone.secondsFromGMT(for: date) != here.secondsFromGMT(for: date)
+    else { return nil }
+    var there = Calendar(identifier: .gregorian), local = there
+    there.timeZone = zone
+    local.timeZone = here
+    let sameDay = there.dateComponents([.year, .month, .day], from: date) == local.dateComponents([.year, .month, .day], from: date)
+    let f = DateFormatter()
+    f.timeZone = zone
+    f.dateFormat = sameDay ? "h:mm a" : "EEE h:mm a"
+    // "America/Los_Angeles" → "Los Angeles".
+    let place = identifier.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? identifier
+    return "\(f.string(from: date)) in \(place)"
+  }
+
   private static func make(_ format: String) -> DateFormatter {
     let f = DateFormatter()
     f.dateFormat = format
@@ -3791,6 +3810,10 @@ private struct PlaybackHUD: View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       Text(Self.timeFormat.string(from: t)).font(.system(size: 13, weight: .semibold).monospacedDigit())
       DateWithCalendar(model: model, date: t, label: Self.dayFormat.string(from: t), showCalendar: $showCalendar)
+      if let there = TimeFormat.elsewhere(t, zone: model.context?.timeZone) {
+        Text("(\(there))").font(.system(size: 12)).foregroundStyle(.secondary)
+          .help("The time where this was recorded")
+      }
       if let note = idleNote(t) {
         Label(note, systemImage: "moon.zzz").font(.system(size: 11)).foregroundStyle(.secondary)
       }
