@@ -3,6 +3,14 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.4.6 — 2026-11-11
+
+- **Exclude & Delete:** the delete card offers the app or website of the frame on screen; it removes every frame
+  where that was in front and stops recording it, with a progress bar and the frames marked on the timeline.
+- Search finds a page's address by any part of it (`www.` or not, the middle of a word, part of a path).
+- The search field no longer offers to fill in a verification code from Messages.
+- The history follows light and dark mode, with the asteroid's DM in its own window and the impact on the globe.
+
 ## 0.4.5 — 2026-11-11
 
 - **Battery optimization** setting: on battery, text is read as usual, the quick way, or not until there's power.
