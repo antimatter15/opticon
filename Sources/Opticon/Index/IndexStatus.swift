@@ -7,22 +7,31 @@ final class IndexerBox: @unchecked Sendable {
   private let lock = NSLock()
   private var _indexer: TextIndexer?
   private var enabled = true
+  private var onBattery = Settings.BatteryReading.wait
 
   var indexer: TextIndexer? {
     get { lock.withLock { _indexer } }
     set { lock.withLock { _indexer = newValue } }
   }
 
-  func setPolicy(enabled: Bool) {
-    lock.withLock { self.enabled = enabled }
+  func setPolicy(enabled: Bool, onBattery: Settings.BatteryReading) {
+    lock.withLock {
+      self.enabled = enabled
+      self.onBattery = onBattery
+    }
   }
 
-  /// Full quality on power; on battery or in Low Power Mode, new frames get fast recognition
-  /// (and are redone at full quality later) while the backlog waits.
+  /// Full quality on power. On battery or in Low Power Mode, as Settings says: the same; or new frames
+  /// get fast recognition (redone at full quality later) while the backlog waits; or nothing is read.
   var mode: OCRMode {
-    guard lock.withLock({ enabled }) else { return .off }
-    if ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSource.isOnBattery() { return .fast }
-    return .accurate
+    let (enabled, onBattery) = lock.withLock { (self.enabled, self.onBattery) }
+    guard enabled else { return .off }
+    guard ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSource.isOnBattery() else { return .accurate }
+    switch onBattery {
+    case .full: return .accurate
+    case .quick: return .fast
+    case .wait: return .waiting
+    }
   }
 }
 

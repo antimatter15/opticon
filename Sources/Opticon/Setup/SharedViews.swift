@@ -197,19 +197,84 @@ struct BetaBadge: View {
 }
 
 /// The two redaction checkboxes, shared by setup and Settings. Each caption sits right under its title.
-struct RedactionToggles: View {
+/// "Battery optimization": how much text reading happens on battery, as a three-stop slider with what
+/// the chosen stop does under it. Used in Settings and setup.
+struct BatteryOptimizationSlider: View {
   @ObservedObject var settings: Settings
 
   var body: some View {
-    toggle("API keys and tokens", "Keys like sk-…, AKIA…, ghp_…, passwords in config files, and other long random-looking tokens.",
-           $settings.redactSecrets)
-    toggle("Personal information", "Email addresses, phone numbers, street addresses, card and bank account numbers, "
-             + "Social Security and other ID numbers, passport and license numbers, dates of birth and IP addresses.",
-           $settings.redactPII)
+    VStack(alignment: .leading, spacing: 4) {
+      Text("Battery optimization")
+      Slider(value: Binding(
+        get: { Double(Settings.BatteryReading.allCases.firstIndex(of: settings.batteryReading) ?? 2) },
+        set: { settings.batteryReading = Settings.BatteryReading.allCases[min(2, max(0, Int($0.rounded())))] }),
+             in: 0...2, step: 1)
+        .labelsHidden()
+        .accessibilityLabel("Battery optimization")
+        .accessibilityValue(settings.batteryReading.label)
+      // The three stops' names, under the ends and the middle of the track.
+      HStack {
+        Text(Settings.BatteryReading.full.label).frame(maxWidth: .infinity, alignment: .leading)
+        Text(Settings.BatteryReading.quick.label).frame(maxWidth: .infinity, alignment: .center)
+        Text(Settings.BatteryReading.wait.label).frame(maxWidth: .infinity, alignment: .trailing)
+      }
+      .font(.caption).foregroundStyle(.secondary)
+    }
+    .disabled(!settings.ocrEnabled)
+    Text(note).font(.caption).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+    if settings.batteryReading != .full, !settings.redactionKinds.isEmpty {
+      Text("Redaction is on, and isn't compatible with battery optimization: text is still read from every frame before it's saved.")
+        .font(.caption).foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
+    }
   }
 
-  private func toggle(_ title: String, _ caption: String, _ isOn: Binding<Bool>) -> some View {
-    Toggle(isOn: isOn) {
+  private var note: String {
+    switch settings.batteryReading {
+    case .full: "Full quality: on battery, text is read the same as on power. This uses the most energy."
+    case .quick: "Balanced: on battery, new frames get a faster, lighter read and are re-read at full quality once you're plugged in; catching up on older frames waits for power."
+    case .wait: "Battery optimized: on battery, nothing is read; frames are searchable once you're plugged in. A frame you stop on in Playback is still read on the spot."
+    }
+  }
+}
+
+struct RedactionToggles: View {
+  @ObservedObject var settings: Settings
+  /// The kind asked for while battery optimization is on: it's turned on once the user agrees to
+  /// read text at full quality on battery too.
+  @State private var asked: ReferenceWritableKeyPath<Settings, Bool>?
+
+  var body: some View {
+    toggle("API keys and tokens", "Keys like sk-…, AKIA…, ghp_…, passwords in config files, and other long random-looking tokens.",
+           \.redactSecrets)
+    toggle("Personal information", "Email addresses, phone numbers, street addresses, card and bank account numbers, "
+             + "Social Security and other ID numbers, passport and license numbers, dates of birth and IP addresses.",
+           \.redactPII)
+      .alert("Redaction isn't compatible with battery optimization", isPresented: Binding(
+        get: { asked != nil }, set: { if !$0 { asked = nil } })
+      ) {
+        Button("Turn On Redaction") {
+          settings.batteryReading = .full
+          if let asked { settings[keyPath: asked] = true }
+          asked = nil
+        }
+        Button("Cancel", role: .cancel) { asked = nil }
+      } message: {
+        Text("Redaction reads the text of every frame before saving it. Turning it on sets battery optimization to Full quality, which uses more energy on battery.")
+      }
+  }
+
+  private func toggle(_ title: String, _ caption: String, _ kind: ReferenceWritableKeyPath<Settings, Bool>) -> some View {
+    // Turning one on needs battery optimization at Full quality (asked about first); turning one off always works.
+    let guarded = Binding(get: { settings[keyPath: kind] }, set: { on in
+      if on, settings.batteryReading != .full {
+        asked = kind
+      } else {
+        settings[keyPath: kind] = on
+      }
+    })
+    return Toggle(isOn: guarded) {
       VStack(alignment: .leading, spacing: 2) {
         Text(title)
         Text(caption).font(.caption).foregroundStyle(.secondary)

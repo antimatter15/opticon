@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     playback.onVisibilityChange = { [weak self] visible in
       PlaybackOpenFlag.shared.isOpen = visible
       guard let self else { return }
+      self.hotkey.capturesPinch = visible
       self.resumeAfterPlayback?.cancel()
       self.resumeAfterPlayback = nil
       if visible {
@@ -76,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     playback.indexPausedReason = { [weak self] in
       guard let self else { return nil }
       if !self.settings.ocrEnabled { return "text reading is off" }
+      if self.settings.batteryReading == .full { return nil }
       if ProcessInfo.processInfo.isLowPowerModeEnabled { return "paused in Low Power Mode" }
       if PowerSource.isOnBattery() { return "waiting for power" }
       return nil
@@ -108,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       return true
     }
     // The rest of a swipe after the keys are let go, while Playback is still opening.
+    hotkey.onPinch = { [weak self] event in self?.playback.pinch(event) ?? false }
     hotkey.onOtherScroll = { [weak self] delta in
       guard let self, self.playback.isOpening else { return false }
       self.playback.show(initialScroll: delta)
@@ -143,8 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       self?.controller.recorder.finishSegmentSync()
       DispatchQueue.main.async { self?.setUpIndexer() }
     }.store(in: &bag)
-    settings.$ocrEnabled.sink { [weak self] on in
-      self?.indexBox.setPolicy(enabled: on)
+    settings.$ocrEnabled.combineLatest(settings.$batteryReading).sink { [weak self] on, battery in
+      self?.indexBox.setPolicy(enabled: on, onBattery: battery)
       if on { self?.indexBox.indexer?.runBackfillSoon() }
     }.store(in: &bag)
 
@@ -339,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     idx.mode = { [indexBox] in indexBox.mode }
     let playbackOpen = PlaybackOpenFlag.shared
     idx.holdRewrites = { playbackOpen.isOpen }
-    indexBox.setPolicy(enabled: settings.ocrEnabled)
+    indexBox.setPolicy(enabled: settings.ocrEnabled, onBattery: settings.batteryReading)
     indexBox.indexer = idx
     indexStatus.indexer = idx
     idx.start()

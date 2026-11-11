@@ -172,6 +172,10 @@ struct SpeakerNames: Sendable, Equatable {
   enum Kind: Sendable, Equatable { case user, agent, suggested }
   private var byNumber: [Int: String] = [:]
   private var profiles = VoiceProfiles()
+  /// The profiles that may suggest their name, and for each the ones under another name (their index
+  /// and how alike the two voices are).
+  private var suggesting: [VoiceProfiles.Profile] = []
+  private var rivals: [[(Int, Float)]] = []
   /// Every name given, most used first (for picking one).
   private(set) var all: [String] = []
 
@@ -182,6 +186,14 @@ struct SpeakerNames: Sendable, Equatable {
     var p = VoiceProfiles(captions)
     p.merge(history)
     profiles = p
+    suggesting = p.profiles.filter(\.suggests)
+    rivals = suggesting.map { a in
+      suggesting.indices.compactMap { j in
+        let b = suggesting[j]
+        guard b.name != a.name else { return nil }
+        return (j, SpeakerDiarizer.cosine(a.voice, b.voice))
+      }
+    }
     byNumber = p.numberVotes.mapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }!.key }
     all = p.uses.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
   }
@@ -204,10 +216,19 @@ struct SpeakerNames: Sendable, Equatable {
     if let n = c.speakerName { return (n, c.speakerNameSource == .agent ? .agent : .user) }
     if let s = c.speaker, let n = byNumber[s] { return (n, .suggested) }
     guard let e = c.embedding, e.count == SpeakerDiarizer.dimensions else { return nil }
-    let best = profiles.profiles.filter(\.suggests).map { (name: $0.name, s: SpeakerDiarizer.cosine($0.voice, e)) }.max { $0.s < $1.s }
-    guard let best, best.s >= SpeakerDiarizer.sameSpeaker else { return nil }
-    return (best.name, .suggested)
+    let scores = suggesting.map { SpeakerDiarizer.cosine($0.voice, e) }
+    guard let i = scores.indices.max(by: { scores[$0] < scores[$1] }), scores[i] >= SpeakerDiarizer.sameSpeaker else { return nil }
+    // Being alike enough isn't enough when a voice under another name is alike too: the line must be
+    // clearly on this voice's side, by a share of what separates the two voices. So the bar adapts:
+    // the more alike two named voices are, the closer to one of them a line has to be.
+    for (j, alike) in rivals[i] where scores[i] - scores[j] < (1 - alike) * Self.rivalMargin { return nil }
+    return (suggesting[i].name, .suggested)
   }
+
+  /// The share of the separation between two differently named voices by which a line must be nearer
+  /// its own. Leaving each of a month's named lines out in turn (213 of them, against 1,700 others):
+  /// none: 198 right, 2 wrong, 13 unnamed; a third: 197, 1, 15; a half: 189, 0, 24.
+  static let rivalMargin: Float = 1 / 3
 }
 
 /// Named voices, condensed: lines with the same name whose voices are alike (`SpeakerDiarizer.sameSpeaker`)
@@ -702,7 +723,9 @@ final class AudioCaptions {
     archiveFolder.withLock { $0 = keep }
     // Nothing to do with both kinds of captions off (and nothing running from when they were on).
     guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil else { return }
-    tickMeeting()
+    // (Asked once for both kinds: it looks at every browser and Finder window.)
+    let permitted = isAllowed()
+    tickMeeting(permitted: permitted)
     writeStatus()
     guard #available(macOS 14.2, *) else { return }
     // System audio runs for its own captions, and during a meeting as the echo canceller's reference.
@@ -710,7 +733,7 @@ final class AudioCaptions {
     let reference = mic != nil && echoOn.withLock { $0 }
     if !captions, systemCaptionsOn.withLock({ $0 }) { transcriber.flush() }
     systemCaptionsOn.withLock { $0 = captions }
-    let allowed = (captions || reference) && isAllowed()
+    let allowed = (captions || reference) && permitted
     guard allowed else {
       // A private window or a pause: drop whatever was being transcribed.
       stopCapture(keep: false)
@@ -796,8 +819,8 @@ final class AudioCaptions {
   /// Meeting audio: the microphone is captured only while some other app is recording from it (a
   /// call), and stops a few seconds after that app does. How it's captured follows the calling app:
   /// see `MicrophoneMode`.
-  private func tickMeeting() {
-    let allowed = settings.captureMeetingAudio && isAllowed()
+  private func tickMeeting(permitted: Bool) {
+    let allowed = settings.captureMeetingAudio && permitted
       && CaptionTranscriber.isAuthorized && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     guard allowed else {
       stopMic(keep: false)
@@ -909,10 +932,10 @@ final class AudioCaptions {
 
   /// Apps on the exclusion list and password managers: their audio isn't captured either.
   private func excludedPIDs() -> Set<pid_t> {
-    Set(NSWorkspace.shared.runningApplications.filter {
-      Settings.isExcluded($0.bundleIdentifier, name: $0.localizedName, in: settings.excludedApps,
+    Set(RunningApps.all().filter {
+      Settings.isExcluded($0.bundleID, name: $0.name, in: settings.excludedApps,
                           passwordManagers: settings.excludePasswordManagers)
-    }.map(\.processIdentifier))
+    }.map(\.pid))
   }
 }
 

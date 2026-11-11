@@ -155,6 +155,69 @@ final class IndexTests: XCTestCase {
     XCTAssertFalse(db.requeueFastSegment())
   }
 
+  /// A frame someone looks at in Playback is read in full on the spot: only that frame's text changes,
+  /// and the later full read of the frames around it joins up with it.
+  func testOneFrameIsReadInFullOnDemand() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-04/13-00-00.mp4"
+    var ids: [Int64] = []
+    for i in 0..<5 {
+      ids.append(try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 3000, index: i, time: 3000 + Double(i) * 2, context: nil)))
+    }
+    let line = TextDatabase.TextBox(text: "example.com/roadmap", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))
+    let misread = TextDatabase.TextBox(text: "exarnple.corn/roadrnap", rect: line.rect)
+    for id in ids { db.setText(frameID: id, boxes: [misread], fast: true) }
+    XCTAssertEqual(db.spanCount(), 1)
+
+    XCTAssertTrue(db.setFullText(segmentPath: seg, frameIndex: 2, boxes: [line]))
+    XCTAssertEqual(db.boxes(segmentPath: seg, frameIndex: 2).map(\.text), [line.text])
+    for i in [0, 1, 3, 4] { XCTAssertEqual(db.boxes(segmentPath: seg, frameIndex: i).map(\.text), [misread.text], "frame \(i)") }
+    XCTAssertEqual(db.awaitsFullRead(segmentPath: seg, frameIndex: 2), false)
+    XCTAssertEqual(db.awaitsFullRead(segmentPath: seg, frameIndex: 1), true)
+    XCTAssertEqual(db.stats().fast, 4)
+    XCTAssertFalse(db.setFullText(segmentPath: seg, frameIndex: 2, boxes: [line]), "already read in full")
+    XCTAssertFalse(db.setFullText(segmentPath: seg, frameIndex: 9, boxes: [line]), "no such frame")
+
+    // Back on power, the rest is read in full: one span for the whole stretch, nothing twice.
+    XCTAssertTrue(db.requeueFastSegment())
+    XCTAssertEqual(db.stats().pending, 4)
+    for i in [0, 1, 3, 4] { db.setText(frameID: ids[i], boxes: [line]) }
+    XCTAssertEqual(db.spanCount(), 1)
+    for i in 0..<5 { XCTAssertEqual(db.boxes(segmentPath: seg, frameIndex: i).map(\.text), [line.text], "frame \(i)") }
+    XCTAssertTrue(db.search("exarnple").isEmpty)
+
+    // A frame not read at all yet (the backlog waits on battery) can be read on demand too.
+    let later = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 3000, index: 5, time: 3010, context: nil))
+    XCTAssertEqual(db.awaitsFullRead(segmentPath: seg, frameIndex: 5), true)
+    XCTAssertTrue(db.setFullText(segmentPath: seg, frameIndex: 5, boxes: [line]))
+    XCTAssertNil(db.pendingFrame(id: later))
+    XCTAssertEqual(db.spanCount(), 1)
+  }
+
+  /// Settings › General › Battery: on battery, text is read in full, the quick way, or not until there's power.
+  func testWaitingForPowerLeavesFramesUnread() async throws {
+    let folder = tempFolder()
+    let indexer = try XCTUnwrap(TextIndexer(folder: folder))
+    indexer.mode = { .waiting }
+    indexer.activeSegmentPaths = { ["2026-11-04/14-00-00.mp4"] }
+    let db = indexer.db
+    let image = screen(["Quarterly planning notes"])
+    let segment = folder.appendingPathComponent("2026-11-04/14-00-00.mp4")
+    indexer.frameCaptured(image, segment: segment, segmentStart: Date(timeIntervalSince1970: 4000), index: 0,
+                          time: Date(timeIntervalSince1970: 4000), context: nil)
+    // Text read anyway (to hide secrets before saving) is kept, as a quick read.
+    let read = [TextDatabase.TextBox(text: "kept", rect: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.03))]
+    indexer.frameCaptured(image, segment: segment, segmentStart: Date(timeIntervalSince1970: 4000), index: 1,
+                          time: Date(timeIntervalSince1970: 4002), context: nil, precomputedOCR: read)
+    for _ in 0..<30 where db.stats().fast == 0 { try await Task.sleep(nanoseconds: 100_000_000) }
+    indexer.runBackfillSoon()
+    try await Task.sleep(nanoseconds: 500_000_000)
+    XCTAssertEqual(db.stats().pending, 1)
+    XCTAssertEqual(db.stats().fast, 1)
+    XCTAssertFalse(db.search("kept").isEmpty)
+    XCTAssertTrue(db.search("quarterly").isEmpty)
+  }
+
   func testTileOCRReusesUnchangedRegions() throws {
     let engine = TileOCREngine()
     let lines = ["Quarterly planning notes for Opticon", "Search should find this sentence", "Third line stays put"]

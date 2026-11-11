@@ -33,17 +33,14 @@ final class WebsiteGuard: @unchecked Sendable {
   func blockedWindows(sites: [String]) async -> Set<CGWindowID>? {
     let timeout: TimeInterval = 0.4
     guard !sites.isEmpty else { return [] }
-    let browsers = NSWorkspace.shared.runningApplications.filter {
-      guard let id = $0.bundleIdentifier else { return false }
-      return ContextReader.browsers.contains(id) && !$0.isTerminated
-    }
+    let browsers = RunningApps.all().filter { $0.bundleID.map(ContextReader.browsers.contains) ?? false }
     guard !browsers.isEmpty else { return [] }
-    let visible = Self.onScreenWindows(pids: Set(browsers.map(\.processIdentifier)))
+    let visible = Self.onScreenWindows(pids: Set(browsers.map(\.pid)))
     guard !visible.isEmpty else { return [] }
     // Without Accessibility the page URLs can't be read: leave out every browser window rather
     // than risk recording an excluded site.
     guard AXIsProcessTrusted() else { return Set(visible.keys) }
-    let pids = browsers.map { ($0.processIdentifier, $0.bundleIdentifier ?? "") }
+    let pids = browsers.map { ($0.pid, $0.bundleID ?? "") }
     return await worker.run(timeout: timeout, ifBusy: nil, ifLate: nil) { [self] in
       check(pids: pids, visible: visible, sites: sites)
     }

@@ -435,7 +435,7 @@ final class ScreenRecorder {
 
 /// Owns the current SegmentWriter; every access happens on its serial queue.
 final class SegmentSink: @unchecked Sendable {
-  private let queue = DispatchQueue(label: "opticon.encode", qos: .utility)
+  private let queue = DispatchQueue(label: "opticon.encode", qos: .utility, autoreleaseFrequency: .workItem)
   /// The open video of each display that's been captured lately (by the display's persistent ID, ""
   /// when unknown). One per display, so going back and forth between displays continues each one's
   /// video instead of starting a new file every time (a frame of another size can't join a video).

@@ -113,6 +113,7 @@ final class TileOCREngine {
   private(set) var stats = (full: 0, regional: 0, skipped: 0)
 
   func reset() {
+    visionBufferIsCurrent = false
     previous = nil
     cached = []
     cachedContext = nil
@@ -128,6 +129,7 @@ final class TileOCREngine {
   /// `context` invalidates the cache when it changes (the frontmost app).
   func recognize(_ image: CGImage, context: String?, level: Level = .accurate) throws -> [TextDatabase.TextBox] {
     self.level = level
+    visionBufferIsCurrent = false
     guard let pixels = PixelFrame(image) else { return try fullFrame(image, pixels: nil, context: context) }
     guard let prev = previous, context == cachedContext,
       let diff = detector.changedTiles(current: pixels, previous: prev)
@@ -191,6 +193,34 @@ final class TileOCREngine {
     return cached
   }
 
+  /// What Vision reads: the frame drawn into a buffer this engine keeps and reuses. Vision holds on
+  /// to the pictures it was last given (a dozen or more, with everything decoded for them); handed
+  /// the screenshots themselves, that was over 100 MB of frames already saved.
+  private var buffer: CVPixelBuffer?
+  private var visionBufferIsCurrent = false
+
+  private func visionBuffer(for image: CGImage) -> CVPixelBuffer? {
+    let w = image.width, h = image.height
+    if let b = buffer, CVPixelBufferGetWidth(b) == w, CVPixelBufferGetHeight(b) == h {
+      if visionBufferIsCurrent { return b }
+    } else {
+      buffer = nil
+      let attrs = [kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary
+      CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, attrs, &buffer)
+    }
+    guard let b = buffer else { return nil }
+    CVPixelBufferLockBaseAddress(b, [])
+    defer { CVPixelBufferUnlockBaseAddress(b, []) }
+    guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(b), width: w, height: h, bitsPerComponent: 8,
+                              bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpaceCreateDeviceRGB(),
+                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    else { return nil }
+    ctx.interpolationQuality = .none
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    visionBufferIsCurrent = true
+    return b
+  }
+
   /// `region` is normalized with a top-left origin. Returned rects are too, in full-frame space.
   private func ocr(_ image: CGImage, region: CGRect?) throws -> [TextDatabase.TextBox] {
     let request = VNRecognizeTextRequest()
@@ -201,7 +231,11 @@ final class TileOCREngine {
       // Vision wants a bottom-left origin.
       request.regionOfInterest = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
     }
-    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    if let buffer = visionBuffer(for: image) {
+      try VNImageRequestHandler(cvPixelBuffer: buffer, options: [:]).perform([request])
+    } else {
+      try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    }
     let roi = request.regionOfInterest
     return (request.results ?? []).compactMap { obs in
       guard obs.confidence >= minimumConfidence, let c = obs.topCandidates(1).first else { return nil }
@@ -283,7 +317,9 @@ final class TileOCREngine {
 
 // MARK: - Indexer
 
-enum OCRMode: Sendable { case off, fast, accurate }
+/// `waiting`: on battery with reading left for when there's power; frames are saved unread, as with
+/// `off`, except that text read anyway (to hide secrets before saving) is kept.
+enum OCRMode: Sendable { case off, waiting, fast, accurate }
 
 /// Feeds frames to OCR as they're captured and backfills anything that was skipped
 /// (busy, on battery, Low Power Mode, or recorded before indexing was on).
@@ -297,12 +333,12 @@ final class TextIndexer: @unchecked Sendable {
   var mode: () -> OCRMode = { .accurate }
   /// True while heavy rewriting must wait (e.g. Playback is open and reading the files).
   var holdRewrites: () -> Bool = { false }
-  /// Live/new frames are read in any mode but `.off`; the backlog only at full quality.
-  private func isEnabled() -> Bool { mode() != .off }
+  /// Live/new frames are read in the `fast` and `accurate` modes; the backlog only at full quality.
+  private func readsNewFrames() -> Bool { mode() == .fast || mode() == .accurate }
   private func backlogAllowed() -> Bool { mode() == .accurate }
 
-  private let liveQueue = DispatchQueue(label: "opticon.ocr.live", qos: .utility)
-  private let backfillQueue = DispatchQueue(label: "opticon.ocr.backfill", qos: .utility)
+  private let liveQueue = DispatchQueue(label: "opticon.ocr.live", qos: .utility, autoreleaseFrequency: .workItem)
+  private let backfillQueue = DispatchQueue(label: "opticon.ocr.backfill", qos: .utility, autoreleaseFrequency: .workItem)
   /// One per frame size: a frame is compared with the last one of its size, so with several displays
   /// (captured in turn) each keeps its own unchanged-tile cache. On the live OCR queue.
   private var liveEngines: [String: TileOCREngine] = [:]
@@ -361,13 +397,13 @@ final class TextIndexer: @unchecked Sendable {
                                        index: index, time: time.timeIntervalSince1970, context: context, input: input,
                                        display: display)
     else { return }
-    guard isEnabled() else { return }
-    if let ocr = precomputedOCR {
+    if let ocr = precomputedOCR, mode() != .off {
       // Already read before saving (redaction); just store it.
-      let fast = mode() == .fast
+      let fast = mode() != .accurate
       liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: fast) }
       return
     }
+    guard readsNewFrames() else { return }
     let accept = lock.withLock { () -> Bool in
       guard liveBacklog < maxLiveBacklog else { return false }
       liveBacklog += 1
@@ -409,7 +445,7 @@ final class TextIndexer: @unchecked Sendable {
   /// Reads a frame right away (used before saving it, for redaction). Runs on the live OCR
   /// queue so it shares the tile cache with normal indexing.
   func recognizeNow(_ image: CGImage, app: String?) -> [TextDatabase.TextBox] {
-    let level: TileOCREngine.Level = mode() == .fast ? .fast : .accurate
+    let level: TileOCREngine.Level = mode() == .accurate ? .accurate : .fast
     return liveQueue.sync { (try? liveEngine(for: image).recognize(image, context: app, level: level)) ?? [] }
   }
 
@@ -432,7 +468,7 @@ final class TextIndexer: @unchecked Sendable {
   /// `<storage>/.ocr-pending/<frameID>-<capture ms>.heic`: screenshots waiting for OCR, deleted once
   /// read. The capture time is part of the name because frame IDs can be reused after a delete.
   var spillFolder: URL { folder.appendingPathComponent(".ocr-pending", isDirectory: true) }
-  private let spillQueue = DispatchQueue(label: "opticon.ocr.spill", qos: .utility)
+  private let spillQueue = DispatchQueue(label: "opticon.ocr.spill", qos: .utility, autoreleaseFrequency: .workItem)
   private let spillEngine = TileOCREngine()
 
   private static func spillName(frameID: Int64, time: TimeInterval) -> String {
@@ -472,7 +508,7 @@ final class TextIndexer: @unchecked Sendable {
         < (Self.parseSpillName($1.deletingPathExtension().lastPathComponent)?.id ?? 0)
     }
     for url in sorted.prefix(limit) {
-      guard isEnabled() else { return }
+      guard readsNewFrames() else { return }
       autoreleasepool {
         let axURL = spillFolder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).axtext.json")
         defer {
@@ -768,7 +804,7 @@ enum SelectionText {
 /// A newer request with the same key makes queued older ones skip.
 final class VisionWorker: @unchecked Sendable {
   static let shared = VisionWorker()
-  private let queue = DispatchQueue(label: "opticon.vision.ui", qos: .userInitiated)
+  private let queue = DispatchQueue(label: "opticon.vision.ui", qos: .userInitiated, autoreleaseFrequency: .workItem)
   private let lock = NSLock()
   private var latest: [String: Int] = [:]
 

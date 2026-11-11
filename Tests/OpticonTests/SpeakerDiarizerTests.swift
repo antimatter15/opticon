@@ -185,6 +185,21 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertEqual(names.all.first, "Priya")
   }
 
+  /// Two people who sound alike: a line between their voices gets neither name, though it's alike enough
+  /// to either; one clearly nearer its own does. Without the other person around, the same line is named.
+  func testSimilarVoicesNeedAClearerMatch() {
+    func v(_ a: Float, _ b: Float) -> [Float] { SpeakerDiarizer.normalized((0..<128).map { $0 == 0 ? a : $0 == 1 ? b : 0 }) }
+    let ana = Caption(start: 0, end: 1, text: "", embedding: v(1, 0), speakerName: "Ana", speakerNameSource: .user)
+    let bea = Caption(start: 2, end: 3, text: "", embedding: v(0.9, 0.44), speakerName: "Bea", speakerNameSource: .user)  // 0.9 alike
+    let between = Caption(start: 4, end: 5, text: "", embedding: v(0.97, 0.2))  // 0.98 to Ana, 0.97 to Bea
+    let nearAna = Caption(start: 6, end: 7, text: "", embedding: v(1, 0.03))
+    let both = SpeakerNames([ana, bea])
+    XCTAssertNil(both.name(for: between))
+    XCTAssertEqual(both.name(for: nearAna)?.name, "Ana")
+    XCTAssertEqual(SpeakerNames([ana]).name(for: between)?.name, "Ana")
+    XCTAssertEqual(both.ranked(for: between).first, "Ana", "the picker still lists the nearest first")
+  }
+
   /// A voice named on an earlier day (another speaker number by now) suggests its name today.
   func testNamedVoicesCarryAcrossDays() {
     func v(_ k: Int, _ noise: Float = 0) -> [Float] { SpeakerDiarizer.normalized((0..<128).map { $0 == k ? 1 : ($0 == k + 1 ? noise : 0) }) }
@@ -285,5 +300,38 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertEqual(back[0].embedding, e)
     XCTAssertNil(back[1].embedding)
     XCTAssertEqual(back[2].embedding, old)
+  }
+}
+
+/// How often a named line's name would be suggested right from the other named lines, on the real
+/// captions (counts only). Opt in: OPTICON_NAMES_EVAL=1.
+final class SpeakerNameEvaluation: XCTestCase {
+  @MainActor
+  func testSuggestionsOnRealNames() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_NAMES_EVAL"] == "1" else { throw XCTSkip("set OPTICON_NAMES_EVAL=1") }
+    let folder = Settings.shared.storageFolder
+    let db = try XCTUnwrap(TextDatabase.readOnly(folder: folder))
+    let now = Date().timeIntervalSince1970
+    let everything: [Caption] = db.namedCaptions(from: now - 30 * 86_400, to: now).filter { $0.embedding?.count == SpeakerDiarizer.dimensions }
+    try XCTSkipIf(everything.count < 20, "too few named lines")
+    print("all named lines with a voice: \(everything.count)")
+    let all = everything
+    let lines = stride(from: 0, to: all.count, by: max(1, all.count / 1500)).map { all[$0] }  // keeps it to minutes
+    print("named lines with a voice: \(lines.count), names: \(Set(lines.compactMap(\.speakerName)).count)")
+    var right = 0, wrong = 0, none = 0
+    for i in stride(from: 0, to: lines.count, by: max(1, lines.count / 200)) {
+      var others = lines
+      others.remove(at: i)
+      var probe = lines[i]
+      probe.speakerName = nil
+      probe.speakerNameSource = nil
+      probe.speaker = nil
+      switch SpeakerNames([], history: VoiceProfiles(others)).name(for: probe)?.name {
+      case nil: none += 1
+      case lines[i].speakerName: right += 1
+      default: wrong += 1
+      }
+    }
+    print("right \(right), wrong \(wrong), none \(none)")
   }
 }

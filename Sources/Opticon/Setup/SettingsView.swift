@@ -99,6 +99,9 @@ struct SettingsView: View {
         }
       }
     }
+    Section("Battery") {
+      BatteryOptimizationSlider(settings: settings)
+    }
     Section("General") {
       Toggle("Open at login", isOn: Binding(
         get: { perms.launchAtLogin },
@@ -233,8 +236,6 @@ struct SettingsView: View {
       Toggle("Read text on screen (OCR) so Playback can search it", isOn: $settings.ocrEnabled)
       Toggle("Prefer apps' own text where available (Accessibility)", isOn: $settings.useAccessibilityText)
         .disabled(!settings.ocrEnabled)
-      Text("On battery, new frames are read with faster, lighter recognition and re-read at full quality once you're plugged in; catching up on older frames waits for power.")
-        .font(.caption).foregroundStyle(.secondary)
       HStack {
         Text("Indexed")
         Spacer()
@@ -247,7 +248,7 @@ struct SettingsView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       if status.pending > 0 && settings.ocrEnabled {
-        Text(PowerSource.isOnBattery()
+        Text(PowerSource.isOnBattery() && settings.batteryReading != .full
              ? "Waiting for power to read the remaining frames."
              : "Reading text in the background…")
           .font(.caption).foregroundStyle(.secondary)

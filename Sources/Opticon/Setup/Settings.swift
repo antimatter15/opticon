@@ -179,6 +179,28 @@ final class Settings: ObservableObject {
     didSet { defaults.set(ocrEnabled, forKey: "ocrEnabled") }
   }
 
+  /// How much text reading to do on battery (and in Low Power Mode).
+  enum BatteryReading: String, CaseIterable, Sendable {
+    /// The same as on power: every frame at full quality, and the backlog too.
+    case full
+    /// New frames get a quick, lighter read, redone at full quality once on power.
+    case quick
+    /// Nothing is read until there's power.
+    case wait
+
+    var label: String {
+      switch self {
+      case .full: "Full quality"
+      case .quick: "Balanced"
+      case .wait: "Battery optimized"
+      }
+    }
+  }
+  /// (Shown as "Battery optimization".) New installs start battery optimized.
+  @Published var batteryReading: BatteryReading {
+    didSet { defaults.set(batteryReading.rawValue, forKey: "batteryReading") }
+  }
+
   /// Correct OCR with the text apps expose through Accessibility.
   @Published var useAccessibilityText: Bool {
     didSet { defaults.set(useAccessibilityText, forKey: "useAccessibilityText") }
@@ -228,6 +250,7 @@ final class Settings: ObservableObject {
     redactPII = defaults.bool(forKey: "redactPII")  // off by default
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true
+    batteryReading = defaults.string(forKey: "batteryReading").flatMap(BatteryReading.init) ?? .wait
     useAccessibilityText = defaults.object(forKey: "useAccessibilityText") as? Bool ?? true
     bookmarkCopies = defaults.object(forKey: "bookmarkCopies") as? Bool ?? true
     playbackGestureEnabled = defaults.object(forKey: "playbackGestureEnabled") as? Bool ?? true

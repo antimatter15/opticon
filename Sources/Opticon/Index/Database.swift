@@ -597,6 +597,59 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// Stores a full read of one frame, made because someone is looking at it (Playback paused on it),
+  /// in place of whatever fast read it had; frames around it keep theirs until the backlog gets to
+  /// them. False if the frame is gone or was already read in full.
+  @discardableResult
+  func setFullText(segmentPath: String, frameIndex: Int, boxes: [TextBox]) -> Bool {
+    queue.sync {
+      guard let (id, segID, t, state) = queryOne("""
+        SELECT f.id, f.segment_id, f.time, f.ocr_state FROM frames f JOIN segments s ON s.id = f.segment_id
+        WHERE s.path = ? AND f.frame_index = ?
+        """, [segmentPath, frameIndex], { (int64($0, 0), int64($0, 1), double($0, 2), int64($0, 3)) }),
+        state != Int64(OCRState.done.rawValue)
+      else { return false }
+      let before = queryOne("SELECT max(time) FROM frames WHERE segment_id=? AND time<?", [segID, t - 0.001]) { optionalDouble($0, 0) } ?? nil
+      let after = queryOne("SELECT min(time) FROM frames WHERE segment_id=? AND time>?", [segID, t + 0.001]) { optionalDouble($0, 0) } ?? nil
+      // The spans kept in memory are from before this: they're read again when next needed.
+      flushSpans(segmentID: segID)
+      openSpans[segID] = nil
+      openSpansLastTime[segID] = nil
+      exec("BEGIN")
+      // The lines this frame had end before it and start again after it.
+      struct Span { var id: Int64, line: Int64, start: Double, end: Double, x: Double, y: Double, w: Double, h: Double, fast: Int64 }
+      let covering = query("""
+        SELECT id, line_id, start, end, x, y, w, h, fast FROM line_spans WHERE segment_id=? AND start<=? AND end>=?
+        """, [segID, t + 0.001, t - 0.001]) {
+        Span(id: int64($0, 0), line: int64($0, 1), start: double($0, 2), end: double($0, 3), x: double($0, 4), y: double($0, 5),
+             w: double($0, 6), h: double($0, 7), fast: int64($0, 8))
+      }
+      var gone = Set<Int64>()
+      for s in covering {
+        let earlier = s.start < t - 0.001 ? before : nil, later = s.end > t + 0.001 ? after : nil
+        switch (earlier, later) {
+        case let (b?, a?):
+          run("UPDATE line_spans SET end=? WHERE id=?", [b, s.id])
+          run("INSERT INTO line_spans(line_id, segment_id, start, end, x, y, w, h, fast) VALUES (?,?,?,?,?,?,?,?,?)",
+              [s.line, segID, a, s.end, s.x, s.y, s.w, s.h, s.fast])
+        case let (b?, nil): run("UPDATE line_spans SET end=? WHERE id=?", [b, s.id])
+        case let (nil, a?): run("UPDATE line_spans SET start=? WHERE id=?", [a, s.id])
+        case (nil, nil):
+          run("DELETE FROM line_spans WHERE id=?", [s.id])
+          gone.insert(s.line)
+        }
+      }
+      addLines(segmentID: segID, time: t, boxes: boxes)
+      flushSpans(segmentID: segID)
+      openSpans[segID] = nil
+      openSpansLastTime[segID] = nil
+      run("UPDATE frames SET ocr_state=? WHERE id=?", [OCRState.done.rawValue, id])
+      cleanupOrphans(lines: gone, contexts: [])
+      exec("COMMIT")
+      return true
+    }
+  }
+
   /// Call on queue.
   private func addLines(segmentID segID: Int64, time t: Double, boxes: [TextBox], fast: Bool = false) {
     var claimed = Set<Int64>()

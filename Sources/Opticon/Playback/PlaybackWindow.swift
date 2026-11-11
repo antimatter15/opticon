@@ -22,6 +22,7 @@ final class PlaybackModel: ObservableObject {
       bookmarks?.filter = query  // in bookmarks mode the search bar filters the grid
       resultsDismissed = false
       scheduleSearch()
+      wantsFullRead()
       if prologue != nil { refreshPrologueHighlights() }
     }
   }
@@ -198,6 +199,37 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var indexPausedReason: String?
   /// The frame shown still needs a full-quality read (not read yet, or read fast on battery).
   @Published private(set) var frameAwaitsFullRead = false
+
+  /// Frames given a full read here, or being given one ("segment path#index").
+  private var fullReadsAsked = Set<String>()
+  private var fullReadTask: Task<Void, Never>?
+
+  /// Someone is looking closely at the frame Playback rests on (the pointer moves over it, or a search
+  /// is being typed): if its text was only read the quick way (on battery) or not yet, read it in full
+  /// now, whatever the power, so the page's address can be clicked and its words found.
+  func wantsFullRead() {
+    guard frameAwaitsFullRead, fullReadTask == nil, prologue == nil, bookmarks == nil, let db = database,
+      frames.indices.contains(position)
+    else { return }
+    let pos = position, ref = frames[pos]
+    let path = relativePaths[ref.segment], key = "\(path)#\(ref.index)"
+    guard !fullReadsAsked.contains(key) else { return }
+    fullReadTask = Task { [weak self] in
+      defer { self?.fullReadTask = nil }
+      // Only a frame that's stayed on: not each one passed while moving through time.
+      try? await Task.sleep(nanoseconds: 400_000_000)
+      guard let self, self.position == pos, let image = self.currentImage else { return }
+      self.fullReadsAsked.insert(key)
+      let boxes = await VisionWorker.shared.run(key: "full-read", timeout: 30) {
+        try? TileOCREngine().recognize(image, context: nil, level: .accurate)
+      }
+      guard let boxes, let boxes else { return }
+      let stored = await Task.detached(priority: .userInitiated) {
+        db.setFullText(segmentPath: path, frameIndex: ref.index, boxes: TextIndexer.merged(boxes, []))
+      }.value
+      if stored, self.position == pos { self.refreshOverlay() }
+    }
+  }
 
   /// Why indexing is paused, as Playback says it: a power reason ("waiting for power", Low Power Mode)
   /// only on frames that are waiting for it; others (text reading off) on every frame.
@@ -1566,6 +1598,8 @@ final class PlaybackPanel: NSPanel {
   /// A trackpad pinch, as the total magnification so far in this gesture (negative = pinching in…
   /// i.e. zooming out) and whether it just ended.
   var onPinch: ((CGFloat, Bool) -> Void)?
+  /// The pointer moved somewhere in Playback.
+  var onPointerMoved: (() -> Void)?
   private var pinchTotal: CGFloat = 0
   /// When true, scrolling goes to the views (e.g. the bookmarks grid) instead of moving through time.
   var scrollsContent: () -> Bool = { false }
@@ -1618,15 +1652,24 @@ final class PlaybackPanel: NSPanel {
     return super.performKeyEquivalent(with: event)
   }
 
+  /// A pinch event, from here or straight from the event tap (see `ScrollHotkey.capturesPinch`).
+  func pinch(_ event: NSEvent) {
+    // A new pinch (or one whose start wasn't seen) starts from nothing.
+    if event.phase == .began || event.timestamp - lastPinch > 0.5 { pinchTotal = 0 }
+    lastPinch = event.timestamp
+    pinchTotal += event.magnification
+    let ended = event.phase == .ended || event.phase == .cancelled
+    onPinch?(pinchTotal, ended)
+    if ended { pinchTotal = 0 }
+  }
+  private var lastPinch: TimeInterval = 0
+
   // Catch scrolls before SwiftUI sees them, wherever the cursor is in the panel.
   override func sendEvent(_ event: NSEvent) {
+    if event.type == .mouseMoved { onPointerMoved?() }
     if event.type == .flagsChanged { onFlags?(event.modifierFlags.intersection(.deviceIndependentFlagsMask)) }
     if event.type == .magnify {
-      if event.phase == .began { pinchTotal = 0 }
-      pinchTotal += event.magnification
-      let ended = event.phase == .ended || event.phase == .cancelled
-      onPinch?(pinchTotal, ended)
-      if ended { pinchTotal = 0 }
+      pinch(event)
       return
     }
     if event.type == .scrollWheel, !scrollsContent(), !isOverScrollableList(event) {
@@ -1779,6 +1822,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.scrollsContent = { [weak model] in model?.bookmarks != nil }
     // Pinch in to zoom the timeline out (to about a week), pinch out to zoom back in.
     panel.onPinch = { [weak model] total, ended in model?.pinch(total: total, ended: ended) }
+    panel.onPointerMoved = { [weak model] in model?.wantsFullRead() }
     panel.onKey = { [weak self, weak model] e in
       guard let model else { return false }
       // ⌘K: bookmarks (and back), as in the menu bar's menu.
@@ -1886,6 +1930,13 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   func close() {
     panel?.orderOut(nil)
     panel?.close()
+  }
+
+  /// A pinch seen by the event tap: Playback's when it's up and the pointer is on its screen.
+  func pinch(_ event: NSEvent) -> Bool {
+    guard let panel, panel.isVisible, panel.frame.contains(NSEvent.mouseLocation) else { return false }
+    panel.pinch(event)
+    return true
   }
 
   /// Playback lost the keyboard while Opticon is still the active app and no other window of it took it
@@ -2735,7 +2786,8 @@ private struct CaptionsView: View {
     }
     .padding(.horizontal, 14).padding(.vertical, 7)
     .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(hover ? 0.85 : 0.72)))
-    .frame(maxWidth: 820)
+    // No wider than the search bar under it: the agents' tasks sit beside that.
+    .frame(maxWidth: 600)
     .contentShape(Rectangle())
     .onHover { hover = $0 }
     .help("Show the transcript")
@@ -3401,7 +3453,8 @@ private struct IndexingIndicator: View {
       ZStack {
         Circle().stroke(Color.white.opacity(0.15), lineWidth: 2.5)
         Circle().trim(from: 0, to: model.indexFraction)
-          .stroke(model.shownPausedReason == nil ? Color.accentColor : Color.orange,
+          // Orange: the frame shown hasn't had its full read yet (not read, or only the quick way on battery).
+          .stroke(model.frameAwaitsFullRead ? Color.orange : Color.accentColor,
                   style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
           .rotationEffect(.degrees(-90))
           .animation(.easeOut(duration: 0.4), value: model.indexFraction)
@@ -3411,21 +3464,18 @@ private struct IndexingIndicator: View {
     .help(help)
   }
 
-  /// "1,234 Pending" (frames whose text isn't read at full quality yet); on a frame waiting for power,
-  /// "Low Power OCR · 1,234 Pending".
+  /// "1,234 Pending" (frames whose text isn't read at full quality yet), with the time left while
+  /// that's being worked through. Why it isn't (battery, turned off) is in the tooltip.
   private var label: String {
     let progress = "\(model.indexPending.formatted()) Pending"
-    if let reason = model.shownPausedReason {
-      let r = reason.localizedCaseInsensitiveContains("power") ? "Low Power OCR" : reason.prefix(1).uppercased() + reason.dropFirst()
-      return "\(r) · \(progress)"
-    }
-    if let eta = model.indexETA { return "\(Self.duration(eta)) left · \(progress)" }
+    if model.shownPausedReason == nil, let eta = model.indexETA { return "\(Self.duration(eta)) left · \(progress)" }
     return progress
   }
 
   private var help: String {
     let done = model.indexTotal - model.indexPending
     var s = "Text indexed for \(done.formatted()) of \(model.indexTotal.formatted()) frames."
+    if model.frameAwaitsFullRead { s += " This frame hasn't had its full read yet." }
     if let r = model.shownPausedReason { s += " \(r)." }
     if !model.query.isEmpty { s += " Results may be incomplete until indexing finishes." }
     return s

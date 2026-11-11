@@ -275,8 +275,6 @@ struct OnboardingView: View {
     ) {
       card {
         FolderPicker(folder: $settings.storageFolder)
-      }
-      card {
         Picker("Capture", selection: $settings.captureInterval) {
           ForEach(Settings.intervalOptions, id: \.self) { Text(Settings.label(forInterval: $0)).tag($0) }
         }
@@ -289,6 +287,9 @@ struct OnboardingView: View {
         Text(String(format: "Roughly %.1f GB per day (12 hours of use) at these settings, including the search index.",
                     estimatedGBPerDay(interval: settings.captureInterval, quality: settings.quality)))
           .font(.caption).foregroundStyle(.secondary)
+      }
+      card {
+        BatteryOptimizationSlider(settings: settings)
       }
     }
   }

@@ -100,14 +100,13 @@ final class FolderMonitor: ObservableObject {
   func refresh(force: Bool = false) -> Status {
     let folders = Settings.shared.excludedFolders
     guard timer != nil, !folders.isEmpty,
-      let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.finderBundleID).first
+      let pid = RunningApps.pid(of: Self.finderBundleID)
     else {
       checkedFingerprint = nil
       excludedWindows = []
       set(.clear)
       return status
     }
-    let pid = app.processIdentifier
     let windows = ScreenWindows.list(onScreenOnly: false)  // minimized and other Spaces count too
     let fingerprint = Self.fingerprint(windows, pid: pid)
     guard !fingerprint.isEmpty else {
@@ -204,9 +203,9 @@ final class FolderMonitor: ObservableObject {
       }
     }
     if checkedFingerprint != nil,
-      let app = NSRunningApplication.runningApplications(withBundleIdentifier: Self.finderBundleID).first
+      let pid = RunningApps.pid(of: Self.finderBundleID)
     {
-      apply(windows: ScreenWindows.list(onScreenOnly: false), pid: app.processIdentifier, folders: folders)
+      apply(windows: ScreenWindows.list(onScreenOnly: false), pid: pid, folders: folders)
     }
     if recheckRequested {
       recheckRequested = false

@@ -251,9 +251,9 @@ final class IncognitoMonitor: ObservableObject {
   }
 
   private func runningBrowsers() -> [RunningBrowser] {
-    NSWorkspace.shared.runningApplications.compactMap { app in
-      guard let id = app.bundleIdentifier, !app.isTerminated, PrivateWindowDetector.kind(of: id) != nil else { return nil }
-      return RunningBrowser(pid: app.processIdentifier, bundleID: id, name: app.localizedName ?? id)
+    RunningApps.all().compactMap { app in
+      guard let id = app.bundleID, PrivateWindowDetector.kind(of: id) != nil else { return nil }
+      return RunningBrowser(pid: app.pid, bundleID: id, name: app.name ?? id)
     }
   }
 
@@ -291,7 +291,7 @@ final class IncognitoMonitor: ObservableObject {
   /// Whether Chrome automation is allowed, without blocking: nil if Chrome isn't running or the
   /// system didn't answer within a second.
   func permissionGranted() async -> Bool? {
-    let ids = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier).filter { Self.chromeBundleIDs.contains($0) }
+    let ids = RunningApps.all().compactMap(\.bundleID).filter { Self.chromeBundleIDs.contains($0) }
     guard !ids.isEmpty else { return nil }
     return await ChromeQuery.withTimeout(1) {
       ids.allSatisfy { ChromeQuery.permission(for: $0, askUser: false) == noErr }
@@ -611,9 +611,7 @@ final class PhotosGuard: @unchecked Sendable {
   /// ruled out in time (fail safe).
   func shouldHidePhotos() async -> Bool {
     let timeout: TimeInterval = 0.4
-    guard let photos = NSRunningApplication.runningApplications(withBundleIdentifier: PhotosSensitiveDetector.bundleID).first
-    else { return false }
-    let pid = photos.processIdentifier
+    guard let pid = RunningApps.pid(of: PhotosSensitiveDetector.bundleID) else { return false }
     let titles = Self.onScreenWindowTitles(pid: pid)
     guard !titles.isEmpty else { return false }  // no Photos window visible
     // (A previous check stuck, or this one late: play safe.)
@@ -644,9 +642,7 @@ enum TrashGuard {
 
   /// IDs of on-screen Finder windows titled like the Trash. Cheap: one window-list read, no Accessibility.
   static func windows() -> Set<CGWindowID> {
-    guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: finderBundleID).first
-    else { return [] }
-    let pid = finder.processIdentifier
+    guard let pid = RunningApps.pid(of: finderBundleID) else { return [] }
     return Set(ScreenWindows.list().filter { $0.pid == pid && $0.layer == 0 && isTrash(title: $0.title) }.map(\.id))
   }
 

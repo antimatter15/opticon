@@ -216,7 +216,8 @@ final class RecordingController: ObservableObject {
       incognito.refresh()
       guard incognito.status == .clear, !incognito.hasUncheckedWindows else { return false }
     }
-    return exclusion == nil && folders.refresh() == .clear
+    // (As last looked at: the folder check runs every second and before every frame anyway.)
+    return exclusion == nil && folders.status == .clear
   }
 
   /// Recording stops while Playback is on screen; otherwise it would only capture what's behind it.

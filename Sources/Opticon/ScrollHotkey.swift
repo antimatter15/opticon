@@ -17,6 +17,16 @@ final class ScrollHotkey {
   /// coasts on), until one isn't swallowed. Return true to swallow it, so it doesn't reach the app
   /// underneath while Playback is still opening.
   var onOtherScroll: (CGFloat) -> Bool = { _ in false }
+  /// Called with trackpad pinches while `capturesPinch` is on. Return true to swallow the event.
+  var onPinch: (NSEvent) -> Bool = { _ in false }
+  /// Playback is up: pinches are for its timeline. They're taken here because the system sends a
+  /// pinch to the app in front, and with Playback up that's still the app underneath (Playback's
+  /// window doesn't make Opticon the active app): the pinch zoomed that app's page, unseen, and
+  /// not the timeline.
+  var capturesPinch: Bool {
+    get { context.capturesPinch }
+    set { context.capturesPinch = newValue }
+  }
 
   private var source: CFRunLoopSource?
   private var monitor: Any?
@@ -50,7 +60,7 @@ final class ScrollHotkey {
   }
 
   private func installTap() -> Bool {
-    let mask = CGEventMask(1 << CGEventType.scrollWheel.rawValue)
+    let mask = CGEventMask(1 << CGEventType.scrollWheel.rawValue) | CGEventMask(1 << gestureEventType)
     let info = Unmanaged.passUnretained(context).toOpaque()
     guard let tap = CGEvent.tapCreate(
       tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
@@ -107,12 +117,20 @@ private final class TapContext: @unchecked Sendable {
     get { lock.withLock { _tap } }
     set { lock.withLock { _tap = newValue } }
   }
+  private var _capturesPinch = false
+  var capturesPinch: Bool {
+    get { lock.withLock { _capturesPinch } }
+    set { lock.withLock { _capturesPinch = newValue } }
+  }
   /// The gesture was just used: the scrolls after it are asked about too, until one is let through.
   var followingGesture: Bool {
     get { lock.withLock { _followingGesture } }
     set { lock.withLock { _followingGesture = newValue } }
   }
 }
+
+/// Trackpad gestures (pinch, rotate…) as the event tap sees them; `CGEventType` has no name for it.
+private let gestureEventType: UInt32 = 29
 
 /// Runs on the tap's thread.
 private func scrollTapCallback(
@@ -124,6 +142,16 @@ private func scrollTapCallback(
   if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
     if let tap = context.tap { CGEvent.tapEnable(tap: tap, enable: true) }
     return pass
+  }
+  if type.rawValue == gestureEventType {
+    guard context.capturesPinch else { return pass }
+    let swallow = DispatchQueue.main.sync {
+      MainActor.assumeIsolated { () -> Bool in
+        guard let owner = context.owner, let e = NSEvent(cgEvent: event), e.type == .magnify else { return false }
+        return owner.onPinch(e)
+      }
+    }
+    return swallow ? nil : pass
   }
   guard type == .scrollWheel else { return pass }
   let gesture = ScrollHotkey.matches(NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)))
