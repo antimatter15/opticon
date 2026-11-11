@@ -231,6 +231,8 @@ struct SettingsView: View {
         StatusPill(ok: perms.accessibility)
         if !perms.accessibility { GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() } }
       }
+      Text("Opticon also saves the app, window title and browser URL for each frame. URLs need Accessibility access.")
+        .font(.caption).foregroundStyle(.secondary)
     }
     Section("Search") {
       Toggle("Read text on screen (OCR) so Playback can search it", isOn: $settings.ocrEnabled)
@@ -247,14 +249,9 @@ struct SettingsView: View {
         Text("\(status.fast) frames were read quickly on battery and will be re-read at full quality when plugged in.")
           .font(.caption).foregroundStyle(.secondary)
       }
-      if status.pending > 0 && settings.ocrEnabled {
-        Text(PowerSource.isOnBattery() && settings.batteryReading != .full
-             ? "Waiting for power to read the remaining frames."
-             : "Reading text in the background…")
-          .font(.caption).foregroundStyle(.secondary)
+      if status.pending > 0 && settings.ocrEnabled && !(PowerSource.isOnBattery() && settings.batteryReading != .full) {
+        Text("Reading text in the background…").font(.caption).foregroundStyle(.secondary)
       }
-      Text("Opticon also saves the app, window title and browser URL for each frame. URLs need Accessibility access.")
-        .font(.caption).foregroundStyle(.secondary)
     }
     Section("Suggested questions") {
       SuggestedQuestionsToggle(settings: settings)

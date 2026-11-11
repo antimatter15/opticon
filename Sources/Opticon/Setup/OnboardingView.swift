@@ -287,6 +287,15 @@ struct OnboardingView: View {
         Text(String(format: "Roughly %.1f GB per day (12 hours of use) at these settings, including the search index.",
                     estimatedGBPerDay(interval: settings.captureInterval, quality: settings.quality)))
           .font(.caption).foregroundStyle(.secondary)
+        // Whether this disk has room for that, for as long as recordings are kept.
+        if let free = StorageFit.freeBytes(at: settings.storageFolder) {
+          let fit = StorageFit.note(freeBytes: free,
+                                    gbPerDay: estimatedGBPerDay(interval: settings.captureInterval, quality: settings.quality),
+                                    retentionDays: settings.retentionDays)
+          Label(fit.text, systemImage: fit.enough ? "checkmark.circle" : "exclamationmark.triangle")
+            .font(.caption).foregroundStyle(fit.enough ? Color.secondary : Color.orange)
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
       card {
         BatteryOptimizationSlider(settings: settings)

@@ -129,6 +129,44 @@ struct FolderPicker: View {
 /// Measured on a MacBook (Standard, every 2 s, Nov 2026): 11–22 KB per 1668×1080 frame, ~14 KB on
 /// average, i.e. ~8 KB per megapixel; the index added ~20% on top. Rounded up for busier screens
 /// (video, lots of scrolling). Recording usually runs 12+ hours a day, not 8.
+/// Whether the disk has room for the recordings the chosen settings will keep (setup's Storage step).
+enum StorageFit {
+  /// Free space on the disk `folder` is (or will be) on, as the system counts it for files the user
+  /// asked for (it includes space it can clear); nil if it can't be read.
+  static func freeBytes(at folder: URL) -> Int64? {
+    // The folder may not exist yet: ask about the nearest one that does.
+    var url = folder.standardizedFileURL
+    while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
+    return try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+  }
+
+  /// What to say, and whether there's room. `retentionDays` 0 is forever: then how long the free space lasts.
+  static func note(freeBytes: Int64, gbPerDay: Double, retentionDays: Int) -> (text: String, enough: Bool) {
+    let freeGB = Double(freeBytes) / 1_000_000_000
+    let free = String(format: freeGB < 10 ? "%.1f GB" : "%.0f GB", freeGB)
+    let days = gbPerDay > 0 ? freeGB / gbPerDay : .infinity
+    if retentionDays == 0 {
+      // Under a month of room isn't much of "forever".
+      return ("\(free) free on this disk: room for about \(duration(days: days)) of recordings.", days >= 30)
+    }
+    let kept = retentionDays == 1 ? "1 day" : "\(retentionDays) days"
+    let need = String(format: gbPerDay * Double(retentionDays) < 10 ? "%.1f GB" : "%.0f GB", gbPerDay * Double(retentionDays))
+    if days >= Double(retentionDays) {
+      return ("\(free) free on this disk: enough to keep \(kept) of recordings (about \(need)).", true)
+    }
+    return ("Only \(free) free on this disk: keeping \(kept) of recordings needs about \(need). It would fill up in about \(duration(days: days)).",
+            false)
+  }
+
+  /// "5 days", "7 months", "3 years".
+  static func duration(days: Double) -> String {
+    let months = days / 30.44
+    if months < 1 { return days < 1.5 ? "1 day" : "\(Int(days)) days" }
+    if months < 24 { return Int(months) == 1 ? "1 month" : "\(Int(months)) months" }
+    return "\(Int(months / 12)) years"
+  }
+}
+
 func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, screenPixels: CGSize? = nil) -> Double {
   let hours: Double = 12
   let kbPerMegapixel = 10.0

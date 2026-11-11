@@ -19,8 +19,20 @@ enum ScreenWindows {
   /// false, every window (other Spaces, minimized, hidden apps too).
   static func list(onScreenOnly: Bool = true) -> [Window] {
     let options: CGWindowListOption = onScreenOnly ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionAll, .excludeDesktopElements]
-    let info = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
-    return info.compactMap { w in
+    return windows(from: CGWindowListCopyWindowInfo(options, kCGNullWindowID))
+  }
+
+  /// Just these windows (those that still exist), wherever they are. Far cheaper than listing every
+  /// window when only a few are wanted.
+  static func describe(_ ids: [CGWindowID]) -> [Window] {
+    guard !ids.isEmpty else { return [] }
+    var ptrs: [UnsafeRawPointer?] = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+    let arr = ptrs.withUnsafeMutableBufferPointer { CFArrayCreate(nil, $0.baseAddress, $0.count, nil) }
+    return windows(from: arr.flatMap { CGWindowListCreateDescriptionFromArray($0) })
+  }
+
+  private static func windows(from list: CFArray?) -> [Window] {
+    (list as? [[String: Any]] ?? []).compactMap { w in
       guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
         let b = w[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: b)
       else { return nil }

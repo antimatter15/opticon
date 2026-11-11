@@ -37,4 +37,28 @@ final class StorageEstimateTests: XCTestCase {
     XCTAssertEqual(estimatedGBPerDay(interval: 2, quality: .native, screenPixels: small),
                    estimatedGBPerDay(interval: 2, quality: .standard, screenPixels: small), accuracy: 0.001)
   }
+
+  /// Setup says whether the disk has room for what the retention setting keeps; for "forever", how long it lasts.
+  func testFreeSpaceIsCheckedAgainstRetention() {
+    let gb: Int64 = 1_000_000_000
+    let enough = StorageFit.note(freeBytes: 200 * gb, gbPerDay: 0.9, retentionDays: 30)
+    XCTAssertTrue(enough.enough)
+    XCTAssertTrue(enough.text.contains("enough to keep 30 days"), enough.text)
+    XCTAssertTrue(enough.text.contains("about 27 GB"), enough.text)
+
+    let short = StorageFit.note(freeBytes: 12 * gb, gbPerDay: 0.9, retentionDays: 30)
+    XCTAssertFalse(short.enough)
+    XCTAssertTrue(short.text.contains("needs about 27 GB"), short.text)
+    XCTAssertTrue(short.text.contains("fill up in about 13 days"), short.text)
+
+    let forever = StorageFit.note(freeBytes: 200 * gb, gbPerDay: 0.9, retentionDays: 0)
+    XCTAssertTrue(forever.enough)
+    XCTAssertTrue(forever.text.contains("room for about 7 months"), forever.text)
+    XCTAssertFalse(StorageFit.note(freeBytes: 12 * gb, gbPerDay: 0.9, retentionDays: 0).enough)
+
+    XCTAssertEqual(StorageFit.duration(days: 1), "1 day")
+    XCTAssertEqual(StorageFit.duration(days: 45), "1 month")
+    XCTAssertEqual(StorageFit.duration(days: 800), "2 years")
+    XCTAssertNotNil(StorageFit.freeBytes(at: FileManager.default.temporaryDirectory.appendingPathComponent("not/made/yet")))
+  }
 }

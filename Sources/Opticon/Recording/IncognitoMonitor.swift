@@ -257,32 +257,10 @@ final class IncognitoMonitor: ObservableObject {
     }
   }
 
-  /// Window ID → (owner pid, is a normal-level window). Window IDs are never reused while
-  /// the system is up, so entries only need adding (and pruning when windows go away).
-  private var windowOwners: [CGWindowID: (pid: pid_t, normal: Bool)] = [:]
+  private let windowOwners = WindowOwners()
 
-  /// Sorted IDs of every browser window, including minimized and off-screen ones. Uses the
-  /// ID-only window list (cheap) and describes only windows it hasn't seen before.
-  private func windowFingerprint(pids: Set<pid_t>) -> [CGWindowID] {
-    guard !pids.isEmpty, let ids = WindowIDs.all() else { return [] }
-    let unknown = ids.filter { windowOwners[$0] == nil }
-    if !unknown.isEmpty {
-      var ptrs: [UnsafeRawPointer?] = unknown.map { UnsafeRawPointer(bitPattern: UInt($0)) }
-      let arr = ptrs.withUnsafeMutableBufferPointer { CFArrayCreate(nil, $0.baseAddress, $0.count, nil) }
-      if let arr, let info = CGWindowListCreateDescriptionFromArray(arr) as? [[String: Any]] {
-        for w in info {
-          guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t
-          else { continue }
-          windowOwners[id] = (pid, (w[kCGWindowLayer as String] as? Int) == 0)
-        }
-      }
-    }
-    if windowOwners.count > ids.count * 2 + 500 {
-      let live = Set(ids)
-      windowOwners = windowOwners.filter { live.contains($0.key) }
-    }
-    return ids.filter { id in windowOwners[id].map { $0.normal && pids.contains($0.pid) } ?? false }.sorted()
-  }
+  /// Sorted IDs of every browser window, including minimized and off-screen ones.
+  private func windowFingerprint(pids: Set<pid_t>) -> [CGWindowID] { windowOwners.normalWindows(of: pids) }
 
   static var isChromeInstalled: Bool {
     chromeBundleIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
@@ -647,4 +625,23 @@ enum TrashGuard {
   }
 
   static func isTrash(title: String) -> Bool { titles.contains(title) }
+}
+
+/// Which app each window belongs to, kept so that finding some apps' windows takes only the ID-only
+/// window list: windows not seen before are the only ones described. Not thread-safe.
+final class WindowOwners {
+  /// Window ID → (owner pid, is a normal-level window). Window IDs are never reused while
+  /// the system is up, so entries only need adding (and pruning when windows go away).
+  private var owners: [CGWindowID: (pid: pid_t, normal: Bool)] = [:]
+
+  /// Sorted IDs of these apps' normal-level windows, including minimized and off-screen ones.
+  func normalWindows(of pids: Set<pid_t>) -> [CGWindowID] {
+    guard !pids.isEmpty, let ids = WindowIDs.all() else { return [] }
+    for w in ScreenWindows.describe(ids.filter { owners[$0] == nil }) { owners[w.id] = (w.pid, w.layer == 0) }
+    if owners.count > ids.count * 2 + 500 {
+      let live = Set(ids)
+      owners = owners.filter { live.contains($0.key) }
+    }
+    return ids.filter { id in owners[id].map { $0.normal && pids.contains($0.pid) } ?? false }.sorted()
+  }
 }

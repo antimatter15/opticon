@@ -64,6 +64,7 @@ final class FolderMonitor: ObservableObject {
   private var checkStartedAt: Date?
   private var recheckRequested = false
   private var failures = 0
+  private let windowOwners = WindowOwners()
 
   func start() {
     guard timer == nil else { return }
@@ -107,7 +108,7 @@ final class FolderMonitor: ObservableObject {
       set(.clear)
       return status
     }
-    let windows = ScreenWindows.list(onScreenOnly: false)  // minimized and other Spaces count too
+    let windows = finderWindows(pid: pid)
     let fingerprint = Self.fingerprint(windows, pid: pid)
     guard !fingerprint.isEmpty else {
       // No Finder windows: nothing can be showing a folder.
@@ -134,6 +135,12 @@ final class FolderMonitor: ObservableObject {
     if changed, status == .clear { set(.checking) }
     check(fingerprint: fingerprint, folders: folders)
     return status
+  }
+
+  /// Finder's normal-level windows, wherever they are (minimized and other Spaces count too). This
+  /// runs every second and before every frame, so only Finder's windows are described, not all of them.
+  private func finderWindows(pid: pid_t) -> [ScreenWindows.Window] {
+    ScreenWindows.describe(windowOwners.normalWindows(of: [pid]))
   }
 
   /// Finder's folder windows (anywhere) as "ID:title", sorted. A window that changes folder changes
@@ -205,7 +212,7 @@ final class FolderMonitor: ObservableObject {
     if checkedFingerprint != nil,
       let pid = RunningApps.pid(of: Self.finderBundleID)
     {
-      apply(windows: ScreenWindows.list(onScreenOnly: false), pid: pid, folders: folders)
+      apply(windows: finderWindows(pid: pid), pid: pid, folders: folders)
     }
     if recheckRequested {
       recheckRequested = false

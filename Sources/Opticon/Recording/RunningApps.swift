@@ -35,7 +35,9 @@ enum RunningApps {
       return (nil, changes)
     }
     if let list { return list }
-    let apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }.map {
+    // Not filtered by `isTerminated`: that asks the system about each app in turn (most of the time
+    // this took), and one that has just quit has no windows or sound to find anyway.
+    let apps = NSWorkspace.shared.runningApplications.map {
       App(pid: $0.processIdentifier, bundleID: $0.bundleIdentifier, name: $0.localizedName)
     }
     lock.withLock { if changes == before { kept = (apps, Date()) } }
