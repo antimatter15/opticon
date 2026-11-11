@@ -228,6 +228,9 @@ final class PlaybackModel: ObservableObject {
   private let decoder = FrameDecoder()
   private var decoding = false
   private var pendingPosition: Int?
+  /// The decode loop running (a newer one replaces one that got stuck), and when its current frame started.
+  private var decodeGeneration = 0
+  private var decodeStarted: Date?
   private var scrollAccumulator: CGFloat = 0
   /// The recordings have been listed (`load` finished at least once).
   private var loaded = false
@@ -571,38 +574,53 @@ final class PlaybackModel: ObservableObject {
     step(-steps)
   }
 
+  /// Decodes the frame at `index` (or, if more requests come in meanwhile, only the latest of them). The
+  /// request is recorded before the decode loop runs, so one made just after another (opening Playback at
+  /// a bookmark: the newest frame, then the bookmark's) is never lost to the earlier one.
   private func requestDecode(_ index: Int) {
-    if decoding {
-      pendingPosition = index
-      return
-    }
+    pendingPosition = index
+    // One decode loop at a time; one stuck on a frame for over 4 s is replaced (its result is ignored).
+    if decoding, let started = decodeStarted, Date().timeIntervalSince(started) < 4 { return }
+    if decoding, decodeStarted == nil { return }  // started, not yet on a frame
+    decodeGeneration += 1
+    let generation = decodeGeneration
     decoding = true
+    decodeStarted = nil
     Task {
-      var target: Int? = index
-      while let t = target {
+      while generation == decodeGeneration, let t = pendingPosition {
         pendingPosition = nil
-        guard frames.indices.contains(t) else { break }
+        guard frames.indices.contains(t) else { continue }
         let ref = frames[t]
-        if let img = await decoder.image(segment: segments[ref.segment], index: ref.index) {
-          // Skip stale results if the user has already moved on.
-          if pendingPosition == nil || t == position {
-            if !hasShownFrame {
-              // Faded in by the view (opacity only, scoped there), not withAnimation, which would
-              // also animate any layout change in the same update.
-              image = img
-              hasShownFrame = true
-              loadingIsSlow = false
-            } else {
-              image = img
-            }
-            imagePosition = t
-            refreshOverlay()
-            refreshRuns()
-          }
+        decodeStarted = Date()
+        var decoded = await decoder.image(segment: segments[ref.segment], index: ref.index)
+        if decoded == nil, generation == decodeGeneration {
+          // The file may have been replaced while open, or the frame's time rounds just past it: read it
+          // afresh, allowing a frame either side.
+          decoder.forget(segments[ref.segment].url)
+          decoded = await decoder.image(segment: segments[ref.segment], index: ref.index, exact: false)
+          if decoded == nil { NSLog("Opticon: couldn't decode frame \(ref.index) of \(segments[ref.segment].url.path)") }
         }
-        target = pendingPosition
+        guard generation == decodeGeneration else { return }
+        // Only show it if it's still the frame wanted (not when another request came in meanwhile).
+        if let img = decoded, t == position {
+          if !hasShownFrame {
+            // Faded in by the view (opacity only, scoped there), not withAnimation, which would
+            // also animate any layout change in the same update.
+            image = img
+            hasShownFrame = true
+            loadingIsSlow = false
+          } else {
+            image = img
+          }
+          imagePosition = t
+          refreshOverlay()
+          refreshRuns()
+        }
       }
-      decoding = false
+      if generation == decodeGeneration {
+        decoding = false
+        decodeStarted = nil
+      }
     }
   }
 

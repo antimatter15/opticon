@@ -101,13 +101,23 @@ final class FrameDecoder {
   }
 
   func image(segment: Segment, index: Int, exact: Bool = true) async -> CGImage? {
-    await image(url: segment.url, index: index)
+    await image(url: segment.url, index: index, exact: exact)
   }
 
+  /// The frame at `index`; not `exact`: the nearest within a frame either side (a fallback).
   func image(url: URL, index: Int, exact: Bool = true) async -> CGImage? {
     let gen = generator(for: url, exact: exact)
+    let slack = exact ? CMTime.zero : CMTime(value: 1, timescale: SegmentFormat.playbackFPS)
+    gen.requestedTimeToleranceBefore = slack
+    gen.requestedTimeToleranceAfter = slack
     let time = CMTime(value: CMTimeValue(index), timescale: SegmentFormat.playbackFPS)
     return try? await gen.image(at: time).image
+  }
+
+  /// Drops the cached reader of one file (it may have been replaced since it was opened).
+  func forget(_ url: URL) {
+    generators[url] = nil
+    order.removeAll { $0 == url }
   }
 
   private func generator(for url: URL, exact: Bool) -> AVAssetImageGenerator {
