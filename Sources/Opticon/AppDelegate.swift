@@ -73,9 +73,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
                                       context: info.context, axText: info.axText, input: info.input, display: info.display)
     }
-    settings.$recordInput.dropFirst().sink { [weak self] _ in
-      DispatchQueue.main.async { self?.controller.recorder.inputSettingChanged() }
-    }.store(in: &bag)
     settings.$redactSecrets.combineLatest(settings.$redactPII)
       .sink { [weak self] _, _ in
         // @Published sends before the property is set: read the kinds on the next turn.

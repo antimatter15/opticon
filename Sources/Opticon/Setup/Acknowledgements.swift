@@ -409,7 +409,8 @@ enum Acknowledgements {
 /// One row per acknowledged project: what came from it, a link, and its license.
 struct AcknowledgementsList: View {
   var body: some View {
-    ForEach(Acknowledgements.entries) { e in
+    // Alphabetical, ignoring case ("pyannote" among the P's).
+    ForEach(Acknowledgements.entries.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { e in
       VStack(alignment: .leading, spacing: 4) {
         HStack {
           Text(e.name)

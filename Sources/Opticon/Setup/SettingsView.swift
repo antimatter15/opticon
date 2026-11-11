@@ -43,6 +43,8 @@ struct SettingsView: View {
   @AppStorage("settingsTab") var tab: SettingsTab = .general
 
   @State private var usage: Int64?
+  /// Space used per day over the last month (Storage).
+  @State private var storageDays: [StorageDay] = []
   @State private var loginError: String?
 
   var body: some View {
@@ -88,13 +90,6 @@ struct SettingsView: View {
       }
       Picker("Quality", selection: $settings.quality) {
         ForEach(CaptureQuality.allCases) { Text($0.label).tag($0) }
-      }
-      Toggle(isOn: $settings.recordInput) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Record mouse clicks, movement and scrolling")
-          Text("Stored with each frame. Nothing is kept for windows that aren't recorded, and the keyboard is never watched.")
-            .font(.caption).foregroundStyle(.secondary)
-        }
       }
       if !perms.screenRecording {
         HStack {
@@ -216,9 +211,24 @@ struct SettingsView: View {
         }
       }
     }
+    if !storageDays.isEmpty {
+      Section("Last \(StorageDay.days) days") {
+        StorageHistoryView(days: storageDays, retentionDays: settings.retentionDays)
+      }
+    }
   }
 
   @ViewBuilder private var playback: some View {
+    Section("Playback") {
+      Toggle("⌘⇧ + trackpad swipe opens Playback", isOn: $settings.playbackGestureEnabled)
+      Toggle("Bookmark anything copied from Playback", isOn: $settings.bookmarkCopies)
+      HStack {
+        Text("Accessibility")
+        Spacer()
+        StatusPill(ok: perms.accessibility)
+        if !perms.accessibility { GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() } }
+      }
+    }
     Section("Search") {
       Toggle("Read text on screen (OCR) so Playback can search it", isOn: $settings.ocrEnabled)
       Toggle("Prefer apps' own text where available (Accessibility)", isOn: $settings.useAccessibilityText)
@@ -247,16 +257,6 @@ struct SettingsView: View {
     }
     Section("Suggested questions") {
       SuggestedQuestionsToggle(settings: settings)
-    }
-    Section("Playback") {
-      Toggle("⌘⇧ + trackpad swipe opens Playback", isOn: $settings.playbackGestureEnabled)
-      Toggle("Bookmark anything copied from Playback", isOn: $settings.bookmarkCopies)
-      HStack {
-        Text("Accessibility")
-        Spacer()
-        StatusPill(ok: perms.accessibility)
-        if !perms.accessibility { GrantPermissionButton(kind: .accessibility) { _ in perms.refresh() } }
-      }
     }
   }
 
@@ -303,6 +303,8 @@ struct SettingsView: View {
     Task.detached {
       let size = RecordingsLibrary.totalSize(of: folder)
       await MainActor.run { usage = size }
+      let days = StorageDay.measure(folder: folder)
+      await MainActor.run { storageDays = days }
     }
   }
 }

@@ -470,10 +470,7 @@ struct AgentAnswerView: View {
   @ViewBuilder private func blockView(_ b: AgentAnswer.Block) -> some View {
     switch b {
     case .text(let s):
-      Text(Self.markdown(s))
-        .font(.system(size: 13))
-        .textSelection(.enabled)
-        .fixedSize(horizontal: false, vertical: true)
+      MarkdownText(source: s)
     case .bars(let title, let unit, let data):
       AnswerBarChart(title: title, unit: unit, data: data,
                      colors: data.map { ChartColors.color(for: $0, dayColors: model.dayColors) ?? Color.accentColor })
@@ -490,6 +487,85 @@ struct AgentAnswerView: View {
   static func markdown(_ s: String) -> AttributedString {
     (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(s)
+  }
+}
+
+/// An answer's Markdown: paragraphs, bullet and numbered lists (nested by indent), and headings, with
+/// inline styling (bold, italics, `code`, links) inside each.
+struct MarkdownText: View {
+  let source: String
+
+  enum Block: Equatable {
+    case paragraph(String)
+    case heading(String, level: Int)
+    /// One list item: its marker ("•" or "3."), how deep it's nested, and its text.
+    case item(marker: String, depth: Int, text: String)
+  }
+
+  /// Splits Markdown into blocks: a list item per "- ", "* ", "+ " or "1. " line (continuation lines join
+  /// it), headings for "#" lines, paragraphs between blank lines.
+  static func blocks(_ s: String) -> [Block] {
+    var out: [Block] = []
+    var para: [String] = []
+    func endParagraph() {
+      if !para.isEmpty { out.append(.paragraph(para.joined(separator: "\n"))) }
+      para = []
+    }
+    for raw in s.components(separatedBy: "\n") {
+      let indent = raw.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+      let line = raw.trimmingCharacters(in: .whitespaces)
+      if line.isEmpty { endParagraph(); continue }
+      if let h = line.firstIndex(where: { $0 != "#" }), line.hasPrefix("#"), line[h] == " " {
+        endParagraph()
+        out.append(.heading(String(line[h...]).trimmingCharacters(in: .whitespaces), level: line.distance(from: line.startIndex, to: h)))
+        continue
+      }
+      if let first = line.first, "-*+•".contains(first), line.dropFirst().first == " " {
+        endParagraph()
+        out.append(.item(marker: "•", depth: indent / 2, text: String(line.dropFirst(2))))
+        continue
+      }
+      let digits = line.prefix { $0.isNumber }
+      if !digits.isEmpty, digits.count <= 3, line.dropFirst(digits.count).hasPrefix(". ") || line.dropFirst(digits.count).hasPrefix(") ") {
+        endParagraph()
+        out.append(.item(marker: "\(digits).", depth: indent / 2, text: String(line.dropFirst(digits.count + 2))))
+        continue
+      }
+      // A line indented under a list item continues it.
+      if para.isEmpty, indent >= 2, case .item(let m, let d, let t)? = out.last {
+        out[out.count - 1] = .item(marker: m, depth: d, text: t + " " + line)
+        continue
+      }
+      para.append(line)
+    }
+    endParagraph()
+    return out
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ForEach(Array(Self.blocks(source).enumerated()), id: \.offset) { _, block in
+        switch block {
+        case .paragraph(let t):
+          Text(AgentAnswerView.markdown(t)).font(.system(size: 13))
+            .fixedSize(horizontal: false, vertical: true)
+        case .heading(let t, let level):
+          Text(AgentAnswerView.markdown(t)).font(.system(size: level <= 1 ? 15 : level == 2 ? 14 : 13, weight: .semibold))
+            .padding(.top, 2)
+            .fixedSize(horizontal: false, vertical: true)
+        case .item(let marker, let depth, let t):
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(marker).font(.system(size: 13).monospacedDigit()).foregroundStyle(.secondary)
+              .frame(minWidth: 10, alignment: .trailing)
+            Text(AgentAnswerView.markdown(t)).font(.system(size: 13))
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .padding(.leading, CGFloat(depth) * 14)
+        }
+      }
+    }
+    .textSelection(.enabled)
   }
 }
 

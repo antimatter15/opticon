@@ -185,6 +185,53 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertEqual(names.all.first, "Priya")
   }
 
+  /// A voice named on an earlier day (another speaker number by now) suggests its name today.
+  func testNamedVoicesCarryAcrossDays() {
+    func v(_ k: Int, _ noise: Float = 0) -> [Float] { SpeakerDiarizer.normalized((0..<128).map { $0 == k ? 1 : ($0 == k + 1 ? noise : 0) }) }
+    let lastWeek = Caption(start: 0, end: 4, text: "", embedding: v(3), speaker: 17, speakerName: "Guillermo", speakerNameSource: .user)
+    let today = [Caption(start: 7 * 86_400, end: 7 * 86_400 + 4, text: "hola", embedding: v(3, 0.2), speaker: 412),
+                 Caption(start: 7 * 86_400 + 5, end: 7 * 86_400 + 9, text: "hi", embedding: v(9), speaker: 413)]
+    let names = SpeakerNames(today, history: VoiceProfiles([lastWeek]))
+    XCTAssertEqual(names.name(for: today[0])?.name, "Guillermo")
+    XCTAssertEqual(names.name(for: today[0])?.kind, .suggested)
+    XCTAssertNil(names.name(for: today[1]))
+    XCTAssertEqual(names.all, ["Guillermo"])
+  }
+
+  /// Names to pick from are ranked by how alike their voices are to the line's.
+  func testNamesRankedByVoice() {
+    func v(_ k: Int) -> [Float] { (0..<128).map { $0 == k ? 1 : 0 } }
+    let named = [
+      Caption(start: 0, end: 1, text: "", embedding: v(1), speakerName: "Ana", speakerNameSource: .user),
+      Caption(start: 1, end: 2, text: "", embedding: v(1), speakerName: "Ana", speakerNameSource: .user),
+      Caption(start: 2, end: 3, text: "", embedding: v(2), speakerName: "Ben", speakerNameSource: .user),
+      Caption(start: 3, end: 4, text: "", speakerName: "Cy", speakerNameSource: .user),
+    ]
+    let names = SpeakerNames(named)
+    let nearBen = SpeakerDiarizer.normalized((0..<128).map { $0 == 2 ? 1 : $0 == 1 ? 0.3 : 0 })
+    XCTAssertEqual(names.ranked(for: Caption(start: 9, end: 10, text: "x", embedding: nearBen)), ["Ben", "Ana", "Cy"])
+    XCTAssertEqual(names.ranked(for: Caption(start: 9, end: 10, text: "x")), names.all, "no voice: by use")
+  }
+
+  /// Many lines of a name collapse into a profile per distinct voice (the average); different names never mix.
+  func testVoiceProfilesCondense() {
+    func v(_ k: Int, _ noise: Float) -> [Float] { SpeakerDiarizer.normalized((0..<128).map { $0 == k ? 1 : ($0 == 100 ? noise : 0) }) }
+    var lines: [Caption] = []
+    for i in 0..<200 {  // one voice, lightly varied
+      lines.append(Caption(start: Double(i), end: Double(i) + 1, text: "", embedding: v(3, Float(i % 5) * 0.05), speaker: 7,
+                           speakerName: "Priya", speakerNameSource: .user))
+    }
+    // The same name through another microphone (a different-sounding voice), and someone else.
+    lines.append(Caption(start: 300, end: 301, text: "", embedding: v(40, 0), speakerName: "Priya", speakerNameSource: .agent))
+    lines.append(Caption(start: 302, end: 303, text: "", embedding: v(3, 0), speakerName: "Sam", speakerNameSource: .agent))
+    let p = VoiceProfiles(lines)
+    XCTAssertEqual(p.profiles.map(\.name).sorted(), ["Priya", "Priya", "Sam"])
+    XCTAssertEqual(p.profiles.first { $0.name == "Priya" && $0.lines > 1 }?.lines, 200)
+    XCTAssertEqual(p.numberVotes[7], ["Priya": 200_000])
+    // The one-line agent guess doesn't suggest its name; the user's named voice does.
+    XCTAssertEqual(p.profiles.filter(\.suggests).map(\.name).sorted(), ["Priya"])
+  }
+
   /// Names and refined text survive the database; an agent never replaces a name the user gave.
   func testNamesAndRefinedTextAreStored() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

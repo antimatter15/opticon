@@ -154,10 +154,6 @@ final class Settings: ObservableObject {
     didSet { defaults.set(keepRawAudio, forKey: "keepRawAudio") }
   }
 
-  /// Store mouse movement, clicks and scrolling with each frame.
-  @Published var recordInput: Bool {
-    didSet { defaults.set(recordInput, forKey: "recordInput") }
-  }
 
   /// Paint over API keys and tokens in recordings and keep them out of the searchable text.
   @Published var redactSecrets: Bool {
@@ -228,7 +224,6 @@ final class Settings: ObservableObject {
     excludedFolders = defaults.stringArray(forKey: "excludedFolders") ?? []
     excludePasswordManagers = defaults.object(forKey: "excludePasswordManagers") as? Bool ?? true
     redactSecrets = defaults.bool(forKey: "redactSecrets")  // off by default
-    recordInput = defaults.object(forKey: "recordInput") as? Bool ?? true
     captureAudio = defaults.bool(forKey: "captureAudio")  // off by default
     captureMeetingAudio = defaults.bool(forKey: "captureMeetingAudio")  // off by default
     keepRawAudio = defaults.bool(forKey: "keepRawAudio")  // off by default

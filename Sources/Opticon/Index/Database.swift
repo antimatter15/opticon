@@ -1028,6 +1028,23 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// How much was indexed each local day since `since` (text placements plus frames, by day "yyyy-MM-dd"):
+  /// how the database's size is shared out among days in Settings › Storage.
+  func indexWeightByDay(since: TimeInterval) -> [String: Int] {
+    if let reader { return reader.indexWeightByDay(since: since) }
+    return queue.sync {
+      var out: [String: Int] = [:]
+      for (day, n) in query("""
+        SELECT date(start, 'unixepoch', 'localtime'), count(*) FROM line_spans WHERE start >= ? GROUP BY 1
+        UNION ALL
+        SELECT date(time, 'unixepoch', 'localtime'), count(*) FROM frames WHERE time >= ? GROUP BY 1
+        """, [since, since], { (string($0, 0) ?? "", Int(int64($0, 1))) }) {
+        out[day, default: 0] += n
+      }
+      return out
+    }
+  }
+
   /// App, window title and URL recorded for a frame.
   func context(segmentPath: String, frameIndex: Int) -> AppContext? {
     if let reader { return reader.context(segmentPath: segmentPath, frameIndex: frameIndex) }
@@ -1162,6 +1179,23 @@ final class TextDatabase: @unchecked Sendable {
                 speaker: sqlite3_column_type($0, 6) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 6)),
                 speakerName: string($0, 8), speakerNameSource: string($0, 9).flatMap(Caption.NameSource.init),
                 originalText: string($0, 10), refineTask: string($0, 11), rowIDs: [sqlite3_column_int64($0, 7)])
+      }
+    }
+  }
+
+  /// Named lines in a time range (with their number and voice), for recognizing named voices on other days.
+  func namedCaptions(from: TimeInterval, to: TimeInterval) -> [Caption] {
+    if let reader { return reader.namedCaptions(from: from, to: to) }
+    return queue.sync {
+      query("""
+        SELECT start, end, source, speaker, embedding, speaker_name, speaker_name_source FROM captions
+        WHERE speaker_name IS NOT NULL AND start >= ? AND start < ?
+        """, [from, to]) {
+        Caption(start: double($0, 0), end: double($0, 1), text: "",
+                source: Caption.Source(rawValue: string($0, 2) ?? "") ?? .system,
+                embedding: blob($0, 4).flatMap(SpeakerDiarizer.vector),
+                speaker: sqlite3_column_type($0, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 3)),
+                speakerName: string($0, 5), speakerNameSource: string($0, 6).flatMap(Caption.NameSource.init))
       }
     }
   }

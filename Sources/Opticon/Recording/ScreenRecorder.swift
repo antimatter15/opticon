@@ -92,15 +92,10 @@ final class ScreenRecorder {
   func start() {
     guard !isRunning else { return }
     isRunning = true
-    if settings.recordInput { input.start() }
+    input.start()  // mouse clicks, movement and scrolling, stored with each frame
     inputTakenUpTo = Date().timeIntervalSince1970
     scheduleTimer()
     tick()
-  }
-
-  /// The "record mouse input" setting changed.
-  func inputSettingChanged() {
-    if isRunning, settings.recordInput { input.start() } else { input.stop() }
   }
 
   func stop() {

@@ -295,8 +295,7 @@ enum AgentSkill {
 
     ## Mouse input
 
-    With "Record mouse clicks, movement and scrolling" on (the default), each frame stores what the pointer did
-    since the previous frame in `frames.input`. It's JSONB where SQLite supports it, so always read it through
+    Each frame stores what the pointer did since the previous frame in `frames.input`. It's JSONB where SQLite supports it, so always read it through
     `json(input)` / `json_each(input)`. It's a list of compact arrays, one per event:
 
         [E, T, X, Y, ...]

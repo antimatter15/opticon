@@ -240,9 +240,13 @@ final class PlaybackModel: ObservableObject {
   /// Transcribed speech from the Mac's audio on the day shown.
   @Published private(set) var dayCaptions: [Caption] = [] {
     didSet {
-      speakerNames = SpeakerNames(dayCaptions)
+      speakerNames = SpeakerNames(dayCaptions, history: namedVoices)
       speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames)
     }
+  }
+  /// Voices named in the two weeks before or after the day shown (condensed): they suggest names on this day too.
+  private var namedVoices = VoiceProfiles() {
+    didSet { speakerNames = SpeakerNames(dayCaptions, history: namedVoices) }
   }
   /// Names for the day's speakers: given to lines, or suggested for others of the same voice.
   @Published private(set) var speakerNames = SpeakerNames()
@@ -323,6 +327,9 @@ final class PlaybackModel: ObservableObject {
       dayCaptions = captions
     }
   }
+  /// How far from the day shown named voices count (their names suggested for the same voice), either way.
+  nonisolated static let voiceMemory: TimeInterval = 14 * 86_400
+
   /// The time range `dayCaptions` was read for.
   private var captionRange: (lo: TimeInterval, hi: TimeInterval)?
 
@@ -830,6 +837,15 @@ final class PlaybackModel: ObservableObject {
     }
   }
 
+  /// Makes Playback the key window again (set by the controller): after a text field elsewhere in it
+  /// (naming a speaker) goes away, keys must still come here.
+  var makeKey: (() -> Void)?
+
+  func reclaimFocus() {
+    makeKey?()
+    focusSearch()
+  }
+
   func focusSearch() {
     // The search bar isn't on screen while it's tucked into the nub: bring it back first
     // (its field takes focus when it appears).
@@ -1293,10 +1309,15 @@ final class PlaybackModel: ObservableObject {
         let (r, _) = PlaybackModel.buildRuns(samples)
         let (_, l) = PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi })
         let captions = db.captions(from: lo, to: hi)
+        // Read and condensed here, off the main thread: only the profiles are kept.
+        // Before the day and after it: naming someone later also suggests their name on earlier days.
+        let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
+                                  + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
         return (r, l, db.bookmarks(from: lo - pad, to: hi + pad), db.idlePeriods(from: lo - pad, to: hi + pad),
-                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count)))
+                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named))
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
+      self.namedVoices = captions.2
       self.dayCaptions = captions.0
       self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
       self.speakerSlots = captions.1
@@ -1749,6 +1770,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     }
     self.panel = panel
     panel.onFlags = { [weak model] flags in model?.debugOverlay = flags == .option }
+    model.makeKey = { [weak panel] in panel?.makeKey() }
 
     let front = NSWorkspace.shared.frontmostApplication
     previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
@@ -1779,6 +1801,16 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   func close() {
     panel?.orderOut(nil)
     panel?.close()
+  }
+
+  /// Playback lost the keyboard while Opticon is still the active app and no other window of it took it
+  /// (a text field in it went away): take it back, so Esc closes Playback instead of reaching the app
+  /// behind. Switching to another app on purpose isn't undone (Opticon isn't active then).
+  func windowDidResignKey(_ notification: Notification) {
+    DispatchQueue.main.async { [weak self] in
+      guard let panel = self?.panel, panel.isVisible, NSApp.isActive, NSApp.keyWindow == nil else { return }
+      panel.makeKey()
+    }
   }
 
   func windowWillClose(_ notification: Notification) {
@@ -2785,7 +2817,7 @@ private struct TranscriptCard: View {
   /// The panel for naming a line's speaker, over its name.
   private func nameEditor(_ c: Caption) -> some View {
     let name = model.speakerNames.name(for: c)
-    return SpeakerNameEditor(initial: name?.name ?? "", isGiven: name?.kind == .user, known: model.speakerNames.all) { new in
+    return SpeakerNameEditor(initial: name?.name ?? "", isGiven: name?.kind == .user, known: model.speakerNames.ranked(for: c)) { new in
       if let new {
         // Picked lines including this one: name them all; else just this line.
         let rows = model.transcriptSelection.contains(c.id) && model.transcriptSelection.count > 1
@@ -2793,6 +2825,8 @@ private struct TranscriptCard: View {
         model.nameSpeaker(new.name, rows: rows)
       }
       naming = nil
+      // The name field took the keyboard; give it back to Playback (Esc must still close it).
+      model.reclaimFocus()
     }
     .frame(width: 220)
     .padding(8)
@@ -2933,6 +2967,10 @@ private struct TranscriptCard: View {
   }
 
   private func row(_ c: Caption, terms: [String], isNow: Bool) -> some View {
+    // Naming: a small panel over the name and the text beside it, lined up with the names column (row
+    // padding, time column, spacing). It's inside the row, which grows to hold it, so its buttons get its
+    // clicks (hanging over the next rows, clicks went to them); the text doesn't move sideways.
+    ZStack(alignment: .topLeading) {
     HStack(alignment: .firstTextBaseline, spacing: 12) {
       Text(Self.time.string(from: Date(timeIntervalSince1970: c.start)))
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
@@ -2945,10 +2983,7 @@ private struct TranscriptCard: View {
     }
     .onHover { if $0 { hovered = c.id } else if hovered == c.id { hovered = nil } }
     .padding(.horizontal, 16).padding(.vertical, 6)
-    // Naming: a small panel over the name and the text beside it (on top of the row, which doesn't move),
-    // lined up with the names column (row padding, time column, spacing).
-    .overlay(alignment: .topLeading) {
-      if naming == c.id { nameEditor(c).padding(.leading, 16 + 78 + 12 - 8) }
+      if naming == c.id { nameEditor(c).padding(.leading, 16 + 78 + 12 - 8).padding(.bottom, 6) }
     }
     .background(model.transcriptSelection.contains(c.id) ? Color.accentColor.opacity(0.4)
                 : isNow ? Color.white.opacity(0.1) : Color.clear)
@@ -2983,6 +3018,32 @@ private struct TranscriptCard: View {
   }
 }
 
+/// A plain button that shows it's one: a soft highlight under the pointer, stronger while pressed.
+private struct HighlightButtonStyle: ButtonStyle {
+  var fullWidth = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    Highlighted(configuration: configuration, fullWidth: fullWidth)
+  }
+
+  private struct Highlighted: View {
+    let configuration: Configuration
+    let fullWidth: Bool
+    @State private var hovering = false
+
+    var body: some View {
+      configuration.label
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 5)
+          .fill(Color.white.opacity(configuration.isPressed ? 0.22 : hovering ? 0.12 : 0)))
+        .contentShape(RoundedRectangle(cornerRadius: 5))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.1), value: hovering)
+    }
+  }
+}
+
 /// Names the speaker of a transcript line, in place: type a name (Return), pick one already used, or
 /// remove it; Esc cancels. `apply` gets the new name (nil inside: remove it), or nil to cancel.
 private struct SpeakerNameEditor: View {
@@ -3007,12 +3068,18 @@ private struct SpeakerNameEditor: View {
         }
         .onExitCommand { apply(nil) }
       let others = known.filter { $0 != text && (text.isEmpty || $0.localizedCaseInsensitiveContains(text)) }.prefix(5)
-      ForEach(Array(others), id: \.self) { n in
-        Button(n) { apply(Choice(name: n)) }.buttonStyle(.plain).font(.system(size: 12))
+      // Likeliest for this voice first.
+      VStack(alignment: .leading, spacing: 1) {
+        ForEach(Array(others), id: \.self) { n in
+          Button { apply(Choice(name: n)) } label: { Text(n).font(.system(size: 12)) }
+            .buttonStyle(HighlightButtonStyle(fullWidth: true))
+        }
       }
-      HStack(spacing: 10) {
-        if isGiven { Button("Remove") { apply(Choice(name: nil)) }.buttonStyle(.plain) }
-        Button("Cancel") { apply(nil) }.buttonStyle(.plain)
+      HStack(spacing: 4) {
+        if isGiven {
+          Button { apply(Choice(name: nil)) } label: { Text("Remove") }.buttonStyle(HighlightButtonStyle())
+        }
+        Button { apply(nil) } label: { Text("Cancel") }.buttonStyle(HighlightButtonStyle())
       }
       .font(.system(size: 11)).foregroundStyle(.secondary)
     }

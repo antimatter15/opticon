@@ -173,26 +173,32 @@ extension Caption {
 struct SpeakerNames: Sendable, Equatable {
   enum Kind: Sendable, Equatable { case user, agent, suggested }
   private var byNumber: [Int: String] = [:]
-  private var voices: [(name: String, voice: [Float])] = []
+  private var profiles = VoiceProfiles()
   /// Every name given, most used first (for picking one).
   private(set) var all: [String] = []
 
   static func == (a: SpeakerNames, b: SpeakerNames) -> Bool { a.byNumber == b.byNumber && a.all == b.all }
 
-  init(_ captions: [Caption] = []) {
-    var votes: [Int: [String: Int]] = [:], sums: [String: [Float]] = [:], uses: [String: Int] = [:]
-    for c in captions {
-      guard let name = c.speakerName, let source = c.speakerNameSource else { continue }
-      let weight = source == .user ? 1000 : 1  // one line the user named outweighs any number of guesses
-      uses[name, default: 0] += weight
-      if let s = c.speaker { votes[s, default: [:]][name, default: 0] += weight }
-      if let e = c.embedding, e.count == SpeakerDiarizer.dimensions {
-        sums[name] = sums[name].map { zip($0, e).map(+) } ?? e
-      }
+  /// From these lines' names, plus voices named on other days (`history`, already condensed).
+  init(_ captions: [Caption] = [], history: VoiceProfiles = VoiceProfiles()) {
+    var p = VoiceProfiles(captions)
+    p.merge(history)
+    profiles = p
+    byNumber = p.numberVotes.mapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }!.key }
+    all = p.uses.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
+  }
+
+  /// Every name, the likeliest for this line's voice first (its closest profile's similarity); names with no
+  /// voice to compare, or for a line without one, follow in order of use.
+  func ranked(for c: Caption) -> [String] {
+    guard let e = c.embedding, e.count == SpeakerDiarizer.dimensions else { return all }
+    var best: [String: Float] = [:]
+    for p in profiles.profiles { best[p.name] = max(best[p.name] ?? -2, SpeakerDiarizer.cosine(p.voice, e)) }
+    let order = Dictionary(uniqueKeysWithValues: all.enumerated().map { ($1, $0) })
+    return all.sorted { a, b in
+      let sa = best[a] ?? -2, sb = best[b] ?? -2
+      return sa != sb ? sa > sb : (order[a] ?? 0) < (order[b] ?? 0)
     }
-    byNumber = votes.mapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }!.key }
-    voices = sums.map { ($0.key, SpeakerDiarizer.normalized($0.value)) }.sorted { $0.name < $1.name }
-    all = uses.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
   }
 
   /// The name for a line, and whether it was given to this line (by whom) or is suggested.
@@ -200,9 +206,66 @@ struct SpeakerNames: Sendable, Equatable {
     if let n = c.speakerName { return (n, c.speakerNameSource == .agent ? .agent : .user) }
     if let s = c.speaker, let n = byNumber[s] { return (n, .suggested) }
     guard let e = c.embedding, e.count == SpeakerDiarizer.dimensions else { return nil }
-    let best = voices.map { (name: $0.name, s: SpeakerDiarizer.cosine($0.voice, e)) }.max { $0.s < $1.s }
+    let best = profiles.profiles.filter(\.suggests).map { (name: $0.name, s: SpeakerDiarizer.cosine($0.voice, e)) }.max { $0.s < $1.s }
     guard let best, best.s >= SpeakerDiarizer.sameSpeaker else { return nil }
     return (best.name, .suggested)
+  }
+}
+
+/// Named voices, condensed: lines with the same name whose voices are alike (`SpeakerDiarizer.sameSpeaker`)
+/// become one profile with their average voice, so two weeks of named lines are a handful of entries (a
+/// person heard through two different microphones keeps two). Also which numbers had which names, and how
+/// often each name was used (the user's names count far more than an agent's).
+struct VoiceProfiles: Sendable {
+  struct Profile: Sendable {
+    let name: String
+    var sum: [Float]
+    var voice: [Float]
+    var lines: Int
+    /// The user named one of its lines (ground truth).
+    var byUser: Bool
+
+    /// Whether it may suggest its name for other lines. A profile of one line only an agent named is
+    /// often a mixed or mislabeled voice: on a day of named lines (each named from the others), leaving
+    /// those out cut wrong suggestions by a quarter (41 → 30 of 478).
+    var suggests: Bool { byUser || lines >= 2 }
+  }
+  private(set) var profiles: [Profile] = []
+  private(set) var numberVotes: [Int: [String: Int]] = [:]
+  private(set) var uses: [String: Int] = [:]
+
+  init(_ captions: [Caption] = []) { captions.forEach { add($0) } }
+
+  mutating func add(_ c: Caption) {
+    guard let name = c.speakerName, let source = c.speakerNameSource else { return }
+    let weight = source == .user ? 1000 : 1  // one line the user named outweighs any number of guesses
+    uses[name, default: 0] += weight
+    if let s = c.speaker { numberVotes[s, default: [:]][name, default: 0] += weight }
+    if let e = c.embedding, e.count == SpeakerDiarizer.dimensions { absorb(name: name, sum: e, lines: 1, byUser: source == .user) }
+  }
+
+  mutating func merge(_ other: VoiceProfiles) {
+    for p in other.profiles { absorb(name: p.name, sum: p.sum, lines: p.lines, byUser: p.byUser) }
+    for (n, votes) in other.numberVotes { numberVotes[n, default: [:]].merge(votes, uniquingKeysWith: +) }
+    uses.merge(other.uses, uniquingKeysWith: +)
+  }
+
+  /// Adds voice to the profile of `name` it's most like (if alike enough), else starts one. Merging at
+  /// `sameSpeaker` (0.8) holds one person's lines together (they match their name's average at a median
+  /// 0.96); tighter only splits off single lines (0.9: 95 profiles instead of 44, no more right).
+  private mutating func absorb(name: String, sum: [Float], lines: Int, byUser: Bool) {
+    let voice = SpeakerDiarizer.normalized(sum)
+    let match = profiles.indices.filter { profiles[$0].name == name }
+      .map { (i: $0, s: SpeakerDiarizer.cosine(profiles[$0].voice, voice)) }
+      .filter { $0.s >= SpeakerDiarizer.sameSpeaker }.max { $0.s < $1.s }
+    if let i = match?.i {
+      profiles[i].sum = zip(profiles[i].sum, sum).map(+)
+      profiles[i].voice = SpeakerDiarizer.normalized(profiles[i].sum)
+      profiles[i].lines += lines
+      profiles[i].byUser = profiles[i].byUser || byUser
+    } else {
+      profiles.append(Profile(name: name, sum: sum, voice: voice, lines: lines, byUser: byUser))
+    }
   }
 }
 
