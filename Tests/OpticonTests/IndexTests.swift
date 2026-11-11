@@ -557,7 +557,8 @@ final class IndexTests: XCTestCase {
   }
 
   /// Writes a segment and records its frames' capture times in `db`, as live capture does.
-  private func writeSegment(in folder: URL, db: TextDatabase, start: Date, count: Int, step: TimeInterval = 2) async throws -> URL {
+  private func writeSegment(in folder: URL, db: TextDatabase, start: Date, count: Int, step: TimeInterval = 2,
+                            contexts: [AppContext]? = nil) async throws -> URL {
     let url = SegmentFormat.newSegmentURL(in: folder, at: start)
     let w = try XCTUnwrap(SegmentWriter(url: url, width: 640, height: 360))
     for i in 0..<count {
@@ -569,9 +570,74 @@ final class IndexTests: XCTestCase {
       XCTAssertTrue(ok)
     }
     w.finish()
-    db.addSegment(path: RecordingEditor.relativePath(url, in: folder), start: start.timeIntervalSince1970,
+    let path = RecordingEditor.relativePath(url, in: folder)
+    if let contexts {
+      for i in 0..<count {
+        XCTAssertNotNil(db.insertFrame(segmentPath: path, segmentStart: start.timeIntervalSince1970, index: i,
+                                       time: start.timeIntervalSince1970 + Double(i) * step, context: contexts[i]))
+      }
+      return url
+    }
+    db.addSegment(path: path, start: start.timeIntervalSince1970,
                   times: (0..<count).map { start.timeIntervalSince1970 + Double($0) * step })
     return url
+  }
+
+  /// "Exclude & Delete": every frame with an app or a website in front goes (not ones where it's in a
+  /// window behind another app), in one rewrite per video however many separate stretches it loses.
+  func testEveryFrameOfAnAppOrSiteIsRemoved() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let t0 = base.timeIntervalSince1970
+    let notes = AppContext(app: "Notes", bundleID: "com.apple.Notes", window: "Ideas", url: nil)
+    let bank = AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Accounts", url: "https://www.chase.com/accounts")
+    let news = AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "News", url: "https://news.example.com/")
+    let signal = AppContext(app: "Signal", bundleID: "org.signal.desktop", window: "Chat", url: nil)
+    var behind = notes
+    behind.windows = [.init(app: "Notes", title: "Ideas"), .init(app: "Signal", title: "Chat")]
+    // Signal in front: frames 1 and 7 (in frame 4 it's behind Notes, which stays). The bank: frames 2 and 8.
+    let a = try await writeSegment(in: folder, db: db, start: base, count: 10,
+                                   contexts: [notes, signal, bank, news, behind, notes, news, signal, bank, notes])
+    let b = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(100), count: 3,
+                                   contexts: [signal, signal, signal])
+    db.addCaptions([Caption(start: t0 + 2, end: t0 + 2.5, text: "said over Signal"),
+                    Caption(start: t0 + 10, end: t0 + 10.5, text: "said over Notes")])
+
+    let app = try XCTUnwrap(ExclusionTarget(signal))
+    XCTAssertEqual(app, .app(bundleID: "org.signal.desktop", name: "Signal"))
+    XCTAssertEqual(ExclusionTarget(bank), .site("chase.com"))
+    XCTAssertNil(ExclusionTarget(AppContext()))
+    let times = db.frameTimes(showing: app)
+    XCTAssertEqual(times, [2, 14, 100, 102, 104].map { t0 + $0 })
+    XCTAssertEqual(RecordingEditor.stretches(of: Set(times), among: (0..<10).map { t0 + Double($0) * 2 } + [100, 102, 104].map { t0 + $0 }),
+                   [t0 + 2...t0 + 2, t0 + 14...t0 + 14, t0 + 100...t0 + 104])
+
+    var steps: [Double] = []
+    let r = try RecordingEditor.deleteFrames(at: Set(times), folder: folder, db: db) { steps.append($0) }
+    XCTAssertEqual(r.result.framesDeleted, 5)
+    XCTAssertEqual(r.result.segmentsTrimmed, 1)
+    XCTAssertEqual(r.result.segmentsDeleted, 1)
+    XCTAssertEqual(steps, [0.5, 1])
+    XCTAssertFalse(FileManager.default.fileExists(atPath: b.path))
+    var segs = RecordingsLibrary.loadSegments(in: folder, db: db)
+    XCTAssertEqual(segs.map(\.url.lastPathComponent), [a.lastPathComponent])
+    XCTAssertEqual(segs[0].frameTimes, [0, 4, 6, 8, 10, 12, 16, 18].map { t0 + $0 })
+    XCTAssertTrue(db.frameTimes(showing: app).isEmpty)
+    XCTAssertEqual(db.captions(from: t0, to: t0 + 200).map(\.text), ["said over Notes"])
+    // The rewritten video still decodes through its last frame.
+    let decoder = await FrameDecoder()
+    let lastFrame = await decoder.image(segment: segs[0], index: 7)
+    XCTAssertNotNil(lastFrame)
+
+    // The website: subdomains too, and only pages on it.
+    let site = ExclusionTarget.site("chase.com")
+    XCTAssertEqual(db.frameTimes(showing: site), [4, 16].map { t0 + $0 })
+    _ = try RecordingEditor.deleteFrames(at: Set(db.frameTimes(showing: site)), folder: folder, db: db)
+    segs = RecordingsLibrary.loadSegments(in: folder, db: db)
+    XCTAssertEqual(segs[0].frameTimes, [0, 6, 8, 10, 12, 18].map { t0 + $0 })
+    // Nothing to remove: nothing is touched.
+    XCTAssertEqual(try RecordingEditor.deleteFrames(at: [], folder: folder, db: db).result.framesDeleted, 0)
   }
 
   func testDeleteRangeTrimsAndRemovesSegments() async throws {

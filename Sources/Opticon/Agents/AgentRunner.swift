@@ -251,6 +251,16 @@ final class AgentRunner: ObservableObject {
     }
   }
 
+  /// The same, for several stretches at once.
+  func purge(stretches: [ClosedRange<TimeInterval>], db: TextDatabase?) {
+    func touched(_ t: AgentTask) -> Bool { stretches.contains { t.touches(from: $0.lowerBound, to: $0.upperBound) } }
+    for t in tasks where touched(t) { remove(t) }
+    guard let db else { return }
+    for r in db.agentTasks() where AgentTask(restoring: r).map(touched) ?? false {
+      db.deleteAgentTask(id: r.id)
+    }
+  }
+
   /// Stops a running or waiting task, or dismisses a finished one.
   func remove(_ task: AgentTask) {
     task.onChange = nil  // stopping it shouldn't save it again

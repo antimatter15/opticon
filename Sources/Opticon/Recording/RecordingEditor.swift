@@ -25,6 +25,8 @@ enum RecordingEditor {
   struct Rewrite: Codable {
     enum Change: Codable {
       case deleteFrames(from: TimeInterval, to: TimeInterval)
+      /// Several stretches at once (each [from, to]), removed from the video in one pass.
+      case deleteStretches(stretches: [[TimeInterval]])
       case collapseIdle(stretches: [[TimeInterval]])
       case removeSegment
     }
@@ -57,6 +59,7 @@ enum RecordingEditor {
   private static func updateIndex(_ r: Rewrite, db: TextDatabase) {
     switch r.change {
     case .deleteFrames(let from, let to): db.deleteFrames(segmentPath: r.segment, from: from, to: to)
+    case .deleteStretches(let s): for r2 in s { db.deleteFrames(segmentPath: r.segment, from: r2[0], to: r2[1]) }
     case .collapseIdle(let s): db.collapseIdle(segmentPath: r.segment, stretches: s.map { ($0[0], $0[1]) })
     case .removeSegment: db.deleteSegments(pathPrefix: r.segment)
     }
@@ -157,6 +160,89 @@ enum RecordingEditor {
     return result
   }
 
+  /// The stretches of time covered by `times` (frames to remove), given every frame there is: frames
+  /// next to each other are one stretch, unless more than a minute apart (nothing was recorded between
+  /// them, but something may have been said).
+  static func stretches(of times: Set<TimeInterval>, among all: [TimeInterval]) -> [ClosedRange<TimeInterval>] {
+    var out: [ClosedRange<TimeInterval>] = []
+    var open: (lo: TimeInterval, hi: TimeInterval)?
+    for t in all.sorted() {
+      if times.contains(t) {
+        if let o = open, t - o.hi <= 60 {
+          open = (o.lo, t)
+        } else {
+          if let o = open { out.append(o.lo...o.hi) }
+          open = (t, t)
+        }
+      } else if let o = open {
+        out.append(o.lo...o.hi)
+        open = nil
+      }
+    }
+    if let o = open { out.append(o.lo...o.hi) }
+    return out
+  }
+
+  /// Removes the frames captured at `times` (and what was said and heard during those stretches) from
+  /// disk and from the index. Each video is re-encoded once, however many stretches it loses.
+  /// `progress` is told how far along it is (0…1) as each video is done.
+  static func deleteFrames(at times: Set<TimeInterval>, folder: URL, db: TextDatabase?,
+                           progress: (Double) -> Void = { _ in }) throws -> (result: DeleteResult, stretches: [ClosedRange<TimeInterval>]) {
+    try SegmentRewrites.withLock {
+      var result = DeleteResult()
+      let segments = RecordingsLibrary.loadSegments(in: folder, db: db)
+      let stretches = stretches(of: times, among: segments.flatMap(\.frameTimes))
+      func removed(_ t: TimeInterval) -> Bool {
+        // The last stretch starting at or before t.
+        var lo = 0, hi = stretches.count
+        while lo < hi {
+          let mid = (lo + hi) / 2
+          if stretches[mid].lowerBound <= t { lo = mid + 1 } else { hi = mid }
+        }
+        return lo > 0 && stretches[lo - 1].contains(t)
+      }
+      for s in stretches {
+        db?.deleteCaptions(from: s.lowerBound, to: s.upperBound)
+        db?.deleteAppSwitches(from: s.lowerBound, to: s.upperBound)
+        AudioArchive.delete(from: s.lowerBound, to: s.upperBound, in: folder)
+      }
+      let fm = FileManager.default
+      let affected = segments.filter { $0.frameTimes.contains(where: removed) }
+      for (n, seg) in affected.enumerated() {
+        let keep = seg.frameTimes.indices.filter { !removed(seg.frameTimes[$0]) }
+        let rel = relativePath(seg.url, in: folder)
+        if keep.isEmpty {
+          try apply(Rewrite(segment: rel, replacement: nil, change: .removeSegment), folder: folder, db: db)
+          result.segmentsDeleted += 1
+        } else {
+          let first = seg.frameTimes[0], last = seg.frameTimes[seg.frameTimes.count - 1]
+          let inside = stretches.filter { $0.upperBound >= first && $0.lowerBound <= last }
+          let tmp = seg.url.deletingPathExtension().appendingPathExtension("rewrite.mp4")
+          defer { try? fm.removeItem(at: tmp) }
+          try reencode(source: seg.url, keep: Set(keep), to: tmp)
+          try apply(Rewrite(segment: rel, replacement: relativePath(tmp, in: folder),
+                            change: .deleteStretches(stretches: inside.map { [$0.lowerBound, $0.upperBound] })),
+                    folder: folder, db: db)
+          result.segmentsTrimmed += 1
+        }
+        result.framesDeleted += seg.frameTimes.count - keep.count
+        progress(Double(n + 1) / Double(affected.count))
+      }
+      removeEmptyDayFolders(in: folder)
+      return (result, stretches)
+    }
+  }
+
+  private static func removeEmptyDayFolders(in folder: URL) {
+    let fm = FileManager.default
+    for d in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    where SegmentFormat.dayFormatter.date(from: d.lastPathComponent) != nil {
+      if (try? fm.contentsOfDirectory(atPath: d.path))?.filter({ !$0.hasPrefix(".") }).isEmpty == true {
+        try? fm.removeItem(at: d)
+      }
+    }
+  }
+
   /// Decodes `source` and writes the frames in `keep` (by index) to a new segment at `dest`.
   /// The caller updates the index to match (frames are renumbered there).
   static func reencode(source: URL, keep: Set<Int>, to dest: URL) throws {
@@ -231,5 +317,35 @@ enum RecordingEditor {
     let base = folder.standardizedFileURL.path + "/"
     let p = url.standardizedFileURL.path
     return p.hasPrefix(base) ? String(p.dropFirst(base.count)) : p
+  }
+}
+
+/// An app or a website to stop recording, picked from a frame it's on.
+enum ExclusionTarget: Sendable, Equatable {
+  case app(bundleID: String, name: String?)
+  case site(String)
+
+  /// What the frame with this context is of: the site for a page in a browser, otherwise the app.
+  /// nil when neither is known, or it's Opticon itself (never recorded anyway).
+  init?(_ context: AppContext?) {
+    guard let context else { return nil }
+    if let url = context.url, let site = ExcludedSites.normalize(url) {
+      self = .site(site)
+    } else if let id = context.bundleID, !id.isEmpty, id != Bundle.main.bundleIdentifier {
+      self = .app(bundleID: id, name: context.app)
+    } else {
+      return nil
+    }
+  }
+
+  /// Whether a frame recorded with this context has it in front. (An app in a window behind another
+  /// doesn't count: those frames are of something else.)
+  func isShown(in c: AppContext) -> Bool {
+    switch self {
+    case .site(let site):
+      return ExcludedSites.matches(c.url, sites: [site])
+    case .app(let id, _):
+      return Settings.isExcluded(c.bundleID, in: [id])
+    }
   }
 }

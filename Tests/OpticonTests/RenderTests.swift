@@ -273,6 +273,14 @@ final class RenderTests: XCTestCase {
     try await Task.sleep(nanoseconds: 300_000_000)
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback.png"))
+    // "Or everything from <app>": its frames are marked on the timeline.
+    model.cancelDelete()
+    model.deletingFrontmost = true
+    model.deleting = true
+    let excluding = PlaybackView(model: model, close: {})
+    try snapshot(excluding, size: NSSize(width: 1440, height: 900), to: out.appendingPathComponent("playback-exclude.png"))
+    for _ in 0..<100 where model.pendingDeleteStretches.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+    try snapshot(excluding, size: NSSize(width: 1440, height: 900), to: out.appendingPathComponent("playback-exclude.png"))
   }
 
   func testRenderPauseStrip() throws {

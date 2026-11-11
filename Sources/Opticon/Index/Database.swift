@@ -1144,6 +1144,22 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// When every frame with an app or website in front was captured, oldest first.
+  func frameTimes(showing target: ExclusionTarget) -> [TimeInterval] {
+    if let reader { return reader.frameTimes(showing: target) }
+    return queue.sync {
+      let contexts: [Int64] = query("SELECT id, app, bundle_id, url FROM contexts", []) { st -> Int64? in
+        let c = AppContext(app: string(st, 1), bundleID: string(st, 2), window: nil, url: string(st, 3))
+        return target.isShown(in: c) ? int64(st, 0) : nil
+      }.compactMap { $0 }
+      var times: [TimeInterval] = []
+      for id in contexts {
+        times += query("SELECT time FROM frames WHERE context_id=?", [id]) { double($0, 0) }
+      }
+      return times.sorted()
+    }
+  }
+
   /// App, window title and URL recorded for a frame.
   func context(segmentPath: String, frameIndex: Int) -> AppContext? {
     if let reader { return reader.context(segmentPath: segmentPath, frameIndex: frameIndex) }

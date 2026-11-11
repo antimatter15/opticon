@@ -134,8 +134,12 @@ final class PlaybackModel: ObservableObject {
     didSet { if deleting != oldValue { deleteMessage = nil } }  // an old error doesn't carry over
   }
   @Published var pendingDeleteRange: ClosedRange<Date>?
+  /// The stretches "Exclude & Delete" would remove (an app's or website's frames), for the timeline.
+  @Published var pendingDeleteStretches: [ClosedRange<TimeInterval>] = []
   /// The delete card opens on "Oldest" (asked for from the menu, when the disk is nearly full).
   var deletingOldest = false
+  /// The delete card opens with the app or website of the frame on screen picked.
+  var deletingFrontmost = false
   @Published private(set) var deleteMessage: String?
 
   var database: TextDatabase?
@@ -161,6 +165,9 @@ final class PlaybackModel: ObservableObject {
   }
 
   var performDelete: ((ClosedRange<Date>) async -> String?)?
+  var performExclude: ((ExclusionTarget, @escaping @MainActor (Double) -> Void) async -> String?)?
+  /// How far along "Exclude & Delete" is (0…1) while it runs.
+  @Published private(set) var excludeProgress: Double?
   /// Closes Playback (set by the controller).
   var dismiss: (() -> Void)?
 
@@ -1232,9 +1239,12 @@ final class PlaybackModel: ObservableObject {
 
   /// Puts the delete card away without deleting.
   func cancelDelete() {
+    guard excludeProgress == nil else { return }  // videos are being rewritten: it can't be stopped halfway
     deleting = false
     deletingOldest = false
+    deletingFrontmost = false
     pendingDeleteRange = nil
+    pendingDeleteStretches = []
   }
 
   /// Esc: backs out of the topmost thing (the delete card, the transcript, bookmarks, an export, a
@@ -1533,17 +1543,50 @@ final class PlaybackModel: ObservableObject {
     }
   }
 
+  /// When every frame showing `target` was captured (read off the main thread).
+  func frameTimes(showing target: ExclusionTarget) async -> Set<TimeInterval> {
+    guard let db = database else { return [] }
+    return await Task.detached(priority: .userInitiated) { Set(db.frameTimes(showing: target)) }.value
+  }
+
+  /// Roughly how much video the frames at `times` take up.
+  func bytes(of times: Set<TimeInterval>) -> Int64 {
+    var total: Double = 0
+    for (i, seg) in segments.enumerated() where i < segmentSizes.count && !seg.frameTimes.isEmpty {
+      let n = seg.frameTimes.lazy.filter(times.contains).count
+      total += Double(segmentSizes[i]) * Double(n) / Double(seg.frameTimes.count)
+    }
+    return Int64(total)
+  }
+
+  /// Stops recording an app or website and removes every frame of it.
+  func excludeAndDelete(_ target: ExclusionTarget) async {
+    guard let performExclude, excludeProgress == nil else { return }
+    excludeProgress = 0
+    let error = await performExclude(target) { [weak self] p in self?.excludeProgress = p }
+    excludeProgress = nil
+    await finishDelete(error: error)
+  }
+
   func delete(_ range: ClosedRange<Date>) async {
     guard let performDelete else { return }
     deleteMessage = "Deleting…"
+    await finishDelete(error: await performDelete(range))
+  }
+
+  /// After recordings were removed: says what went wrong, or puts the card away and reloads what's left.
+  private func finishDelete(error: String?) async {
     let keepTime = currentTime?.timeIntervalSince1970
-    if let err = await performDelete(range) {
-      deleteMessage = err
+    if let error {
+      deleteMessage = error
+      // (Some videos may already have been rewritten.)
+      decoder.reset()
       return
     }
     deleteMessage = nil
     deleting = false
     pendingDeleteRange = nil
+    pendingDeleteStretches = []
     image = nil
     imagePosition = nil
     decoder.reset()  // edited videos were replaced on disk
@@ -1710,6 +1753,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   var database: () -> TextDatabase? = { nil }
   /// Deletes a range; returns an error message on failure.
   var deleteRange: (ClosedRange<Date>) async -> String? = { _ in nil }
+  /// Excludes an app or website and deletes every frame of it, reporting progress (0…1); returns an
+  /// error message on failure.
+  var excludeAndDelete: (ExclusionTarget, @escaping @MainActor (Double) -> Void) async -> String? = { _, _ in nil }
   /// Why OCR isn't running right now, if it isn't.
   var indexPausedReason: () -> String? = { nil }
 
@@ -1790,6 +1836,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     let model = PlaybackModel()
     model.database = database()
     model.performDelete = { [weak self] range in await self?.deleteRange(range) }
+    model.performExclude = { [weak self] target, progress in await self?.excludeAndDelete(target, progress) }
     model.pausedReason = { [weak self] in self?.indexPausedReason() }
     model.bookmarkCopies = Settings.shared.bookmarkCopies
     model.dismiss = { [weak self] in self?.close() }
@@ -3604,18 +3651,25 @@ private struct DeleteRangeCard: View {
   /// (instead of two dates).
   @State private var oldest = false
   @State private var oldestShare = 0.25
+  /// The app or website of the frame on screen was picked: every frame of it goes, and it's excluded
+  /// from now on. `excludedTimes` is when those frames were captured, once counted.
+  @State private var excluding: ExclusionTarget?
+  @State private var excludedTimes: Set<TimeInterval>?
   /// The range picked, whichever way round the two times are.
   private var range: ClosedRange<Date> { min(from, to)...max(from, to) }
 
   var body: some View {
-    let count = model.framesIn(range)
-    let bytes = model.bytesIn(range)
+    let count = excluding != nil ? excludedTimes?.count ?? 0 : model.framesIn(range)
+    let bytes = excluding != nil ? model.bytes(of: excludedTimes ?? []) : model.bytesIn(range)
+    let running = model.excludeProgress != nil
     VStack(alignment: .leading, spacing: 16) {
       HStack {
         Image(systemName: "trash").foregroundStyle(.red)
         Text("Delete recordings").font(.title3.weight(.semibold))
       }
-      Text("Removes the video, screen text and app history for this time range. This can't be undone.")
+      Text(excluding != nil
+           ? "Removes the video, screen text and app history for every moment it was in front, and never records it again. This can't be undone."
+           : "Removes the video, screen text and app history for this time range. This can't be undone.")
         .font(.callout).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
 
@@ -3626,15 +3680,48 @@ private struct DeleteRangeCard: View {
         // The whole day you're looking at (deleting everything lives in Settings).
         preset(dayLabel) { viewedDay() }
         // To make room: the oldest recordings, as many as the slider says.
-        Button("Oldest") {
+        Button {
+          excluding = nil
           oldest = true
           pickOldest()
+        } label: {
+          Text("Oldest").fixedSize()
         }
         .controlSize(.small)
         .disabled(model.frames.isEmpty)
+        // Everything from the app or website on screen, which is then excluded. (A long name is cut
+        // short in the middle rather than squeezing the others.)
+        if let target {
+          Button { pick(target) } label: {
+            Text(Self.label(target)).lineLimit(1).truncationMode(.middle)
+          }
+          .controlSize(.small)
+          .help(Self.isSite(target) ? "Delete everything recorded from \(Self.label(target)), and stop recording it"
+                                    : "Delete everything recorded from \(Self.label(target)), and stop recording it")
+        }
       }
+      .disabled(running)
 
-      if oldest {
+      if let excluding {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(excludedTimes == nil ? "Counting frames of \(Self.label(excluding))…"
+               : count == 0 ? "No frames of \(Self.label(excluding)) are recorded. It will be excluded from now on."
+               : "Removes all \(count) frames of \(Self.label(excluding)), freeing about \(formatBytes(bytes)), and adds it to the excluded \(Self.isSite(excluding) ? "websites" : "apps").")
+            .font(.callout).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+          Text(Self.isSite(excluding)
+               ? "Only frames where it was the page in front are removed. It may still be visible in frames where another window was in front of it."
+               : "Only frames where it was the app in front are removed. It may still be visible in frames where another app was in front of it.")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          if let p = model.excludeProgress {
+            ProgressView(value: p) {
+              Text("Rewriting recordings… \(Int((p * 100).rounded()))%").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .accessibilityLabel("Removing recordings")
+          }
+        }
+      } else if oldest {
         VStack(alignment: .leading, spacing: 6) {
           Slider(value: $oldestShare, in: 0...1) {
             Text("How much")
@@ -3674,7 +3761,20 @@ private struct DeleteRangeCard: View {
           .help("Estimated video size; the actual space freed can differ a little")
         Spacer()
         Button("Cancel") { model.cancelDelete() }
-        if confirming {
+          .disabled(running)
+        if let excluding {
+          if confirming {
+            Button(count == 0 ? "Exclude" : "Exclude & Delete \(count) frames", role: .destructive) {
+              Task { await model.excludeAndDelete(excluding) }
+            }
+            .buttonStyle(.borderedProminent).tint(.red)
+            .disabled(running)
+          } else {
+            Button("Exclude & Delete…") { confirming = true }
+              .buttonStyle(.borderedProminent).tint(.red)
+              .disabled(excludedTimes == nil)
+          }
+        } else if confirming {
           Button("Delete \(count) frames", role: .destructive) {
             Task { await model.delete(range) }
           }
@@ -3688,7 +3788,7 @@ private struct DeleteRangeCard: View {
       }
     }
     .padding(22)
-    .frame(width: 520)
+    .frame(width: 560)
     .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.13)))
     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.1)))
     .onAppear {
@@ -3700,14 +3800,48 @@ private struct DeleteRangeCard: View {
         oldest = true
         pickOldest()
       }
+      if model.deletingFrontmost, let target { pick(target) }
     }
     .onChange(of: from) { _, _ in sync() }
     .onChange(of: to) { _, _ in sync() }
+    .onChange(of: excluding) { _, e in if e == nil { model.pendingDeleteStretches = [] } }
   }
 
   private func sync() {
     confirming = false
     model.pendingDeleteRange = range
+  }
+
+  /// The app or website of the frame on screen, if it's known.
+  private var target: ExclusionTarget? { ExclusionTarget(model.context) }
+
+  private static func isSite(_ t: ExclusionTarget) -> Bool {
+    if case .site = t { return true }
+    return false
+  }
+
+  /// "chase.com", or "Messages.app" (the app's file name; its name if it's no longer installed).
+  private static func label(_ t: ExclusionTarget) -> String {
+    switch t {
+    case .site(let site): return site
+    case .app(let id, let name):
+      return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.lastPathComponent
+        ?? (name ?? id) + ".app"
+    }
+  }
+
+  private func pick(_ t: ExclusionTarget) {
+    oldest = false
+    confirming = false
+    excluding = t
+    excludedTimes = nil
+    model.pendingDeleteRange = nil
+    Task {
+      let times = await model.frameTimes(showing: t)
+      guard excluding == t else { return }
+      excludedTimes = times
+      model.pendingDeleteStretches = RecordingEditor.stretches(of: times, among: model.frames.map(\.time))
+    }
   }
 
   /// "Nov 3, 9:14 AM – Nov 9, 6:02 PM".
@@ -3751,12 +3885,16 @@ private struct DeleteRangeCard: View {
   }
 
   private func preset(_ title: String, _ range: @escaping () -> ClosedRange<Date>?) -> some View {
-    Button(title) {
+    Button {
       oldest = false
+      excluding = nil
       if let r = range() {
         from = r.lowerBound
         to = r.upperBound
       }
+      sync()
+    } label: {
+      Text(title).fixedSize()
     }
     .controlSize(.small)
   }
@@ -4167,6 +4305,17 @@ private struct DayTimeline: View {
               .offset(x: x(s))
               .allowsHitTesting(false)
           }
+        }
+
+        // Every stretch of the app or website about to be excluded and deleted (at least 2 pt wide).
+        if !model.pendingDeleteStretches.isEmpty {
+          Canvas { ctx, size in
+            for r in model.pendingDeleteStretches where r.upperBound >= range.lowerBound && r.lowerBound <= range.upperBound {
+              let x0 = x(max(range.lowerBound, r.lowerBound)), x1 = x(min(range.upperBound, r.upperBound))
+              ctx.fill(Path(CGRect(x: x0, y: 0, width: max(2, x1 - x0), height: size.height)), with: .color(.red.opacity(0.6)))
+            }
+          }
+          .allowsHitTesting(false)
         }
 
         if let r = model.pendingDeleteRange {

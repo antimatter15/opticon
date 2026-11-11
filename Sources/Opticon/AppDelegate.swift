@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // Clicking "Claude Code answered" opens Playback, where the answer is.
     AgentRunner.shared.openPlayback = { [weak self] in self?.playback.show() }
     playback.deleteRange = { [weak self] range in await self?.deleteRecordings(range) }
+    playback.excludeAndDelete = { [weak self] target, progress in await self?.excludeAndDelete(target, progress: progress) }
     playback.indexPausedReason = { [weak self] in
       guard let self else { return nil }
       if !self.settings.ocrEnabled { return "text reading is off" }
@@ -375,6 +376,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // Agent answers about that time go too (they summarize and show it).
     AgentRunner.shared.purge(from: range.lowerBound.timeIntervalSince1970, to: range.upperBound.timeIntervalSince1970, db: db)
     return error
+  }
+
+  /// Stops recording an app or website from now on, and removes every frame that shows it. `progress`
+  /// (0…1) is reported on the main thread as videos are rewritten. Returns an error message on failure.
+  func excludeAndDelete(_ target: ExclusionTarget, progress: @escaping @MainActor (Double) -> Void) async -> String? {
+    // Excluded first: nothing more of it is recorded while the old frames are removed.
+    switch target {
+    case .app(let id, _):
+      if !Settings.isExcluded(id, in: settings.excludedApps) { settings.excludedApps.append(id) }
+    case .site(let site):
+      if !ExcludedSites.matches(site, sites: settings.excludedSites) { settings.excludedSites.append(site) }
+    }
+    await controller.recorder.finishSegment()
+    controller.recorder.sink.forgetNewestFrame()
+    let folder = settings.storageFolder
+    let indexer = indexBox.indexer
+    let db = indexer?.db
+    let outcome = await onBackgroundThread { () -> (error: String?, stretches: [ClosedRange<TimeInterval>]) in
+      defer {
+        indexer?.discardStaleSpills()
+        db?.purgeDeleted()
+      }
+      guard let db else { return ("The index isn't open", []) }
+      do {
+        let times = Set(db.frameTimes(showing: target))
+        let r = try RecordingEditor.deleteFrames(at: times, folder: folder, db: db) { p in
+          Task { @MainActor in progress(p) }
+        }
+        NSLog("Opticon: excluded and deleted \(r.result.framesDeleted) frames (\(r.result.segmentsDeleted) segments removed, \(r.result.segmentsTrimmed) trimmed)")
+        return (nil, r.stretches)
+      } catch {
+        return (error.localizedDescription, [])
+      }
+    }
+    AgentRunner.shared.purge(stretches: outcome.stretches, db: db)
+    return outcome.error
   }
 
   /// Settings › Delete All Recordings. Deliberately hard to do by accident: a warning with what
