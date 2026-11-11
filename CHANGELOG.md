@@ -3,6 +3,14 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.4.7 — 2026-11-11
+
+- **Live transcripts:** an open transcript shows what's being said as it's said, and keeps up as lines arrive.
+- **Pop out** a transcript into its own window.
+- Steadier speakers in one-to-one calls: one person no longer becomes several. Unknown speakers are gray.
+- Searching for a site's address ("ups.com") lists the times that site was open first.
+- Transcription tasks have their own icon; Copy Summary on a transcript's Summary tab.
+
 ## 0.4.6 — 2026-11-11
 
 - **Exclude & Delete:** the delete card offers the app or website of the frame on screen; it removes every frame
