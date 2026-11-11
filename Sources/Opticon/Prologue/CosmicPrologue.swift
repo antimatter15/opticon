@@ -41,7 +41,7 @@ enum CosmicPrologue {
   }
 
   /// How long each chapter's events last, relative to the usual.
-  static let pace: [Int: Double] = [13: 0.85, 17: 0.75, 20: 0.85, 21: 0.8, 22: 2.0, 23: 1.5, 24: 2.2]
+  static let pace: [Int: Double] = [0: 0.8, 4: 0.7, 6: 0.75, 7: 0.75, 13: 0.85, 17: 0.75, 20: 0.85, 21: 0.8, 22: 2.0, 23: 1.5, 24: 2.2]
 
   static let chapters: [Chapter] = {
     let h = CosmicHistory.chapters
@@ -183,7 +183,7 @@ enum CosmicPrologue {
   }
 
   /// When the recorded history's last event ends and the gap begins (years ago).
-  static var historyEndAgo: Double { 2026 - 1991 }
+  static var historyEndAgo: Double { 2026 - 1996 }
 
   /// Seconds after the Big Bang at `p`: between one event and the next, on a log scale of time
   /// since the Big Bang for the earliest ones and of years ago for the rest.
@@ -230,6 +230,36 @@ enum CosmicPrologue {
     f.maximumFractionDigits = 0
     return f
   }()
+
+  /// How long after this event the next one comes ("140,000 years", "3 minutes"), so the stretch each
+  /// step covers shows. nil for the last event, and where two events share a date (the gap between them
+  /// only keeps them in order).
+  static func untilNext(chapter i: Int, event k: Int) -> String? {
+    let events = chapters[i].events
+    guard events.indices.contains(k) else { return nil }
+    let next = k + 1 < events.count ? events[k + 1] : (i + 1 <= lastHistoryChapter ? chapters[i + 1].events.first : nil)
+    guard let next else { return nil }
+    let gap = next.t - events[k].t  // seconds
+    guard gap > 0 else { return nil }
+    let age = max(1, ageSeconds - events[k].t)
+    if events[k].t > yr, gap / age < 0.0005 { return nil }
+    func round2(_ x: Double) -> Double {
+      guard x > 0 else { return 0 }
+      let m = pow(10, floor(log10(x)) - 1)
+      return (x / m).rounded() * m
+    }
+    func plural(_ x: Double, _ unit: String) -> String { "\(group(x)) \(unit)\(x == 1 ? "" : "s")" }
+    if gap < 1e-6 { return "far less than a millionth of a second" }
+    if gap < 1 { return "less than a second" }
+    if gap < 90 { return plural(gap.rounded(), "second") }
+    if gap < 5400 { return plural((gap / 60).rounded(), "minute") }
+    let years = gap / yr
+    if years < 0.95 { return plural(max(1, (gap / 86_400).rounded()), "day") }
+    if years < 1000 { return plural(max(1, years.rounded()), "year") }
+    if years < 1e6 { return "\(group(round2(years))) years" }
+    if years < 1e9 { let m = round2(years / 1e6); return "\(m == m.rounded() ? group(m) : String(format: "%.1f", m)) million years" }
+    return String(format: "%.1f billion years", years / 1e9)
+  }
 
   static func group(_ x: Double) -> String { grouped.string(from: NSNumber(value: x)) ?? "\(Int(x))" }
 
@@ -425,6 +455,8 @@ private enum WinContent {
   case particle(String, Color)
   case star(Color)
   case galaxy(Double)
+  /// A dwarf galaxy: a small, armless clump of stars (its seed).
+  case dwarfGalaxy(Double)
   case cloud(Double)
   case sun
   case planet(Color)
@@ -472,6 +504,8 @@ private struct Win: Identifiable {
   var paper = false
   /// Drawn over fog, flashes and frost (the notepad, monitor and charts).
   var topmost = false
+  /// Not a window at all: something sitting on the desktop (Rover), drawn without a frame or title bar.
+  var bare = false
 }
 
 private struct Note {
@@ -565,7 +599,7 @@ private enum Scenes {
     let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
     let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
     r.size.height = h
-    f.windows.append(Win(id: "notes", title: "Notes — \(chapter.title)", center: CGPoint(x: r.midX, y: r.midY), size: r.size,
+    f.windows.append(Win(id: "notes", title: "Notes", center: CGPoint(x: r.midX, y: r.midY), size: r.size,
                          content: .notes(i, k, lu), paper: true))
     let m = s.monitor
     f.windows.append(Win(id: "monitor", title: "Negentropy Monitor", center: CGPoint(x: m.midX, y: m.midY), size: m.size,
@@ -624,7 +658,8 @@ private enum Scenes {
       let d = 180 * split
       f.windows.append(Win(id: "force\(k)", title: force.0, center: CGPoint(x: s.center.x + d * cos(a), y: s.center.y + d * sin(a) * 0.7),
                            size: CGSize(width: 150, height: 92), content: .symbol(force.1, nil, force.2),
-                           opacity: split * (1 - smooth(u, inflationEnd - 0.08, inflationEnd)), scale: 1 + 5 * inflate * inflate))
+                           // (Inflation: everything swells, and is gone before it's too big to read.)
+                           opacity: split * (1 - smooth(inflate, 0.45, 0.85)), scale: 1 + 2.4 * inflate * inflate))
     }
     if u >= forcesEnd && u < inflationEnd {
       f.note = Note(title: "Space", body: "Expanded by a factor of 10²⁶ in 10⁻³² seconds.", symbol: "arrow.up.left.and.arrow.down.right",
@@ -765,12 +800,13 @@ private enum Scenes {
       let now = ordinal(c, e)
       // (Documents stay open, like on a real desk, so the next one can open on top of them.)
       let stale = lastUse.filter { app, n in
-        !app.hasPrefix("books-") && !app.hasPrefix("textedit-") && now - ordinal(done[n].chapter, done[n].event) > (app.hasPrefix("weather") ? 6 : 3)
+        let document = app.hasPrefix("books-") || app.hasPrefix("textedit-")
+        return now - ordinal(done[n].chapter, done[n].event) > (document ? 5 : app.hasPrefix("weather") ? 4 : 2)
       }
         .sorted { $0.value < $1.value }.map(\.key)
       for app in stale where lastUse.count > 2 { lastUse[app] = nil }
       var recent = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
-      recent = Array(recent.prefix(4)).sorted { firstUse[$0]! < firstUse[$1]! }
+      recent = Array(recent.prefix(3)).sorted { firstUse[$0]! < firstUse[$1]! }
       return recent
     }
     // Each app's place: picked when it first opens in the section and kept from then on, so
@@ -828,7 +864,14 @@ private enum Scenes {
       }
       return placed
     }
-    func spot(_ app: String, _ size: CGSize) -> CGRect { places[app] ?? CGRect(origin: room.origin, size: size) }
+    func spot(_ app: String, _ size: CGSize) -> CGRect {
+      // Rover isn't a window: he sits on the desktop, at the bottom left, under whatever's open.
+      if app == Artifact.rover.app {
+        let scale = min(room.width / size.width, room.height / size.height, 1)
+        return CGRect(x: room.minX + 24, y: room.maxY - size.height * scale, width: size.width * scale, height: size.height * scale)
+      }
+      return places[app] ?? CGRect(origin: room.origin, size: size)
+    }
     // Before this event and after it: apps opening fade in at their spot, the one closing (used
     // longest ago) fades out at its own.
     let before = k > 0 ? onScreen(through: i, k - 1) : (i > chapters.first! ? onScreen(through: i - 1, Int.max) : [])
@@ -840,7 +883,8 @@ private enum Scenes {
     func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool) {
       let scale = min(r.width / size.width, r.height / size.height, 1)
       let center = CGPoint(x: r.midX, y: r.midY)
-      let win = Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity))
+      var win = Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity))
+      if case .artifact(.rover, _, _) = content { win.bare = true }
       if current { onTop.append(win); f.front.insert(id) } else { f.windows.append(win) }
       // The cursor rests near the window's lower-right corner, clear of what it shows.
       if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.42, y: center.y + size.height * scale * 0.4) }
@@ -1091,7 +1135,8 @@ private enum Scenes {
     f.windows.append(Win(id: "elements", title: "Elements", center: s.p(0.86, 0.5), size: CGSize(width: 250, height: 170),
                          content: .elements, opacity: 1 - smooth(u, 0, 0.12)))
     f.windows += electrons
-    f.fog = 0.8 * (1 - smooth(u, 0.55, 0.8))
+    // (Foggy, but not so thick that the windows can't be read.)
+    f.fog = 0.5 * (1 - smooth(u, 0.55, 0.8))
     f.photons = u
     let n = smooth(u, 0.8, 0.86)
     if n > 0 { f.note = Note(title: "Universe", body: "The fog has cleared. Light can travel freely now.", symbol: "sun.max.fill", shown: n) }
@@ -1247,7 +1292,7 @@ private enum Scenes {
       let t0 = 0.14 + 0.1 * Double(k)
       let t = smooth(u, t0, t0 + 0.1)
       let w = Win(id: "sat\(k)", title: name, center: mix(start, s.center, t), size: CGSize(width: 156, height: 92),
-                  content: .galaxy(u * 3 + Double(k)), opacity: (1 - smooth(u, t0 + 0.08, t0 + 0.1)) * smooth(u, 0, 0.1), scale: 1 - 0.6 * t)
+                  content: .dwarfGalaxy(Double(k)), opacity: (1 - smooth(u, t0 + 0.08, t0 + 0.1)) * smooth(u, 0, 0.1), scale: 1 - 0.6 * t)
       if u >= t0 && u < t0 + 0.1 { cursor = CGPoint(x: w.center.x + 12, y: w.center.y - w.size.height * w.scale / 2 + 10) }
       f.windows.append(w)
     }
@@ -1392,8 +1437,20 @@ private enum Textures {
 /// The make-believe desktop at prologue position `position`, filling the screen.
 struct CosmicScene: View {
   let position: Double
+  /// Light or dark, whatever the Mac is set to (nil), or one of them.
+  var scheme: ColorScheme? = nil
+  @ObservedObject private var appearance = SystemAppearance.shared
+
+  init(position: Double, scheme: ColorScheme? = nil) {
+    self.position = position
+    self.scheme = scheme
+  }
 
   var body: some View {
+    scene.environment(\.colorScheme, scheme ?? appearance.scheme)
+  }
+
+  private var scene: some View {
     GeometryReader { geo in
       let stage = Stage(size: geo.size)
       let (i, u) = CosmicPrologue.locate(position)
@@ -1498,7 +1555,7 @@ private struct SceneLayer: View {
       ForEach(frame.windows.filter(\.onTop)) { w in
         DesktopWindow(win: w).position(w.center)
       }
-      if let n = frame.note { NoteBanner(note: n).position(x: stage.area.maxX - 190 + (1 - n.shown) * 420, y: 80) }
+      if let n = frame.note { NoteBanner(note: n).position(x: stage.size.width - 28 - 180 + (1 - n.shown) * 420, y: 86) }
       FakeMenuBar(app: frame.app, clock: clock, width: stage.size.width).opacity(frame.menu)
       if let c = frame.cursor { FakeCursor(wait: frame.waitCursor).position(x: c.x + 8, y: c.y + 10) }
     }
@@ -1613,7 +1670,7 @@ private struct NoteBanner: View {
     case "Population", "Athens", "Matter": return [Color(red: 0.7, green: 0.5, blue: 1), Color(red: 0.45, green: 0.3, blue: 0.85)]
     case "Activity", "Home": return [Color(red: 1, green: 0.6, blue: 0.2), Color(red: 0.95, green: 0.4, blue: 0.1)]
     case "Photos": return [Color(red: 1, green: 0.7, blue: 0.3), Color(red: 0.9, green: 0.35, blue: 0.6)]
-    case "Xtinction": return [Color(white: 0.25), Color.black]
+    case "Xtinction": return [Desk.gray(0.25), Color.black]
     default: return [Color(red: 0.4, green: 0.45, blue: 0.95), Color(red: 0.6, green: 0.3, blue: 0.85)]
     }
   }
@@ -1622,7 +1679,7 @@ private struct NoteBanner: View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: note.symbol)
         .font(.system(size: 16))
-        .foregroundStyle(.white)
+        .foregroundStyle(Desk.text)
         .frame(width: 34, height: 34)
         .background(RoundedRectangle(cornerRadius: 8).fill(LinearGradient(colors: NoteBanner.colors(note.title), startPoint: .top, endPoint: .bottom)))
       VStack(alignment: .leading, spacing: 2) {
@@ -1633,10 +1690,10 @@ private struct NoteBanner: View {
     }
     .padding(12)
     .frame(width: 360)
-    .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.16).opacity(0.95)))
-    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.1)))
+    .background(RoundedRectangle(cornerRadius: 16).fill(Desk.gray(0.16).opacity(0.95)))
+    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Desk.text(0.1)))
     .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
-    .foregroundStyle(.white)
+    .foregroundStyle(Desk.text)
     .opacity(note.shown)
   }
 }
@@ -1645,30 +1702,44 @@ private struct DesktopWindow: View {
   let win: Win
 
   var body: some View {
+    if win.bare {
+      WindowContentView(content: win.content)
+        .frame(width: win.size.width, height: win.size.height)
+        .scaleEffect(win.scale)
+        .opacity(win.opacity)
+    } else {
+      framed
+    }
+  }
+
+  private var framed: some View {
     VStack(spacing: 0) {
       ZStack {
-        HStack(spacing: 6) {
+        // (Small windows get small buttons, so there's room for the whole title.)
+        let small = win.size.width < 150
+        HStack(spacing: small ? 3 : 6) {
           Circle().fill(Color(red: 1, green: 0.37, blue: 0.34))
           Circle().fill(Color(red: 1, green: 0.74, blue: 0.18))
           Circle().fill(Color(red: 0.16, green: 0.79, blue: 0.25))
           Spacer()
         }
-        .frame(height: 9)
-        .padding(.horizontal, 9)
+        .frame(height: small ? 5 : 9)
+        .padding(.horizontal, small ? 5 : 9)
         Text(win.title).font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(win.paper ? Color.black.opacity(0.7) : .white.opacity(0.85)).lineLimit(1).padding(.leading, 50).padding(.trailing, 10)
+          .foregroundStyle(win.paper ? Color.black.opacity(0.7) : Desk.text(0.85)).lineLimit(1).minimumScaleFactor(small ? 0.55 : 0.8)
+          .padding(.leading, small ? 26 : 50).padding(.trailing, small ? 4 : 10)
       }
       .frame(height: 22)
-      .background(win.paper ? Color(white: 0.9) : Color(white: 0.22))
+      .background(win.paper ? Color(white: 0.9) : Desk.gray(0.22))
       WindowContentView(content: win.content)
         .frame(width: win.size.width, height: max(0, win.size.height - 22), alignment: win.paper ? .top : .center)
         .clipped()
     }
-    .background(win.paper ? Color(red: 1, green: 0.99, blue: 0.95) : win.dashed ? Color(white: 0.06).opacity(0.5) : Color(white: 0.12))
+    .background(win.paper ? Color(red: 1, green: 0.99, blue: 0.95) : win.dashed ? Color(white: 0.06).opacity(0.5) : Desk.gray(0.12))
     .clipShape(RoundedRectangle(cornerRadius: 10))
     .overlay(
       RoundedRectangle(cornerRadius: 10)
-        .strokeBorder(Color.white.opacity(win.dashed ? 0.35 : 0.14), style: StrokeStyle(lineWidth: 1, dash: win.dashed ? [5, 4] : []))
+        .strokeBorder(win.dashed ? Color.white.opacity(0.35) : Desk.text(0.14), style: StrokeStyle(lineWidth: 1, dash: win.dashed ? [5, 4] : []))
     )
     .shadow(color: win.glow ?? .black.opacity(0.45), radius: win.glow == nil ? 10 : 24, y: win.glow == nil ? 5 : 0)
     .frame(width: win.size.width, height: win.size.height)
@@ -1701,6 +1772,8 @@ private struct WindowContentView: View {
         .shadow(color: color, radius: 14)
     case .galaxy(let rot):
       GalaxyDrawing(rotation: rot).background(Color.black)
+    case .dwarfGalaxy(let seed):
+      GalaxyDrawing(rotation: seed, dwarf: true).background(Color.black)
     case .cloud(let core):
       ZStack {
         Canvas { ctx, size in
@@ -1795,15 +1868,15 @@ private struct WindowContentView: View {
   }
 }
 
-/// The notepad: the chapter's article, then its events with the current one highlighted.
+/// The notepad: the chapter's name, the current event as its headline (with how long until the next one),
+/// the chapter's article while its first event is up, and what's coming next.
 private struct NotesContent: View {
   let chapter: Int
   let current: Int
 
-  /// The events listed: the one before the current one, then up to five more.
-  static func shown(_ c: CosmicPrologue.Chapter, _ current: Int) -> Range<Int> {
-    let lo = max(0, current - 1)
-    return lo..<min(c.events.count, lo + 4)
+  /// The events listed under the headline: the next two.
+  static func upcoming(_ c: CosmicPrologue.Chapter, _ current: Int) -> Range<Int> {
+    min(c.events.count, current + 1)..<min(c.events.count, current + 3)
   }
 
   private static var heights: [Int: CGFloat] = [:]
@@ -1829,14 +1902,14 @@ private struct NotesContent: View {
       return ceil(min(r.height, maxLines > 0 && lines > maxLines ? CGFloat(maxLines) * line - spacing : r.height))
     }
     let inner = width - 28
-    var h: CGFloat = 14 + text(c.title, serif(18, .bold), inner)
-    if !c.article.isEmpty { h += 10 + text(c.article, serif(13, .regular), inner, spacing: 2) }
-    h += 10 + 1
-    for k in shown(c, current) {
-      let e = c.events[k]
-      h += 10 + 8 + 14 + 2
-        + text(e.text, serif(12.5, k == current ? .semibold : .regular), inner - 12, maxLines: k == current ? 6 : 2)
-    }
+    var h: CGFloat = 14 + text(c.title, serif(14, .bold), inner)
+    let e = c.events[current]
+    h += 9 + 9 + 14 + 3 + text(e.text, serif(16, .semibold), inner - 20, spacing: 1) + 9
+    if CosmicPrologue.untilNext(chapter: chapter, event: current) != nil { h += 4 + 13 }
+    if current == 0, !c.article.isEmpty { h += 9 + text(c.article, serif(12.5, .regular), inner, spacing: 2) }
+    let next = upcoming(c, current)
+    if !next.isEmpty { h += 9 + 1 + 9 + 11 }
+    for k in next { h += 7 + 13 + 1 + text(c.events[k].text, serif(11.5, .regular), inner, maxLines: 3) }
     h += 14 + 4
     heights[key] = h
     return h
@@ -1844,23 +1917,38 @@ private struct NotesContent: View {
 
   var body: some View {
     let c = CosmicPrologue.chapters[chapter]
-    VStack(alignment: .leading, spacing: 10) {
-      Text(c.title).font(.system(size: 18, weight: .bold, design: .serif))
-      if !c.article.isEmpty {
-        Text(c.article).font(.system(size: 13, design: .serif)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-      }
-      Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1)
-      ForEach(Self.shown(c, current), id: \.self) { k in
-        let e = c.events[k]
-        VStack(alignment: .leading, spacing: 2) {
-          Text(e.when).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(k == current ? c.color : Color.black.opacity(0.45))
-          Text(e.text).font(.system(size: 12.5, weight: k == current ? .semibold : .regular, design: .serif))
-            .lineLimit(k == current ? 6 : 2).fixedSize(horizontal: false, vertical: true)
+    let e = c.events[current]
+    let next = Self.upcoming(c, current)
+    VStack(alignment: .leading, spacing: 9) {
+      Text(c.title).font(.system(size: 14, weight: .bold, design: .serif)).foregroundStyle(Color.black.opacity(0.55))
+        .fixedSize(horizontal: false, vertical: true)
+      // What's happening now, the biggest thing on the pad.
+      VStack(alignment: .leading, spacing: 3) {
+        Text(e.when).font(.system(size: 11, weight: .bold).monospacedDigit()).foregroundStyle(Color.black.opacity(0.55))
+        Text(e.text).font(.system(size: 16, weight: .semibold, design: .serif)).lineSpacing(1).fixedSize(horizontal: false, vertical: true)
+        if let gap = CosmicPrologue.untilNext(chapter: chapter, event: current) {
+          Text("Next event: \(gap) later").font(.system(size: 10.5)).foregroundStyle(Color.black.opacity(0.5)).padding(.top, 4)
         }
-        .padding(.vertical, 4).padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 5).fill(k == current ? Color.yellow.opacity(0.28) : .clear))
-        .opacity(k > current ? 0.35 : 1)
+      }
+      .padding(.vertical, 9).padding(.horizontal, 10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 7).fill(Color.yellow.opacity(0.3)))
+      if current == 0, !c.article.isEmpty {
+        Text(c.article).font(.system(size: 12.5, design: .serif)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+      }
+      if !next.isEmpty {
+        Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1)
+        Text("COMING UP").font(.system(size: 9, weight: .bold)).kerning(0.6).foregroundStyle(Color.black.opacity(0.4))
+        VStack(alignment: .leading, spacing: 7) {
+          ForEach(next, id: \.self) { k in
+            VStack(alignment: .leading, spacing: 1) {
+              Text(c.events[k].when).font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundStyle(Color.black.opacity(0.45))
+              Text(c.events[k].text).font(.system(size: 11.5, design: .serif)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
+          }
+        }
+        .padding(.top, -2)
+        .opacity(0.55)
       }
       Spacer(minLength: 0)
     }
@@ -1880,14 +1968,14 @@ private struct MonitorContent: View {
     HStack(spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text(now.map { CosmicPrologue.phiText($0.phi) } ?? "—")
-          .font(.system(size: 22, weight: .bold).monospacedDigit()).foregroundStyle(.green)
-        Text("erg/s/g").font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
-        Text(now?.system ?? "No structure yet").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+          .font(.system(size: 22, weight: .bold).monospacedDigit()).foregroundStyle(Desk.green)
+        Text("erg/s/g").font(.system(size: 10)).foregroundStyle(Desk.text(0.6))
+        Text(now?.system ?? "No structure yet").font(.system(size: 11, weight: .medium)).foregroundStyle(Desk.text(0.85))
           .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         // Human societies, per person, as they climb.
         let ago = CosmicPrologue.yearsAgo(at: position)
         if let soc = CosmicHistory.societies.last(where: { $0.ago >= ago }) {
-          Text("Society: \(CosmicPrologue.phiText(soc.phi)) · \(soc.name)").font(.system(size: 9)).foregroundStyle(.cyan.opacity(0.85))
+          Text("Society: \(CosmicPrologue.phiText(soc.phi)) · \(soc.name)").font(.system(size: 9)).foregroundStyle(Desk.cyan)
             .lineLimit(1).minimumScaleFactor(0.8)
         }
       }
@@ -1896,7 +1984,7 @@ private struct MonitorContent: View {
         // log10 Φm from -1 to 7, against the prologue so far.
         let y: (Double) -> CGFloat = { size.height - CGFloat((log10($0) + 1) / 8) * size.height }
         for g in stride(from: 0.0, through: 6, by: 2) {
-          ctx.fill(Path(CGRect(x: 0, y: y(pow(10, g)), width: size.width, height: 0.5)), with: .color(.white.opacity(0.12)))
+          ctx.fill(Path(CGRect(x: 0, y: y(pow(10, g)), width: size.width, height: 0.5)), with: .color(Desk.text(0.12)))
         }
         var path = Path()
         var started = false
@@ -1907,9 +1995,9 @@ private struct MonitorContent: View {
           let pt = CGPoint(x: CGFloat(k) / CGFloat(n) * size.width, y: y(v.phi))
           if started { path.addLine(to: pt) } else { path.move(to: pt); started = true }
         }
-        ctx.stroke(path, with: .color(.green), lineWidth: 1.5)
+        ctx.stroke(path, with: .color(Desk.green), lineWidth: 1.5)
       }
-      .background(Color.black.opacity(0.5))
+      .background(Desk.well)
       .clipShape(RoundedRectangle(cornerRadius: 4))
     }
     .padding(10)
@@ -1943,17 +2031,17 @@ private struct ChartContent: View {
   var body: some View {
     let current = value(at: ago)
     VStack(alignment: .leading, spacing: 4) {
-      Text(caption(current)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white.opacity(0.9))
+      Text(caption(current)).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(Desk.text(0.9))
       Canvas { ctx, size in
         // x: log10(years ago) from 6 (a million) at the left to 0 at the right.
         let x: (Double) -> CGFloat = { CGFloat((6 - log10(max(1, min(1e6, $0)))) / 6) * size.width }
         let lo = range.lowerBound, hi = range.upperBound
         let y: (Double) -> CGFloat = { size.height - CGFloat((log10($0) - lo) / (hi - lo)) * size.height }
         for g in stride(from: lo, through: hi, by: 1) {
-          ctx.fill(Path(CGRect(x: 0, y: y(pow(10, g)), width: size.width, height: 0.5)), with: .color(.white.opacity(0.1)))
+          ctx.fill(Path(CGRect(x: 0, y: y(pow(10, g)), width: size.width, height: 0.5)), with: .color(Desk.text(0.1)))
         }
-        for (a, label) in [(1e5, "100 ka"), (1e4, "10 ka"), (1e3, "1000 yr"), (1e2, "100 yr"), (1e1, "10 yr")] {
-          ctx.draw(Text(label).font(.system(size: 8)).foregroundColor(.white.opacity(0.4)), at: CGPoint(x: x(a), y: size.height - 5))
+        for (a, label) in [(1e5, "100,000"), (1e4, "10,000"), (1e3, "1,000"), (1e2, "100"), (1e1, "10 yr ago")] {
+          ctx.draw(Text(label).font(.system(size: 9)).foregroundColor(Desk.text(0.6)), at: CGPoint(x: x(a), y: size.height - 6))
         }
         // The whole curve faintly, then up to now brightly.
         var all = Path(), sofar = Path()
@@ -1962,20 +2050,20 @@ private struct ChartContent: View {
           let pt = CGPoint(x: x(p.ago), y: y(p.value))
           if k == 0 { all.move(to: pt) } else { all.addLine(to: pt) }
         }
-        ctx.stroke(all, with: .color(.white.opacity(0.15)), lineWidth: 1)
+        ctx.stroke(all, with: .color(Desk.text(0.15)), lineWidth: 1)
         var started = false
         for p in pts where p.ago >= ago {
           let pt = CGPoint(x: x(p.ago), y: y(p.value))
           if started { sofar.addLine(to: pt) } else { sofar.move(to: pt); started = true }
         }
         if let v = current, started { sofar.addLine(to: CGPoint(x: x(ago), y: y(v))) }
-        let color = Color.cyan
+        let color = Desk.cyan
         ctx.stroke(sofar, with: .color(color), lineWidth: 2)
         let nowX = x(ago)
-        ctx.fill(Path(CGRect(x: nowX - 0.5, y: 0, width: 1, height: size.height)), with: .color(.white.opacity(0.5)))
+        ctx.fill(Path(CGRect(x: nowX - 0.5, y: 0, width: 1, height: size.height)), with: .color(Desk.text(0.5)))
         if let v = current { ctx.fill(Path(ellipseIn: CGRect(x: nowX - 3, y: y(v) - 3, width: 6, height: 6)), with: .color(color)) }
       }
-      .background(Color.black.opacity(0.5))
+      .background(Desk.well)
       .clipShape(RoundedRectangle(cornerRadius: 4))
     }
     .padding(10)
@@ -2015,7 +2103,7 @@ private struct UniverseContents: View {
         ("Atoms", c.matter, Color(red: 0.45, green: 0.65, blue: 1)),
         ("Light", c.radiation, Color(red: 1, green: 0.85, blue: 0.4)),
       ], footer: "All energy", compact: true)
-      Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1)
+      Rectangle().fill(Desk.text(0.1)).frame(width: 1)
       PieChart(slices: [
         ("Hydrogen", e.hydrogen, Color(red: 0.45, green: 0.65, blue: 1)),
         ("Helium", e.helium, Color(red: 1, green: 0.82, blue: 0.35)),
@@ -2035,13 +2123,13 @@ private struct ClimateContent: View {
     let now = CosmicHistory.climate(ago: ago)
     HStack(spacing: 10) {
       VStack(alignment: .leading, spacing: 3) {
-        Text("CO₂").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.5))
+        Text("● CO₂ in the air").font(.system(size: 9, weight: .semibold)).foregroundStyle(Desk.co2.opacity(0.85))
         Text(now.map { "≈ \(CosmicPrologue.group(($0.co2 / ($0.co2 >= 1000 ? 100 : 5)).rounded() * ($0.co2 >= 1000 ? 100 : 5))) ppm" } ?? "—")
-          .font(.system(size: 13, weight: .bold).monospacedDigit()).foregroundStyle(Color(red: 1, green: 0.6, blue: 0.4))
-        Text("Temperature").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.5))
+          .font(.system(size: 13, weight: .bold).monospacedDigit()).foregroundStyle(Desk.co2)
+        Text("● Temperature").font(.system(size: 9, weight: .semibold)).foregroundStyle(Desk.temperature.opacity(0.85))
         Text(now.map { "≈ \(Int($0.temp.rounded())) °C" } ?? "—")
-          .font(.system(size: 13, weight: .bold).monospacedDigit()).foregroundStyle(Color(red: 0.5, green: 0.8, blue: 1))
-        Text("today: 425 ppm · 15 °C").font(.system(size: 8)).foregroundStyle(.white.opacity(0.4))
+          .font(.system(size: 13, weight: .bold).monospacedDigit()).foregroundStyle(Desk.temperature)
+        Text("today: 425 ppm · 15 °C").font(.system(size: 8.5)).foregroundStyle(Desk.text(0.55))
       }
       .fixedSize()
       Canvas { ctx, size in
@@ -2072,13 +2160,13 @@ private struct ClimateContent: View {
           ctx.stroke(all, with: .color(color.opacity(0.18)), lineWidth: 1)
           ctx.stroke(past, with: .color(color), lineWidth: 1.8)
         }
-        line({ _, co2, _ in co2 }, range: 150...5000, log: true, color: Color(red: 1, green: 0.6, blue: 0.4))
-        line({ _, _, temp in temp }, range: 6...32, log: false, color: Color(red: 0.5, green: 0.8, blue: 1))
-        for (a, label) in [(1e8, "100 Ma"), (1e6, "1 Ma"), (1e4, "10 ka"), (1e2, "100 yr")] {
-          ctx.draw(Text(label).font(.system(size: 7)).foregroundColor(.white.opacity(0.35)), at: CGPoint(x: x(a), y: size.height - 2), anchor: .bottom)
+        line({ _, co2, _ in co2 }, range: 150...5000, log: true, color: Desk.co2)
+        line({ _, _, temp in temp }, range: 6...32, log: false, color: Desk.temperature)
+        for (a, label) in [(1e8, "100 M"), (1e6, "1 M"), (1e4, "10,000"), (1e2, "100 yr ago")] {
+          ctx.draw(Text(label).font(.system(size: 8.5)).foregroundColor(Desk.text(0.6)), at: CGPoint(x: min(x(a), size.width - 24), y: size.height - 1), anchor: .bottom)
         }
       }
-      .background(Color.black.opacity(0.45))
+      .background(Desk.well)
       .clipShape(RoundedRectangle(cornerRadius: 4))
     }
     .padding(8)
@@ -2116,16 +2204,16 @@ private struct PieChart: View {
       }
       .frame(width: compact ? 46 : 92, height: compact ? 46 : 92)
       VStack(alignment: .leading, spacing: compact ? 2 : 5) {
-        if compact { Text(footer).font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.55)) }
+        if compact { Text(footer).font(.system(size: 9, weight: .semibold)).foregroundStyle(Desk.text(0.55)) }
         ForEach(Array(slices.enumerated()).reversed(), id: \.offset) { _, s in
           HStack(spacing: compact ? 4 : 6) {
             RoundedRectangle(cornerRadius: 2).fill(s.2).frame(width: compact ? 7 : 10, height: compact ? 7 : 10)
-            Text(s.0).font(.system(size: compact ? 9 : 11)).foregroundStyle(.white.opacity(0.85)).lineLimit(1).minimumScaleFactor(0.7)
+            Text(s.0).font(.system(size: compact ? 9 : 11)).foregroundStyle(Desk.text(0.85)).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 2)
-            Text(percent(s.1)).font(.system(size: compact ? 9 : 11, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+            Text(percent(s.1)).font(.system(size: compact ? 9 : 11, weight: .semibold).monospacedDigit()).foregroundStyle(Desk.text)
           }
         }
-        if !compact { Text(footer).font(.system(size: 9).monospacedDigit()).foregroundStyle(.white.opacity(0.45)) }
+        if !compact { Text(footer).font(.system(size: 9).monospacedDigit()).foregroundStyle(Desk.text(0.45)) }
       }
     }
     .padding(.horizontal, compact ? 0 : 14).padding(.vertical, compact ? 0 : 8)
@@ -2163,12 +2251,12 @@ private struct ElementBar: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      Text(name).font(.system(size: 11)).foregroundStyle(.white.opacity(0.8)).frame(width: 64, alignment: .leading)
+      Text(name).font(.system(size: 11)).foregroundStyle(Desk.text(0.8)).frame(width: 64, alignment: .leading)
       GeometryReader { g in
         Capsule().fill(color).frame(width: max(3, g.size.width * share))
       }
       .frame(height: 8)
-      Text(label ?? "\(Int(share * 100))%").font(.system(size: 10).monospacedDigit()).foregroundStyle(.white.opacity(0.6)).frame(width: 34, alignment: .trailing)
+      Text(label ?? "\(Int(share * 100))%").font(.system(size: 10).monospacedDigit()).foregroundStyle(Desk.text(0.6)).frame(width: 34, alignment: .trailing)
     }
   }
 }
@@ -2189,7 +2277,7 @@ private struct PeriodicTable: View {
       let w = size.width / 18, h = size.height / 7
       for (i, c) in Self.cells.enumerated() {
         let rect = CGRect(x: CGFloat(c.1) * w + 1, y: CGFloat(c.0) * h + 1, width: w - 2, height: h - 2)
-        let color: Color = i >= lit ? Color.white.opacity(0.08)
+        let color: Color = i >= lit ? Desk.text(0.08)
           : i < 2 ? Color(red: 0.95, green: 0.7, blue: 0.3) : Color(red: 0.4, green: 0.7, blue: 1).opacity(0.85)
         ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
       }
@@ -2199,11 +2287,27 @@ private struct PeriodicTable: View {
 
 private struct GalaxyDrawing: View {
   let rotation: Double
+  /// A dwarf: no arms or bright core, just a loose, lopsided clump (each one different, by `rotation`).
+  var dwarf = false
 
   var body: some View {
     Canvas { ctx, size in
       let c = CGPoint(x: size.width / 2, y: size.height / 2)
       let R = min(size.width, size.height * 1.6) * 0.45
+      if dwarf {
+        let seed = Int(rotation) * 97 + 1000
+        let tilt = rnd(seed, 60) * .pi, squash = 0.45 + 0.4 * rnd(seed, 61)
+        for i in 0..<230 {
+          // Denser toward the middle.
+          let r = R * 0.55 * pow(rnd(seed + i, 62), 1.6), a = rnd(seed + i, 63) * 2 * .pi
+          let x = r * cos(a), y = r * sin(a) * squash
+          let p = CGPoint(x: c.x + x * cos(tilt) - y * sin(tilt), y: c.y + x * sin(tilt) + y * cos(tilt))
+          let d = 1 + 1.4 * rnd(seed + i, 64)
+          ctx.fill(Path(ellipseIn: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)),
+                   with: .color((rnd(seed + i, 65) > 0.6 ? Color(red: 1, green: 0.85, blue: 0.7) : .white).opacity(0.3 + 0.6 * rnd(seed + i, 66))))
+        }
+        return
+      }
       ctx.fill(Path(ellipseIn: CGRect(x: c.x - R * 0.25, y: c.y - R * 0.15, width: R * 0.5, height: R * 0.3)),
                with: .radialGradient(Gradient(colors: [Color(red: 1, green: 0.95, blue: 0.8), Color(red: 1, green: 0.8, blue: 0.5).opacity(0)]),
                                      center: c, startRadius: 0, endRadius: R * 0.25))

@@ -320,11 +320,14 @@ enum Diorama {
       [.map(.dot("cern", "CERN"))],
       [.map(.dot("merka", "Merka: the last case"))],
       [.map(.dot("cern", "CERN: the web"))],
+      [.map(.dot("redmond", "Redmond"))],
+      [.map(.dot("roslin", "Roslin, Scotland"))],
     ],
   ]
 
   /// Places on the world map, as (longitude, latitude).
   static let places: [String: (Double, Double)] = [
+    "redmond": (-122.1, 47.7), "roslin": (-3.2, 55.9),
     "eastAfrica": (36, 0), "southAfrica": (25, -30), "morocco": (-7, 32), "levant": (35, 32), "france": (2, 46),
     "europe": (12, 50), "georgia": (44, 42), "china": (110, 33), "java": (110, -7), "flores": (121, -8),
     "philippines": (122, 13), "australia": (134, -25), "siberia": (125, 63), "beringia": (-172, 64), "alaska": (-150, 62),
@@ -1037,23 +1040,23 @@ struct DioramaGadget: View {
         var trunk = Path()
         trunk.move(to: CGPoint(x: trunkX, y: size.height - 8))
         trunk.addLine(to: CGPoint(x: trunkX, y: 10))
-        ctx.stroke(trunk, with: .color(.white.opacity(0.6)), lineWidth: 2)
+        ctx.stroke(trunk, with: .color(Desk.text(0.6)), lineWidth: 2)
         for (k, b) in st.branches.enumerated() {
           let y = size.height - 16 - CGFloat(k) * (size.height - 26) / 7
           var branch = Path()
           branch.move(to: CGPoint(x: trunkX, y: y))
           branch.addLine(to: CGPoint(x: trunkX + (size.width * 0.25) * CGFloat(b.1), y: y - 6))
           ctx.stroke(branch, with: .color(.green.opacity(0.9)), lineWidth: 2)
-          ctx.draw(Text(b.0).font(.system(size: 10)).foregroundColor(.white.opacity(b.1)), at: CGPoint(x: trunkX + size.width * 0.27, y: y - 6), anchor: .leading)
+          ctx.draw(Text(b.0).font(.system(size: 10)).foregroundColor(Desk.text(b.1)), at: CGPoint(x: trunkX + size.width * 0.27, y: y - 6), anchor: .leading)
         }
       } else {
         let cc = st.brain
         let maxCC = 1500.0
         let bar = CGRect(x: 12, y: size.height / 2 - 8, width: size.width - 24, height: 16)
-        ctx.fill(Path(roundedRect: bar, cornerRadius: 8), with: .color(.white.opacity(0.12)))
+        ctx.fill(Path(roundedRect: bar, cornerRadius: 8), with: .color(Desk.text(0.12)))
         ctx.fill(Path(roundedRect: CGRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(cc / maxCC), height: bar.height), cornerRadius: 8), with: .color(.pink))
-        ctx.draw(Text("\(Int(cc)) cc").font(.system(size: 18, weight: .bold).monospacedDigit()).foregroundColor(.white), at: CGPoint(x: size.width / 2, y: bar.minY - 18))
-        ctx.draw(Text("chimp ~400 · modern human ~1,350").font(.system(size: 9)).foregroundColor(.white.opacity(0.5)), at: CGPoint(x: size.width / 2, y: bar.maxY + 14))
+        ctx.draw(Text("\(Int(cc)) cc").font(.system(size: 18, weight: .bold).monospacedDigit()).foregroundColor(Desk.text), at: CGPoint(x: size.width / 2, y: bar.minY - 18))
+        ctx.draw(Text("chimp ~400 · modern human ~1,350").font(.system(size: 9)).foregroundColor(Desk.text(0.5)), at: CGPoint(x: size.width / 2, y: bar.maxY + 14))
       }
     }
     .padding(6)
