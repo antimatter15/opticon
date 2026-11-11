@@ -1678,6 +1678,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.backgroundColor = .clear
     panel.hasShadow = false
     panel.isReleasedWhenClosed = false
+    // No system window animation: a panel otherwise zooms in from slightly smaller as it appears (and
+    // out as it closes), which shows as a see-through, shrunken copy of the screen over the real one.
+    panel.animationBehavior = .none
     // Takes clicks and scrolls everywhere from the start, see-through or not.
     panel.ignoresMouseEvents = false
     panel.delegate = self
@@ -1792,7 +1795,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
     let front = NSWorkspace.shared.frontmostApplication
     previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
-    NSApp.activate(ignoringOtherApps: true)
+    // Opticon doesn't become the active app: the panel takes the keyboard on its own (it's non-activating),
+    // so the app in front stays as it is. Activating would make it react to losing focus under the fade
+    // (a terminal's drop-down window sliding away, popovers closing) and again when Playback closes.
     // Fade in, in place.
     panel.alphaValue = 0
     panel.makeKeyAndOrderFront(nil)
@@ -1826,7 +1831,11 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   /// behind. Switching to another app on purpose isn't undone (Opticon isn't active then).
   func windowDidResignKey(_ notification: Notification) {
     DispatchQueue.main.async { [weak self] in
-      guard let panel = self?.panel, panel.isVisible, NSApp.isActive, NSApp.keyWindow == nil else { return }
+      guard let self, let panel = self.panel, panel.isVisible, NSApp.keyWindow == nil else { return }
+      // Opticon usually isn't active under Playback: then it's the app that was in front when it opened
+      // that must still be in front, and not from a click (on another display).
+      let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      guard NSApp.isActive || (front == self.previousApp?.processIdentifier && NSEvent.pressedMouseButtons == 0) else { return }
       panel.makeKey()
     }
   }

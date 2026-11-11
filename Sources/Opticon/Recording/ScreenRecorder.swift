@@ -173,6 +173,17 @@ final class ScreenRecorder {
         contentFetchedAt = .distantPast
         content = try await shareableContent()
       }
+      // Opticon itself is only in the list while it has a window on screen (its menu bar item doesn't
+      // count), so a list fetched before one of its windows opened (Playback, Settings) doesn't have it,
+      // and that window would be captured. Fetch again; if it still isn't there, skip this frame.
+      if Self.ownWindowOnScreen, !content.applications.contains(where: { $0.processID == ownPID }) {
+        contentFetchedAt = .distantPast
+        content = try await shareableContent()
+        guard content.applications.contains(where: { $0.processID == ownPID }) || !Self.ownWindowOnScreen else {
+          contentFetchedAt = .distantPast
+          return
+        }
+      }
       // A display connected since the list was fetched isn't in it yet: fetch again rather than
       // capture some other display for the minute the list is kept.
       if let id = DisplayChoice.current(ownPID: ownPID), !content.displays.contains(where: { $0.displayID == id }) {
@@ -350,6 +361,11 @@ final class ScreenRecorder {
       else { return nil }
       return r
     }
+  }
+
+  /// One of Opticon's own windows is on screen (not its menu bar item).
+  private static var ownWindowOnScreen: Bool {
+    NSApp.windows.contains { $0.isVisible && $0.alphaValue > 0 && !$0.className.contains("StatusBar") }
   }
 
   /// Processes with a normal window on screen.

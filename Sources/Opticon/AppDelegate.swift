@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   private var statusBar: StatusBarController!
   private var playback: PlaybackController!
   private var hotkey = ScrollHotkey()
+  /// Pending: recording resumes shortly after Playback closes.
+  private var resumeAfterPlayback: DispatchWorkItem?
   private var perms: PermissionState!
   /// System audio → captions (when the setting is on).
   private var audioCaptions: AudioCaptions!
@@ -50,8 +52,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     audioCaptions.storedCaptions = { [indexBox] from, to in indexBox.indexer?.db.captions(from: from, to: to) }
     audioCaptions.start()
     playback.onVisibilityChange = { [weak self] visible in
-      self?.controller.playbackActive = visible
       PlaybackOpenFlag.shared.isOpen = visible
+      guard let self else { return }
+      self.resumeAfterPlayback?.cancel()
+      self.resumeAfterPlayback = nil
+      if visible {
+        self.controller.playbackActive = true
+        return
+      }
+      // Recording resumes a moment after Playback closes, not at once: the screen is still settling
+      // (windows that reacted to Playback coming and going are animating back), and a frame taken
+      // then would show them half way.
+      let resume = DispatchWorkItem { [weak self] in
+        guard let self, !self.playback.isVisible else { return }
+        self.controller.playbackActive = false
+      }
+      self.resumeAfterPlayback = resume
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: resume)
     }
     playback.database = { [weak self] in self?.indexBox.indexer?.db }
     // Clicking "Claude Code answered" opens Playback, where the answer is.
