@@ -13,11 +13,13 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
   private var model: PlaybackModel?
   private var closing: AnyCancellable?
 
-  func show(around time: TimeInterval, database: TextDatabase?) {
+  /// `openMoment`: opens Playback at a moment (a thumbnail in the summary was clicked).
+  func show(around time: TimeInterval, database: TextDatabase?, openMoment: @escaping (TimeInterval, CGRect?) -> Void) {
     window?.close()
     // A model of its own (Playback's goes away when Playback closes), with only the captions loaded.
     let model = PlaybackModel()
     model.database = database
+    model.openMoment = openMoment
     model.loadStandaloneTranscript(around: time)
     self.model = model
 

@@ -276,6 +276,7 @@ final class PlaybackModel: ObservableObject {
   /// Transcribed speech from the Mac's audio on the day shown.
   @Published private(set) var dayCaptions: [Caption] = [] {
     didSet {
+      mergedTranscript = nil
       speakerNames = SpeakerNames(dayCaptions, history: namedVoices)
       speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames)
     }
@@ -285,7 +286,19 @@ final class PlaybackModel: ObservableObject {
     didSet { speakerNames = SpeakerNames(dayCaptions, history: namedVoices) }
   }
   /// Names for the day's speakers: given to lines, or suggested for others of the same voice.
-  @Published private(set) var speakerNames = SpeakerNames()
+  @Published private(set) var speakerNames = SpeakerNames() {
+    didSet { nameCache = [:] }
+  }
+  /// A line's name (given or suggested), remembered: working out a suggestion compares the line's voice
+  /// with every named voice, and a transcript asks for each line's name again whenever it redraws.
+  private var nameCache: [String: (name: String, kind: SpeakerNames.Kind)?] = [:]
+  func speakerName(for c: Caption) -> (name: String, kind: SpeakerNames.Kind)? {
+    let key = "\(c.id)|\(c.rowIDs.count)|\(c.speaker ?? -1)|\(c.speakerName ?? "")|\(c.speakerNameSource?.rawValue ?? "")"
+    if let known = nameCache[key] { return known }
+    let name = speakerNames.name(for: c)
+    nameCache[key] = .some(name)
+    return name
+  }
   /// Each speaker's color (a slot in `CaptionText.speakerColors`), from their voice.
   @Published private(set) var speakerSlots: [Int: Int] = [:] {
     didSet { speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames) }
@@ -296,6 +309,7 @@ final class PlaybackModel: ObservableObject {
   /// The transcript card is open around this moment (a caption was clicked).
   @Published var transcriptTime: TimeInterval? {
     didSet {
+      mergedTranscript = nil
       if transcriptTime != oldValue {
         transcriptSelection = []
         transcriptTab = .transcript
@@ -318,8 +332,16 @@ final class PlaybackModel: ObservableObject {
 
   /// The transcript card's lines (consecutive lines by the same speaker shown as one).
   var transcriptLines: [Caption] {
-    transcriptTime.map { Caption.mergedBySpeaker(transcript(around: $0)) } ?? []
+    guard let time = transcriptTime else { return [] }
+    if let known = mergedTranscript { return known }
+    let lines = Caption.mergedBySpeaker(transcript(around: time))
+    mergedTranscript = lines
+    return lines
   }
+  /// `transcriptLines`, kept until the captions, the live lines or the moment change: joining lines by
+  /// speaker compares voices, and the views ask for the lines every time anything on the model changes
+  /// (each step of a drag over lines, for one).
+  private var mergedTranscript: [Caption]?
 
   /// Copies the transcript's selected lines (or, with `all`, every line). False if there was nothing to copy.
   @discardableResult
@@ -415,7 +437,9 @@ final class PlaybackModel: ObservableObject {
   @Published var searchOffset: CGSize = .zero
 
   /// What's being said right now and not stored yet (`LiveCaptions`), while a transcript is open.
-  @Published var liveCaptions: [Caption] = []
+  @Published var liveCaptions: [Caption] = [] {
+    didSet { mergedTranscript = nil }
+  }
 
   /// The day's lines, and after them what's being said right now: the live lines not yet covered by
   /// stored ones of their source (a finished chunk's lines take the place of its live ones).
@@ -911,11 +935,19 @@ final class PlaybackModel: ObservableObject {
   /// The frame nearest `time` (cropped to `region`, normalized top-left, if given), scaled down for a thumbnail.
   func thumbnail(at time: TimeInterval, region: CGRect?) async -> CGImage? {
     let maxPixels: CGFloat = 720
-    guard !frames.isEmpty else { return nil }
-    let ref = frames[index(nearest: time)]
-    guard segments.indices.contains(ref.segment),
-      let full = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
-    else { return nil }
+    let decoded: CGImage?
+    if frames.isEmpty {
+      // No recordings loaded (a transcript in its own window): the frame is looked up in the index.
+      guard let db = database else { return nil }
+      let folder = folder
+      guard let found = await Task.detached(priority: .userInitiated, operation: { db.nearestFrame(to: time) }).value else { return nil }
+      decoded = await thumbnailDecoder.image(url: folder.appendingPathComponent(found.path), index: found.index)
+    } else {
+      let ref = frames[index(nearest: time)]
+      guard segments.indices.contains(ref.segment) else { return nil }
+      decoded = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
+    }
+    guard let full = decoded else { return nil }
     var img = full
     if let r = region { img = full.cropping(toNormalized: r) ?? full }
     let scale = min(1, maxPixels / CGFloat(max(img.width, img.height)))
@@ -1218,8 +1250,12 @@ final class PlaybackModel: ObservableObject {
 
   /// Goes to a moment, selecting `region` if given.
   func show(moment time: TimeInterval, region: CGRect?) {
+    // (From a transcript in its own window: Playback opens there.)
+    if let openMoment { return openMoment(time, region) }
     if let region { show(bookmarkAt: time, region: region) } else { seek(toTime: time) }
   }
+  /// Opens Playback at a moment, for a model that isn't Playback's own (the transcript window's).
+  var openMoment: ((TimeInterval, CGRect?) -> Void)?
 
   // MARK: Video clips
 
@@ -1901,7 +1937,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       self.previousApp = nil
       let database = self.database()
       self.close()
-      TranscriptWindowController.shared.show(around: time, database: database)
+      TranscriptWindowController.shared.show(around: time, database: database) { [weak self] time, region in
+        self?.show(moment: time, region: region)
+      }
     }
     model.startIndexPolling()
     if atBeginning { model.setPrologue(CosmicPrologue.epoch) }
@@ -3061,9 +3099,15 @@ struct TranscriptCard: View {
   private var nameWidth: CGFloat {
     let font = NSFont.boldSystemFont(ofSize: 14)
     // (Your own lines have a mic before the name.)
-    let widest = lines.compactMap { c in
-      model.speakerNames.name(for: c).map { ($0.name as NSString).size(withAttributes: [.font: font]).width + (c.source == .microphone ? Self.micWidth : 0) }
-    }.max() ?? 0
+    // (Each distinct name measured once, not once a line.)
+    var widths: [String: CGFloat] = [:]
+    var widest: CGFloat = 0
+    for c in lines {
+      guard let name = model.speakerName(for: c)?.name else { continue }
+      let w = widths[name] ?? (name as NSString).size(withAttributes: [.font: font]).width
+      widths[name] = w
+      widest = max(widest, w + (c.source == .microphone ? Self.micWidth : 0))
+    }
     return min(170, max(46, ceil(widest) + 2))
   }
 
@@ -3118,11 +3162,10 @@ struct TranscriptCard: View {
   /// name them, right there (a popover would point at the wrong place once the line scrolls). A name the
   /// user gave is solid; a suggested one (same voice) is faded.
   @ViewBuilder private func nameButton(_ c: Caption) -> some View {
-    let name = model.speakerNames.name(for: c)
+    let name = model.speakerName(for: c)
     let mine = c.source == .microphone
     Button { naming = c.id } label: {
       HStack(alignment: .firstTextBaseline, spacing: 4) {
-        if mine { Image(systemName: "mic.fill").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.7)) }
         if let name {
           CaptionText.label(name.name, kind: name.kind, color: model.speakerColors.color(for: c, name: name.name), colon: false)
             .font(.system(size: 14))
@@ -3131,9 +3174,14 @@ struct TranscriptCard: View {
           Text("Name…").font(.system(size: 12)).foregroundStyle(.secondary)
             .opacity(hovered == c.id ? 1 : 0)
         }
+        // (The mic stays at the right of the column, next to the text, with or without a name.)
+        if mine {
+          Spacer(minLength: 0)
+          Image(systemName: "mic.fill").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.7))
+        }
       }
-      // (The whole cell takes the click. A mic with no name sits at the right, next to the text.)
-      .frame(maxWidth: .infinity, alignment: mine && name == nil ? .trailing : .leading)
+      // (The whole cell takes the click.)
+      .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -3144,7 +3192,7 @@ struct TranscriptCard: View {
 
   /// The panel for naming a line's speaker, over its name.
   private func nameEditor(_ c: Caption) -> some View {
-    let name = model.speakerNames.name(for: c)
+    let name = model.speakerName(for: c)
     return SpeakerNameEditor(initial: name?.name ?? "", isGiven: name?.kind == .user, known: model.speakerNames.ranked(for: c)) { new in
       if let new {
         // Picked lines including this one: name them all; else just this line.
@@ -3164,7 +3212,10 @@ struct TranscriptCard: View {
   }
 
   /// Each shown row's frame in the list (for dragging over lines to pick them).
-  @State private var rowFrames: [String: CGRect] = [:]
+  /// (Kept in a box, not as view state: the frames change with every scroll step, and nothing drawn
+  /// depends on them, so they mustn't make the whole card draw again.)
+  @State private var rowFrames = RowFrameBox()
+  private final class RowFrameBox { var frames: [String: CGRect] = [:] }
   /// A drag over the lines: the line it started on, and the lines picked before it (kept with ⌘).
   @State private var drag: (start: String, kept: Set<String>)?
 
@@ -3177,7 +3228,7 @@ struct TranscriptCard: View {
 
   /// The line at a height in the list (the first or last one when above or below them all).
   private func line(atY y: CGFloat) -> String? {
-    let shown = lines.compactMap { c in rowFrames[c.id].map { (c.id, $0) } }
+    let shown = lines.compactMap { c in rowFrames.frames[c.id].map { (c.id, $0) } }
     if let hit = shown.first(where: { y >= $0.1.minY && y < $0.1.maxY }) { return hit.0 }
     guard let top = shown.min(by: { $0.1.minY < $1.1.minY }), let bottom = shown.max(by: { $0.1.maxY < $1.1.maxY }) else { return nil }
     return y < top.1.minY ? top.0 : y >= bottom.1.maxY ? bottom.0 : nil
@@ -3277,7 +3328,7 @@ struct TranscriptCard: View {
             }
           }
           .coordinateSpace(name: "transcriptLines")
-          .onPreferenceChange(RowFrames.self) { rowFrames = $0 }
+          .onPreferenceChange(RowFrames.self) { rowFrames.frames = $0 }
           // Drag over lines to pick them (with ⌘, added to those already picked).
           .gesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named("transcriptLines"))
@@ -3346,7 +3397,7 @@ struct TranscriptCard: View {
         .frame(width: 78, alignment: .trailing)
       nameButton(c)
         .frame(width: nameWidth, alignment: .leading)
-      CaptionText.line(c, terms: terms, colors: model.speakerColors, name: model.speakerNames.name(for: c), showsName: false)
+      CaptionText.line(c, terms: terms, colors: model.speakerColors, name: model.speakerName(for: c), showsName: false)
         .font(.system(size: 14))
         // (Still being said: fainter until the finished line takes its place.)
         .opacity(c.isLive ? 0.6 : 1)
