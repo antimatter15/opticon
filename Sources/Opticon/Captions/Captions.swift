@@ -24,7 +24,22 @@ struct Caption: Sendable, Equatable, Identifiable {
   /// The speaker's number (`SpeakerTracker`): lines with the same number were matched to the same voice.
   /// Nil when unknown (too little speech, or speaker changes off).
   var speaker: Int? = nil
+  /// Who was speaking, by name: given in the transcript by the user (ground truth), or by an agent
+  /// (Refine Transcript). Nil if nobody named this line (a name may still be suggested: `SpeakerNames`).
+  var speakerName: String? = nil
+  var speakerNameSource: NameSource? = nil
+  /// What speech recognition heard, when an agent has since refined `text` (Refine Transcript).
+  var originalText: String? = nil
+  /// The agent task that refined it (`agent_tasks.id`): its answer is the transcript's summary.
+  var refineTask: String? = nil
+  /// The database rows this line is (several when lines are shown merged); empty before it's stored.
+  var rowIDs: [Int64] = []
   var id: String { "\(start)-\(source.rawValue)" }
+
+  enum NameSource: String, Sendable { case user, agent }
+
+  /// An agent refined this line (Refine Transcript).
+  var isRefined: Bool { originalText != nil || refineTask != nil }
 }
 
 extension Caption {
@@ -38,10 +53,21 @@ extension Caption {
     for c in lines {
       if var last = out.last, last.source == c.source, c.start - last.end <= maxGap,
         c.end - last.start <= maxLength,
+        // Lines named differently are different people, whatever their voices.
+        last.speakerName == nil || c.speakerName == nil || last.speakerName == c.speakerName,
         last.speaker != nil && c.speaker != nil ? last.speaker == c.speaker : sameVoice(voice, c.embedding, minSimilarity)
       {
         last.end = max(last.end, c.end)
+        if last.originalText != nil || c.originalText != nil {
+          last.originalText = (last.originalText ?? last.text) + " " + (c.originalText ?? c.text)
+        }
         last.text += " " + c.text
+        last.rowIDs += c.rowIDs
+        last.refineTask = last.refineTask ?? c.refineTask
+        if last.speakerName == nil || (last.speakerNameSource == .agent && c.speakerNameSource == .user) {
+          last.speakerName = c.speakerName ?? last.speakerName
+          last.speakerNameSource = c.speakerNameSource ?? last.speakerNameSource
+        }
         if let e = c.embedding, voice == nil || voice?.count == e.count { voice = voice.map { zip($0, e).map { $0 + $1 } } ?? e }
         last.embedding = voice.map(normalized)
         last.speaker = last.speaker ?? c.speaker
@@ -54,10 +80,11 @@ extension Caption {
     return out
   }
 
-  /// Lines as text to copy: one line is just its words; several get a line each with the time and
-  /// who spoke ("2:03:15 PM  Speaker 1: …"; "Me" for the microphone). Speakers are numbered in the
+  /// Lines as text to copy (refined text where there is some): one line is just its words; several get
+  /// a line each with the time and who spoke ("2:03:15 PM  Priya: …", "Speaker 1: …", "Me" for the
+  /// microphone). Names come from `names` (given or suggested); unnamed speakers are numbered in the
   /// order they first speak in `context` (the whole transcript), so a part copied matches the whole.
-  static func transcriptText(_ lines: [Caption], numberingFrom context: [Caption]? = nil) -> String {
+  static func transcriptText(_ lines: [Caption], numberingFrom context: [Caption]? = nil, names: SpeakerNames? = nil) -> String {
     if lines.count == 1 { return lines[0].text }
     var order: [Int: Int] = [:]
     for c in context ?? lines where c.source == .system {
@@ -66,7 +93,8 @@ extension Caption {
     let f = DateFormatter()
     f.dateFormat = "h:mm:ss a"
     return lines.map { c in
-      let who = c.source == .microphone ? "Me: " : c.speaker.flatMap { order[$0] }.map { "Speaker \($0): " } ?? ""
+      let who = names?.name(for: c).map { "\($0.name): " }
+        ?? (c.source == .microphone ? "Me: " : c.speaker.flatMap { order[$0] }.map { "Speaker \($0): " } ?? "")
       return f.string(from: Date(timeIntervalSince1970: c.start)) + "  " + who + c.text
     }.joined(separator: "\n")
   }
@@ -135,6 +163,46 @@ extension Caption {
   private static func normalized(_ v: [Float]) -> [Float] {
     let n = sqrt(v.reduce(0) { $0 + $1 * $1 })
     return n > 0 ? v.map { $0 / n } : v
+  }
+}
+
+/// The names to show for speakers, from the lines someone named: a line named by the user (ground
+/// truth) or an agent shows that name; other lines of the same voice get it as a suggestion. The same
+/// voice means the same speaker number or, failing that, a voice embedding at least
+/// `SpeakerDiarizer.sameSpeaker` alike to a named voice's. The user's names win over an agent's.
+struct SpeakerNames: Sendable, Equatable {
+  enum Kind: Sendable, Equatable { case user, agent, suggested }
+  private var byNumber: [Int: String] = [:]
+  private var voices: [(name: String, voice: [Float])] = []
+  /// Every name given, most used first (for picking one).
+  private(set) var all: [String] = []
+
+  static func == (a: SpeakerNames, b: SpeakerNames) -> Bool { a.byNumber == b.byNumber && a.all == b.all }
+
+  init(_ captions: [Caption] = []) {
+    var votes: [Int: [String: Int]] = [:], sums: [String: [Float]] = [:], uses: [String: Int] = [:]
+    for c in captions {
+      guard let name = c.speakerName, let source = c.speakerNameSource else { continue }
+      let weight = source == .user ? 1000 : 1  // one line the user named outweighs any number of guesses
+      uses[name, default: 0] += weight
+      if let s = c.speaker { votes[s, default: [:]][name, default: 0] += weight }
+      if let e = c.embedding, e.count == SpeakerDiarizer.dimensions {
+        sums[name] = sums[name].map { zip($0, e).map(+) } ?? e
+      }
+    }
+    byNumber = votes.mapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }!.key }
+    voices = sums.map { ($0.key, SpeakerDiarizer.normalized($0.value)) }.sorted { $0.name < $1.name }
+    all = uses.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
+  }
+
+  /// The name for a line, and whether it was given to this line (by whom) or is suggested.
+  func name(for c: Caption) -> (name: String, kind: Kind)? {
+    if let n = c.speakerName { return (n, c.speakerNameSource == .agent ? .agent : .user) }
+    if let s = c.speaker, let n = byNumber[s] { return (n, .suggested) }
+    guard let e = c.embedding, e.count == SpeakerDiarizer.dimensions else { return nil }
+    let best = voices.map { (name: $0.name, s: SpeakerDiarizer.cosine($0.voice, e)) }.max { $0.s < $1.s }
+    guard let best, best.s >= SpeakerDiarizer.sameSpeaker else { return nil }
+    return (best.name, .suggested)
   }
 }
 

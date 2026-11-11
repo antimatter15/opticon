@@ -207,12 +207,21 @@ final class AgentRunner: ObservableObject {
 
   /// Queues `prompt` for `agent` (the active one by default); it starts when nothing else is running.
   /// `history`: asked while looking at the history before the recordings (where, and what's there).
+  /// A task Opticon asks for itself (not a question typed by the user) can show a short `title` in place
+  /// of its long prompt, describe itself to the agent (`purpose`), and collect a file the agent writes in
+  /// its scratch folder (`resultFile`): `onResult` gets its contents (nil if it's missing, or the task
+  /// didn't finish) when the task ends. Returns the task, or nil if no agent is available.
+  @discardableResult
   func submit(_ prompt: String, agent: AgentSkill.Agent? = nil, storage: URL, viewing: Date?,
-              history: (position: Double, description: String)? = nil) {
+              history: (position: Double, description: String)? = nil, title: String? = nil, purpose: String? = nil,
+              transcript: TimeInterval? = nil, resultFile: String? = nil, onResult: ((Data?) -> Void)? = nil) -> AgentTask? {
     let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !prompt.isEmpty, let agent = agent ?? activeAgent, let exe = available[agent] else { return }
+    guard !prompt.isEmpty, let agent = agent ?? activeAgent, let exe = available[agent] else { return nil }
     let task = AgentTask(prompt: prompt, agent: agent, executable: exe, storage: storage, viewing: viewing,
-                         path: shellPath ?? Self.loginShellPath(), history: history)
+                         path: shellPath ?? Self.loginShellPath(), history: history, title: title, purpose: purpose,
+                         transcript: transcript)
+    task.resultFile = resultFile
+    task.onResult = onResult
     task.onFinish = { [weak self, weak task] in
       if let task { self?.notifications.finished(task) }
       self?.startNext()
@@ -222,6 +231,7 @@ final class AgentRunner: ObservableObject {
     tasks.append(task)
     save(task)
     startNext()
+    return task
   }
 
   /// Recordings in `lo...hi` were deleted: removes tasks asked then, or whose answers point at moments
@@ -279,7 +289,17 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   let id: UUID
-  let prompt: String
+  /// What the user asked (or the task's title): shown and saved.
+  @Published private(set) var prompt: String
+  /// A Refine Transcript task: when its transcript starts. Clicking the task opens that transcript.
+  let transcript: TimeInterval?
+  /// What's sent to the agent: the prompt, or for a task Opticon asked for, its full instructions.
+  private let request: String
+  /// Instead of "the user typed this question into Playback's search bar": what this task is.
+  private let purpose: String?
+  /// A file the agent writes in its scratch folder, read when it ends and handed to `onResult`.
+  var resultFile: String?
+  var onResult: ((Data?) -> Void)?
   let agent: AgentSkill.Agent
   /// When it was asked; collapsed, it only shows in Playback on that day.
   let asked: Date
@@ -316,9 +336,13 @@ final class AgentTask: ObservableObject, Identifiable {
   private var workDir: URL?
 
   init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String,
-       history: (position: Double, description: String)? = nil) {
+       history: (position: Double, description: String)? = nil, title: String? = nil, purpose: String? = nil,
+       transcript: TimeInterval? = nil) {
     id = UUID()
-    self.prompt = prompt
+    self.prompt = title ?? prompt
+    self.transcript = transcript
+    request = prompt
+    self.purpose = purpose
     self.agent = agent
     asked = Date()
     prologue = history?.position
@@ -334,6 +358,9 @@ final class AgentTask: ObservableObject, Identifiable {
        asked: Date = Date()) {
     id = UUID()
     self.prompt = prompt
+    request = prompt
+    purpose = nil
+    transcript = nil
     self.agent = agent
     self.asked = asked
     prologue = nil
@@ -366,7 +393,7 @@ final class AgentTask: ObservableObject, Identifiable {
     let stepJSON = (try? JSONSerialization.data(withJSONObject: stepList)).flatMap { String(data: $0, encoding: .utf8) }
     return .init(id: id.uuidString, prompt: prompt, agent: agent.rawValue, asked: asked.timeIntervalSince1970,
                  started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
-                 state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue)
+                 state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue, transcript: transcript)
   }
 
   /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
@@ -374,6 +401,9 @@ final class AgentTask: ObservableObject, Identifiable {
     guard let uuid = UUID(uuidString: r.id), let agent = AgentSkill.Agent(rawValue: r.agent) else { return nil }
     id = uuid
     prompt = r.prompt
+    request = r.prompt
+    purpose = nil
+    transcript = r.transcript
     self.agent = agent
     asked = Date(timeIntervalSince1970: r.asked)
     prologue = r.prologue
@@ -405,6 +435,14 @@ final class AgentTask: ObservableObject, Identifiable {
       state = .failed("Stopped when Opticon quit.")
       finished = r.finished.map(Date.init(timeIntervalSince1970:)) ?? started ?? asked
     }
+  }
+
+  /// Gives the task a new title (a refined transcript's name, once the agent has one).
+  func rename(_ title: String) {
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !t.isEmpty, t != prompt else { return }
+    prompt = t
+    onChange?()
   }
 
   /// Asked during `lo...hi`, or its answer shows a moment from then.
@@ -453,7 +491,7 @@ final class AgentTask: ObservableObject, Identifiable {
     buffer = Data()
     stderrTail = Data()
     lastMessage = ""
-    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, history: historyContext)
+    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, history: historyContext, purpose: purpose)
     let p = Process()
     p.executableURL = executable
     p.currentDirectoryURL = agentsDir
@@ -475,12 +513,12 @@ final class AgentTask: ObservableObject, Identifiable {
         "--allowedTools",
         "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Read,Glob,Grep",
       ]
-      stdin = prompt
+      stdin = request
     case .codex:
       // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
       p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", agentsDir.path,
                      "-c", "notify=[]"] + (model.map { ["-m", $0] } ?? []) + ["-"]
-      stdin = instructions + "\n\n# The user's question\n\n" + prompt
+      stdin = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
     }
     let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
     p.standardInput = inPipe
@@ -548,6 +586,11 @@ final class AgentTask: ObservableObject, Identifiable {
       state = .failed(m + "\n\nTo sign in to Claude Code, open Terminal and run `claude` once (or `claude auth login`).")
     }
     finished = Date()
+    if let onResult {
+      let file = resultFile.flatMap { name in workDir.map { $0.appendingPathComponent(name) } }
+      onResult(s == .done ? file.flatMap { try? Data(contentsOf: $0) } : nil)
+      self.onResult = nil
+    }
     if let workDir { try? FileManager.default.removeItem(at: workDir) }
     onChange?()
     onFinish?()
@@ -726,7 +769,7 @@ enum AgentPrompt {
     storage.appendingPathComponent("Agents", isDirectory: true)
   }
 
-  static func instructions(storage: URL, workDir: URL, viewing: Date?, history: String? = nil) -> String {
+  static func instructions(storage: URL, workDir: URL, viewing: Date?, history: String? = nil, purpose: String? = nil) -> String {
     let now = Date()
     let local = DateFormatter()
     local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
@@ -746,8 +789,10 @@ enum AgentPrompt {
     return """
       # Answering from Opticon Playback
 
-      The user typed this question into the search bar of Opticon's Playback (their screen history). Answer it using
-      their Opticon data, as described in the skill below. Your answer is shown in a small panel next to the search bar,
+      \(purpose ?? """
+        The user typed this question into the search bar of Opticon's Playback (their screen history). Answer it using
+        their Opticon data, as described in the skill below.
+        """) Your answer is shown in a small panel next to the search bar,
       not in a terminal, so it must follow the JSON format at the end.
 
       \(context)

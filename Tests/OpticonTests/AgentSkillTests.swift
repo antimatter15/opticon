@@ -25,13 +25,14 @@ final class AgentSkillTests: XCTestCase {
                  "win_x", "win_y", "win_w", "win_h", "display_id"],
       "displays": ["id", "uuid", "cg_id", "name"],
       "agent_tasks": ["id", "prompt", "agent", "asked", "started", "finished", "state", "answer", "steps",
-                      "collapsed", "prologue"],
+                      "collapsed", "prologue", "transcript"],
       "contexts": ["id", "hash", "app", "bundle_id", "window", "url", "windows_json", "document"],
       "lines": ["id", "hash", "text"],
       "line_spans": ["id", "line_id", "segment_id", "start", "end", "x", "y", "w", "h", "fast"],
       "bookmarks": ["id", "segment_id", "time", "x", "y", "w", "h", "kind", "text", "created"],
       "idle_periods": ["segment_id", "start", "end"],
-      "captions": ["id", "start", "end", "text", "source", "embedding", "engine", "speaker"],
+      "captions": ["id", "start", "end", "text", "source", "embedding", "engine", "speaker", "speaker_name",
+                   "speaker_name_source", "original_text", "refine_task"],
       "app_switches": ["time", "app", "bundle_id"],
     ]
     let path = dir.appendingPathComponent("opticon.sqlite").path

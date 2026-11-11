@@ -186,12 +186,13 @@ struct AgentTaskCard: View {
     // Collapsed, the whole card is one click target for expanding it (its buttons still do their own thing).
     .contentShape(RoundedRectangle(cornerRadius: 12))
     .onTapGesture {
+      if opensTranscript { return openTranscript() }
       guard task.collapsed, task.state.isFinished, task.state != .cancelled else { return }
       withAnimation(Self.spring) { task.collapsed = false }
     }
     .onHover { inside in
       // Pointing hand over a collapsed card; always popped on the way out (it may have expanded since).
-      if inside, !handCursor, task.collapsed, task.state.isFinished, task.state != .cancelled {
+      if inside, !handCursor, opensTranscript || (task.collapsed && task.state.isFinished && task.state != .cancelled) {
         NSCursor.pointingHand.push()
         handCursor = true
       } else if !inside, handCursor {
@@ -205,9 +206,19 @@ struct AgentTaskCard: View {
         handCursor = false
       }
     }
-    .help(task.collapsed && task.state == .done ? "Show the answer" : "")
+    .help(opensTranscript ? "Open the transcript" : task.collapsed && task.state == .done ? "Show the answer" : "")
     .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
+  }
+
+  /// A finished Refine Transcript task: a click opens its transcript (its answer is the summary there),
+  /// rather than unfolding the answer here.
+  private var opensTranscript: Bool { task.transcript != nil && task.state == .done }
+
+  private func openTranscript() {
+    guard let t = task.transcript else { return }
+    task.collapsed = true
+    model.openTranscript(at: t)
   }
 
   /// Content that folds away: it stays in place (so it isn't rebuilt and re-measured on the way back)
@@ -232,7 +243,7 @@ struct AgentTaskCard: View {
       } else {
         titleBlock
           .contentShape(Rectangle())
-          .onTapGesture { toggle() }
+          .onTapGesture { opensTranscript ? openTranscript() : toggle() }
       }
       if let answer = task.answer, task.state == .done {
         iconButton(copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
@@ -242,7 +253,7 @@ struct AgentTaskCard: View {
           DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { copied = false } }
         }
       }
-      if task.state.isFinished && task.state != .cancelled {
+      if task.state.isFinished && task.state != .cancelled && !opensTranscript {
         // One chevron that turns over (down = collapse, up = expand).
         iconButton("chevron.down", rotation: task.collapsed ? 180 : 0,
                    help: task.collapsed ? "Show the answer" : "Collapse") { toggle() }
@@ -252,7 +263,7 @@ struct AgentTaskCard: View {
   }
 
   private var titleSelectable: Bool {
-    task.state.isFinished && task.state != .cancelled && !task.collapsed
+    task.state.isFinished && task.state != .cancelled && !task.collapsed && !opensTranscript
   }
 
   private var titleBlock: some View {

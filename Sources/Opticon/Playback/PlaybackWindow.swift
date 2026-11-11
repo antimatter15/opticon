@@ -214,13 +214,32 @@ final class PlaybackModel: ObservableObject {
   private var overlayTask: Task<Void, Never>?
 
   /// Transcribed speech from the Mac's audio on the day shown.
-  @Published private(set) var dayCaptions: [Caption] = []
+  @Published private(set) var dayCaptions: [Caption] = [] {
+    didSet { speakerNames = SpeakerNames(dayCaptions) }
+  }
+  /// Names for the day's speakers: given to lines, or suggested for others of the same voice.
+  @Published private(set) var speakerNames = SpeakerNames()
   /// Each speaker's color (a slot in `CaptionText.speakerColors`), from their voice.
   @Published private(set) var speakerSlots: [Int: Int] = [:]
 
   /// The transcript card is open around this moment (a caption was clicked).
   @Published var transcriptTime: TimeInterval? {
-    didSet { if transcriptTime != oldValue { transcriptSelection = [] } }
+    didSet {
+      if transcriptTime != oldValue {
+        transcriptSelection = []
+        transcriptTab = .transcript
+      }
+    }
+  }
+  /// The transcript card shows the lines, or the summary of the agent that refined them.
+  enum TranscriptTab: Hashable { case transcript, summary }
+  @Published var transcriptTab = TranscriptTab.transcript
+
+  /// Opens the transcript at `time` (the frame there too), on its lines.
+  func openTranscript(at time: TimeInterval) {
+    seek(toTime: time + 0.5)
+    transcriptTime = time
+    transcriptTab = .transcript
   }
   /// Lines picked in the transcript card (`Caption.id`s), for ⌘C.
   @Published var transcriptSelection: Set<String> = []
@@ -238,9 +257,43 @@ final class PlaybackModel: ObservableObject {
     guard !picked.isEmpty else { return false }
     let pb = NSPasteboard.general
     pb.clearContents()
-    pb.setString(Caption.transcriptText(picked, numberingFrom: lines), forType: .string)
+    pb.setString(Caption.transcriptText(picked, numberingFrom: lines, names: speakerNames), forType: .string)
     return true
   }
+
+  /// Names the speaker of these caption rows (the user's name: ground truth; nil removes it). Other
+  /// lines of the same voice then suggest it.
+  func nameSpeaker(_ name: String?, rows: [Int64]) {
+    let name = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let given = name?.isEmpty == false ? name : nil
+    let rowSet = Set(rows)
+    dayCaptions = dayCaptions.map { c in
+      guard c.rowIDs.contains(where: rowSet.contains) else { return c }
+      var c = c
+      c.speakerName = given
+      c.speakerNameSource = given == nil ? nil : .user
+      return c
+    }
+    let db = database
+    DispatchQueue.global(qos: .userInitiated).async { db?.setSpeakerName(given, source: .user, rows: rows) }
+  }
+
+  /// Asks an agent to clean up these lines' text and name their speakers (Refine Transcript).
+  func refineTranscript(_ lines: [Caption]) {
+    TranscriptRefinements.shared.refine(lines, storage: folder, database: database)
+  }
+
+  /// The day's captions read again (an agent stored refined text or names): the loaded range only.
+  func reloadCaptions() {
+    guard let db = database, let range = captionRange else { return }
+    Task {
+      let captions = await Task.detached(priority: .userInitiated) { db.captions(from: range.lo, to: range.hi) }.value
+      guard captionRange?.lo == range.lo else { return }
+      dayCaptions = captions
+    }
+  }
+  /// The time range `dayCaptions` was read for.
+  private var captionRange: (lo: TimeInterval, hi: TimeInterval)?
 
   func selectAllTranscript() { transcriptSelection = Set(transcriptLines.map(\.id)) }
   /// Where the user dragged the search bar, from its usual place. The model is made fresh each time
@@ -1184,6 +1237,7 @@ final class PlaybackModel: ObservableObject {
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
       self.dayCaptions = captions.0
+      self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
       self.speakerSlots = captions.1
       self.dayBookmarks = marks
       self.dayIdle = idle
@@ -1695,6 +1749,12 @@ struct PlaybackView: View {
   @State private var timelineEntered = false
 
   var body: some View {
+    content
+      // An agent stored refined text or speaker names (Refine Transcript, maybe asked in an earlier Playback).
+      .onReceive(TranscriptRefinements.shared.$revision.dropFirst()) { _ in model.reloadCaptions() }
+  }
+
+  private var content: some View {
     ZStack {
       // Black backdrop only once there's something to show (or nothing to show at all).
       Color.black.ignoresSafeArea()
@@ -1805,7 +1865,8 @@ struct PlaybackView: View {
                   model.hits.isEmpty || model.query.isEmpty
                     || model.selectedHit.map { model.hits.indices.contains($0) && model.hits[$0].fromCaption } == true
                 {
-                  CaptionsView(lines: model.captionsNow, terms: TextDatabase.queryTerms(model.query), slots: model.speakerSlots) { c in
+                  CaptionsView(lines: model.captionsNow, terms: TextDatabase.queryTerms(model.query), slots: model.speakerSlots,
+                               names: model.speakerNames) { c in
                     withAnimation(.easeOut(duration: 0.15)) { model.transcriptTime = c.start }
                   }
                   // Above the suggestion pills when they're showing (they float just over the search bar).
@@ -2345,6 +2406,8 @@ private struct CaptionsView: View {
   var terms: [String] = []
   /// Each speaker's color slot (`PlaybackModel.speakerSlots`).
   var slots: [Int: Int] = [:]
+  /// Speakers' names (given or suggested).
+  var names = SpeakerNames()
   /// A line was clicked: open the full transcript there.
   var open: ((Caption) -> Void)? = nil
   @State private var hover = false
@@ -2352,7 +2415,7 @@ private struct CaptionsView: View {
   var body: some View {
     VStack(spacing: 2) {
       ForEach(lines) { c in
-        CaptionText.line(c, terms: terms, slots: slots)
+        CaptionText.line(c, terms: terms, slots: slots, name: names.name(for: c))
           .font(.system(size: 17, weight: .medium))
           .foregroundStyle(.white)
           .multilineTextAlignment(.center)
@@ -2373,13 +2436,21 @@ private struct CaptionsView: View {
 /// Caption text in its speaker's color, with search words picked out.
 enum CaptionText {
   /// Your side of a meeting: a mic, in white. What the Mac played: no icon, in the speaker's color
-  /// (white when the speaker isn't known).
-  static func line(_ c: Caption, terms: [String], slots: [Int: Int] = [:]) -> Text {
+  /// (white when the speaker isn't known). With a `name`, it comes first ("Priya: …"): solid when the
+  /// user gave it, faded when it's suggested (or an agent's guess). Refined text replaces the original.
+  static func line(_ c: Caption, terms: [String], slots: [Int: Int] = [:], name: (name: String, kind: SpeakerNames.Kind)? = nil) -> Text {
+    let color = c.source == .microphone ? Color.white : color(forSpeaker: c.speaker, slots: slots)
+    var out = Text("")
     if c.source == .microphone {
-      return Text(Image(systemName: "mic.fill")).foregroundColor(Color.white.opacity(0.7)) + Text(" ")
-        + highlighted(c.text, terms: terms, color: .white)
+      out = Text(Image(systemName: "mic.fill")).foregroundColor(Color.white.opacity(0.7)) + Text(" ")
     }
-    return highlighted(c.text, terms: terms, color: color(forSpeaker: c.speaker, slots: slots))
+    if let name { out = out + label(name.name, kind: name.kind, color: color) + Text(" ") }
+    return out + highlighted(c.text, terms: terms, color: color)
+  }
+
+  /// A speaker's name as it leads their line: bold, faded unless the user gave it.
+  static func label(_ name: String, kind: SpeakerNames.Kind, color: Color) -> Text {
+    Text(name + ":").bold().foregroundColor(kind == .user ? color : color.opacity(0.5))
   }
 
   /// Light tints that stay readable on the captions' dark backing even over a white frame (WCAG AA,
@@ -2426,6 +2497,91 @@ private struct TranscriptCard: View {
   @State private var picked: (id: String, position: Int)?
   /// Where a ⇧-click range starts: the line last clicked (or ⌘-clicked).
   @State private var anchor: String?
+  @ObservedObject private var agents = AgentRunner.shared
+  @ObservedObject private var refinements = TranscriptRefinements.shared
+
+  /// The lines to refine: the picked ones (two or more), else all of them.
+  private var linesToRefine: [Caption] {
+    let picked = lines.filter { model.transcriptSelection.contains($0.id) }
+    return picked.count > 1 ? picked : lines
+  }
+
+  /// The task that refined these lines (most of them), whose answer is their summary.
+  private var refineTask: AgentTask? {
+    let ids = lines.compactMap(\.refineTask)
+    guard let id = Dictionary(grouping: ids, by: { $0 }).max(by: { $0.value.count < $1.value.count })?.key else { return nil }
+    return agents.tasks.first { $0.id.uuidString == id }
+  }
+
+  /// Width of the names column: the widest name shown (so every line's text starts in one place).
+  private var nameWidth: CGFloat {
+    let font = NSFont.boldSystemFont(ofSize: 14)
+    let widest = lines.compactMap { model.speakerNames.name(for: $0)?.name }
+      .map { ($0 + ":" as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+    return min(170, max(46, ceil(widest) + 2))
+  }
+
+  /// Refine (an agent cleans up the text and names the speakers) while nothing here is refined, and its
+  /// progress while it runs; Transcript/Summary once it's done.
+  @ViewBuilder private var refineControls: some View {
+    if let answer = refineTask?.answer, !answer.blocks.isEmpty {
+      Picker("", selection: $model.transcriptTab) {
+        Text("Transcript").tag(PlaybackModel.TranscriptTab.transcript)
+        Text("Summary").tag(PlaybackModel.TranscriptTab.summary)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .fixedSize()
+    }
+    if lines.contains(where: { $0.rowIDs.contains(where: refinements.refining.contains) }) {
+      HStack(spacing: 4) {
+        ProgressView().controlSize(.small)
+        Text("Refining…").font(.callout).foregroundStyle(.secondary)
+      }
+      .help("An agent is cleaning up this transcript and working out who's speaking (see its task by the search bar)")
+    } else if agents.activeAgent != nil, !lines.contains(where: \.isRefined) {
+      let count = linesToRefine.count
+      Button {
+        model.refineTranscript(linesToRefine)
+      } label: {
+        Label(count < lines.count ? "Refine \(count) Lines" : "Refine", systemImage: "sparkles").font(.callout)
+      }
+      .buttonStyle(.borderless)
+      .help("Have \(agents.activeAgent?.name ?? "an agent") clean up the text and name the speakers, from what was said and what was on screen")
+    }
+  }
+
+  /// The line under the pointer (shows "Name…" on unnamed lines), and the one being named.
+  @State private var hovered: String?
+  @State private var naming: String?
+
+  /// The speaker's name before a line, or "Name…" while the pointer is over an unnamed one: click to
+  /// name them. A name the user gave is solid; a suggested one (same voice) is faded.
+  @ViewBuilder private func nameButton(_ c: Caption) -> some View {
+    let name = model.speakerNames.name(for: c)
+    let color = c.source == .microphone ? Color.white : CaptionText.color(forSpeaker: c.speaker, slots: model.speakerSlots)
+    Button { naming = c.id } label: {
+      if let name {
+        CaptionText.label(name.name, kind: name.kind, color: color).font(.system(size: 14))
+          .fixedSize(horizontal: false, vertical: true)
+      } else {
+        Text("Name…").font(.system(size: 12)).foregroundStyle(.secondary)
+          .opacity(hovered == c.id || naming == c.id ? 1 : 0)
+      }
+    }
+    .buttonStyle(.plain)
+    .help(name.map { $0.kind == .user ? "\($0.name) (named by you). Click to change." : "Probably \($0.name) (same voice). Click to confirm or change." }
+          ?? "Name this speaker")
+    .popover(isPresented: Binding(get: { naming == c.id }, set: { if !$0, naming == c.id { naming = nil } })) {
+      SpeakerNameEditor(initial: name?.name ?? "", isGiven: name?.kind == .user, known: model.speakerNames.all) { new in
+        // Picked lines including this one: name them all; else just this line.
+        let rows = model.transcriptSelection.contains(c.id) && model.transcriptSelection.count > 1
+          ? lines.filter { model.transcriptSelection.contains($0.id) }.flatMap(\.rowIDs) : c.rowIDs
+        model.nameSpeaker(new, rows: rows)
+        naming = nil
+      }
+    }
+  }
   /// Each shown row's frame in the list (for dragging over lines to pick them).
   @State private var rowFrames: [String: CGRect] = [:]
   /// A drag over the lines: the line it started on, and the lines picked before it (kept with ⌘).
@@ -2477,6 +2633,7 @@ private struct TranscriptCard: View {
             .font(.callout).foregroundStyle(.secondary)
         }
         Spacer()
+        refineControls
         Button {
           model.copyTranscript(all: model.transcriptSelection.isEmpty)
         } label: {
@@ -2493,7 +2650,13 @@ private struct TranscriptCard: View {
           .help("Close (Esc)")
       }
       .padding(.horizontal, 16).padding(.vertical, 12)
+      if let error = refinements.error {
+        Text(error).font(.caption).foregroundStyle(.orange).padding(.horizontal, 16).padding(.bottom, 8)
+      }
       Divider()
+      if model.transcriptTab == .summary, let answer = refineTask?.answer {
+        AgentAnswerView(answer: answer, model: model).padding(16)
+      } else {
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
@@ -2531,6 +2694,7 @@ private struct TranscriptCard: View {
           }
         }
       }
+      }
     }
     .frame(width: 640)
     .frame(maxHeight: 520)
@@ -2545,10 +2709,13 @@ private struct TranscriptCard: View {
       Text(Self.time.string(from: Date(timeIntervalSince1970: c.start)))
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
         .frame(width: 78, alignment: .trailing)
+      nameButton(c)
+        .frame(width: nameWidth, alignment: .leading)
       CaptionText.line(c, terms: terms, slots: model.speakerSlots)
         .font(.system(size: 14))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .onHover { if $0 { hovered = c.id } else if hovered == c.id { hovered = nil } }
     .padding(.horizontal, 16).padding(.vertical, 6)
     .background(model.transcriptSelection.contains(c.id) ? Color.accentColor.opacity(0.4)
                 : isNow ? Color.white.opacity(0.1) : Color.clear)
@@ -2560,6 +2727,8 @@ private struct TranscriptCard: View {
         model.copyTranscript()
       }
       Button("Copy Transcript") { model.copyTranscript(all: true) }
+      Divider()
+      Button("Name Speaker…") { naming = c.id }
     }
     .onTapGesture {
       let flags = NSEvent.modifierFlags
@@ -2577,6 +2746,49 @@ private struct TranscriptCard: View {
       model.transcriptSelection = [c.id]
       model.seek(toTime: c.start + 0.5)
       picked = (c.id, model.position)
+    }
+  }
+}
+
+/// Names the speaker of a transcript line: type a name (or pick one already used), or remove it.
+private struct SpeakerNameEditor: View {
+  let initial: String
+  /// The line's name was given by the user (so it can be removed).
+  let isGiven: Bool
+  let known: [String]
+  let apply: (String?) -> Void
+  @State private var text = ""
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Who's speaking?").font(.headline)
+      TextField("Name", text: $text)
+        .textFieldStyle(.roundedBorder)
+        .frame(width: 220)
+        .focused($focused)
+        .onSubmit { if !text.trimmingCharacters(in: .whitespaces).isEmpty { apply(text) } }
+      let others = known.filter { $0 != text && (text.isEmpty || $0.localizedCaseInsensitiveContains(text)) }.prefix(6)
+      if !others.isEmpty {
+        VStack(alignment: .leading, spacing: 2) {
+          ForEach(Array(others), id: \.self) { n in
+            Button(n) { apply(n) }.buttonStyle(.plain).padding(.vertical, 2)
+          }
+        }
+      }
+      HStack {
+        if isGiven { Button("Remove Name") { apply(nil) } }
+        Spacer()
+        Button("Name") { apply(text) }
+          .keyboardShortcut(.defaultAction)
+          .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+      }
+      Text("Other lines in this voice will suggest the name.").font(.caption).foregroundStyle(.secondary)
+    }
+    .padding(12)
+    .onAppear {
+      text = initial
+      focused = true
     }
   }
 }

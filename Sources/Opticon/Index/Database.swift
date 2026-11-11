@@ -235,7 +235,11 @@ final class TextDatabase: @unchecked Sendable {
         source TEXT NOT NULL DEFAULT 'system',  -- 'system' (what the Mac played) or 'microphone' (meetings)
         embedding BLOB,        -- speaker voice embedding: 128 (or, older, 256) little-endian float32, unit length
         engine TEXT,           -- what transcribed it: 'SpeechTranscriber' or 'SFSpeechRecognizer'
-        speaker INTEGER        -- the speaker's number: same number, same voice (NULL = unknown)
+        speaker INTEGER,       -- the speaker's number: same number, same voice (NULL = unknown)
+        speaker_name TEXT,     -- who's speaking, by name (NULL = not named)
+        speaker_name_source TEXT,  -- 'user' (named in the transcript: ground truth) or 'agent' (Refine Transcript)
+        original_text TEXT,    -- what speech recognition heard, kept when an agent refined `text` (else NULL)
+        refine_task TEXT       -- the agent task (agent_tasks.id) that refined it
       );
       CREATE INDEX IF NOT EXISTS captions_start ON captions(start);
       CREATE VIRTUAL TABLE IF NOT EXISTS captions_fts USING fts5(
@@ -246,6 +250,10 @@ final class TextDatabase: @unchecked Sendable {
       END;
       CREATE TRIGGER IF NOT EXISTS captions_ad AFTER DELETE ON captions BEGIN
         INSERT INTO captions_fts(captions_fts, rowid, text) VALUES ('delete', old.id, old.text);
+      END;
+      CREATE TRIGGER IF NOT EXISTS captions_au AFTER UPDATE OF text ON captions BEGIN
+        INSERT INTO captions_fts(captions_fts, rowid, text) VALUES ('delete', old.id, old.text);
+        INSERT INTO captions_fts(rowid, text) VALUES (new.id, new.text);
       END;
       CREATE TABLE IF NOT EXISTS idle_periods(
         segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
@@ -277,14 +285,30 @@ final class TextDatabase: @unchecked Sendable {
         name TEXT                   -- e.g. 'Built-in Retina Display', 'LG UltraFine'
       );
       """) && addColumnIfMissing("captions", "embedding", "BLOB") && addColumnIfMissing("captions", "speaker", "INTEGER")
+      && addColumnIfMissing("captions", "speaker_name", "TEXT") && addColumnIfMissing("captions", "speaker_name_source", "TEXT")
+      && addColumnIfMissing("captions", "original_text", "TEXT") && addColumnIfMissing("captions", "refine_task", "TEXT")
+      && moveRefinedText()
       && addColumnIfMissing("contexts", "document", "TEXT")
       // The front window's bounds in the frame (normalized, top-left origin; outside 0–1 = another display).
       && addColumnIfMissing("frames", "win_x", "REAL") && addColumnIfMissing("frames", "win_y", "REAL")
       && addColumnIfMissing("frames", "win_w", "REAL") && addColumnIfMissing("frames", "win_h", "REAL")
-      && addColumnIfMissing("agent_tasks", "prologue", "REAL")
+      && addColumnIfMissing("agent_tasks", "prologue", "REAL") && addColumnIfMissing("agent_tasks", "transcript", "REAL")
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
+  }
+
+  /// Refined text used to be kept beside the original (`captions.refined_text`); now it's the text itself
+  /// (so search finds it) and the original moves to `original_text`. Search follows (`captions_au`).
+  private func moveRefinedText() -> Bool {
+    let has = query("SELECT 1 FROM pragma_table_info('captions') WHERE name = 'refined_text'", []) { _ in true }.first ?? false
+    guard has else { return true }
+    return exec("""
+      BEGIN;
+      UPDATE captions SET original_text = text, text = refined_text WHERE refined_text IS NOT NULL;
+      ALTER TABLE captions DROP COLUMN refined_text;
+      COMMIT;
+      """)
   }
 
   /// `captions.engine`; every line from before it was kept came from SFSpeechRecognizer (the only
@@ -1085,13 +1109,49 @@ final class TextDatabase: @unchecked Sendable {
   func captions(from: TimeInterval, to: TimeInterval) -> [Caption] {
     if let reader { return reader.captions(from: from, to: to) }
     return queue.sync {
-      query("SELECT start, end, text, source, embedding, engine, speaker FROM captions WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
+      query("""
+        SELECT start, end, text, source, embedding, engine, speaker, id, speaker_name, speaker_name_source, original_text, refine_task
+        FROM captions WHERE end >= ? AND start <= ? ORDER BY start
+        """, [from, to]) {
         Caption(start: double($0, 0), end: double($0, 1), text: string($0, 2) ?? "",
                 source: Caption.Source(rawValue: string($0, 3) ?? "") ?? .system,
                 engine: string($0, 5).flatMap(Caption.Engine.init),
                 embedding: blob($0, 4).flatMap(SpeakerDiarizer.vector),
-                speaker: sqlite3_column_type($0, 6) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 6)))
+                speaker: sqlite3_column_type($0, 6) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 6)),
+                speakerName: string($0, 8), speakerNameSource: string($0, 9).flatMap(Caption.NameSource.init),
+                originalText: string($0, 10), refineTask: string($0, 11), rowIDs: [sqlite3_column_int64($0, 7)])
       }
+    }
+  }
+
+  /// Names the speaker of these caption rows (nil: no name). An agent's names never replace the user's.
+  func setSpeakerName(_ name: String?, source: Caption.NameSource, rows: [Int64]) {
+    guard !rows.isEmpty else { return }
+    queue.sync {
+      exec("BEGIN")
+      for id in rows {
+        if source == .agent {
+          run("UPDATE captions SET speaker_name = ?, speaker_name_source = ? WHERE id = ? AND (speaker_name_source IS NULL OR speaker_name_source <> 'user')",
+              [name, name == nil ? nil : source.rawValue, id])
+        } else {
+          run("UPDATE captions SET speaker_name = ?, speaker_name_source = ? WHERE id = ?", [name, name == nil ? nil : source.rawValue, id])
+        }
+      }
+      exec("COMMIT")
+    }
+  }
+
+  /// Replaces caption rows' text with an agent's refined text (the recognized text is kept in
+  /// `original_text`, from the first refining on), noting the task that refined them.
+  func refineCaptions(_ updates: [(row: Int64, text: String)], task: String? = nil) {
+    guard !updates.isEmpty else { return }
+    queue.sync {
+      exec("BEGIN")
+      for u in updates {
+        run("UPDATE captions SET original_text = COALESCE(original_text, text), text = ?, refine_task = ? WHERE id = ?",
+            [u.text, task, u.row])
+      }
+      exec("COMMIT")
     }
   }
 
@@ -1249,14 +1309,16 @@ final class TextDatabase: @unchecked Sendable {
     var collapsed: Bool
     /// Asked while looking at the history before the recordings: where in it.
     var prologue: Double? = nil
+    /// A Refine Transcript task: when its transcript starts (clicking the task opens it).
+    var transcript: TimeInterval? = nil
   }
 
   func saveAgentTask(_ r: AgentTaskRecord) {
     queue.sync {
       run("""
-        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)
-        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue])
+        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript])
     }
   }
 
@@ -1267,14 +1329,15 @@ final class TextDatabase: @unchecked Sendable {
   /// Every saved task, oldest first.
   func agentTasks() -> [AgentTaskRecord] {
     queue.sync {
-      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue FROM agent_tasks ORDER BY asked", []) {
+      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript FROM agent_tasks ORDER BY asked", []) {
         AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
                         asked: double($0, 3),
                         started: sqlite3_column_type($0, 4) == SQLITE_NULL ? nil : double($0, 4),
                         finished: sqlite3_column_type($0, 5) == SQLITE_NULL ? nil : double($0, 5),
                         state: string($0, 6) ?? "", answer: string($0, 7), steps: string($0, 8),
                         collapsed: int64($0, 9) != 0,
-                        prologue: sqlite3_column_type($0, 10) == SQLITE_NULL ? nil : double($0, 10))
+                        prologue: sqlite3_column_type($0, 10) == SQLITE_NULL ? nil : double($0, 10),
+                        transcript: sqlite3_column_type($0, 11) == SQLITE_NULL ? nil : double($0, 11))
       }
     }
   }

@@ -178,8 +178,14 @@ enum AgentSkill {
                                    -- (newer) or 256 (older lines); compare only equal lengths. NULL = unknown
              engine TEXT,          -- what transcribed it: 'SpeechTranscriber' (Apple's newer model, macOS 26+,
                                    -- better on conversations) or 'SFSpeechRecognizer' (older dictation model)
-             speaker INTEGER)      -- the speaker's number: lines with the same number were matched to the same
+             speaker INTEGER,      -- the speaker's number: lines with the same number were matched to the same
                                    -- voice while listening; NULL = unknown (and for older lines)
+             speaker_name TEXT,    -- who's speaking, by name; NULL = not named
+             speaker_name_source TEXT,  -- 'user': the user named this line in the transcript (ground truth, trust
+                                   -- it); 'agent': guessed by an agent (Refine Transcript)
+             original_text TEXT,   -- what speech recognition heard, when an agent has since cleaned up `text`
+                                   -- (Refine Transcript); NULL otherwise. `text` is always the version to use
+             refine_task TEXT)     -- the agent task that refined it (agent_tasks.id; its answer summarizes it)
     captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
     agent_tasks(id TEXT,           -- questions asked of an agent from Opticon (Playback's search bar, suggestions)
                 prompt TEXT,       -- the question
@@ -190,7 +196,9 @@ enum AgentSkill {
                                    -- the error message instead when failed
                 steps TEXT,        -- JSON [{"kind":"tool"|"thinking"|"info","text":"…"}]: what the agent did
                 collapsed INTEGER,
-                prologue REAL)     -- asked while Playback showed the history before the recordings; else NULL
+                prologue REAL,     -- asked while Playback showed the history before the recordings; else NULL
+                transcript REAL)   -- a Refine Transcript task: when its transcript starts; prompt is the
+                                   -- transcript's title and answer its summary
     ```
 
     Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering
@@ -342,9 +350,14 @@ enum AgentSkill {
     Nothing is transcribed while recording is paused or from excluded apps. Captions aren't tied to frames; match
     them by time. Filter with `source = 'microphone'` for what the user said.
 
+    **Refined transcripts.** Where the user ran Refine Transcript, an agent cleaned up `text` (misheard words fixed
+    from what was on screen; the recognition it replaced is in `original_text`, for the record) and
+    `speaker_name` names who said each line. Use `text` and show `speaker_name` (a name with
+    `speaker_name_source = 'user'` was given by the user: trust it).
+
     What was being said around a moment, and what was on screen then:
     ```sql
-    SELECT datetime(start,'unixepoch','localtime') AS at, text FROM captions
+    SELECT datetime(start,'unixepoch','localtime') AS at, speaker_name, text FROM captions
     WHERE end >= strftime('%s','2026-11-05 14:00','utc') AND start <= strftime('%s','2026-11-05 14:30','utc')
     ORDER BY start;
     ```
@@ -362,7 +375,8 @@ enum AgentSkill {
     A meeting as one transcript, both sides in order (`microphone` = the user, `system` = everyone else):
     ```sql
     SELECT time(start,'unixepoch','localtime') AS at,
-           CASE source WHEN 'microphone' THEN 'Me' ELSE 'Them' END AS who, text
+           COALESCE(speaker_name, CASE source WHEN 'microphone' THEN 'Me' ELSE 'Them' END) AS who,
+           text
     FROM captions
     WHERE start >= strftime('%s','2026-11-05 13:00','utc') AND start < strftime('%s','2026-11-05 14:00','utc')
     ORDER BY start;
@@ -409,7 +423,8 @@ enum AgentSkill {
 
     1. **The stretch.** Find when it happened: the call app's or meeting page's frames (Zoom, Meet, Teams,
        FaceTime, Webex…) and the captions in that time. `microphone` lines are the user; `system` lines are
-       everyone else (or whatever the Mac was playing).
+       everyone else (or whatever the Mac was playing). If it was refined (`refine_task`, `speaker_name`), start
+       from that: names the user gave are settled, and an agent's names are a good first guess to check.
     2. **Voices.** Group the `system` lines by `speaker`, merging numbers whose embeddings match, or for older
        lines with the embedding recipe above. A line without either goes with a neighboring speaker only when the content clearly continues their sentence;
        otherwise leave it unattributed. If two groups turn out to be one person (their mic changed, they moved),

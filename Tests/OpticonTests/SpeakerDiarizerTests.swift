@@ -1,4 +1,5 @@
 import AVFoundation
+import SQLite3
 import XCTest
 @testable import Opticon
 
@@ -154,6 +155,100 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertNotEqual(fresh().identify([near(2, 0.82)], at: now), [43])
     XCTAssertEqual(fresh().identify([near(2, 0.9)], at: now), [43])
     XCTAssertEqual(fresh().identify([near(0, 0.82)], at: now), [41], "a recent voice at 0.82 keeps its number")
+  }
+
+  /// A name given to one line is suggested for the rest of that voice (same number, or a voice alike);
+  /// the user's names beat an agent's.
+  func testSpeakerNamesAreSuggestedForTheSameVoice() {
+    func v(_ k: Int) -> [Float] { (0..<128).map { $0 == k ? 1 : 0 } }
+    var lines = [
+      Caption(start: 0, end: 1, text: "a", embedding: v(0), speaker: 1, speakerName: "Priya", speakerNameSource: .user),
+      Caption(start: 2, end: 3, text: "b", embedding: v(0), speaker: 1),
+      Caption(start: 4, end: 5, text: "c", embedding: v(0), speaker: 9),          // another number, same voice
+      Caption(start: 6, end: 7, text: "d", embedding: v(1), speaker: 2),
+      Caption(start: 8, end: 9, text: "e", embedding: v(1), speaker: 2, speakerName: "Sam", speakerNameSource: .agent),
+      Caption(start: 10, end: 11, text: "f", embedding: v(2), speaker: 3),
+    ]
+    var names = SpeakerNames(lines)
+    XCTAssertEqual(names.name(for: lines[0])?.kind, .user)
+    XCTAssertEqual(names.name(for: lines[1])?.name, "Priya")
+    XCTAssertEqual(names.name(for: lines[1])?.kind, .suggested)
+    XCTAssertEqual(names.name(for: lines[2])?.name, "Priya", "a voice alike suggests the name too")
+    XCTAssertEqual(names.name(for: lines[3])?.name, "Sam")
+    XCTAssertEqual(names.name(for: lines[4])?.kind, .agent)
+    XCTAssertNil(names.name(for: lines[5]))
+    // The user names voice 2 differently: that wins over the agent's guess for the others.
+    lines[3].speakerName = "Samir"
+    lines[3].speakerNameSource = .user
+    names = SpeakerNames(lines)
+    XCTAssertEqual(names.name(for: Caption(start: 12, end: 13, text: "g", speaker: 2))?.name, "Samir")
+    XCTAssertEqual(names.all.first, "Priya")
+  }
+
+  /// Names and refined text survive the database; an agent never replaces a name the user gave.
+  func testNamesAndRefinedTextAreStored() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let db = try XCTUnwrap(TextDatabase(folder: dir))
+    db.addCaptions([Caption(start: 10, end: 12, text: "hello their", speaker: 1), Caption(start: 13, end: 14, text: "hi", speaker: 2)])
+    let rows = db.captions(from: 0, to: 100).flatMap(\.rowIDs)
+    XCTAssertEqual(rows.count, 2)
+    db.setSpeakerName("Priya", source: .user, rows: [rows[0]])
+    db.setSpeakerName("Pat", source: .agent, rows: rows)
+    db.refineCaptions([(rows[0], "Hello there."), (rows[1], "Hi!")])
+    var back = db.captions(from: 0, to: 100)
+    XCTAssertEqual(back.map(\.speakerName), ["Priya", "Pat"])
+    XCTAssertEqual(back.map(\.speakerNameSource), [.user, .agent])
+    XCTAssertEqual(back.map(\.text), ["Hello there.", "Hi!"])
+    XCTAssertEqual(back[0].originalText, "hello their", "the original is kept")
+    // Search finds the refined words, not the replaced ones; refining again keeps the first original.
+    func matches(_ word: String) -> Int {
+      var handle: OpaquePointer?
+      sqlite3_open_v2(dir.appendingPathComponent("opticon.sqlite").path, &handle, SQLITE_OPEN_READONLY, nil)
+      defer { sqlite3_close(handle) }
+      var stmt: OpaquePointer?
+      sqlite3_prepare_v2(handle, "SELECT count(*) FROM captions_fts WHERE captions_fts MATCH '\(word)'", -1, &stmt, nil)
+      defer { sqlite3_finalize(stmt) }
+      return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : -1
+    }
+    XCTAssertEqual(matches("there"), 1)
+    XCTAssertEqual(matches("their"), 0, "the replaced words aren't found any more")
+    db.refineCaptions([(rows[0], "Hello, there.")])
+    XCTAssertEqual(db.captions(from: 0, to: 100)[0].originalText, "hello their")
+    db.setSpeakerName(nil, source: .user, rows: [rows[0]])
+    back = db.captions(from: 0, to: 100)
+    XCTAssertNil(back[0].speakerName)
+    XCTAssertNil(back[0].speakerNameSource)
+  }
+
+  /// A database from when refined text sat beside the original: it becomes the text (and searchable),
+  /// the original moving to `original_text`.
+  func testMigratesRefinedText() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    do {
+      let db = try XCTUnwrap(TextDatabase(folder: dir))
+      db.addCaptions([Caption(start: 1, end: 2, text: "helo wrld"), Caption(start: 3, end: 4, text: "untouched")])
+    }
+    var handle: OpaquePointer?
+    sqlite3_open(dir.appendingPathComponent("opticon.sqlite").path, &handle)
+    func exec(_ sql: String) { XCTAssertEqual(sqlite3_exec(handle, sql, nil, nil, nil), SQLITE_OK, sql) }
+    exec("ALTER TABLE captions ADD COLUMN refined_text TEXT")
+    exec("UPDATE captions SET refined_text = 'Hello, world.' WHERE text = 'helo wrld'")
+    sqlite3_close(handle)
+    let db = try XCTUnwrap(TextDatabase(folder: dir))
+    let back = db.captions(from: 0, to: 10)
+    XCTAssertEqual(back.map(\.text), ["Hello, world.", "untouched"])
+    XCTAssertEqual(back.map(\.originalText), ["helo wrld", nil])
+    sqlite3_open(dir.appendingPathComponent("opticon.sqlite").path, &handle)
+    defer { sqlite3_close(handle) }
+    var stmt: OpaquePointer?
+    sqlite3_prepare_v2(handle, "SELECT (SELECT count(*) FROM captions_fts WHERE captions_fts MATCH 'world'), (SELECT count(*) FROM captions_fts WHERE captions_fts MATCH 'wrld'), (SELECT count(*) FROM pragma_table_info('captions') WHERE name = 'refined_text')", -1, &stmt, nil)
+    defer { sqlite3_finalize(stmt) }
+    XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+    XCTAssertEqual([sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1), sqlite3_column_int(stmt, 2)], [1, 0, 0])
   }
 
   /// Embeddings of either length survive the database; the speaker number does too.
