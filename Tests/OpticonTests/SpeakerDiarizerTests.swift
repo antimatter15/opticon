@@ -134,6 +134,36 @@ final class SpeakerDiarizerTests: XCTestCase {
     XCTAssertFalse(first.contains(later[0]))
   }
 
+  /// In a one-to-one call the other side is one voice: a turn that's only fairly like it (short, over the
+  /// call's audio) is still that person, not a new speaker. With two voices about, the usual bar holds.
+  func testTheOnlyVoiceInAConversationKeepsItsNumber() {
+    // A unit vector `like` alike to axis `k` (the rest along another axis).
+    func near(_ k: Int, _ like: Float, other: Int = 100) -> [Float] {
+      (0..<128).map { $0 == k ? like : $0 == other ? (1 - like * like).squareRoot() : 0 }
+    }
+    let t = SpeakerTracker(), now = Date()
+    let caller = t.identify([near(0, 1)], at: now)[0]
+    XCTAssertEqual(t.soleVoice(at: now.addingTimeInterval(5)), caller)
+    XCTAssertEqual(t.identify([near(0, 0.75)], at: now.addingTimeInterval(10)), [caller], "0.75 alike, and nobody else is talking")
+    XCTAssertNotEqual(t.identify([near(0, 0.6, other: 101)], at: now.addingTimeInterval(20)), [caller], "0.6 alike is someone else")
+    // Now there are two voices in the conversation: a 0.75 match isn't enough any more.
+    XCTAssertNil(t.soleVoice(at: now.addingTimeInterval(25)))
+    XCTAssertNotEqual(t.identify([near(0, 0.75, other: 102)], at: now.addingTimeInterval(30)), [caller])
+    // A short stretch that sounds different, in a one-voice conversation: nobody's, not a new speaker
+    // (4 s of it would be), and not an older voice's either.
+    let call = SpeakerTracker()
+    let them = call.identify([near(0, 1)], evidence: [400], at: now)[0]
+    XCTAssertEqual(call.identify([near(0, 0.5, other: 103)], evidence: [150], at: now.addingTimeInterval(10)), [nil])
+    XCTAssertEqual(call.identify([near(0, 0.75, other: 104)], evidence: [60], at: now.addingTimeInterval(15)), [them])
+    let newcomer = call.identify([near(0, 0.5, other: 105)], evidence: [300], at: now.addingTimeInterval(20))[0]
+    XCTAssertNotNil(newcomer)
+    XCTAssertNotEqual(newcomer, them)
+    // Nor after a long silence, when the caller is no longer the conversation.
+    let quiet = SpeakerTracker()
+    let first = quiet.identify([near(0, 1)], at: now)[0]
+    XCTAssertNotEqual(quiet.identify([near(0, 0.75)], at: now.addingTimeInterval(SpeakerTracker.conversation + 30)), [first])
+  }
+
   /// After a relaunch, voices from recent captions keep their numbers; old or unnumbered ones don't come back.
   func testSeedKeepsNumbersAcrossRelaunch() {
     func v(_ k: Int) -> [Float] { (0..<128).map { $0 == k ? 1 : 0 } }

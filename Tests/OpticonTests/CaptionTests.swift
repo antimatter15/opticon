@@ -87,6 +87,52 @@ final class CaptionTests: XCTestCase {
     XCTAssertEqual(db.captions(from: 0, to: 1000).map(\.text), ["first line"])
   }
 
+  /// A transcript in its own window loads the day's lines without any recordings, and takes in lines
+  /// stored after it opened.
+  @MainActor
+  func testStandaloneTranscriptTakesInNewLines() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-popout-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    // (A minute into today at the earliest, so the lines aren't split by midnight.)
+    let now = max(Date().timeIntervalSince1970, Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 + 60)
+    db.addCaptions([Caption(start: now - 40, end: now - 37, text: "first line"),
+                    Caption(start: now - 30, end: now - 27, text: "second line", source: .microphone)])
+    let model = PlaybackModel()
+    model.database = db
+    model.loadStandaloneTranscript(around: now - 40)
+    func wait(_ done: () -> Bool) async {
+      for _ in 0..<100 where !done() { try? await Task.sleep(nanoseconds: 20_000_000) }
+    }
+    await wait { model.transcriptTime != nil }
+    XCTAssertTrue(model.isStandalone)
+    XCTAssertEqual(model.transcriptLines.map(\.text), ["first line", "second line"])
+
+    db.addCaptions([Caption(start: now - 10, end: now - 8, text: "just said")])
+    model.captionsAdded()
+    await wait { model.transcriptLines.count == 3 }
+    XCTAssertEqual(model.transcriptLines.last?.text, "just said")
+
+    // What's being said right now shows at the end, until its finished line is stored in its place.
+    model.liveCaptions = [Caption(start: now - 4, end: now - 2, text: "being said", source: .microphone, isLive: true)]
+    XCTAssertEqual(model.transcriptLines.last?.text, "being said")
+    XCTAssertEqual(model.transcriptLines.last?.isLive, true)
+    db.addCaptions([Caption(start: now - 4, end: now - 1, text: "was said", source: .microphone)])
+    model.captionsAdded()
+    await wait { model.transcriptLines.last?.text == "was said" }
+    XCTAssertEqual(model.transcriptLines.map(\.text), ["first line", "second line", "just said", "was said"], "the live line is gone once it's stored")
+
+    // Live lines are only worked out while a transcript is open.
+    XCTAssertFalse(LiveCaptions.shared.hasViewers)
+    LiveCaptions.shared.set([Caption(start: now, end: now + 1, text: "nobody watching", isLive: true)], for: .system)
+    XCTAssertTrue(LiveCaptions.shared.lines.isEmpty)
+    LiveCaptions.shared.viewerAppeared()
+    LiveCaptions.shared.set([Caption(start: now, end: now + 1, text: "watching", isLive: true)], for: .system)
+    XCTAssertEqual(LiveCaptions.shared.lines.map(\.text), ["watching"])
+    LiveCaptions.shared.viewerGone()
+    XCTAssertTrue(LiveCaptions.shared.lines.isEmpty)
+  }
+
   /// Search finds words that were said, pointing at the frame on screen at the time.
   func testSearchFindsCaptions() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-capsearch-\(UUID())")
@@ -142,13 +188,26 @@ final class CaptionTests: XCTestCase {
       lines += l
       got.fulfill()
     }
+    // With a transcript open, what's been said so far comes through before the chunk is finished.
+    let liveLock = NSLock()
+    var live: [[Caption]] = []
+    t.wantsLive = { true }
+    t.onLive = { l in liveLock.withLock { live.append(l) } }
     let start = Date()
     var offset = 0.0
+    var paused = false
     while file.framePosition < file.length {
       let b = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
       try file.read(into: b)
       t.append(b, at: start.addingTimeInterval(offset))
       offset += Double(b.frameLength) / format.sampleRate
+      // (The audio goes in far faster than it's spoken: partway through, let the look at the chunk so
+      // far come back, as it would have by then in real time.)
+      if !paused, offset > 2.5 {
+        paused = true
+        t.waitUntilDone()
+        t.waitUntilDone()
+      }
     }
     t.flush()
     wait(for: [got], timeout: 60)
@@ -156,6 +215,10 @@ final class CaptionTests: XCTestCase {
     print("CAPTIONS:", lines.map(\.text))
     XCTAssertTrue(text.contains("opportunities"), text)
     XCTAssertTrue(text.contains("market"), text)
+    let previews = liveLock.withLock { live }
+    print("LIVE:", previews.map { $0.map(\.text) })
+    XCTAssertFalse(previews.isEmpty, "at least one look at the chunk while it was still being collected")
+    XCTAssertTrue(previews.flatMap { $0 }.allSatisfy(\.isLive))
   }
 }
 

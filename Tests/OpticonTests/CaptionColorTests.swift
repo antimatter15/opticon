@@ -62,8 +62,10 @@ final class CaptionColorTests: XCTestCase {
     XCTAssertEqual(colors.color(for: Caption(start: 6, end: 7, text: "f", speaker: 5), name: nil), CaptionText.color(slot: 4))
   }
 
-  func testSpeakersGetColorsAndUnknownIsWhite() {
-    XCTAssertEqual(CaptionText.color(forSpeaker: nil), .white)
+  func testSpeakersGetColorsAndUnknownIsGray() {
+    // (White is the user's own voice; a line nobody could be put to is gray.)
+    XCTAssertEqual(CaptionText.color(forSpeaker: nil), CaptionText.unknownSpeaker)
+    XCTAssertNotEqual(CaptionText.unknownSpeaker, .white)
     XCTAssertNotEqual(CaptionText.color(forSpeaker: 7), CaptionText.color(forSpeaker: 8))
     XCTAssertEqual(CaptionText.color(forSpeaker: 7), CaptionText.color(forSpeaker: 7 + CaptionText.speakerColors.count))
   }

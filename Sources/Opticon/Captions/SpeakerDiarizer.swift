@@ -487,6 +487,27 @@ final class SpeakerTracker {
   static let recent: TimeInterval = 30 * 60
   static let staleMatch: Float = 0.85
   static let maxVoices = 200
+  /// When only one voice has been heard in the last `conversation` (the other side of a one-to-one call,
+  /// the user at their microphone), a voice that doesn't quite reach `sameSpeaker` but is at least
+  /// `soleMatch` alike is that same person: short turns over a call's audio often score 0.73 to 0.8
+  /// against their own voice, and each used to get a stray number. With two or more voices about, the
+  /// usual bar holds (lowering it for everyone merged different people: replaying 9,300 named lines,
+  /// lines on a number mostly someone else's went from 51 to over 300 at 0.7; with this rule, 53, and
+  /// a third fewer numbers).
+  static let conversation: TimeInterval = 60
+  static let soleMatch: Float = 0.72
+  /// While there's one voice in the conversation, a different-sounding stretch needs this much speech
+  /// alone (frames, ~4 s) to count as a newcomer. A shorter one is too uncertain to call: it's that
+  /// voice if it's at least `weakMatch` alike, and otherwise nobody's (shown gray), rather than a
+  /// speaker of its own or an old one's (a call's first seconds, a mumbled aside: these scored as low
+  /// as 0.45 against the same person).
+  static let soleNewVoiceFrames = 240
+
+  /// The one voice heard in the last `conversation` before `time`, if there's exactly one.
+  func soleVoice(at time: Date) -> Int? {
+    let active = voices.filter { abs(time.timeIntervalSince($0.lastHeard)) <= Self.conversation }
+    return active.count == 1 ? active[0].id : nil
+  }
 
   /// Picks up the voices of recent captions (from before a relaunch), so a voice heard again keeps its
   /// number: each speaker's voice is the sum of their lines' 128-number embeddings. Speakers already known,
@@ -521,22 +542,36 @@ final class SpeakerTracker {
         .filter { $0.s >= (time.timeIntervalSince(voices[$0.j].lastHeard) <= Self.recent ? bar : max(bar, Self.staleMatch)) }
         .max { $0.s < $1.s }?.j
     }
-    let weak = Set(chunkVoices.indices.filter { i in evidence.map { $0[i] < SpeakerDiarizer.newVoiceFrames } ?? false })
+    func alike(_ v: [Float], _ j: Int) -> Float { SpeakerDiarizer.cosine(v, SpeakerDiarizer.normalized(voices[j].sum)) }
+    /// The conversation's one voice (its index), if there's exactly one.
+    func sole() -> Int? { soleVoice(at: time).flatMap { id in voices.firstIndex { $0.id == id } } }
+    var weak = Set(chunkVoices.indices.filter { i in evidence.map { $0[i] < SpeakerDiarizer.newVoiceFrames } ?? false })
     // Voices with enough speech first: a known voice, or a new one.
     for (i, v) in chunkVoices.enumerated() where !weak.contains(i) {
-      if let j = closest(v, bar: SpeakerDiarizer.sameSpeaker) {
+      let only = sole()
+      // (The only voice in the conversation, at the lower bar.)
+      if let j = closest(v, bar: SpeakerDiarizer.sameSpeaker) ?? only.flatMap({ alike(v, $0) >= Self.soleMatch ? $0 : nil }) {
         ids[i] = voices[j].id
         voices[j].sum = zip(voices[j].sum, v).map(+)
         voices[j].lastHeard = time
+      } else if only != nil, let evidence, evidence[i] < Self.soleNewVoiceFrames {
+        // Not enough of it to be a newcomer in a one-voice conversation: see below.
+        weak.insert(i)
       } else {
         let id = Self.nextID()
         ids[i] = id
         voices.append(Voice(id: id, sum: v, lastHeard: time))
       }
     }
-    // Then the short ones, against those (including any just added), without changing them.
-    for i in weak {
-      if let j = closest(chunkVoices[i], bar: SpeakerDiarizer.weakMatch) { ids[i] = voices[j].id }
+    // Then the short ones, against those (including any just added), without changing them. In a
+    // one-voice conversation only that voice is a candidate (not one from earlier that happens to be
+    // a little closer); without a good enough match they stay unknown.
+    for i in weak.sorted() {
+      if let j = sole() {
+        if alike(chunkVoices[i], j) >= SpeakerDiarizer.weakMatch { ids[i] = voices[j].id }
+      } else if let j = closest(chunkVoices[i], bar: SpeakerDiarizer.weakMatch) {
+        ids[i] = voices[j].id
+      }
     }
     if voices.count > Self.maxVoices {
       voices = Array(voices.sorted { $0.lastHeard > $1.lastHeard }.prefix(Self.maxVoices))

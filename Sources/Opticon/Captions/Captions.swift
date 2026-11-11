@@ -34,12 +34,50 @@ struct Caption: Sendable, Equatable, Identifiable {
   var refineTask: String? = nil
   /// The database rows this line is (several when lines are shown merged); empty before it's stored.
   var rowIDs: [Int64] = []
+  /// Still being said: what's been heard of it so far, shown in an open transcript and never stored
+  /// (the finished line replaces it; `LiveCaptions`).
+  var isLive = false
   var id: String { "\(start)-\(source.rawValue)" }
 
   enum NameSource: String, Sendable { case user, agent }
 
   /// An agent refined this line (Refine Transcript).
   var isRefined: Bool { originalText != nil || refineTask != nil }
+}
+
+/// What's being said right now, before it's finished and stored: each source's lines so far (`Caption.isLive`),
+/// for transcripts that are open. With no transcript open nothing is worked out (it costs a
+/// recognition pass every second or two) and nothing is kept.
+final class LiveCaptions: ObservableObject {
+  static let shared = LiveCaptions()
+
+  /// Every source's provisional lines, in order. Main thread.
+  @Published private(set) var lines: [Caption] = []
+  private var bySource: [Caption.Source: [Caption]] = [:]
+  private let lock = NSLock()
+  private var viewers = 0
+
+  /// Whether a transcript is open (any thread).
+  var hasViewers: Bool { lock.withLock { viewers > 0 } }
+
+  func viewerAppeared() { lock.withLock { viewers += 1 } }
+
+  func viewerGone() {
+    let none = lock.withLock { () -> Bool in
+      viewers = max(0, viewers - 1)
+      return viewers == 0
+    }
+    if none {
+      bySource = [:]
+      lines = []
+    }
+  }
+
+  func set(_ new: [Caption], for source: Caption.Source) {
+    guard hasViewers || new.isEmpty else { return }
+    bySource[source] = new
+    lines = bySource.values.flatMap { $0 }.sorted { $0.start < $1.start }
+  }
 }
 
 extension Caption {
@@ -417,6 +455,8 @@ final class CaptionTranscriber: @unchecked Sendable {
       } else {
         silence += seconds
       }
+      // Someone's watching a transcript: what's been said of this chunk so far, every so often.
+      if heardSpeech > 0.3, !liveBusy, chunkAudio - liveAt >= Self.liveEvery, wantsLive?() == true { preview() }
       if (silence >= Self.endAfterSilence && heardSpeech > 0.3)
         || (chunkAudio >= Self.longChunk && silence >= Self.endAfterShortSilence)
         || (chunkAudio >= Self.maxRequest && silence >= 0.15)
@@ -436,8 +476,47 @@ final class CaptionTranscriber: @unchecked Sendable {
     Self.recognitions.sync {}
   }
 
-  /// Ends the current chunk and throws away what it heard (e.g. a private window just opened).
-  func discard() { queue.async { [self] in reset() } }
+  /// Ends the current chunk and throws away what it heard (e.g. a private window just opened),
+  /// including what was shown of it so far.
+  func discard() {
+    queue.async { [self] in
+      reset()
+      onLive?([])
+    }
+  }
+
+  /// While a transcript is open (`wantsLive`), the chunk being collected is transcribed as it grows,
+  /// every `liveEvery` seconds of audio, and the lines so far go to `onLive`: provisional (no speakers,
+  /// not stored), replaced by the real ones when the chunk ends. Nothing extra runs otherwise.
+  var wantsLive: (() -> Bool)?
+  var onLive: (([Caption]) -> Void)?
+  static let liveEvery: TimeInterval = 1.5
+  /// How much of the chunk the last preview covered, whether one is running, and which chunk this is
+  /// (a preview that comes back after its chunk ended is dropped).
+  private var liveAt: TimeInterval = 0
+  private var liveBusy = false
+  private var generation = 0
+
+  private func preview() {
+    guard let start = chunkStart else { return }
+    liveBusy = true
+    liveAt = chunkAudio
+    let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale, only = onlyEngine, chunkID = generation
+    Self.recognitions.async { [weak self] in
+      let (words, _) = Self.recognize(buffers, locale: locale, only: only)
+      let lines = Self.lines(from: words, startingAt: start.timeIntervalSince1970).map { c -> Caption in
+        var c = c
+        c.source = source
+        c.isLive = true
+        return c
+      }
+      self?.queue.async {
+        guard let self else { return }
+        self.liveBusy = false
+        if chunkID == self.generation, !lines.isEmpty { self.onLive?(lines) }
+      }
+    }
+  }
 
   private func finish() {
     defer { reset() }
@@ -463,6 +542,7 @@ final class CaptionTranscriber: @unchecked Sendable {
         // (A voice without a number, too little of it to tell, counts as unknown: its words go with the
         // speaker before them.)
         let who = words.map { w in result.speaker(from: w.start, to: w.start + w.duration).flatMap { ids[$0] == nil ? nil : $0 } }
+        // (A line too short to tell the voice of, "Yeah." or "No.", stays nobody's: shown gray.)
         lines = Self.lines(from: words, startingAt: origin, speakers: who).map { c in
           var c = c
           if let s = c.speaker {
@@ -483,11 +563,16 @@ final class CaptionTranscriber: @unchecked Sendable {
       if !lines.isEmpty {
         statsLock.withLock { self._stats.recognized += 1 }
         onCaptions?(lines)
+      } else {
+        // Nothing came of it after all: take down what was shown of it so far.
+        onLive?([])
       }
     }
   }
 
   private func reset() {
+    generation += 1
+    liveAt = 0
     chunk.removeAll()
     chunkStart = nil
     chunkAudio = 0
@@ -693,6 +778,11 @@ final class AudioCaptions {
     }
     micTranscriber.onCaptions = { [weak self] lines in
       DispatchQueue.main.async { self?.store?(lines) }
+    }
+    // What's being said right now, for open transcripts (only worked out while one is open).
+    for (t, source) in [(transcriber, Caption.Source.system), (micTranscriber, .microphone)] {
+      t.wantsLive = { LiveCaptions.shared.hasViewers }
+      t.onLive = { lines in DispatchQueue.main.async { LiveCaptions.shared.set(lines, for: source) } }
     }
   }
 

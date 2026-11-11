@@ -355,13 +355,52 @@ final class PlaybackModel: ObservableObject {
     TranscriptRefinements.shared.refine(lines, storage: folder, database: database)
   }
 
-  /// The day's captions read again (an agent stored refined text or names): the loaded range only.
+  /// The day's captions read again (an agent stored refined text or names, or more was just said and
+  /// transcribed): the loaded range only.
   func reloadCaptions() {
     guard let db = database, let range = captionRange else { return }
     Task {
-      let captions = await Task.detached(priority: .userInitiated) { db.captions(from: range.lo, to: range.hi) }.value
+      let (captions, slots) = await Task.detached(priority: .userInitiated) {
+        let captions = db.captions(from: range.lo, to: range.hi)
+        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count))
+      }.value
       guard captionRange?.lo == range.lo else { return }
       dayCaptions = captions
+      speakerSlots = slots
+    }
+  }
+
+  /// More speech was transcribed and stored: an open transcript takes the new lines in, if they're in
+  /// the day it has loaded.
+  func captionsAdded() {
+    guard transcriptTime != nil, let range = captionRange else { return }
+    let now = Date().timeIntervalSince1970
+    if now >= range.lo, now < range.hi + 60 { reloadCaptions() }
+  }
+
+  /// A transcript in a window of its own (outside Playback): no recordings are loaded, just the day's
+  /// captions around `time`, which keep coming in as more is said.
+  private(set) var isStandalone = false
+  /// Opens the transcript shown in a window of its own (set by Playback; nil in that window).
+  var popOutTranscript: ((TimeInterval) -> Void)?
+
+  func loadStandaloneTranscript(around time: TimeInterval) {
+    isStandalone = true
+    guard let db = database else { return }
+    let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: time))
+    let lo = day.timeIntervalSince1970, hi = (Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)).timeIntervalSince1970
+    captionRange = (lo, hi)
+    Task {
+      let (captions, slots, named) = await Task.detached(priority: .userInitiated) {
+        let captions = db.captions(from: lo, to: hi)
+        let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
+                                  + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
+        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named)
+      }.value
+      namedVoices = named
+      dayCaptions = captions
+      speakerSlots = slots
+      transcriptTime = time
     }
   }
   /// How far from the day shown named voices count (their names suggested for the same voice), either way.
@@ -375,10 +414,23 @@ final class PlaybackModel: ObservableObject {
   /// Playback opens, so the bar always starts back in its usual place.
   @Published var searchOffset: CGSize = .zero
 
+  /// What's being said right now and not stored yet (`LiveCaptions`), while a transcript is open.
+  @Published var liveCaptions: [Caption] = []
+
+  /// The day's lines, and after them what's being said right now: the live lines not yet covered by
+  /// stored ones of their source (a finished chunk's lines take the place of its live ones).
+  private var captionsWithLive: [Caption] {
+    guard !liveCaptions.isEmpty, let range = captionRange else { return dayCaptions }
+    var stored: [Caption.Source: TimeInterval] = [:]
+    for c in dayCaptions { stored[c.source] = max(stored[c.source] ?? 0, c.end) }
+    let fresh = liveCaptions.filter { $0.start >= range.lo && $0.start < range.hi && $0.start >= (stored[$0.source] ?? 0) - 0.3 }
+    return fresh.isEmpty ? dayCaptions : (dayCaptions + fresh).sorted { $0.start < $1.start }
+  }
+
   /// The stretch of speech around `time`: lines with no gap longer than `maxGap` between them.
   func transcript(around time: TimeInterval) -> [Caption] {
     let maxGap: TimeInterval = 120
-    let lines = dayCaptions
+    let lines = captionsWithLive
     guard let i = lines.firstIndex(where: { $0.end >= time - 0.5 }) ?? lines.indices.last else { return [] }
     var lo = i, hi = i
     while lo > 0, lines[lo].start - lines[lo - 1].end <= maxGap { lo -= 1 }
@@ -1841,6 +1893,16 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     model.pausedReason = { [weak self] in self?.indexPausedReason() }
     model.bookmarkCopies = Settings.shared.bookmarkCopies
     model.dismiss = { [weak self] in self?.close() }
+    // The transcript in a window of its own: Playback (which covers the screen) gets out of its way.
+    model.popOutTranscript = { [weak self] time in
+      guard let self else { return }
+      // Playback closes first, without handing the keyboard back to the app that was in front before
+      // it opened: the transcript's window is what comes to the front now.
+      self.previousApp = nil
+      let database = self.database()
+      self.close()
+      TranscriptWindowController.shared.show(around: time, database: database)
+    }
     model.startIndexPolling()
     if atBeginning { model.setPrologue(CosmicPrologue.epoch) }
     // The newest frame at once (unless opening somewhere else: a moment, a bookmark, the beginning).
@@ -2092,6 +2154,8 @@ struct PlaybackView: View {
     content
       // An agent stored refined text or speaker names (Refine Transcript, maybe asked in an earlier Playback).
       .onReceive(TranscriptRefinements.shared.$revision.dropFirst()) { _ in model.reloadCaptions() }
+      // More was said and transcribed while a transcript is open.
+      .onReceive(NotificationCenter.default.publisher(for: .opticonCaptionsAdded)) { _ in model.captionsAdded() }
   }
 
   private var content: some View {
@@ -2891,7 +2955,7 @@ struct SpeakerColors: Equatable {
     byName = votes.mapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }!.key }
   }
 
-  /// White for the microphone (the user) and unknown speakers.
+  /// White for the microphone (the user); gray for what the Mac played when the speaker isn't known.
   func color(for c: Caption, name: String?) -> Color {
     guard c.source == .system else { return .white }
     if let name, let slot = byName[name] { return CaptionText.color(slot: slot) }
@@ -2902,14 +2966,15 @@ struct SpeakerColors: Equatable {
 /// Caption text in its speaker's color, with search words picked out.
 enum CaptionText {
   /// Your side of a meeting: a mic, in white. What the Mac played: no icon, in the speaker's color
-  /// (white when the speaker isn't known). With a `name`, it comes first ("Priya: …"): solid when the
+  /// (gray when the speaker isn't known). With a `name`, it comes first ("Priya: …"): solid when the
   /// user gave it, faded when it's suggested (or an agent's guess). Refined text replaces the original.
-  /// `showsName` false: the name only sets the color (the transcript shows names in a column of their own).
+  /// `showsName` false: the name only sets the color, and there's no mic (the transcript shows names, and
+  /// the mic, in a column of their own).
   static func line(_ c: Caption, terms: [String], colors: SpeakerColors,
                    name: (name: String, kind: SpeakerNames.Kind)?, showsName: Bool = true) -> Text {
     let color = colors.color(for: c, name: name?.name)
     var out = Text("")
-    if c.source == .microphone {
+    if c.source == .microphone, showsName {
       out = Text(Image(systemName: "mic.fill")).foregroundColor(Color.white.opacity(0.7)) + Text(" ")
     }
     if let name, showsName { out = out + label(name.name, kind: name.kind, color: color) + Text(" ") }
@@ -2935,9 +3000,12 @@ enum CaptionText {
 
   /// A speaker's color: their slot from their voice (`Caption.speakerSlots`), else one from their number.
   static func color(forSpeaker speaker: Int?, slots: [Int: Int] = [:]) -> Color {
-    guard let speaker else { return .white }
+    guard let speaker else { return unknownSpeaker }
     return color(slot: slots[speaker] ?? fallbackSlot(speaker))
   }
+
+  /// A line whose speaker couldn't be told (too short, or too unlike anyone): gray. White is the user's.
+  static let unknownSpeaker = Color(.sRGB, white: 0.62)
 
   static func fallbackSlot(_ speaker: Int) -> Int {
     ((speaker % speakerColors.count) + speakerColors.count) % speakerColors.count
@@ -2963,7 +3031,7 @@ enum CaptionText {
 
 /// The whole stretch of speech around a clicked caption: every line with its time and source; the
 /// line at the frame shown is highlighted, and clicking a line goes there.
-private struct TranscriptCard: View {
+struct TranscriptCard: View {
   @ObservedObject var model: PlaybackModel
   /// Consecutive lines by the same speaker already shown as one (`PlaybackModel.transcriptLines`).
   let lines: [Caption]
@@ -2992,8 +3060,10 @@ private struct TranscriptCard: View {
   /// Width of the names column: the widest name shown (so every line's text starts in one place).
   private var nameWidth: CGFloat {
     let font = NSFont.boldSystemFont(ofSize: 14)
-    let widest = lines.compactMap { model.speakerNames.name(for: $0)?.name }
-      .map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+    // (Your own lines have a mic before the name.)
+    let widest = lines.compactMap { c in
+      model.speakerNames.name(for: c).map { ($0.name as NSString).size(withAttributes: [.font: font]).width + (c.source == .microphone ? Self.micWidth : 0) }
+    }.max() ?? 0
     return min(170, max(46, ceil(widest) + 2))
   }
 
@@ -3041,20 +3111,30 @@ private struct TranscriptCard: View {
   @State private var hovered: String?
   @State private var naming: String?
 
-  /// The speaker's name before a line, or "Name…" while the pointer is over an unnamed one: click to
+  /// The mic in the names column (your side of a call), with the gap after it.
+  private static let micWidth: CGFloat = 17
+
+  /// The speaker's name before a line (after a mic, on your own lines), or "Name…" while the pointer is over an unnamed one: click to
   /// name them, right there (a popover would point at the wrong place once the line scrolls). A name the
   /// user gave is solid; a suggested one (same voice) is faded.
   @ViewBuilder private func nameButton(_ c: Caption) -> some View {
     let name = model.speakerNames.name(for: c)
+    let mine = c.source == .microphone
     Button { naming = c.id } label: {
-      if let name {
-        CaptionText.label(name.name, kind: name.kind, color: model.speakerColors.color(for: c, name: name.name), colon: false)
-          .font(.system(size: 14))
-          .fixedSize(horizontal: false, vertical: true)
-      } else {
-        Text("Name…").font(.system(size: 12)).foregroundStyle(.secondary)
-          .opacity(hovered == c.id ? 1 : 0)
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        if mine { Image(systemName: "mic.fill").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.7)) }
+        if let name {
+          CaptionText.label(name.name, kind: name.kind, color: model.speakerColors.color(for: c, name: name.name), colon: false)
+            .font(.system(size: 14))
+            .fixedSize(horizontal: false, vertical: true)
+        } else if !mine {
+          Text("Name…").font(.system(size: 12)).foregroundStyle(.secondary)
+            .opacity(hovered == c.id ? 1 : 0)
+        }
       }
+      // (The whole cell takes the click. A mic with no name sits at the right, next to the text.)
+      .frame(maxWidth: .infinity, alignment: mine && name == nil ? .trailing : .leading)
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .opacity(naming == c.id ? 0 : 1)
@@ -3145,14 +3225,24 @@ private struct TranscriptCard: View {
             .font(.callout)
         }
         .buttonStyle(.borderless)
+        // (In its own window there's no Playback to take ⌘C.)
+        .keyboardShortcut(model.isStandalone ? KeyboardShortcut("c", modifiers: .command) : nil)
         .help(summaryShown != nil ? "Copy the summary"
               : model.transcriptSelection.isEmpty
               ? "Copy the whole transcript. Click a line to pick it, drag over lines or ⇧-click for a range, ⌘-click to add or remove lines, ⌘A for all."
               : "Copy the picked lines (⌘C)")
         tabPicker
-        Button { model.transcriptTime = nil } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)) }
-          .buttonStyle(.plain)
-          .help("Close (Esc)")
+        if !model.isStandalone, let popOut = model.popOutTranscript, let time = model.transcriptTime {
+          Button { popOut(time) } label: { Image(systemName: "arrow.up.forward.square").font(.system(size: 14, weight: .medium)) }
+            .buttonStyle(.plain)
+            .help("Open this transcript in its own window (it keeps updating as more is said)")
+        }
+        // (In its own window, the window's close button does this.)
+        if !model.isStandalone {
+          Button { model.transcriptTime = nil } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)) }
+            .buttonStyle(.plain)
+            .help("Close (Esc)")
+        }
       }
       .padding(.horizontal, 16).padding(.vertical, 12)
       if let error = refinements.error {
@@ -3162,9 +3252,17 @@ private struct TranscriptCard: View {
       // With a summary, both tabs get the same height, so switching between them doesn't move the card.
       let tabbed = refineTask?.answer.map { !$0.blocks.isEmpty } ?? false
       if model.transcriptTab == .summary, let answer = refineTask?.answer {
-        AgentAnswerView(answer: answer, model: model, maxHeight: Self.tabbedHeight - 28)
-          .padding(.horizontal, 16).padding(.vertical, 14)
-          .frame(height: Self.tabbedHeight, alignment: .top)
+        if model.isStandalone {
+          // (In its own window: as tall as the window.)
+          GeometryReader { g in
+            AgentAnswerView(answer: answer, model: model, maxHeight: max(100, g.size.height - 28))
+              .padding(.horizontal, 16).padding(.vertical, 14)
+          }
+        } else {
+          AgentAnswerView(answer: answer, model: model, maxHeight: Self.tabbedHeight - 28)
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .frame(height: Self.tabbedHeight, alignment: .top)
+        }
       } else {
       ScrollViewReader { proxy in
         ScrollView {
@@ -3198,21 +3296,43 @@ private struct TranscriptCard: View {
           )
           .padding(.vertical, 6)
         }
+        // (Scrolled to the end, it stays at the end as new lines come in.)
+        .defaultScrollAnchor(.bottom)
         .onAppear {
           if let target = lines.last(where: { $0.start <= focus + 0.01 }) ?? lines.first {
             proxy.scrollTo(target.id, anchor: .center)
           }
         }
       }
-      .frame(height: tabbed ? Self.tabbedHeight : nil)
+      .frame(height: model.isStandalone ? nil : tabbed ? Self.tabbedHeight : nil)
+      .frame(maxHeight: model.isStandalone ? .infinity : nil)
       }
     }
-    .frame(width: 640)
-    .frame(maxHeight: 520)
-    .fixedSize(horizontal: false, vertical: true)
-    .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.12)))
-    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.1)))
-    .shadow(color: .black.opacity(0.4), radius: 20, y: 8)
+    .modifier(CardFrame(fillsWindow: model.isStandalone))
+    // While it's open, what's being said right now is worked out and shown too.
+    .onAppear { LiveCaptions.shared.viewerAppeared() }
+    .onDisappear { LiveCaptions.shared.viewerGone() }
+    .onReceive(LiveCaptions.shared.$lines) { model.liveCaptions = $0 }
+  }
+
+  /// In Playback: a card of a fixed width, as tall as its lines up to a limit. In a window of its own:
+  /// the window's whole content, whatever size it's dragged to.
+  private struct CardFrame: ViewModifier {
+    let fillsWindow: Bool
+
+    func body(content: Content) -> some View {
+      if fillsWindow {
+        content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      } else {
+        content
+          .frame(width: 640)
+          .frame(maxHeight: 520)
+          .fixedSize(horizontal: false, vertical: true)
+          .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.12)))
+          .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.1)))
+          .shadow(color: .black.opacity(0.4), radius: 20, y: 8)
+      }
+    }
   }
 
   private func row(_ c: Caption, terms: [String], isNow: Bool) -> some View {
@@ -3228,6 +3348,8 @@ private struct TranscriptCard: View {
         .frame(width: nameWidth, alignment: .leading)
       CaptionText.line(c, terms: terms, colors: model.speakerColors, name: model.speakerNames.name(for: c), showsName: false)
         .font(.system(size: 14))
+        // (Still being said: fainter until the finished line takes its place.)
+        .opacity(c.isLive ? 0.6 : 1)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     .onHover { if $0 { hovered = c.id } else if hovered == c.id { hovered = nil } }

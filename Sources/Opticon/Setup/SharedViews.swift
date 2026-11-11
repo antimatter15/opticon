@@ -364,7 +364,7 @@ struct CaptionsToggle: View {
       })) {
         VStack(alignment: .leading, spacing: 2) {
           Text("Caption your Mac's system audio")
-          Text("Speech in audio your Mac plays, like videos, is transcribed on this Mac and shown as captions in Playback. Doesn't include any microphones. " + (settings.keepRawAudio ? "The audio is kept (Keep raw audio is on)." : "The audio isn't kept."))
+          Text("Speech in audio your Mac plays, like videos, is transcribed on this Mac and shown as captions in Playback. Doesn't include any microphones.")
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -402,7 +402,7 @@ struct MeetingCaptionsToggle: View {
     })) {
       VStack(alignment: .leading, spacing: 2) {
         Text("Caption meeting audio")
-        Text("Your microphone is transcribed on this Mac only while another app, like a video call, is recording from it. Sound from your speakers is removed from it, so the other side isn't transcribed twice (this uses System Audio Recording). " + (settings.keepRawAudio ? "The audio is kept (Keep raw audio is on)." : "The audio isn't kept."))
+        Text("Your microphone is transcribed on this Mac only while another app, like a video call, is recording from it. Sound from your speakers is removed from it, so the other side isn't transcribed twice (this uses System Audio Recording).")
           .font(.caption).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }

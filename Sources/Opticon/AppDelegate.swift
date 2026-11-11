@@ -46,7 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     audioCaptions = AudioCaptions()
     audioCaptions.isAllowed = { [weak self] in self?.controller.audioAllowed() ?? false }
     audioCaptions.store = { [indexBox] lines in
-      DispatchQueue.global(qos: .utility).async { indexBox.indexer?.db.addCaptions(lines) }
+      DispatchQueue.global(qos: .utility).async {
+        indexBox.indexer?.db.addCaptions(lines)
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .opticonCaptionsAdded, object: nil) }
+      }
     }
     audioCaptions.storedCaptions = { [indexBox] from, to in indexBox.indexer?.db.captions(from: from, to: to) }
     audioCaptions.start()
@@ -288,13 +291,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       bookmarks = nil
     }
     if w === onboardingWindow { onboardingWindow = nil }
+    windowsChanged()
+  }
+
+  /// A window closed: with none left open, Opticon goes back to being a menu bar app only.
+  func windowsChanged() {
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      let open = [self.settingsWindow, self.onboardingWindow, self.bookmarksWindow].contains { $0?.isVisible == true }
-      if !open {
-        NSApp.setActivationPolicy(.accessory)
-        self.perms.stopPolling()
-      }
+      let mine = [self.settingsWindow, self.onboardingWindow, self.bookmarksWindow].contains { $0?.isVisible == true }
+      if !mine { self.perms.stopPolling() }
+      if !mine && !TranscriptWindowController.shared.isOpen { NSApp.setActivationPolicy(.accessory) }
     }
   }
 
