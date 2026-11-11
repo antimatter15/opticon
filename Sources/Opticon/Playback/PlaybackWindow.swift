@@ -35,6 +35,21 @@ final class PlaybackModel: ObservableObject {
   /// Normalized, top-left-origin rects of query matches on the current frame.
   @Published private(set) var highlights: [CGRect] = []
   @Published private(set) var context: AppContext?
+  /// The page's address as it appears on the frame shown (a browser's address bar), and the URL: hovering
+  /// it highlights it, and clicking opens the page.
+  @Published private(set) var pageLink: (rect: CGRect, url: URL)?
+  /// Option held: every text box on the frame and what's stored about it, drawn over it.
+  @Published var debugOverlay = false {
+    didSet { if debugOverlay != oldValue { refreshOverlay() } }
+  }
+  @Published private(set) var debugBoxes: [TextDatabase.TextBox] = []
+  @Published private(set) var debugInfo: [(key: String, value: String)] = []
+
+  /// Leaves Playback and opens `url` in the browser.
+  func openLink(_ url: URL) {
+    dismiss?()
+    NSWorkspace.shared.open(url)
+  }
   @Published var focusSearchToken = 0
 
   // Region selection (normalized, top-left origin, in frame coordinates)
@@ -831,6 +846,9 @@ final class PlaybackModel: ObservableObject {
     guard let db = database, frames.indices.contains(position) else {
       highlights = []
       context = nil
+      pageLink = nil
+      debugBoxes = []
+      debugInfo = []
       return
     }
     let ref = frames[position]
@@ -838,15 +856,39 @@ final class PlaybackModel: ObservableObject {
     let terms = TextDatabase.queryTerms(query)
     let pos = position
     let frameImage = image
+    let debug = debugOverlay
     overlayTask = Task { [weak self] in
       // Database lookups are quick; do them first so the app/URL chip updates right away.
-      let (ctx, lines, awaits) = await Task.detached(priority: .userInitiated) { () -> (AppContext?, [TextDatabase.TextBox], Bool) in
-        (db.context(segmentPath: path, frameIndex: ref.index),
-         terms.isEmpty ? [] : db.boxes(segmentPath: path, frameIndex: ref.index),
-         db.awaitsFullRead(segmentPath: path, frameIndex: ref.index) ?? false)
+      let (ctx, lines, awaits, link, debugBoxes, debugInfo) = await Task.detached(priority: .userInitiated) {
+        () -> (AppContext?, [TextDatabase.TextBox], Bool, (rect: CGRect, url: URL)?, [TextDatabase.TextBox], [(key: String, value: String)]) in
+        let ctx = db.context(segmentPath: path, frameIndex: ref.index)
+        let page = ctx?.url.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme ?? "") ? $0 : nil }
+        // The text is needed for search matches, finding the page's address on the frame, and the debug view.
+        let boxes = terms.isEmpty && page == nil && !debug ? [] : db.boxes(segmentPath: path, frameIndex: ref.index)
+        let awaits = db.awaitsFullRead(segmentPath: path, frameIndex: ref.index) ?? false
+        let link = page.flatMap { url in
+          // The browser's window: the front one, or (when that's a strip, like a download bar) the nearest full-size one.
+          let window = ctx?.windowFrame.flatMap { $0.height > 0.3 ? $0 : nil }
+            ?? db.nearestLargeWindow(segmentPath: path, frameIndex: ref.index)
+          return PageLink.find(in: boxes, url: url.absoluteString, rough: awaits, window: window).map { (rect: $0, url: url) }
+        }
+        var info: [(key: String, value: String)] = []
+        if debug {
+          info = db.frameDebugInfo(segmentPath: path, frameIndex: ref.index)
+          if let c = ctx {
+            info += [("app", [c.app, c.bundleID.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")),
+                     ("title", c.window ?? "—"), ("url", c.url ?? "—"), ("document", c.document ?? "—")]
+            info += c.windows.enumerated().map { (key: $0.offset == 0 ? "visible" : "", value: $0.element.app + ($0.element.title.map { ": \($0)" } ?? "")) }
+          }
+          info.append(("address", link.flatMap { l in boxes.first { $0.rect == l.rect }?.text } ?? "not found on the frame"))
+        }
+        return (ctx, terms.isEmpty ? [] : boxes, awaits, link, debug ? boxes : [], info)
       }.value
       guard let self, !Task.isCancelled, self.position == pos else { return }
       self.context = ctx
+      self.pageLink = link
+      self.debugBoxes = debugBoxes
+      self.debugInfo = debugInfo
       self.frameAwaitsFullRead = awaits
       guard !terms.isEmpty else {
         self.highlights = []
@@ -1395,6 +1437,8 @@ final class TextClipboardPromise: NSObject, NSPasteboardItemDataProvider, @unche
 final class PlaybackPanel: NSPanel {
   var onScroll: ((NSEvent) -> Void)?
   var onKey: ((NSEvent) -> Bool)?
+  /// Modifier keys changed (Option held alone: the debug view).
+  var onFlags: ((NSEvent.ModifierFlags) -> Void)?
   /// A trackpad pinch, as the total magnification so far in this gesture (negative = pinching in…
   /// i.e. zooming out) and whether it just ended.
   var onPinch: ((CGFloat, Bool) -> Void)?
@@ -1452,6 +1496,7 @@ final class PlaybackPanel: NSPanel {
 
   // Catch scrolls before SwiftUI sees them, wherever the cursor is in the panel.
   override func sendEvent(_ event: NSEvent) {
+    if event.type == .flagsChanged { onFlags?(event.modifierFlags.intersection(.deviceIndependentFlagsMask)) }
     if event.type == .magnify {
       if event.phase == .began { pinchTotal = 0 }
       pinchTotal += event.magnification
@@ -1703,6 +1748,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       }
     }
     self.panel = panel
+    panel.onFlags = { [weak model] flags in model?.debugOverlay = flags == .option }
 
     let front = NSWorkspace.shared.frontmostApplication
     previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
@@ -1783,7 +1829,9 @@ struct PlaybackView: View {
       // this container so nothing else (the corner buttons, search bar) animates with it.
       ZStack {
         if let img = model.image {
-          FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model)
+          FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model,
+                              pageLink: model.pageLink,
+                              debug: model.debugOverlay ? (boxes: model.debugBoxes, info: model.debugInfo) : nil)
             .transition(.opacity)
         } else if model.loading && model.loadingIsSlow {
           ProgressView().controlSize(.large).tint(.white)
@@ -1991,6 +2039,10 @@ struct FrameWithHighlights: View {
   /// Bookmarked regions on this frame, outlined.
   var bookmarks: [CGRect] = []
   var model: PlaybackModel? = nil
+  /// The page's address on the frame (clickable), and the debug view's text boxes and details (Option held).
+  /// Passed in (not read from `model`, which this view doesn't observe) so it redraws when they change.
+  var pageLink: (rect: CGRect, url: URL)? = nil
+  var debug: (boxes: [TextDatabase.TextBox], info: [(key: String, value: String)])? = nil
 
   var body: some View {
     GeometryReader { geo in
@@ -2024,6 +2076,16 @@ struct FrameWithHighlights: View {
             }
             .offset(x: ox + r.minX * fw - 4, y: oy + r.minY * fh - 4)
             .allowsHitTesting(false)
+        }
+        if let debug {
+          OCRDebugOverlay(boxes: debug.boxes, info: debug.info, link: pageLink?.rect,
+                          frame: CGRect(x: ox, y: oy, width: fw, height: fh))
+            .allowsHitTesting(false)
+        }
+        if let model, let link = pageLink {
+          PageLinkArea(url: link.url, open: { model.openLink(link.url) })
+            .frame(width: link.rect.width * fw + 6, height: link.rect.height * fh + 4)
+            .offset(x: ox + link.rect.minX * fw - 3, y: oy + link.rect.minY * fh - 2)
         }
         ForEach(Array(highlights.enumerated()), id: \.offset) { _, r in
           MatchHighlight()
@@ -2083,7 +2145,91 @@ struct FrameWithHighlights: View {
 
 /// A search match on the frame: a yellow box whose outline has a soft bright pulse gliding around it
 /// at a steady pace, so it's easy to spot on a busy screen. Still if the user prefers reduced motion.
+/// Playback's debug view (Option held): every OCR text box on the frame, outlined with its text (the page
+/// address it matched in blue), and what's stored about the frame in a corner.
+private struct OCRDebugOverlay: View {
+  let boxes: [TextDatabase.TextBox]
+  let info: [(key: String, value: String)]
+  let link: CGRect?
+  /// Where the frame is drawn.
+  let frame: CGRect
+
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      ForEach(Array(boxes.enumerated()), id: \.offset) { _, b in
+        let isLink = link == b.rect
+        let r = CGRect(x: frame.minX + b.rect.minX * frame.width, y: frame.minY + b.rect.minY * frame.height,
+                       width: b.rect.width * frame.width, height: b.rect.height * frame.height)
+        Rectangle()
+          .strokeBorder(isLink ? Color.blue : Color.green.opacity(0.8), lineWidth: isLink ? 2 : 1)
+          .background(Color.green.opacity(0.06))
+          .frame(width: max(r.width, 2), height: max(r.height, 2))
+          .overlay(alignment: .topLeading) {
+            Text(b.text)
+              .font(.system(size: 9, design: .monospaced))
+              .foregroundStyle(.white)
+              .lineLimit(1)
+              .padding(.horizontal, 2)
+              .background(isLink ? Color.blue.opacity(0.85) : Color.black.opacity(0.7))
+              .fixedSize()
+              .offset(y: -12)
+          }
+          .offset(x: r.minX, y: r.minY)
+      }
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Debug (Option) · \(boxes.count) text boxes").font(.system(size: 11, weight: .semibold))
+        ForEach(Array(info.enumerated()), id: \.offset) { _, row in
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(row.key).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
+            Text(row.value).textSelection(.enabled).lineLimit(3).frame(maxWidth: 420, alignment: .leading)
+          }
+          .font(.system(size: 10.5, design: .monospaced))
+        }
+      }
+      .padding(10)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.82)))
+      .foregroundStyle(.white)
+      .fixedSize()
+      // At the right, below where address bars and title bars usually are.
+      .frame(width: frame.width - 24, alignment: .trailing)
+      .offset(x: frame.minX + 12, y: frame.minY + frame.height * 0.16)
+    }
+  }
+}
+
+/// The page's address on a frame: highlighted in blue under the pointer (a pointing hand), and a click
+/// opens the page in the browser (leaving Playback).
+private struct PageLinkArea: View {
+  let url: URL
+  let open: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    ZStack {
+      Color.clear.contentShape(Rectangle())
+      if hovering { MatchHighlight(tint: (0.25, 0.6, 1)).transition(.opacity) }
+    }
+    // Set on every move: SwiftUI puts the arrow back as the pointer moves, so a cursor pushed once on entry
+    // doesn't stick.
+    .onContinuousHover { phase in
+      switch phase {
+      case .active:
+        if !hovering { withAnimation(.easeOut(duration: 0.12)) { hovering = true } }
+        NSCursor.pointingHand.set()
+      case .ended:
+        withAnimation(.easeOut(duration: 0.12)) { hovering = false }
+        NSCursor.arrow.set()
+      }
+    }
+    .onDisappear { if hovering { NSCursor.arrow.set() } }
+    .onTapGesture(perform: open)
+    .help("Open \(url.absoluteString)")
+  }
+}
+
 private struct MatchHighlight: View {
+  /// Yellow for search matches; blue for a link under the pointer.
+  var tint: (r: Double, g: Double, b: Double) = (1, 1, 0)
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// Seconds per lap. The position is a fraction of the outline's length, so the speed is the same
   /// along long and short edges.
@@ -2105,20 +2251,23 @@ private struct MatchHighlight: View {
 
   private func box(position: Double) -> some View {
     let shape = RoundedRectangle(cornerRadius: 3)
-    return shape.fill(Color.yellow.opacity(0.3))
-      .overlay(shape.strokeBorder(Color.yellow.opacity(0.7), lineWidth: 2))
+    let color = Color(.sRGB, red: tint.r, green: tint.g, blue: tint.b)
+    return shape.fill(color.opacity(0.3))
+      .overlay(shape.strokeBorder(color.opacity(0.7), lineWidth: 2))
       .overlay {
         ZStack {
           ForEach(0..<Self.segments, id: \.self) { i in
-            // Near-white at the head, easing into the outline's yellow toward the tail.
+            // Near-white at the head, easing into the outline's color toward the tail.
             let fade = 1 - Double(i) / Double(Self.segments)
+            let w = 0.6 * fade * fade
             Arc(from: position - Double(i + 1) * Self.segmentLength, length: Self.segmentLength * 1.05)
-              .stroke(Color(red: 1, green: 1, blue: 0.35 + 0.6 * fade * fade).opacity(0.25 + 0.75 * fade),
+              .stroke(Color(red: tint.r + (1 - tint.r) * w, green: tint.g + (1 - tint.g) * w,
+                            blue: max(tint.b, 0.35) + (1 - max(tint.b, 0.35)) * w).opacity(0.25 + 0.75 * fade),
                       style: StrokeStyle(lineWidth: 3, lineCap: .butt))
           }
         }
       }
-      .shadow(color: Color.yellow.opacity(0.6), radius: 3)
+      .shadow(color: color.opacity(0.6), radius: 3)
   }
 
   /// A stretch of the (inset) outline, `from` + `length` as fractions of its length, wrapping past the end.

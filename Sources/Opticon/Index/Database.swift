@@ -986,12 +986,54 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// What's stored about a frame besides its text and context, for Playback's debug view (Option held).
+  func frameDebugInfo(segmentPath: String, frameIndex: Int) -> [(key: String, value: String)] {
+    if let reader { return reader.frameDebugInfo(segmentPath: segmentPath, frameIndex: frameIndex) }
+    return queue.sync {
+      queryOne("""
+        SELECT f.id, f.time, f.ocr_state, f.context_id, f.win_x, f.win_y, f.win_w, f.win_h, d.name, f.input IS NOT NULL,
+               (SELECT count(*) FROM line_spans sp WHERE sp.segment_id = f.segment_id AND f.time BETWEEN sp.start AND sp.end)
+        FROM frames f JOIN segments s ON s.id = f.segment_id LEFT JOIN displays d ON d.id = f.display_id
+        WHERE s.path = ? AND f.frame_index = ?
+        """, [segmentPath, frameIndex]) { st -> [(key: String, value: String)] in
+        let states = [0: "not read yet", 1: "read (accurate)", 2: "read failed", 3: "read (fast, low power)"]
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        var out: [(key: String, value: String)] = [
+          ("frame", "#\(int64(st, 0)) · \(segmentPath) [\(frameIndex)]"),
+          ("time", f.string(from: Date(timeIntervalSince1970: double(st, 1))) + String(format: " (%.3f)", double(st, 1))),
+          ("ocr", states[Int(int64(st, 2))] ?? "state \(int64(st, 2))"),
+          ("text lines", String(int64(st, 10))),
+          ("context", sqlite3_column_type(st, 3) == SQLITE_NULL ? "none" : "#\(int64(st, 3))"),
+        ]
+        if sqlite3_column_type(st, 4) != SQLITE_NULL {
+          out.append(("window", String(format: "x %.3f y %.3f w %.3f h %.3f", double(st, 4), double(st, 5), double(st, 6), double(st, 7))))
+        }
+        if let d = string(st, 8) { out.append(("display", d)) }
+        out.append(("input", int64(st, 9) != 0 ? "recorded" : "none"))
+        return out
+      } ?? []
+    }
+  }
+
+  /// The front window's bounds on the nearest frame of the same recording where it was a full-size window
+  /// (not a download or find bar): where the browser's window is when a frame's front window is a strip.
+  func nearestLargeWindow(segmentPath: String, frameIndex: Int) -> CGRect? {
+    if let reader { return reader.nearestLargeWindow(segmentPath: segmentPath, frameIndex: frameIndex) }
+    return queue.sync {
+      queryOne("""
+        SELECT f.win_x, f.win_y, f.win_w, f.win_h FROM frames f JOIN segments s ON s.id = f.segment_id
+        WHERE s.path = ? AND f.win_h > 0.3 ORDER BY abs(f.frame_index - ?) LIMIT 1
+        """, [segmentPath, frameIndex]) { CGRect(x: double($0, 0), y: double($0, 1), width: double($0, 2), height: double($0, 3)) }
+    }
+  }
+
   /// App, window title and URL recorded for a frame.
   func context(segmentPath: String, frameIndex: Int) -> AppContext? {
     if let reader { return reader.context(segmentPath: segmentPath, frameIndex: frameIndex) }
     return queue.sync {
       queryOne("""
-        SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json, c.document FROM frames f
+        SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json, c.document, f.win_x, f.win_y, f.win_w, f.win_h FROM frames f
         JOIN segments s ON s.id = f.segment_id JOIN contexts c ON c.id = f.context_id
         WHERE s.path = ? AND f.frame_index = ?
         """, [segmentPath, frameIndex]) { st in
@@ -999,6 +1041,9 @@ final class TextDatabase: @unchecked Sendable {
                            document: string(st, 5))
         if let j = string(st, 4)?.data(using: .utf8) {
           c.windows = (try? JSONDecoder().decode([AppContext.VisibleWindow].self, from: j)) ?? []
+        }
+        if sqlite3_column_type(st, 6) != SQLITE_NULL {
+          c.windowFrame = CGRect(x: double(st, 6), y: double(st, 7), width: double(st, 8), height: double(st, 9))
         }
         return c
       }
