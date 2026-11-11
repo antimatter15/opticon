@@ -7,56 +7,20 @@ timestamp build number (`CFBundleVersion`).
 
 Lighter on the battery, speakers with names, and a recorder that says when something is wrong.
 
-### Battery and performance
-
-- **Battery optimization** (Settings › General, and setup): Full quality, Balanced or Battery optimized. On
-  battery, text is read as usual, the quick way (redone on power), or not until there's power.
-- A frame you stop on in Playback is read in full on demand, whatever the power.
-- The privacy checks cost about half as much: the running apps are listed once, and only Finder's and the
-  browsers' windows are looked at.
-- Playback opens faster (the recordings list is kept between opens) and scrubs back over recent frames
-  without decoding them again; it asks the index for changes only when something was written.
-
-### Recording
-
-- **Problems are shown:** the menu bar icon and menu say "Not recording" and why when the screen can't be
-  captured, frames can't be saved, or capture stops responding.
-- Recording and captions pause with under 1 GB free on the recordings' disk, and resume at 1.2 GB.
-- Each frame keeps the time zone it was captured in. Playback adds the time there, e.g. "(3:00 PM in New York)",
-  when it differs from where you are now.
-- Mouse clicks, movement and scrolling are always recorded (the setting is gone).
-- Opticon's own windows are never captured.
-
-### Transcripts and speakers
-
-- **Name speakers:** click a line's name in the transcript. Other lines in the same voice take the name, and
-  voices named within two weeks suggest theirs.
-- **Refine Transcript:** an agent cleans up the text from what was on screen, names the speakers and writes
-  a summary. Refined text is what search finds; what was first heard is kept.
-- Captions and transcript lines are colored by speaker; consecutive lines by one speaker show as one.
-
-### Playback
-
-- The page's address on a browser frame is clickable. Holding Option shows what was read and stored for the frame.
-- **Delete the oldest recordings** with a slider that says the range removed and the space freed; the menu
-  offers it when the disk is nearly full.
-- Copy Video shows its progress and can be cancelled with Esc; Esc also clears a clip range.
-- Agent answers show lists and headings. Indexing shows a count of frames pending.
-- Opens without a zoom and without making Opticon the active app.
+- **Battery optimization** (Settings › General): on battery, text is read as usual, the quick way, or not
+  until there's power. The privacy checks cost about half as much.
+- **Problems are shown:** the menu bar says "Not recording" and why. Recording pauses when the disk is
+  almost full, and setup says whether the disk has room.
+- **Name speakers** by clicking a line's name in the transcript; the same voice takes the name on other lines
+  and other days. **Refine Transcript** has an agent clean up the text, name the speakers and summarize.
+- **Delete the oldest recordings** with a slider that says the space freed.
+- Frames keep their time zone; Playback adds the time there, e.g. "(3:00 PM in New York)", when it differs.
+- Playback: the page's address on a browser frame is clickable; Copy Video shows progress and can be
+  cancelled; opens faster, without a zoom.
+- Settings › Storage: a chart of the last 30 days.
+- A browser window opened beside a private one is checked before anything is recorded. Opticon's own
+  windows are never captured.
 - Fixed: opening a bookmark sometimes didn't show its frame; dragging the timeline across midnight jumped.
-
-### Privacy
-
-- A browser window opened while another private window was already open is checked before anything is recorded.
-
-### Setup and Settings
-
-- Setup says whether the disk has room for what the retention setting keeps.
-- Settings › Storage: a "Last 30 days" chart of recordings, raw audio and the index, with the daily average.
-
-### Other
-
-- Quitting no longer starts queued agent tasks; the Claude Desktop connector's search tool says how it matches.
 
 ## 0.4.4 — 2026-11-10
 
