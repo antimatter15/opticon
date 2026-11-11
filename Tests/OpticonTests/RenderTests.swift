@@ -23,7 +23,7 @@ final class RenderTests: XCTestCase {
     defer { Settings.shared.excludedFolders = savedFolders }
     Settings.shared.excludedFolders = [NSHomeDirectory() + "/Documents/Taxes"]
     for step in SetupStep.allCases {
-      let view = OnboardingView(settings: Settings.shared, perms: perms, incognito: incognito, finish: { _ in }, step: step, restoresProgress: false)
+      let view = OnboardingView(settings: Settings.shared, perms: perms, finish: { _ in }, step: step, restoresProgress: false)
       try snapshot(view, size: NSSize(width: 760, height: 520), to: out.appendingPathComponent("onboarding-\(step.rawValue).png"))
     }
     let ctl = RecordingController()
@@ -291,7 +291,7 @@ final class RenderTests: XCTestCase {
     defer { Settings.shared.onboardingStep = saved }
     Settings.shared.onboardingStep = SetupStep.screen.rawValue   // quit while on Permissions
     let incognito = IncognitoMonitor()
-    let view = OnboardingView(settings: Settings.shared, perms: PermissionState(incognito: incognito), incognito: incognito,
+    let view = OnboardingView(settings: Settings.shared, perms: PermissionState(incognito: incognito),
                               finish: { _ in })                    // restoresProgress defaults to true
     try snapshot(view, size: NSSize(width: 760, height: 520), to: out.appendingPathComponent("wizard-resumed.png"))
   }

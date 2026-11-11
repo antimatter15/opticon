@@ -21,7 +21,7 @@ final class IndexerBox: @unchecked Sendable {
   /// (and are redone at full quality later) while the backlog waits.
   var mode: OCRMode {
     guard lock.withLock({ enabled }) else { return .off }
-    if ProcessInfo.processInfo.isLowPowerModeEnabled || TextIndexer.onBattery { return .fast }
+    if ProcessInfo.processInfo.isLowPowerModeEnabled || PowerSource.isOnBattery() { return .fast }
     return .accurate
   }
 }
@@ -32,13 +32,12 @@ final class IndexStatus: ObservableObject {
   @Published var frames = 0
   @Published var pending = 0
   @Published var fast = 0
-  @Published var texts = 0
 
   weak var indexer: TextIndexer?
   private var timer: Timer?
 
   func startPolling() {
-    refresh()
+    refreshCounts()
     guard timer == nil else { return }
     let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshCounts() }
@@ -52,19 +51,14 @@ final class IndexStatus: ObservableObject {
     timer = nil
   }
 
-  func refresh() {
-    refreshCounts()
-  }
-
   private func refreshCounts() {
     guard let db = indexer?.db else { return }
     Task.detached(priority: .utility) {
-      let s = db.stats()
+      let s = db.stats(includingLines: false)
       await MainActor.run {
         self.frames = s.frames
         self.pending = s.pending
         self.fast = s.fast
-        self.texts = s.lines
       }
     }
   }

@@ -113,16 +113,11 @@ final class SpeakerDiarizer: @unchecked Sendable {
 
   var isAvailable: Bool { loadedModels() != nil }
 
-  /// The speakers in a chunk of 16 kHz mono audio, or nil if the models aren't available.
-  func diarize(_ samples: [Float]) -> Result? { analyze(samples).map { Self.combine($0) } }
-
   /// What the models found in a chunk, before its speakers are joined (`combine`).
   struct Analysis {
     /// Samples in the chunk, and where each 10 s window starts.
     var samples: Int
     var starts: [Int]
-    /// Per window, per frame: which local speakers (0…2) are talking.
-    var segmentation: [[[Int]]]
     var locals: [Local]
     /// Speech of a local speaker too short for an embedding of its own (between pauses): it goes with
     /// the nearest embedded part of the same local speaker.
@@ -142,27 +137,25 @@ final class SpeakerDiarizer: @unchecked Sendable {
 
   /// Segmentation and embeddings for a chunk of 16 kHz mono audio (the costly part), or nil if the
   /// models aren't available. Local speakers need `minFrames` frames alone for an embedding.
-  func analyze(_ samples: [Float], minFrames: Int = SpeakerDiarizer.minFrames,
-               splitAtPause: Int = SpeakerDiarizer.splitAtPause) -> Analysis? {
+  func analyze(_ samples: [Float]) -> Analysis? {
+    let minFrames = Self.minFrames, splitAtPause = Self.splitAtPause
     guard let m = loadedModels() else { return nil }
     return work.withLock { () -> Analysis? in
       // About one bit of noise: runs of exact digital silence (common in system audio) would break the
       // features' normalization, which divides by their spread.
       var rng = SystemRandomNumberGenerator()
       let audio = samples.map { $0 + Float(Int16(truncatingIfNeeded: rng.next() as UInt64)) / (32768 * 32768) }
-      guard !audio.isEmpty else { return Analysis(samples: 0, starts: [], segmentation: [], locals: [], fragments: []) }
+      guard !audio.isEmpty else { return Analysis(samples: 0, starts: [], locals: [], fragments: []) }
       var starts = [0]
       while starts.last! + Self.windowSamples < audio.count {
         starts.append(min(starts.last! + Self.stepSamples, audio.count - Self.windowSamples))
       }
-      var segmentation: [[[Int]]] = []
       var locals: [Local] = [], fragments: [Local] = []
       do {
         for (w, start) in starts.enumerated() {
           // Core ML's outputs are autoreleased: free each window's now (the caller's queue may not drain).
           try autoreleasepool {
             let act = try segment(m.segmentation, audio, at: start)
-            segmentation.append(act)
             let fbank = LazyFeatures { try self.features(m.fbank, audio, at: start) }
             for k in 0..<3 {
               let talking = act.map { $0.contains(k) }
@@ -194,7 +187,7 @@ final class SpeakerDiarizer: @unchecked Sendable {
         NSLog("Opticon: speaker diarization failed (\(error))")
         return nil
       }
-      return Analysis(samples: audio.count, starts: starts, segmentation: segmentation, locals: locals, fragments: fragments)
+      return Analysis(samples: audio.count, starts: starts, locals: locals, fragments: fragments)
     }
   }
 
@@ -218,8 +211,9 @@ final class SpeakerDiarizer: @unchecked Sendable {
 
   /// The chunk's speakers: local speakers joined across windows when their voices are alike (average
   /// linkage at `threshold`; never two of the same window), and when each was heard.
-  static func combine(_ a: Analysis, threshold: Float = SpeakerDiarizer.sameSpeaker,
-                      partThreshold: Float = SpeakerDiarizer.samePartSpeaker) -> Result {
+  static func combine(_ a: Analysis) -> Result {
+    let partThreshold: Float = SpeakerDiarizer.samePartSpeaker
+    let threshold: Float = SpeakerDiarizer.sameSpeaker
     // First, each local speaker's parts whose voices are alike (`partThreshold`) become one.
     var locals: [Local] = []
     for key in Set(a.locals.map { [$0.window, $0.speaker] }).sorted(by: { $0.lexicographicallyPrecedes($1) }) {
@@ -289,7 +283,7 @@ final class SpeakerDiarizer: @unchecked Sendable {
       } else {
         p.update(from: src.baseAddress! + start, count: n)
         if n < Self.windowSamples {
-          // Past the end: faint noise rather than exact zeros (see `diarize`).
+          // Past the end: faint noise rather than exact zeros (see `analyze`).
           for i in n..<Self.windowSamples { p[i] = Float.random(in: -1...1) / 32768 }
         }
       }
@@ -407,17 +401,27 @@ final class SpeakerDiarizer: @unchecked Sendable {
 
   /// Buffers (any format) as one stream of 16 kHz mono samples.
   static func mono16k(_ buffers: [AVAudioPCMBuffer]) -> [Float] {
-    guard let first = buffers.first,
-      let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
-      let converter = AVAudioConverter(from: first.format, to: target)
+    guard let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false)
     else { return [] }
-    converter.downmix = true
     var out: [Float] = []
+    for buf in convert(buffers, to: target) {
+      if let p = buf.floatChannelData?[0] { out.append(contentsOf: UnsafeBufferPointer(start: p, count: Int(buf.frameLength))) }
+    }
+    return out
+  }
+
+  /// Buffers (any format) converted to `format`.
+  static func convert(_ buffers: [AVAudioPCMBuffer], to format: AVAudioFormat) -> [AVAudioPCMBuffer] {
+    guard let first = buffers.first else { return [] }
+    if first.format == format { return buffers }
+    guard let converter = AVAudioConverter(from: first.format, to: format) else { return [] }
+    converter.downmix = true
+    var out: [AVAudioPCMBuffer] = []
     var queue = buffers[...]
-    let ratio = sampleRate / first.format.sampleRate
+    let ratio = format.sampleRate / first.format.sampleRate
     while true {
       let capacity = AVAudioFrameCount(Double(queue.first?.frameLength ?? 4096) * ratio) + 1024
-      guard let buf = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { break }
+      guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { break }
       var err: NSError?
       let status = converter.convert(to: buf, error: &err) { _, inputStatus in
         guard let next = queue.popFirst() else {
@@ -427,9 +431,7 @@ final class SpeakerDiarizer: @unchecked Sendable {
         inputStatus.pointee = .haveData
         return next
       }
-      if let p = buf.floatChannelData?[0], buf.frameLength > 0 {
-        out.append(contentsOf: UnsafeBufferPointer(start: p, count: Int(buf.frameLength)))
-      }
+      if buf.frameLength > 0 { out.append(buf) }
       if status == .endOfStream || status == .error || (status == .inputRanDry && queue.isEmpty) { break }
     }
     return out

@@ -19,7 +19,14 @@ final class BookmarksModel: ObservableObject {
     }
   }
   @Published var selection: Set<Int64> = []
-  @Published private(set) var images: [Int64: CGImage] = [:]
+  /// Each bookmark's picture, once made. (Not published: each tile keeps its own, so one arriving
+  /// doesn't lay the whole grid out again.)
+  private var images: [Int64: CGImage] = [:]
+  /// Pictures being made right now, and tiles waiting their turn: every tile asks at once when the
+  /// grid appears, and each needs a whole frame decoded.
+  private var decoding = 0
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+  private static let maxDecoding = 2
   /// Anchor for ⇧-click range selection.
   private var anchor: Int64?
 
@@ -48,13 +55,37 @@ final class BookmarksModel: ObservableObject {
   /// The bookmarked region, cropped from its frame (cached).
   func image(for b: TextDatabase.Bookmark) async -> CGImage? {
     if let img = images[b.id] { return img }
-    guard let frame = await decoder.image(url: folder.appendingPathComponent(b.segmentPath), index: b.frameIndex) else { return nil }
-    let w = CGFloat(frame.width), h = CGFloat(frame.height)
-    let px = CGRect(x: b.region.minX * w, y: b.region.minY * h, width: b.region.width * w, height: b.region.height * h)
-      .integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
-    guard let crop = frame.cropping(to: px) else { return nil }
-    images[b.id] = crop
-    return crop
+    // A couple at a time, in the order asked (the top of the grid first).
+    if decoding >= Self.maxDecoding {
+      await withCheckedContinuation { waiting.append($0) }
+    } else {
+      decoding += 1
+    }
+    defer {
+      // Hand the turn to the next one waiting, if any.
+      if waiting.isEmpty { decoding -= 1 } else { waiting.removeFirst().resume() }
+    }
+    if let img = images[b.id] { return img }
+    guard !Task.isCancelled,
+      let frame = await decoder.image(url: folder.appendingPathComponent(b.segmentPath), index: b.frameIndex)
+    else { return nil }
+    guard let crop = frame.cropping(toNormalized: b.region) else { return nil }
+    // A copy of just the region: a crop shares the whole frame's pixels, and would keep every
+    // bookmark's full frame in memory.
+    let own = Self.copy(crop) ?? crop
+    images[b.id] = own
+    return own
+  }
+
+  private static func copy(_ image: CGImage) -> CGImage? {
+    guard image.width > 0, image.height > 0,
+      let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    else { return nil }
+    ctx.interpolationQuality = .none
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    return ctx.makeImage()
   }
 
   // MARK: Selection

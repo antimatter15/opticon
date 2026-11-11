@@ -160,7 +160,7 @@ final class ModernSpeech: @unchecked Sendable {
     let analyzer = SpeechAnalyzer(modules: [module], options: .init(priority: .utility, modelRetention: .processLifetime))
     guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module], considering: buffers[0].format)
     else { return [] }
-    let audio = convert(buffers, to: format)
+    let audio = SpeakerDiarizer.convert(buffers, to: format)
     let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
     for b in audio { input.yield(AnalyzerInput(buffer: b)) }
     input.finish()
@@ -203,33 +203,6 @@ final class ModernSpeech: @unchecked Sendable {
         }
         startsWord = piece.last?.isWhitespace == true
       }
-    }
-    return out
-  }
-
-  /// Buffers (any format) in `format`, the analyzer's.
-  private static func convert(_ buffers: [AVAudioPCMBuffer], to format: AVAudioFormat) -> [AVAudioPCMBuffer] {
-    guard let first = buffers.first else { return [] }
-    if first.format == format { return buffers }
-    guard let converter = AVAudioConverter(from: first.format, to: format) else { return [] }
-    converter.downmix = true
-    var out: [AVAudioPCMBuffer] = []
-    var queue = buffers[...]
-    let ratio = format.sampleRate / first.format.sampleRate
-    while true {
-      let capacity = AVAudioFrameCount(Double(queue.first?.frameLength ?? 4096) * ratio) + 1024
-      guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { break }
-      var err: NSError?
-      let status = converter.convert(to: buf, error: &err) { _, inputStatus in
-        guard let next = queue.popFirst() else {
-          inputStatus.pointee = .endOfStream
-          return nil
-        }
-        inputStatus.pointee = .haveData
-        return next
-      }
-      if buf.frameLength > 0 { out.append(buf) }
-      if status == .endOfStream || status == .error || (status == .inputRanDry && queue.isEmpty) { break }
     }
     return out
   }

@@ -19,11 +19,8 @@ final class UpdateController: NSObject, SPUUserDriver {
     case ready(String)
   }
 
-  private(set) var state = State.idle {
-    didSet { if state != oldValue { onChange?() } }
-  }
-  /// Called on the main thread when `state` changes (the status item updates its menu).
-  var onChange: (() -> Void)?
+  /// (The status item reads it each time its menu opens.)
+  private(set) var state = State.idle
 
   private var updater: SPUUpdater?
   /// The menu's "Restart to Update" was picked: say yes to installing at the next step.

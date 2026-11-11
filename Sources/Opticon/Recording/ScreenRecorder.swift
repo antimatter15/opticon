@@ -65,6 +65,12 @@ final class ScreenRecorder {
   private(set) var isRunning = false
   private var timer: Timer?
   private var captureInFlight = false
+  /// When the capture in flight began, and which one it is: one that never returns (the capture
+  /// service stuck after a display change or wake) is given up on, so recording doesn't stop for good.
+  private var captureStartedAt = Date.distantPast
+  private var captureGeneration = 0
+  private(set) var captureIsStuck = false
+  private static let captureTimeout: TimeInterval = 20
 
   private var cachedContent: SCShareableContent?
   private var contentFetchedAt: Date = .distantPast
@@ -118,8 +124,6 @@ final class ScreenRecorder {
 
   private func finishSegment() { sink.finish() }
 
-  var activeSegmentURLs: [URL] { sink.activeSegmentURLs }
-
   /// Blocks until the current segment is written. Used at app termination.
   func finishSegmentSync() { sink.finishSync() }
 
@@ -134,7 +138,17 @@ final class ScreenRecorder {
   }
 
   private func tick() {
-    guard isRunning, !captureInFlight else { return }
+    guard isRunning else { return }
+    if captureInFlight {
+      guard Date().timeIntervalSince(captureStartedAt) > Self.captureTimeout else { return }
+      // Abandon it (whatever it returns later is dropped) and try again with a fresh window list.
+      NSLog("Opticon: a capture didn't return in \(Int(Self.captureTimeout)) s; trying again")
+      captureGeneration += 1
+      captureInFlight = false
+      captureIsStuck = true
+      contentFetchedAt = .distantPast
+      onError("screen capture isn't responding")
+    }
     guard CGPreflightScreenCaptureAccess() else {
       onError("Screen Recording permission is missing")
       return
@@ -146,13 +160,16 @@ final class ScreenRecorder {
       return
     }
     captureInFlight = true
+    captureStartedAt = Date()
+    let generation = captureGeneration
     Task { [weak self] in
-      await self?.capture()
-      self?.captureInFlight = false
+      await self?.capture(generation)
+      guard let self, self.captureGeneration == generation else { return }
+      self.captureInFlight = false
     }
   }
 
-  private func capture() async {
+  private func capture(_ generation: Int) async {
     let capturedAt = Date()
     do {
       var content = try await shareableContent()
@@ -283,38 +300,33 @@ final class ScreenRecorder {
       }
       // The front window's bounds, in the frame's coordinates (normalized, top-left origin) like text
       // positions; a window on another display ends up outside 0–1.
-      if let r = snapshot?.context.windowFrame {
-        let d = CGDisplayBounds(display.displayID)
-        snapshot?.context.windowFrame = d.width > 0 && d.height > 0
-          ? CGRect(x: (r.minX - d.minX) / d.width, y: (r.minY - d.minY) / d.height,
-                   width: r.width / d.width, height: r.height / d.height)
-          : nil
+      let bounds = CGDisplayBounds(display.displayID)
+      // (nil for a display that reports no size)
+      func inFrame(_ r: CGRect) -> CGRect? {
+        bounds.width > 0 && bounds.height > 0 ? AXTextReader.normalize(r, in: bounds) : nil
       }
+      if let r = snapshot?.context.windowFrame { snapshot?.context.windowFrame = inFrame(r) }
       // The focused window is on another display (the pointer is being used on this one): the frame
       // shows something else, so it's labelled with what's in front here instead. No URL or document:
       // those were the focused window's.
       if let r = snapshot?.context.windowFrame, !CGRect(x: 0, y: 0, width: 1, height: 1).contains(CGPoint(x: r.midX, y: r.midY)) {
-        let d = CGDisplayBounds(display.displayID)
-        let shown = DisplayChoice.frontWindow(on: d, excluding: hiddenPIDs.union([ownPID]))
+        let shown = DisplayChoice.frontWindow(on: bounds, excluding: hiddenPIDs.union([ownPID]))
         let app = shown.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
         snapshot?.context.app = app?.localizedName
         snapshot?.context.bundleID = app?.bundleIdentifier
         snapshot?.context.window = shown.map(\.title).flatMap { $0.isEmpty ? nil : $0 }
         snapshot?.context.url = nil
         snapshot?.context.document = nil
-        snapshot?.context.windowFrame = shown.flatMap { w in
-          d.width > 0 && d.height > 0
-            ? CGRect(x: (w.frame.minX - d.minX) / d.width, y: (w.frame.minY - d.minY) / d.height,
-                     width: w.frame.width / d.width, height: w.frame.height / d.height) : nil
-        }
+        snapshot?.context.windowFrame = shown.flatMap { inFrame($0.frame) }
       }
       let context = snapshot?.context
 
       // State may have changed while we were capturing (paused, incognito window opened).
-      guard isRunning, gate() else {
+      guard isRunning, generation == captureGeneration, gate() else {
         input.discard()
         return
       }
+      captureIsStuck = false
       let inputJSON = takeInput(upTo: capturedAt.timeIntervalSince1970, display: display.displayID,
                                 frameSize: CGSize(width: size.width, height: size.height),
                                 hiddenPIDs: hiddenPIDs, hiddenWindows: blockedWindows)
@@ -323,9 +335,10 @@ final class ScreenRecorder {
                   input: inputJSON, display: DisplayInfo(display.displayID))
       onError(nil)
     } catch {
+      guard generation == captureGeneration else { return }
       NSLog("Opticon: capture failed: \(error.localizedDescription)")
       contentFetchedAt = .distantPast
-      onError("Capture failed: \(error.localizedDescription)")
+      onError("the screen can't be captured (\(error.localizedDescription))")
     }
   }
 
@@ -352,15 +365,7 @@ final class ScreenRecorder {
   /// On-screen bounds (global, top-left origin) of windows owned by `pids` or listed in `ids`.
   private static func windowRects(pids: Set<pid_t>, ids: Set<CGWindowID>) -> [CGRect] {
     guard !pids.isEmpty || !ids.isEmpty else { return [] }
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    return list.compactMap { w in
-      let pid = w[kCGWindowOwnerPID as String] as? pid_t ?? -1
-      let id = w[kCGWindowNumber as String] as? CGWindowID ?? 0
-      guard pids.contains(pid) || ids.contains(id),
-        let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b)
-      else { return nil }
-      return r
-    }
+    return ScreenWindows.list().filter { pids.contains($0.pid) || ids.contains($0.id) }.map(\.frame)
   }
 
   /// One of Opticon's own windows is on screen (not its menu bar item).
@@ -370,10 +375,7 @@ final class ScreenRecorder {
 
   /// Processes with a normal window on screen.
   private static func onScreenPIDs() -> Set<pid_t> {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    return Set(list.compactMap { w in
-      (w[kCGWindowLayer as String] as? Int) == 0 ? w[kCGWindowOwnerPID as String] as? pid_t : nil
-    })
+    Set(ScreenWindows.list().filter { $0.layer == 0 }.map(\.pid))
   }
 
   /// Takes one small screenshot and throws it away. Granting Screen Recording in System Settings isn't
@@ -452,10 +454,12 @@ final class SegmentSink: @unchecked Sendable {
   struct FrameInfo: Sendable {
     var context: AppContext?
     var axText: [AXTextItem]
-    /// Mouse input since the previous frame (JSON), if recorded.
+    /// Mouse input since the previous frame (JSON).
     var input: String?
     /// The display it was captured from.
     var display: DisplayInfo?
+    /// The frame's text, when the pre-save step already read it (redaction).
+    var ocr: [TextDatabase.TextBox]?
   }
 
   /// Called on the encode queue after each frame is written: image, segment URL, segment start,
@@ -472,19 +476,17 @@ final class SegmentSink: @unchecked Sendable {
   }
 
   typealias Prepare = (CGImage, AppContext?, [AXTextItem]) -> Prepared
-  typealias FramePrepared = (CGImage, URL, Date, Int, Date, FrameInfo, [TextDatabase.TextBox]?) -> Void
+
+  /// Called on the encode queue after each frame handed over: whether it was written, and the folder
+  /// it was for (a segment that can't be created or added to: disk full, the volume gone).
+  var onSaved: ((Bool, URL) -> Void)?
 
   /// Runs on the encode queue before a frame is written (set while redaction is on).
   private var prepare: Prepare?
-  /// Called after each frame is written with the text read during `prepare`, if any.
-  private var onFramePrepared: FramePrepared?
 
   /// Sets (or clears) the pre-save step. Applied on the encode queue, between frames.
-  func setPrepare(_ prepare: Prepare?, onFramePrepared: FramePrepared?) {
-    queue.async { [self] in
-      self.prepare = prepare
-      self.onFramePrepared = onFramePrepared
-    }
+  func setPrepare(_ prepare: Prepare?) {
+    queue.async { [self] in self.prepare = prepare }
   }
 
   /// Frames handed over but not yet written. Capturing faster than frames can be prepared (slow
@@ -523,12 +525,12 @@ final class SegmentSink: @unchecked Sendable {
       if let w = writers[key], w.append(image) {
         lastAppend[key] = capturedAt
         newest.withLock { $0 = image }
-        if let onFramePrepared {
-          onFramePrepared(image, w.url, w.startedAt, w.frameCount - 1, capturedAt,
-                          FrameInfo(context: context, axText: axText, input: input, display: display), p.ocr)
-        } else {
-          onFrame?(image, w.url, w.startedAt, w.frameCount - 1, capturedAt, FrameInfo(context: context, axText: axText, input: input, display: display))
-        }
+        onFrame?(image, w.url, w.startedAt, w.frameCount - 1, capturedAt,
+                 FrameInfo(context: context, axText: axText, input: input, display: display, ocr: p.ocr))
+        onSaved?(true, folder)
+      } else {
+        if writers[key] != nil { NSLog("Opticon: could not add a frame to \(writers[key]!.url.path)") }
+        onSaved?(false, folder)
       }
     }
   }

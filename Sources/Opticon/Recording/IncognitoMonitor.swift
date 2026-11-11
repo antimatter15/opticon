@@ -34,7 +34,11 @@ final class IncognitoMonitor: ObservableObject {
   @Published private(set) var missingPermission: String?
   /// The private windows while `status == .incognitoOpen`; nil if one couldn't be located (then it
   /// counts as visible: fail closed).
-  private(set) var privateWindowIDs: Set<CGWindowID>?
+  private(set) var privateWindowIDs: Set<CGWindowID>? = []
+  /// A browser's windows have changed since they were last checked (a check is on its way): no frame
+  /// until it's done, whatever the status. With a private window already open (and hidden), a new
+  /// window doesn't change the status, but it may be another private one.
+  private(set) var hasUncheckedWindows = false
 
   /// A private window can be seen right now: on screen and not entirely covered by other windows.
   /// Recording pauses only then (a covered, minimized or other-Space one is left out of the frame).
@@ -92,16 +96,12 @@ final class IncognitoMonitor: ObservableObject {
     timer = nil
     for t in workspaceTokens { NSWorkspace.shared.notificationCenter.removeObserver(t) }
     workspaceTokens.removeAll()
-    for (_, o) in observers {
-      CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
-    }
+    observers.values.forEach(Self.detach)
     observers.removeAll()
     status = .clear
+    privateWindowIDs = []
+    hasUncheckedWindows = false
   }
-
-  /// Kept for callers.
-  @discardableResult
-  func refreshIfStale(maxAge: TimeInterval = 0.5) -> Status { refresh() }
 
   /// Non-blocking. Returns the status to use right now; starts a background check when the
   /// browsers' windows changed (or when forced by a notification).
@@ -110,21 +110,24 @@ final class IncognitoMonitor: ObservableObject {
     let browsers = runningBrowsers()
     guard !browsers.isEmpty else {
       checkedFingerprint = nil
+      hasUncheckedWindows = false
       set(.clear, browser: nil)
       return status
     }
     let fingerprint = windowFingerprint(pids: Set(browsers.map(\.pid)))
+    let unchecked = fingerprint != checkedFingerprint
+    hasUncheckedWindows = unchecked
 
     if let started = checkStartedAt {
       if Date().timeIntervalSince(started) > Self.answerTimeout { set(.unresponsive, browser: nil) }
-      if force || fingerprint != checkedFingerprint { recheckRequested = true }
+      if force || unchecked { recheckRequested = true }
       // Windows changed while the check was running: the new ones aren't covered by it.
-      if fingerprint != checkedFingerprint, status == .clear { set(.checking, browser: nil) }
+      if unchecked, status == .clear { set(.checking, browser: nil) }
       return status
     }
-    guard force || fingerprint != checkedFingerprint else { return status }
+    guard force || unchecked else { return status }
     // Unchecked windows: don't record until we know what they are.
-    if fingerprint != checkedFingerprint, status == .clear { set(.checking, browser: nil) }
+    if unchecked, status == .clear { set(.checking, browser: nil) }
     check(browsers, fingerprint: fingerprint)
     return status
   }
@@ -139,6 +142,8 @@ final class IncognitoMonitor: ObservableObject {
         MainActor.assumeIsolated { [weak self] in
           guard let self else { return }
           self.checkStartedAt = nil
+          // What was checked is known now; if the windows changed meanwhile, the re-check below says so.
+          self.hasUncheckedWindows = false
           switch result {
           case .clear:
             self.set(.clear, browser: nil)
@@ -182,6 +187,8 @@ final class IncognitoMonitor: ObservableObject {
   private static let maxUnreadableRetries = 6
 
   private func set(_ s: Status, browser: String?) {
+    // The private windows are only known (and left out of frames) while one is open.
+    if s != .incognitoOpen, privateWindowIDs != [] { privateWindowIDs = [] }
     if status != s { status = s }
     if privateBrowser != browser { privateBrowser = browser }
     if s != .needsPermission, missingPermission != nil { missingPermission = nil }
@@ -194,7 +201,7 @@ final class IncognitoMonitor: ObservableObject {
     guard AXIsProcessTrusted() else { return }
     let pids = Set(runningBrowsers().map(\.pid))
     for (pid, o) in observers where !pids.contains(pid) {
-      CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+      Self.detach(o)
       observers[pid] = nil
     }
     for pid in pids where observers[pid] == nil {
@@ -210,6 +217,10 @@ final class IncognitoMonitor: ObservableObject {
       CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
       observers[pid] = observer
     }
+  }
+
+  private static func detach(_ observer: AXObserver) {
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
   }
 
   private var coalesceScheduled = false
@@ -273,22 +284,8 @@ final class IncognitoMonitor: ObservableObject {
     return ids.filter { id in windowOwners[id].map { $0.normal && pids.contains($0.pid) } ?? false }.sorted()
   }
 
-  var isChromeRunning: Bool {
-    NSWorkspace.shared.runningApplications.contains { Self.chromeBundleIDs.contains($0.bundleIdentifier ?? "") }
-  }
-
   static var isChromeInstalled: Bool {
     chromeBundleIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
-  }
-
-  /// Triggers the macOS "Opticon wants to control Google Chrome" prompt (only used as a fallback
-  /// when Accessibility is off). Returns true when access is granted.
-  func requestPermission() async -> Bool {
-    let ids = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier).filter { Self.chromeBundleIDs.contains($0) }
-    guard !ids.isEmpty else { return false }
-    let results = await Task.detached { ids.map { ChromeQuery.permission(for: $0, askUser: true) } }.value
-    refresh(force: true)
-    return results.allSatisfy { $0 == noErr }
   }
 
   /// Whether Chrome automation is allowed, without blocking: nil if Chrome isn't running or the
@@ -446,6 +443,8 @@ final class ChromeQuery: @unchecked Sendable {
     }
   }
 
+  /// Whether Opticon may send Apple Events to an app. `askUser` shows the system prompt (blocks until
+  /// it's answered, so call it off the main thread).
   static func permission(for bundleID: String, askUser: Bool) -> OSStatus {
     let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
     guard let desc = target.aeDesc else { return OSStatus(procNotFound) }
@@ -495,6 +494,38 @@ final class ChromeQuery: @unchecked Sendable {
   }
 }
 
+/// Runs slow checks (Accessibility, Apple Events: an unresponsive app can hang them) one at a time on
+/// a queue of its own, without ever keeping the caller waiting long.
+final class BoundedWorker: @unchecked Sendable {
+  private let queue: DispatchQueue
+  private let lock = NSLock()
+  private var busy = false
+
+  init(label: String, qos: DispatchQoS) { queue = DispatchQueue(label: label, qos: qos) }
+
+  /// `work`'s result; `ifLate` if it takes longer than `timeout` (it carries on, and can't be
+  /// cancelled); `ifBusy`, at once, if an earlier one is still running (nothing queues up behind it).
+  func run<T>(timeout: TimeInterval, ifBusy: T, ifLate: T, _ work: @escaping () -> T) async -> T {
+    let start = lock.withLock { () -> Bool in
+      guard !busy else { return false }
+      busy = true
+      return true
+    }
+    guard start else { return ifBusy }
+    return await withCheckedContinuation { (c: CheckedContinuation<T, Never>) in
+      let once = OnceFlag()
+      queue.async { [self] in
+        let result = work()
+        lock.withLock { busy = false }
+        if once.claim() { c.resume(returning: result) }
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+        if once.claim() { c.resume(returning: ifLate) }
+      }
+    }
+  }
+}
+
 /// Lets exactly one of several racing callbacks win.
 final class OnceFlag: @unchecked Sendable {
   private let lock = NSLock()
@@ -541,19 +572,19 @@ enum PhotosSensitiveDetector {
   static func selectedSidebarItem(pid: pid_t) -> String? {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
-    for window in elements(app, kAXWindowsAttribute) {
+    for window in AX.elements(app, kAXWindowsAttribute) {
       // The sidebar is the window's outline; breadth-first, shallow.
       var queue: [(AXUIElement, Int)] = [(window, 0)]
       var seen = 0
       while !queue.isEmpty, seen < 400 {
         let (el, depth) = queue.removeFirst()
         seen += 1
-        if (value(el, kAXRoleAttribute) as? String) == "AXOutline" {
-          for row in elements(el, kAXSelectedRowsAttribute) {
+        if (AX.value(el, kAXRoleAttribute) as? String) == "AXOutline" {
+          for row in AX.elements(el, kAXSelectedRowsAttribute) {
             if let t = rowTitle(row) { return t }
           }
         }
-        if depth < 8 { queue += elements(el, kAXChildrenAttribute).map { ($0, depth + 1) } }
+        if depth < 8 { queue += AX.elements(el, kAXChildrenAttribute).map { ($0, depth + 1) } }
       }
     }
     return nil
@@ -564,70 +595,43 @@ enum PhotosSensitiveDetector {
     while !queue.isEmpty {
       let (el, d) = queue.removeFirst()
       for key in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-        if let s = value(el, key) as? String, !s.isEmpty { return s }
+        if let s = AX.value(el, key) as? String, !s.isEmpty { return s }
       }
-      if d < 3 { queue += elements(el, kAXChildrenAttribute).map { ($0, d + 1) } }
+      if d < 3 { queue += AX.elements(el, kAXChildrenAttribute).map { ($0, d + 1) } }
     }
     return nil
-  }
-
-  private static func value(_ el: AXUIElement, _ name: String) -> AnyObject? {
-    var v: AnyObject?
-    return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
-  }
-
-  private static func elements(_ el: AXUIElement, _ name: String) -> [AXUIElement] {
-    (value(el, name) as? [AXUIElement]) ?? []
   }
 }
 
 /// Decides, right before each capture, whether Photos must be left out of the frame.
 final class PhotosGuard: @unchecked Sendable {
-  private let queue = DispatchQueue(label: "opticon.photos-guard", qos: .userInitiated)
-  private let lock = NSLock()
-  private var busy = false
+  private let worker = BoundedWorker(label: "opticon.photos-guard", qos: .userInitiated)
 
   /// True when Photos is on screen showing Hidden or Recently Deleted, or when that can't be
   /// ruled out in time (fail safe).
-  func shouldHidePhotos(timeout: TimeInterval = 0.4) async -> Bool {
+  func shouldHidePhotos() async -> Bool {
+    let timeout: TimeInterval = 0.4
     guard let photos = NSRunningApplication.runningApplications(withBundleIdentifier: PhotosSensitiveDetector.bundleID).first
     else { return false }
     let pid = photos.processIdentifier
     let titles = Self.onScreenWindowTitles(pid: pid)
     guard !titles.isEmpty else { return false }  // no Photos window visible
-    let start = lock.withLock { () -> Bool in
-      guard !busy else { return false }
-      busy = true
-      return true
-    }
-    guard start else { return true }  // a previous check is stuck: play safe
-    return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-      let once = OnceFlag()
-      queue.async { [self] in
-        let item = PhotosSensitiveDetector.selectedSidebarItem(pid: pid)
-        lock.withLock { busy = false }
-        // Sidebar unreadable (e.g. hidden): those albums show a blank window title, so treat blank as private.
-        let hide = item.map { PhotosSensitiveDetector.sensitiveItems.contains($0) } ?? titles.contains("")
-        if once.claim() { c.resume(returning: hide) }
-      }
-      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-        if once.claim() { c.resume(returning: true) }
-      }
+    // (A previous check stuck, or this one late: play safe.)
+    return await worker.run(timeout: timeout, ifBusy: true, ifLate: true) {
+      let item = PhotosSensitiveDetector.selectedSidebarItem(pid: pid)
+      // Sidebar unreadable (e.g. hidden): those albums show a blank window title, so treat blank as private.
+      return item.map { PhotosSensitiveDetector.sensitiveItems.contains($0) } ?? titles.contains("")
     }
   }
 
   private static func onScreenWindowTitles(pid: pid_t) -> [String] {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    return list.compactMap { w in
-      guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0 else { return nil }
-      return (w[kCGWindowName as String] as? String) ?? ""
-    }
+    ScreenWindows.list().filter { $0.pid == pid && $0.layer == 0 }.map(\.title)
   }
 }
 
 /// Finder windows showing the Trash, which pause recording while on screen.
 enum TrashGuard {
-  static let finderBundleID = "com.apple.finder"
+  static let finderBundleID = FolderMonitor.finderBundleID
 
   /// The Trash's window title in the user's language ("Trash", "Papelera", …).
   static let titles: Set<String> = {
@@ -643,16 +647,7 @@ enum TrashGuard {
     guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: finderBundleID).first
     else { return [] }
     let pid = finder.processIdentifier
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    var out = Set<CGWindowID>()
-    for w in list {
-      guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-        let id = w[kCGWindowNumber as String] as? CGWindowID,
-        let title = w[kCGWindowName as String] as? String, isTrash(title: title)
-      else { continue }
-      out.insert(id)
-    }
-    return out
+    return Set(ScreenWindows.list().filter { $0.pid == pid && $0.layer == 0 && isTrash(title: $0.title) }.map(\.id))
   }
 
   static func isTrash(title: String) -> Bool { titles.contains(title) }

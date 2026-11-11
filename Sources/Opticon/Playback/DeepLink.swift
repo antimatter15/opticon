@@ -36,17 +36,4 @@ struct OpticonLink: Equatable {
     }
     return OpticonLink(time: time, region: region)
   }
-
-  /// The link for a moment (and region).
-  var url: URL {
-    var c = URLComponents()
-    c.scheme = Self.scheme
-    c.host = "playback"
-    var items = [URLQueryItem(name: "t", value: String(format: "%.3f", time))]
-    if let r = region {
-      items.append(URLQueryItem(name: "crop", value: [r.minX, r.minY, r.width, r.height].map { String(format: "%.4f", $0) }.joined(separator: ",")))
-    }
-    c.queryItems = items
-    return c.url!
-  }
 }

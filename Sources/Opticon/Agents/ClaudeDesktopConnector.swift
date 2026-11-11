@@ -5,7 +5,7 @@ import SwiftUI
 /// to `mcpServers` in claude_desktop_config.json. Claude Desktop starts it when it next launches;
 /// it's available in Desktop's Chat tab (not Cowork or claude.ai).
 enum ClaudeDesktopConnector {
-  enum Status: Equatable { case notInstalled, installed, outdated }
+  typealias Status = AgentSkill.Status
 
   static let serverName = "opticon"
   static let bundleID = "com.anthropic.claudefordesktop"

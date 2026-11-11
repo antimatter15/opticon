@@ -27,12 +27,13 @@ enum AXTextReader {
 
   /// `display` is the captured display's bounds in global (top-left origin) coordinates.
   /// `skipWindows`: windows left out of the screenshot (e.g. an excluded website); their text isn't read.
-  static func read(pid: pid_t, display: CGRect, skipWindows: Set<CGWindowID> = [], budget: TimeInterval = 0.2) -> [AXTextItem] {
+  static func read(pid: pid_t, display: CGRect, skipWindows: Set<CGWindowID> = []) -> [AXTextItem] {
+    let budget: TimeInterval = 0.2
     let deadline = Date().addingTimeInterval(budget)
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
     var out: [AXTextItem] = []
-    var windows = elements(app, kAXWindowsAttribute)
+    var windows = AX.elements(app, kAXWindowsAttribute)
     if !skipWindows.isEmpty {
       // A window whose ID can't be read might be a hidden one: skip it too.
       windows = windows.filter { w in WebsiteGuard.windowID(of: w).map { !skipWindows.contains($0) } ?? false }
@@ -42,11 +43,11 @@ enum AXTextReader {
     while !queue.isEmpty, visited < maxElements, Date() < deadline {
       let (el, depth, clip) = queue.removeFirst()
       visited += 1
-      let role = value(el, kAXRoleAttribute) as? String ?? ""
-      let subrole = value(el, kAXSubroleAttribute) as? String
+      let role = AX.value(el, kAXRoleAttribute) as? String ?? ""
+      let subrole = AX.value(el, kAXSubroleAttribute) as? String
       if subrole == "AXSecureTextField" || role == "AXSecureTextField" { continue }  // never read passwords
       guard let frame = frame(of: el) else {
-        if depth < 60 { queue += elements(el, kAXChildrenAttribute).map { ($0, depth + 1, clip) } }
+        if depth < 60 { queue += AX.elements(el, kAXChildrenAttribute).map { ($0, depth + 1, clip) } }
         continue
       }
       // Clip to the enclosing window / scroll area so scrolled-away content isn't taken as visible.
@@ -60,13 +61,13 @@ enum AXTextReader {
       var isLabel = false
       switch role {
       case "AXStaticText", "AXHeading":
-        text = value(el, kAXValueAttribute) as? String ?? value(el, kAXTitleAttribute) as? String
+        text = AX.value(el, kAXValueAttribute) as? String ?? AX.value(el, kAXTitleAttribute) as? String
         descend = role == "AXHeading"
       case "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField":
-        text = visibleText(el) ?? (value(el, kAXValueAttribute) as? String)
+        text = visibleText(el) ?? (AX.value(el, kAXValueAttribute) as? String)
         descend = false
       case let r where labelRoles.contains(r):
-        text = value(el, kAXTitleAttribute) as? String
+        text = AX.value(el, kAXTitleAttribute) as? String
         if text?.isEmpty ?? true { text = nil }
         isLabel = true
       default:
@@ -75,14 +76,14 @@ enum AXTextReader {
       if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, t.count <= maxTextLength {
         out.append(AXTextItem(text: t, rect: normalize(visible, in: display), isLabel: isLabel))
       }
-      if descend, depth < 60 { queue += elements(el, kAXChildrenAttribute).map { ($0, depth + 1, nextClip) } }
+      if descend, depth < 60 { queue += AX.elements(el, kAXChildrenAttribute).map { ($0, depth + 1, nextClip) } }
     }
     return out
   }
 
   /// The visible part of a text field/area (falls back to nil if the app doesn't expose it).
   private static func visibleText(_ el: AXUIElement) -> String? {
-    guard let rangeValue = value(el, kAXVisibleCharacterRangeAttribute) else { return nil }
+    guard let rangeValue = AX.value(el, kAXVisibleCharacterRangeAttribute) else { return nil }
     var result: AnyObject?
     guard AXUIElementCopyParameterizedAttributeValue(el, kAXStringForRangeParameterizedAttribute as CFString,
                                                      rangeValue, &result) == .success
@@ -91,11 +92,11 @@ enum AXTextReader {
   }
 
   private static func frame(of el: AXUIElement) -> CGRect? {
-    if let v = value(el, "AXFrame"), CFGetTypeID(v) == AXValueGetTypeID() {
+    if let v = AX.value(el, "AXFrame"), CFGetTypeID(v) == AXValueGetTypeID() {
       var r = CGRect.zero
       if AXValueGetValue(v as! AXValue, .cgRect, &r) { return r }
     }
-    guard let p = value(el, kAXPositionAttribute), let s = value(el, kAXSizeAttribute),
+    guard let p = AX.value(el, kAXPositionAttribute), let s = AX.value(el, kAXSizeAttribute),
       CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID()
     else { return nil }
     var point = CGPoint.zero, size = CGSize.zero
@@ -104,17 +105,21 @@ enum AXTextReader {
     return CGRect(origin: point, size: size)
   }
 
-  private static func normalize(_ r: CGRect, in display: CGRect) -> CGRect {
+  /// `r` (global) as a fraction of `display`'s width and height, from its top-left corner.
+  static func normalize(_ r: CGRect, in display: CGRect) -> CGRect {
     CGRect(x: (r.minX - display.minX) / display.width, y: (r.minY - display.minY) / display.height,
            width: r.width / display.width, height: r.height / display.height)
   }
+}
 
-  private static func value(_ el: AXUIElement, _ name: String) -> AnyObject? {
+/// Accessibility attributes of an element.
+enum AX {
+  static func value(_ el: AXUIElement, _ name: String) -> AnyObject? {
     var v: AnyObject?
     return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
   }
 
-  private static func elements(_ el: AXUIElement, _ name: String) -> [AXUIElement] {
+  static func elements(_ el: AXUIElement, _ name: String) -> [AXUIElement] {
     (value(el, name) as? [AXUIElement]) ?? []
   }
 }

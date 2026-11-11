@@ -24,15 +24,14 @@ enum ExcludedSites {
 /// Finds visible browser windows whose current page is on an excluded site, so they can be
 /// paused for. Reads each window's page URL through Accessibility.
 final class WebsiteGuard: @unchecked Sendable {
-  private let queue = DispatchQueue(label: "opticon.website-guard", qos: .userInitiated)
-  private let lock = NSLock()
-  private var busy = false
+  private let worker = BoundedWorker(label: "opticon.website-guard", qos: .userInitiated)
   /// Per window: (title when read, URL, when) — the URL is re-read when the title changes.
   private var cache: [CGWindowID: (title: String, url: String?, at: Date)] = [:]
   private var accessibilityEnabledPIDs = Set<pid_t>()
 
   /// Window IDs to leave out. nil means "couldn't check in time": the caller should skip the frame.
-  func blockedWindows(sites: [String], timeout: TimeInterval = 0.4) async -> Set<CGWindowID>? {
+  func blockedWindows(sites: [String]) async -> Set<CGWindowID>? {
+    let timeout: TimeInterval = 0.4
     guard !sites.isEmpty else { return [] }
     let browsers = NSWorkspace.shared.runningApplications.filter {
       guard let id = $0.bundleIdentifier else { return false }
@@ -44,23 +43,9 @@ final class WebsiteGuard: @unchecked Sendable {
     // Without Accessibility the page URLs can't be read: leave out every browser window rather
     // than risk recording an excluded site.
     guard AXIsProcessTrusted() else { return Set(visible.keys) }
-    let start = lock.withLock { () -> Bool in
-      guard !busy else { return false }
-      busy = true
-      return true
-    }
-    guard start else { return nil }
     let pids = browsers.map { ($0.processIdentifier, $0.bundleIdentifier ?? "") }
-    return await withCheckedContinuation { (c: CheckedContinuation<Set<CGWindowID>?, Never>) in
-      let once = OnceFlag()
-      queue.async { [self] in
-        let result = check(pids: pids, visible: visible, sites: sites)
-        lock.withLock { busy = false }
-        if once.claim() { c.resume(returning: result) }
-      }
-      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-        if once.claim() { c.resume(returning: nil) }
-      }
+    return await worker.run(timeout: timeout, ifBusy: nil, ifLate: nil) { [self] in
+      check(pids: pids, visible: visible, sites: sites)
     }
   }
 
@@ -94,14 +79,8 @@ final class WebsiteGuard: @unchecked Sendable {
 
   /// On-screen, normal-level windows of the given apps: ID → title.
   private static func onScreenWindows(pids: Set<pid_t>) -> [CGWindowID: String] {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var out: [CGWindowID: String] = [:]
-    for w in list {
-      guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
-        (w[kCGWindowLayer as String] as? Int) == 0, let id = w[kCGWindowNumber as String] as? CGWindowID
-      else { continue }
-      out[id] = (w[kCGWindowName as String] as? String) ?? ""
-    }
+    for w in ScreenWindows.list() where w.layer == 0 && pids.contains(w.pid) { out[w.id] = w.title }
     return out
   }
 

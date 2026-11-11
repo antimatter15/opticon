@@ -43,11 +43,8 @@ cp "$BIN/Opticon" "$APP/Contents/MacOS/Opticon"
 cp "$BIN/OpticonMicHelper" "$APP/Contents/MacOS/OpticonMicHelper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-rm -rf "$APP/Contents/Resources/WeSpeaker.mlmodelc"  # (bundled before 0.4.4)
-rm -rf "$APP/Contents/Resources/Diarization"
 cp -R Resources/Diarization "$APP/Contents/Resources/Diarization"
 cp Resources/paleo-coastlines.bin "$APP/Contents/Resources/paleo-coastlines.bin"
-rm -rf "$APP/Contents/Resources/Prologue"
 cp -R Resources/Prologue "$APP/Contents/Resources/Prologue"
 # Sparkle (updates). Opticon isn't sandboxed, so its XPC services aren't needed.
 mkdir -p "$APP/Contents/Frameworks"
@@ -118,16 +115,10 @@ MSG
   local zip=build/Opticon-notarize.zip
   ditto -c -k --keepParent "$APP" "$zip"
   echo "Submitting to Apple for notarization (usually a few minutes)…"
-  local out id status
-  out=$(xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
+  local ok=0
+  submit_to_notary "$zip" "Notarization" || ok=1
   rm -f "$zip"
-  id=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
-  status=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
-  if [ "$status" != "Accepted" ]; then
-    echo "Notarization failed (status: ${status:-unknown}). Apple's log:" >&2
-    [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || printf '%s\n' "$out" >&2
-    exit 1
-  fi
+  [ "$ok" = 0 ] || exit 1
   xcrun stapler staple "$APP"
   xcrun stapler validate "$APP"
   # What a friend's Mac will decide: must say "accepted" and "Notarized Developer ID".
@@ -198,17 +189,24 @@ set_file_icon() {
     echo "warning: couldn't set the disk image's file icon." >&2
 }
 
-notarize_dmg() {
-  local dmg="$1" out status id
-  echo "Notarizing the disk image…"
-  out=$(xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
-  id=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
-  status=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')
+# Sends a file to Apple's notary service and waits for the answer. Returns 1 (after printing Apple's
+# log) unless it's accepted. $2 names the step in the error message.
+submit_to_notary() {
+  local file="$1" what="$2" out id status
+  out=$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json) || true
+  id=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)
+  status=$(printf '%s' "$out" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)
   if [ "$status" != "Accepted" ]; then
-    echo "Disk image notarization failed (status: ${status:-unknown}). Apple's log:" >&2
+    echo "$what failed (status: ${status:-unknown}). Apple's log:" >&2
     [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || printf '%s\n' "$out" >&2
-    exit 1
+    return 1
   fi
+}
+
+notarize_dmg() {
+  local dmg="$1"
+  echo "Notarizing the disk image…"
+  submit_to_notary "$dmg" "Disk image notarization" || exit 1
   xcrun stapler staple "$dmg"
   spctl --assess --type open --context context:primary-signature -vv "$dmg" 2>&1 | tee /dev/stderr | grep -q "Notarized Developer ID" ||
     { echo "Gatekeeper doesn't accept the disk image as notarized." >&2; exit 1; }

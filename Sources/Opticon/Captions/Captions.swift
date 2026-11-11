@@ -46,8 +46,10 @@ extension Caption {
   /// Joins consecutive lines into one when they're the same speaker: same source, a short pause
   /// apart, and (when both have a voice embedding) a voice like the group's so far. Lines too short
   /// for an embedding join on timing alone. Each merged line is at most `maxLength` seconds long.
-  static func mergedBySpeaker(_ lines: [Caption], maxGap: TimeInterval = 1.5, minSimilarity: Float = 0.55,
-                              maxLength: TimeInterval = 60) -> [Caption] {
+  static func mergedBySpeaker(_ lines: [Caption]) -> [Caption] {
+    let maxLength: TimeInterval = 60
+    let minSimilarity: Float = 0.55
+    let maxGap: TimeInterval = 1.5
     var out: [Caption] = []
     var voice: [Float]?  // sum of the group's embeddings
     for c in lines {
@@ -69,7 +71,7 @@ extension Caption {
           last.speakerNameSource = c.speakerNameSource ?? last.speakerNameSource
         }
         if let e = c.embedding, voice == nil || voice?.count == e.count { voice = voice.map { zip($0, e).map { $0 + $1 } } ?? e }
-        last.embedding = voice.map(normalized)
+        last.embedding = voice.map(SpeakerDiarizer.normalized)
         last.speaker = last.speaker ?? c.speaker
         out[out.count - 1] = last
       } else {
@@ -106,7 +108,8 @@ extension Caption {
   /// - the slots are ranked by how close the voice is to a fixed direction for each;
   /// - speakers in the same conversation (lines no more than `maxGap` apart) never share a slot while
   ///   there are enough; those who talk most choose first.
-  static func speakerSlots(_ lines: [Caption], slots: Int, maxGap: TimeInterval = 120) -> [Int: Int] {
+  static func speakerSlots(_ lines: [Caption], slots: Int) -> [Int: Int] {
+    let maxGap: TimeInterval = 120
     guard slots > 0 else { return [:] }
     let dims = SpeakerDiarizer.dimensions
     var sums: [Int: [Float]] = [:], talk: [Int: Double] = [:]
@@ -157,12 +160,7 @@ extension Caption {
 
   private static func sameVoice(_ group: [Float]?, _ e: [Float]?, _ threshold: Float) -> Bool {
     guard let group, let e, group.count == e.count else { return true }
-    return zip(normalized(group), e).reduce(0) { $0 + $1.0 * $1.1 } >= threshold
-  }
-
-  private static func normalized(_ v: [Float]) -> [Float] {
-    let n = sqrt(v.reduce(0) { $0 + $1 * $1 })
-    return n > 0 ? v.map { $0 / n } : v
+    return SpeakerDiarizer.cosine(SpeakerDiarizer.normalized(group), e) >= threshold
   }
 }
 
@@ -294,12 +292,6 @@ final class CaptionTranscriber: @unchecked Sendable {
   var onlyEngine: Caption.Engine?
   /// Find who spoke when (`SpeakerDiarizer`; off only to measure transcription alone).
   var embedSpeakers = true
-  /// For tuning: each chunk's words and speaker analysis (times from `origin`), as they're made.
-  var onAnalysis: ((_ words: [Word], _ analysis: SpeakerDiarizer.Analysis?, _ origin: TimeInterval) -> Void)?
-  /// For tuning: local speakers need this many frames alone for an embedding, and their speech is
-  /// split at pauses this long.
-  var analysisMinFrames = SpeakerDiarizer.minFrames
-  var analysisSplitAtPause = SpeakerDiarizer.splitAtPause
   /// The voices this source has heard lately (used on the `recognitions` queue only).
   private let speakers = SpeakerTracker()
   /// This source's captions from the last `SpeakerTracker.forgetAfter` (the database's), or nil while
@@ -436,8 +428,7 @@ final class CaptionTranscriber: @unchecked Sendable {
       let origin = start.timeIntervalSince1970
       let (words, engine) = Self.recognize(buffers, locale: locale, only: only)
       var lines: [Caption] = []
-      let analysis = !words.isEmpty && embed ? SpeakerDiarizer.shared.analyze(SpeakerDiarizer.mono16k(buffers), minFrames: analysisMinFrames, splitAtPause: analysisSplitAtPause) : nil
-      onAnalysis?(words, analysis, origin)
+      let analysis = !words.isEmpty && embed ? SpeakerDiarizer.shared.analyze(SpeakerDiarizer.mono16k(buffers)) : nil
       if let analysis {
         let result = SpeakerDiarizer.combine(analysis)
         // Who spoke each word, from the chunk's speakers; a line ends where the speaker changes.
@@ -546,9 +537,12 @@ final class CaptionTranscriber: @unchecked Sendable {
   /// - with `speakers` (each word's, where known), a change of speaker ends a line; each line's
   ///   `speaker` is then its words' (a word whose speaker isn't known goes with the one before it).
   /// Times are offsets into the request, added to `origin`.
-  static func lines(from words: [Word], startingAt origin: TimeInterval, speakers: [Int?]? = nil,
-                    maxDuration: TimeInterval = 10, maxPause: TimeInterval = 0.8, maxCharacters: Int = 120,
-                    sentenceLength: Int = 25, minPart: Int = 15) -> [Caption] {
+  static func lines(from words: [Word], startingAt origin: TimeInterval, speakers: [Int?]? = nil) -> [Caption] {
+    let minPart: Int = 15
+    let sentenceLength: Int = 25
+    let maxCharacters: Int = 120
+    let maxPause: TimeInterval = 0.8
+    let maxDuration: TimeInterval = 10
     var out: [Caption] = []
     var current: [Word] = []
     // Each word's speaker: unknown ones go with the word before (or, at the start, the first known).
@@ -674,10 +668,10 @@ final class AudioCaptions {
 
   init() {
     transcriber.onCaptions = { [weak self] lines in
-      DispatchQueue.main.async { self?.received(lines, from: .system) }
+      DispatchQueue.main.async { self?.store?(lines) }
     }
     micTranscriber.onCaptions = { [weak self] lines in
-      DispatchQueue.main.async { self?.received(lines, from: .microphone) }
+      DispatchQueue.main.async { self?.store?(lines) }
     }
   }
 
@@ -706,6 +700,8 @@ final class AudioCaptions {
   private func tick() {
     let keep = settings.keepRawAudio ? AudioArchive.folder(in: settings.storageFolder) : nil
     archiveFolder.withLock { $0 = keep }
+    // Nothing to do with both kinds of captions off (and nothing running from when they were on).
+    guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil else { return }
     tickMeeting()
     writeStatus()
     guard #available(macOS 14.2, *) else { return }
@@ -763,10 +759,6 @@ final class AudioCaptions {
     keep ? systemArchive.close() : systemArchive.discard()
   }
 
-  private func received(_ lines: [Caption], from source: Caption.Source) {
-    store?(lines)
-  }
-
   /// Recent capture starts and stops, for diagnostics (`defaults read com.eponymous.opticon captionEvents`).
   private func note(_ event: String) {
     let f = DateFormatter()
@@ -783,15 +775,20 @@ final class AudioCaptions {
   /// A one-line status for diagnostics (`defaults read com.eponymous.opticon captionStatus`).
   private func writeStatus() {
     let s = transcriber.readStats(), m = micTranscriber.readStats()
-    let status = String(format: "%@ system: %@ buffers %d loudest %.4f chunks %d recognized %d | mic: %@ buffers %d loudest %.4f chunks %d recognized %d",
-                        ISO8601DateFormatter().string(from: Date()),
+    let status = String(format: "system: %@ buffers %d loudest %.4f chunks %d recognized %d | mic: %@ buffers %d loudest %.4f chunks %d recognized %d",
                         capture == nil ? "off" : "on", s.buffers, s.loudest, s.chunks, s.recognized,
                         mic == nil ? "off" : micMode == .voiceProcessed ? "on (voice processing)" : "on", m.buffers, m.loudest, m.chunks, m.recognized)
     let echoState = echo == nil ? "unavailable"
       : echoOn.withLock { $0 } ? "running" : "enabled (waiting for a meeting)"
-    UserDefaults.standard.set(status + " | echo cancel: \(echoState)" + (lastError.map { " | error: \($0)" } ?? ""),
-                              forKey: "captionStatus")
+    let line = status + " | echo cancel: \(echoState)" + (lastError.map { " | error: \($0)" } ?? "")
+    // Written only when something changed (with the time it did), not every tick all day.
+    guard line != lastStatus else { return }
+    lastStatus = line
+    UserDefaults.standard.set(Self.statusTime.string(from: Date()) + " " + line, forKey: "captionStatus")
   }
+
+  private var lastStatus = ""
+  private static let statusTime = ISO8601DateFormatter()
 
   /// System services that hold the microphone without there being a call (Siri listening for its name).
   static let ignoredRecorders: Set<String> = ["corespeechd"]

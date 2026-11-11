@@ -12,11 +12,7 @@ enum SegmentRewrites {
   /// Bumped after every rewrite: decoders opened before it may be reading a replaced file.
   static var generation: Int { lock.withLock { _generation } }
 
-  static func withLock<T>(_ body: () throws -> T) rethrows -> T {
-    lock.lock()
-    defer { lock.unlock() }
-    return try body()
-  }
+  static func withLock<T>(_ body: () throws -> T) rethrows -> T { try lock.withLock(body) }
 
   fileprivate static func bump() { lock.withLock { _generation += 1 } }
 }

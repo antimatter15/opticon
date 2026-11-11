@@ -106,11 +106,7 @@ struct AgentTasksColumn: View {
             AgentTaskSlot(task: task, model: model) { withAnimation(AgentTaskCard.spring) { runner.remove(task) } }
           }
         }
-        .background(GeometryReader { g in
-          Color.clear
-            .onAppear { contentHeight = g.size.height }
-            .onChange(of: g.size.height) { _, h in contentHeight = h }
-        })
+        .measuringHeight { contentHeight = $0 }
       }
       .defaultScrollAnchor(.bottom)
       .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)), alignment: .bottom)
@@ -337,7 +333,7 @@ struct AgentTaskCard: View {
   private var stepLog: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 6) {
-        ForEach(task.steps) { StepRow(step: $0, lines: 6) }
+        ForEach(task.steps) { StepRow(step: $0) }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -375,7 +371,6 @@ private struct StepTicker: View {
 
 private struct StepRow: View {
   let step: AgentTask.Step
-  let lines: Int
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -384,7 +379,7 @@ private struct StepRow: View {
         .font(step.kind == .tool ? .system(size: 11, design: .monospaced) : .system(size: 12))
         .italic(step.kind == .thinking)
         .foregroundStyle(.secondary)
-        .lineLimit(lines)
+        .lineLimit(6)
         .truncationMode(.tail)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -458,11 +453,7 @@ struct AgentAnswerView: View {
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(GeometryReader { g in
-        Color.clear
-          .onAppear { contentHeight = g.size.height }
-          .onChange(of: g.size.height) { _, h in contentHeight = h }
-      })
+      .measuringHeight { contentHeight = $0 }
     }
     .frame(height: min(maxHeight, max(contentHeight, 1)))
   }
@@ -619,7 +610,7 @@ private struct MomentThumbnail: View {
     .contentShape(Rectangle())
     .onHover { hovered = $0 }
     .onTapGesture {
-      if let region { model.show(bookmarkAt: time, region: region) } else { model.seek(toTime: time) }
+      model.show(moment: time, region: region)
     }
     .help(region == nil ? "Go to this moment" : "Go to this moment, with the region selected")
     .task(id: "\(time)-\(String(describing: region))") {
@@ -743,7 +734,7 @@ enum ChartColors {
     if dayColors[s] != nil { return s }
     if let k = dayColors.keys.first(where: { $0.caseInsensitiveCompare(s) == .orderedSame }) { return k }
     if !s.contains(" "), s.contains("."), let host = ContextInference.host(of: s) {
-      return dayColors.keys.first { $0 == host } ?? host
+      return host
     }
     return nil
   }

@@ -163,9 +163,6 @@ enum AudioActivity {
   /// PIDs of processes currently sending audio to an output device.
   static func playingPIDs() -> Set<pid_t> { Set(processes(where: kAudioProcessPropertyIsRunningOutput).map(\.pid)) }
 
-  /// PIDs of processes currently recording from an input device (e.g. a call app using the microphone).
-  static func recordingPIDs() -> Set<pid_t> { Set(recordingProcesses().map(\.pid)) }
-
   /// A process as Core Audio knows it.
   struct AudioProcess {
     var pid: pid_t

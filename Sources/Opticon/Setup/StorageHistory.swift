@@ -14,7 +14,8 @@ struct StorageDay: Identifiable, Equatable {
   static let days = 30
 
   /// The last `days` days (oldest first), measured from `folder`. Run off the main thread.
-  static func measure(folder: URL, now: Date = Date()) -> [StorageDay] {
+  static func measure(folder: URL) -> [StorageDay] {
+    let now: Date = Date()
     let cal = Calendar.current
     let today = cal.startOfDay(for: now)
     let f = DateFormatter()
@@ -22,8 +23,8 @@ struct StorageDay: Identifiable, Equatable {
     var out = (0..<days).reversed().map { StorageDay(day: cal.date(byAdding: .day, value: -$0, to: today)!) }
     for i in out.indices {
       let name = f.string(from: out[i].day)
-      out[i].recordings = size(of: folder.appendingPathComponent(name))
-      out[i].audio = size(of: folder.appendingPathComponent("Audio").appendingPathComponent(name))
+      out[i].recordings = RecordingsLibrary.totalSize(of: folder.appendingPathComponent(name))
+      out[i].audio = RecordingsLibrary.totalSize(of: folder.appendingPathComponent("Audio").appendingPathComponent(name))
     }
     // The database isn't per day: share it out by how much was indexed each day (all of history, so the
     // month's share is right even if older days are big).
@@ -40,13 +41,6 @@ struct StorageDay: Identifiable, Equatable {
       }
     }
     return out
-  }
-
-  private static func size(of dir: URL) -> Int64 {
-    guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
-    var total: Int64 = 0
-    for case let url as URL in e { total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-    return total
   }
 }
 
@@ -123,7 +117,7 @@ struct StorageHistoryView: View {
     .chartYAxis {
       AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { v in
         AxisGridLine().foregroundStyle(Color.secondary.opacity(0.15))
-        AxisValueLabel { if let b = v.as(Double.self) { Text(b == 0 ? "0" : Self.bytes(Int64(b))).font(.caption2) } }
+        AxisValueLabel { if let b = v.as(Double.self) { Text(b == 0 ? "0" : formatBytes(Int64(b))).font(.caption2) } }
       }
     }
     .chartXAxis {
@@ -153,12 +147,12 @@ struct StorageHistoryView: View {
   private func tooltip(_ d: StorageDay) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(d.day, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day()).font(.caption.weight(.semibold))
-      Text("\(Self.bytes(d.total)) in all").font(.caption)
+      Text("\(formatBytes(d.total)) in all").font(.caption)
       ForEach(Array(zip(Self.kinds, [d.recordings, d.audio, d.index])), id: \.0.name) { k, b in
         if b > 0 {
           HStack(spacing: 4) {
             RoundedRectangle(cornerRadius: 2).fill(k.color).frame(width: 7, height: 7)
-            Text("\(k.name) \(Self.bytes(b))").font(.caption).foregroundStyle(.secondary)
+            Text("\(k.name) \(formatBytes(b))").font(.caption).foregroundStyle(.secondary)
           }
         }
       }
@@ -172,15 +166,15 @@ struct StorageHistoryView: View {
     let month = days.map(\.total).reduce(0, +)
     let biggest = days.max { $0.total < $1.total }
     let kept: String = retentionDays > 0
-      ? "~\(Self.bytes(average * Int64(retentionDays))) kept (\(retentionDays) days)"
-      : "~\(Self.bytes(average * 365)) a year (kept forever)"
+      ? "~\(formatBytes(average * Int64(retentionDays))) kept (\(retentionDays) days)"
+      : "~\(formatBytes(average * 365)) a year (kept forever)"
     return Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 4) {
       GridRow {
-        metric("Per day (average)", used.isEmpty ? "—" : Self.bytes(average))
-        metric("Biggest day", biggest.map { $0.total > 0 ? "\(Self.bytes($0.total)), \($0.day.formatted(.dateTime.month(.abbreviated).day()))" : "—" } ?? "—")
+        metric("Per day (average)", used.isEmpty ? "—" : formatBytes(average))
+        metric("Biggest day", biggest.map { $0.total > 0 ? "\(formatBytes($0.total)), \($0.day.formatted(.dateTime.month(.abbreviated).day()))" : "—" } ?? "—")
       }
       GridRow {
-        metric("Last \(StorageDay.days) days", Self.bytes(month))
+        metric("Last \(StorageDay.days) days", formatBytes(month))
         metric("At this rate", used.isEmpty ? "—" : kept)
       }
     }
@@ -192,8 +186,6 @@ struct StorageHistoryView: View {
       Text(value).font(.callout.monospacedDigit())
     }
   }
-
-  static func bytes(_ b: Int64) -> String { ByteCountFormatter.string(fromByteCount: b, countStyle: .file) }
 }
 
 extension NSColor {

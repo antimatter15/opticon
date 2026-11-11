@@ -30,8 +30,8 @@ final class EchoCanceller: @unchecked Sendable {
   private var newestMic: TimeInterval = 0
   private var micConverter: Resampler?
 
-  init?(noiseSuppression: Bool = true) {
-    guard let apm = opticon_apm_create(Int32(Self.sampleRate), noiseSuppression ? 1 : 0) else { return nil }
+  init?() {
+    guard let apm = opticon_apm_create(Int32(Self.sampleRate), 1) else { return nil }  // (1: with noise suppression)
     self.apm = apm
     frameSize = Int(opticon_apm_frame_size(apm))
   }

@@ -132,13 +132,15 @@ final class VoiceProcessedMicrophone: MicrophoneSource, @unchecked Sendable {
     p.standardError = FileHandle.nullDevice
     output.fileHandleForReading.readabilityHandler = { [weak self] handle in
       let data = handle.availableData
-      guard let self else { return }
+      // The end of the helper's output. Stop watching first, even if this object is already gone
+      // (it's released as soon as the call ends, before the helper exits): a handler left on a
+      // closed pipe is called again and again without pause.
       if data.isEmpty {
         handle.readabilityHandler = nil
-        self.state.withLock { $0.ended = true }
+        self?.state.withLock { $0.ended = true }
         return
       }
-      self.received(data)
+      self?.received(data)
     }
     try p.run()
     startedAt = Date()

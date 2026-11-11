@@ -196,7 +196,7 @@ final class IndexTests: XCTestCase {
       box("Some page text with example.com in it", 0.2, 0.5, 0.4),
     ])
     XCTAssertEqual(chrome?.url, "example.com/s/alex/21ac6ab2")
-    XCTAssertEqual(ContextInference.key(app: chrome?.app, bundleID: chrome?.bundleID, url: chrome?.url), "example.com")
+    XCTAssertEqual(ContextInference.key(app: chrome?.app, url: chrome?.url), "example.com")
     if ContextInference.installedApps["chrome"] != nil || ContextInference.installedApps["google chrome"] != nil {
       XCTAssertEqual(chrome?.app, "Google Chrome")
     }
@@ -225,10 +225,10 @@ final class IndexTests: XCTestCase {
       .init(time: 6, app: "iTerm2", bundleID: nil, url: nil),
       .init(time: 1000, app: "iTerm2", bundleID: nil, url: nil),  // long gap → new run
     ]
-    let (runs, legend) = PlaybackModel.buildRuns(s)
+    let runs = PlaybackModel.buildRuns(s)
     XCTAssertEqual(runs.map(\.key), ["github.com", "iTerm2", "iTerm2"])
     XCTAssertEqual(runs[0].end, 4)
-    XCTAssertEqual(legend.first?.key, "iTerm2")
+    XCTAssertEqual(PlaybackModel.busiestKeys(runs).first, "iTerm2")
   }
 
   func testPaletteHasNoCollisionsWithinADay() {

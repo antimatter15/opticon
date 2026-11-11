@@ -63,8 +63,7 @@ enum MeetingDetector {
 
   /// The latest meeting stretch from `frames` (time, label), newest first, lasting more than
   /// `minDuration`: frames of a meeting app less than `gap` apart are one meeting.
-  static func latest(_ frames: [(time: TimeInterval, app: String)], gap: TimeInterval = 600,
-                     minDuration: TimeInterval = minDuration) -> Sighting? {
+  static func latest(_ frames: [(time: TimeInterval, app: String)], gap: TimeInterval = 600) -> Sighting? {
     var i = frames.startIndex
     while i < frames.endIndex {
       let newest = frames[i]

@@ -32,9 +32,16 @@ final class AgentRunner: ObservableObject {
   private init() {
     selectedAgent = UserDefaults.standard.string(forKey: "playbackAgent").flatMap(AgentSkill.Agent.init) ?? .claudeCode
     NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
-      MainActor.assumeIsolated { AgentRunner.shared.tasks.forEach { $0.terminate() } }
+      MainActor.assumeIsolated {
+        // Nothing waiting starts as the running one is stopped (each would be launched just to be stopped).
+        AgentRunner.shared.quitting = true
+        AgentRunner.shared.tasks.forEach { $0.terminate(quitting: true) }
+      }
     }
   }
+
+  /// Opticon is quitting: no more tasks start.
+  private var quitting = false
 
   /// Looks for `claude` and `codex` (again, and with the PATH read again, in case one was installed or
   /// removed since): `codex` inside the ChatGPT or Codex app first, then on the PATH; `claude` on the
@@ -258,7 +265,7 @@ final class AgentRunner: ObservableObject {
 
   private func startNext() {
     defer { activeTasks = tasks.filter { $0.state == .running || $0.state == .queued } }
-    guard !tasks.contains(where: { $0.state == .running }),
+    guard !quitting, !tasks.contains(where: { $0.state == .running }),
       let next = tasks.first(where: { $0.state == .queued })
     else { return }
     // Earlier answers fold away so the new one has room.
@@ -419,21 +426,19 @@ final class AgentTask: ObservableObject, Identifiable {
       guard let text = d["text"] else { return nil }
       return Step(kind: Step.Kind(rawValue: d["kind"] ?? "") ?? .info, text: text)
     }
+    finished = r.finished.map(Date.init(timeIntervalSince1970:))
     switch r.state {
     case "done":
       rawAnswer = r.answer
       answer = AgentAnswer.parse(r.answer ?? "")
       state = .done
-      finished = r.finished.map(Date.init(timeIntervalSince1970:))
     case "failed":
       state = .failed(r.answer ?? "Failed")
-      finished = r.finished.map(Date.init(timeIntervalSince1970:))
     case "cancelled":
       state = .cancelled
-      finished = r.finished.map(Date.init(timeIntervalSince1970:))
     default:  // queued or running when Opticon quit
       state = .failed("Stopped when Opticon quit.")
-      finished = r.finished.map(Date.init(timeIntervalSince1970:)) ?? started ?? asked
+      finished = finished ?? started ?? asked
     }
   }
 
@@ -558,8 +563,13 @@ final class AgentTask: ObservableObject, Identifiable {
     do {
       try p.run()
       process = p
-      inPipe.fileHandleForWriting.write(Data(stdin.utf8))
-      try? inPipe.fileHandleForWriting.close()
+      // Off the main thread: a long prompt (a whole transcript) is more than a pipe holds, and writing
+      // it waits for the agent to read. An agent that quit at once just makes the write fail.
+      let input = inPipe.fileHandleForWriting, bytes = Data(stdin.utf8)
+      DispatchQueue.global(qos: .userInitiated).async {
+        try? input.write(contentsOf: bytes)
+        try? input.close()
+      }
       if gen == 1 {
         add(.info, "Started \(agent.name)")
         onChange?()
@@ -570,11 +580,16 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   /// Stops it (interrupt); a waiting task just won't start.
-  func terminate() {
+  /// `quitting`: Opticon is about to exit, so there's no later moment to insist in: terminate it now.
+  func terminate(quitting: Bool = false) {
     if state == .running || state == .queued { finish(.cancelled) }
     if let p = process, p.isRunning {
       p.interrupt()
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if p.isRunning { p.terminate() } }
+      if quitting {
+        p.terminate()
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if p.isRunning { p.terminate() } }
+      }
     }
   }
 
@@ -638,9 +653,7 @@ final class AgentTask: ObservableObject, Identifiable {
           add(.thinking, t.isEmpty ? "Thinking…" : t)
         case "text":
           let t = c["text"] as? String ?? ""
-          lastMessage = t
-          // The final JSON answer isn't a progress step.
-          if !t.trimmingCharacters(in: .whitespaces).hasPrefix("{") && !t.contains("\"blocks\"") { add(.text, t) }
+          noteMessage(t)
         case "tool_use":
           add(.tool, Self.describeTool(c["name"] as? String ?? "Tool", c["input"] as? [String: Any] ?? [:]))
         default: break
@@ -657,6 +670,13 @@ final class AgentTask: ObservableObject, Identifiable {
     }
   }
 
+  /// Something the agent said: kept as its answer so far, and shown as a step unless it's the final
+  /// JSON answer.
+  private func noteMessage(_ t: String) {
+    lastMessage = t
+    if !t.trimmingCharacters(in: .whitespaces).hasPrefix("{") && !t.contains("\"blocks\"") { add(.text, t) }
+  }
+
   private func handleCodex(_ e: [String: Any]) {
     let item = e["item"] as? [String: Any] ?? [:]
     switch (e["type"] as? String, item["type"] as? String) {
@@ -666,8 +686,7 @@ final class AgentTask: ObservableObject, Identifiable {
       add(.thinking, item["text"] as? String ?? "Thinking…")
     case ("item.completed", "agent_message"):
       let t = item["text"] as? String ?? ""
-      lastMessage = t
-      if !t.trimmingCharacters(in: .whitespaces).hasPrefix("{") && !t.contains("\"blocks\"") { add(.text, t) }
+      noteMessage(t)
     case ("item.started", "mcp_tool_call"), ("item.started", "web_search"):
       add(.tool, (item["tool"] as? String) ?? (item["query"] as? String) ?? "Tool call")
     case ("turn.completed", _):

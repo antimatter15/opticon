@@ -7,7 +7,6 @@ final class PermissionState: ObservableObject {
   @Published var screenRecording = CGPreflightScreenCaptureAccess()
   @Published var accessibility = ScrollHotkey.hasAccessibility
   @Published var chromeInstalled = IncognitoMonitor.isChromeInstalled
-  @Published var chromeRunning = false
   @Published var chromeAccess: Bool?   // nil = Chrome not running, can't tell
   @Published var launchAtLogin = LaunchAtLogin.isEnabled
   /// Apple Events to Finder (for excluded folders). nil until checked or while no folder is excluded.
@@ -41,7 +40,6 @@ final class PermissionState: ObservableObject {
     set(\.screenRecording, CGPreflightScreenCaptureAccess())
     set(\.accessibility, ScrollHotkey.hasAccessibility)
     set(\.chromeInstalled, IncognitoMonitor.isChromeInstalled)
-    set(\.chromeRunning, incognito?.isChromeRunning ?? false)
     // Asked off the main thread: the system call can hang.
     if let incognito {
       Task { [weak self] in
@@ -107,7 +105,7 @@ struct FolderPicker: View {
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
-      Text(abbreviated(folder.path))
+      Text(ExcludedFolders.abbreviated(folder.path))
         .lineLimit(1).truncationMode(.middle)
         .frame(maxWidth: .infinity, alignment: .leading)
       Button("Choose…") { choose() }
@@ -125,18 +123,14 @@ struct FolderPicker: View {
     NSApp.activate(ignoringOtherApps: true)
     if panel.runModal() == .OK, let url = panel.url { folder = url }
   }
-
-  private func abbreviated(_ p: String) -> String {
-    (p as NSString).abbreviatingWithTildeInPath
-  }
 }
 
 /// Rough disk use per day for the selected interval and quality: the HEVC video plus the search index.
 /// Measured on a MacBook (Standard, every 2 s, Nov 2026): 11–22 KB per 1668×1080 frame, ~14 KB on
 /// average, i.e. ~8 KB per megapixel; the index added ~20% on top. Rounded up for busier screens
 /// (video, lots of scrolling). Recording usually runs 12+ hours a day, not 8.
-func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, hours: Double = 12,
-                       screenPixels: CGSize? = nil) -> Double {
+func estimatedGBPerDay(interval: TimeInterval, quality: CaptureQuality, screenPixels: CGSize? = nil) -> Double {
+  let hours: Double = 12
   let kbPerMegapixel = 10.0
   let indexOverhead = 1.25
   // The frame size as captured: the main display's pixels, scaled down to the quality's height.

@@ -2,7 +2,6 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
-import IOKit.ps
 import UniformTypeIdentifiers
 import Vision
 
@@ -104,7 +103,7 @@ final class TileOCREngine {
   private var previous: PixelFrame?
   private var cached: [TextDatabase.TextBox] = []
   private var cachedContext: String?
-  private let languages: [String]
+  private let languages = ["en-US"]
   private let minimumConfidence: Float = 0.3
   /// Above this fraction of changed tiles a single full-frame pass is cheaper.
   private let fullFrameRatio = 0.5
@@ -112,10 +111,6 @@ final class TileOCREngine {
   private let maxRegionalArea: CGFloat = 0.45
 
   private(set) var stats = (full: 0, regional: 0, skipped: 0)
-
-  init(languages: [String] = ["en-US"]) {
-    self.languages = languages
-  }
 
   func reset() {
     previous = nil
@@ -176,7 +171,7 @@ final class TileOCREngine {
     do {
       for r in regions {
         // Language correction roughly doubles the cost and barely helps on UI text.
-        kept += try ocr(image, region: r, languageCorrection: false)
+        kept += try ocr(image, region: r)
       }
     } catch {
       return try fullFrame(image, pixels: pixels, context: context)
@@ -188,7 +183,7 @@ final class TileOCREngine {
   }
 
   private func fullFrame(_ image: CGImage, pixels: PixelFrame?, context: String?) throws -> [TextDatabase.TextBox] {
-    let boxes = try ocr(image, region: nil, languageCorrection: false)
+    let boxes = try ocr(image, region: nil)
     stats.full += 1
     cached = Self.readingOrder(boxes)
     previous = pixels
@@ -197,11 +192,11 @@ final class TileOCREngine {
   }
 
   /// `region` is normalized with a top-left origin. Returned rects are too, in full-frame space.
-  private func ocr(_ image: CGImage, region: CGRect?, languageCorrection: Bool) throws -> [TextDatabase.TextBox] {
+  private func ocr(_ image: CGImage, region: CGRect?) throws -> [TextDatabase.TextBox] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = level == .fast ? .fast : .accurate
     request.recognitionLanguages = languages
-    request.usesLanguageCorrection = languageCorrection
+    request.usesLanguageCorrection = false
     if let region {
       // Vision wants a bottom-left origin.
       request.regionOfInterest = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
@@ -295,8 +290,8 @@ enum OCRMode: Sendable { case off, fast, accurate }
 final class TextIndexer: @unchecked Sendable {
   let db: TextDatabase
   let folder: URL
-  /// Path (relative to `folder`) of the segment being written; it can't be decoded yet.
-  /// The segments still being written (one per display captured lately).
+  /// Paths (relative to `folder`) of the segments still being written (one per display captured
+  /// lately); they can't be decoded yet.
   var activeSegmentPaths: () -> [String] = { [] }
   /// How to read text right now (decided by settings and power state).
   var mode: () -> OCRMode = { .accurate }
@@ -354,11 +349,7 @@ final class TextIndexer: @unchecked Sendable {
     timer = nil
   }
 
-  func relativePath(_ url: URL) -> String {
-    let base = folder.standardizedFileURL.path + "/"
-    let p = url.standardizedFileURL.path
-    return p.hasPrefix(base) ? String(p.dropFirst(base.count)) : p
-  }
+  func relativePath(_ url: URL) -> String { RecordingEditor.relativePath(url, in: folder) }
 
   /// Called on the encode queue right after a frame was written.
   func frameCaptured(_ image: CGImage, segment: URL, segmentStart: Date, index: Int, time: Date,
@@ -473,7 +464,7 @@ final class TextIndexer: @unchecked Sendable {
   /// OCRs up to `limit` spilled frames (oldest first). Runs on the live queue.
   private func drainSpilled(limit: Int) {
     let fm = FileManager.default
-    guard let files = try? fm.contentsOfDirectory(at: spillFolder, includingPropertiesForKeys: [.creationDateKey]),
+    guard let files = try? fm.contentsOfDirectory(at: spillFolder, includingPropertiesForKeys: nil),
       !files.isEmpty
     else { return }
     let sorted = files.filter { $0.pathExtension == "heic" }.sorted {
@@ -523,7 +514,6 @@ final class TextIndexer: @unchecked Sendable {
     (try? FileManager.default.contentsOfDirectory(atPath: spillFolder.path).filter { $0.hasSuffix(".heic") }.count) ?? 0
   }
 
-  /// Adds rows for segments on disk that the database hasn't seen.
   /// Only the last segments written can have been cut off by a crash or force-quit: make the
   /// index match what their video files actually hold.
   private func repairRecentSegments() {
@@ -623,7 +613,7 @@ final class TextIndexer: @unchecked Sendable {
             return g
           }()
           let time = CMTime(value: CMTimeValue(f.frameIndex), timescale: SegmentFormat.playbackFPS)
-          guard let image = Self.decode(gen, at: time) else {
+          guard let image = gen.imageNow(at: time) else {
             db.markFailed(frameID: f.id)
             return
           }
@@ -652,25 +642,19 @@ final class TextIndexer: @unchecked Sendable {
     }
   }
 
-  private static func decode(_ gen: AVAssetImageGenerator, at time: CMTime) -> CGImage? {
-    let sem = DispatchSemaphore(value: 0)
-    var out: CGImage?
-    gen.generateCGImageAsynchronously(for: time) { img, _, _ in
-      out = img
-      sem.signal()
+}
+
+extension AVAssetImageGenerator {
+  /// The frame at `time`, waited for on this thread (nil if it can't be decoded, or isn't by `deadline`).
+  func imageNow(at time: CMTime, deadline: DispatchTime = .distantFuture) -> CGImage? {
+    final class Box: @unchecked Sendable { var image: CGImage? }
+    let done = DispatchSemaphore(value: 0), box = Box()
+    generateCGImageAsynchronously(for: time) { image, _, _ in
+      box.image = image
+      done.signal()
     }
-    sem.wait()
-    return out
-  }
-
-  // MARK: Power
-
-  /// True on battery power (laptops).
-  static var onBattery: Bool {
-    guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-      let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
-    else { return false }
-    return (type as String) == kIOPSBatteryPowerValue
+    _ = done.wait(timeout: deadline)
+    return box.image
   }
 }
 

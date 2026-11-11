@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -19,11 +20,20 @@ final class TextDatabase: @unchecked Sendable {
   /// A second, read-only connection for searches and Playback's reads, so they don't wait
   /// behind indexing (WAL lets one writer and readers work at the same time). nil on the reader itself.
   private var reader: TextDatabase?
+  /// Counts the edits that remove frames or segments (deleting, collapsing idle stretches), which
+  /// renumber what's left: bumped before each one starts and after it's committed. Something that
+  /// listed the frames at one count can add just the newer frames to its list for as long as the
+  /// count hasn't moved (new frames are only ever added at the end).
+  var structureVersion: Int { structure.withLock { $0 } }
+  private let structure = OSAllocatedUnfairLock(initialState: 0)
+  private func structureChanged() { structure.withLock { $0 += 1 } }
+
   /// Most matching text spans looked at per search term, newest first. (Settable for tests.)
   nonisolated(unsafe) static var spanLimit = 50_000
 
-  /// `doneFast`: read with fast recognition on battery; redone at full quality on power.
-  enum OCRState: Int { case pending = 0, done = 1, failed = 2, doneFast = 3 }
+  /// `frames.ocr_state`. `doneFast`: read with fast recognition on battery; redone at full quality on
+  /// power. (0 is not read yet and 2 failed; those are only ever written as numbers in SQL.)
+  enum OCRState: Int { case done = 1, doneFast = 3 }
 
   /// A line seen this long after the previous sighting (at the same place) continues its span.
   /// Covers slower capture intervals and the odd skipped frame.
@@ -129,7 +139,8 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Planner statistics refresh, at most every few hours (called from the indexer's timer).
   private var lastOptimize = Date()
-  func maintainIfDue(every interval: TimeInterval = 6 * 3600) {
+  func maintainIfDue() {
+    let interval: TimeInterval = 6 * 3600
     queue.sync {
       guard Date().timeIntervalSince(lastOptimize) >= interval else { return }
       lastOptimize = Date()
@@ -284,7 +295,7 @@ final class TextDatabase: @unchecked Sendable {
         cg_id INTEGER,              -- its CGDirectDisplayID when last seen (can change across reboots)
         name TEXT                   -- e.g. 'Built-in Retina Display', 'LG UltraFine'
       );
-      """) && addColumnIfMissing("captions", "embedding", "BLOB") && addColumnIfMissing("captions", "speaker", "INTEGER")
+      """) && addColumnIfMissing("captions", "speaker", "INTEGER")
       && addColumnIfMissing("captions", "speaker_name", "TEXT") && addColumnIfMissing("captions", "speaker_name_source", "TEXT")
       && addColumnIfMissing("captions", "original_text", "TEXT") && addColumnIfMissing("captions", "refine_task", "TEXT")
       && addColumnIfMissing("contexts", "document", "TEXT")
@@ -420,10 +431,46 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// One segment's frames from `firstIndex` on, in video order.
+  struct SegmentFrames {
+    var id: Int64
+    var path: String
+    var firstIndex: Int
+    var times: [TimeInterval]
+  }
+
+  /// Frames whose row id is above `afterID` (0: every frame), grouped by segment, oldest segment
+  /// first, with the highest row id among them (nil if there are none).
+  func segmentFrames(afterID: Int64) -> (segments: [SegmentFrames], maxID: Int64?) {
+    if let reader { return reader.segmentFrames(afterID: afterID) }
+    return queue.sync {
+      var out: [SegmentFrames] = []
+      var maxID: Int64?
+      // (Listing everything walks the segments in order, with no sort; the few new ones are found by id.)
+      let sql = afterID > 0
+        ? """
+          SELECT s.id, s.path, f.time, f.frame_index, f.id FROM frames f JOIN segments s ON s.id = f.segment_id
+          WHERE f.id > ? ORDER BY s.start, s.id, f.frame_index
+          """
+        : """
+          SELECT s.id, s.path, f.time, f.frame_index, f.id FROM frames f JOIN segments s ON s.id = f.segment_id
+          ORDER BY s.start, s.id, f.frame_index
+          """
+      for (id, path, t, index, row) in query(sql, afterID > 0 ? [afterID] : [], {
+        (int64($0, 0), string($0, 1) ?? "", double($0, 2), Int(int64($0, 3)), int64($0, 4))
+      }) {
+        if out.last?.id != id { out.append(SegmentFrames(id: id, path: path, firstIndex: index, times: [])) }
+        out[out.count - 1].times.append(t)
+        maxID = max(maxID ?? row, row)
+      }
+      return (out, maxID)
+    }
+  }
+
   /// When the oldest frame was captured.
   func firstFrameTime() -> TimeInterval? {
     if let reader { return reader.firstFrameTime() }
-    return queue.sync { queryOne("SELECT min(time) FROM frames", []) { sqlite3_column_type($0, 0) == SQLITE_NULL ? nil : double($0, 0) } ?? nil }
+    return queue.sync { queryOne("SELECT min(time) FROM frames", []) { optionalDouble($0, 0) } ?? nil }
   }
 
   /// Capture times of one segment's frames, in video order.
@@ -652,6 +699,8 @@ final class TextDatabase: @unchecked Sendable {
   /// Deletes frames captured in [from, to] from one segment, trims line spans to the frames that
   /// remain, and renumbers frames to match the rewritten video.
   func deleteFrames(segmentPath: String, from: TimeInterval, to: TimeInterval) {
+    structureChanged()
+    defer { structureChanged() }
     queue.sync {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
       openSpans[segID] = nil
@@ -698,6 +747,8 @@ final class TextDatabase: @unchecked Sendable {
     let ids = queue.sync {
       query("SELECT id FROM segments WHERE substr(path, 1, length(?)) = ?", [pathPrefix, pathPrefix]) { int64($0, 0) }
     }
+    structureChanged()
+    defer { structureChanged() }
     for segID in ids {
       queue.sync {
         openSpans[segID] = nil
@@ -750,10 +801,6 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
-  func pendingCount() -> Int {
-    queue.sync { queryOne("SELECT count(*) FROM frames WHERE ocr_state=0", []) { Int(int64($0, 0)) } ?? 0 }
-  }
-
   /// A time interval where every query word was on screen, with the lines that matched.
   private struct MatchInterval {
     var start: Double
@@ -766,7 +813,7 @@ final class TextDatabase: @unchecked Sendable {
   private func textIntervals(_ terms: [String]) -> [MatchInterval] {
     var result: [MatchInterval]?
     for term in terms {
-      let match = "\"\(term.replacingOccurrences(of: "\"", with: "\"\""))\"*"
+      let match = "\"\(term)\"*"  // (terms are letters and digits only)
       // The newest matches (a common prefix can match much of the history), oldest first.
       let spans: [MatchInterval] = query("""
         SELECT start, end, segment_id, line_id FROM line_spans
@@ -818,14 +865,8 @@ final class TextDatabase: @unchecked Sendable {
     return out
   }
 
-  /// Full-text search over screen text and app/window/URL, newest first: one result per stretch
-  /// of time the match was on screen.
-  func search(_ raw: String, limit: Int = 300) -> [SearchHit] { searchAll(raw, limit: limit).hits }
-
-  /// When the query was on screen (screen text or app/window/URL), for the timeline.
-  func matchingRanges(_ raw: String) -> [ClosedRange<TimeInterval>] { searchAll(raw).ranges }
-
-  /// Results and timeline ranges from one pass over the index.
+  /// Full-text search over screen text and app/window/URL: results, newest first (one per stretch of
+  /// time the match was on screen), and when it was on screen, for the timeline. One pass over the index.
   func searchAll(_ raw: String, limit: Int = 300) -> (hits: [SearchHit], ranges: [ClosedRange<TimeInterval>]) {
     if let reader { return reader.searchAll(raw, limit: limit) }
     let terms = Self.queryTerms(raw)
@@ -948,8 +989,6 @@ final class TextDatabase: @unchecked Sendable {
     return out
   }
 
-  /// When the query was on screen (text or context), for timeline markers.
-  /// Every line on screen at a frame, for highlighting and inference.
   /// Whether a frame's text still needs a full-quality read: not read yet (`ocr_state` 0), or read fast on
   /// battery (3). Nil if the frame isn't known.
   func awaitsFullRead(segmentPath: String, frameIndex: Int) -> Bool? {
@@ -1070,18 +1109,41 @@ final class TextDatabase: @unchecked Sendable {
   /// Index progress. Frames captured in the last minute don't count as pending: live OCR normally
   /// handles them within a second or two, and counting them would make progress flicker at 99%.
   /// `pending`: not read yet. `fast`: read with fast recognition, waiting for a full-quality read.
-  func stats() -> (frames: Int, pending: Int, fast: Int, lines: Int) {
-    if let reader { return reader.stats() }
+  /// `includingLines: false` leaves the number of distinct lines at 0 (counting them reads them all).
+  func stats(includingLines: Bool = true) -> (frames: Int, pending: Int, fast: Int, lines: Int) {
     let settled = Date().timeIntervalSince1970 - 60
+    // The frames up to the last count are the same ones (frames are only added at the end) until
+    // some are removed: only those since are counted, not the whole table every time.
+    let version = structureVersion
+    let kept = frameTotal.withLock { $0 }.flatMap { $0.version == version && $0.upTo <= settled ? $0 : nil }
+    var s = counts(from: kept?.upTo, settled: settled, includingLines: includingLines)
+    s.frames += kept?.count ?? 0
+    let total = s.frames
+    if structureVersion == version { frameTotal.withLock { $0 = (version, settled, total) } }
+    return s
+  }
+
+  private let frameTotal = OSAllocatedUnfairLock<(version: Int, upTo: TimeInterval, count: Int)?>(initialState: nil)
+
+  private func counts(from: TimeInterval?, settled: TimeInterval, includingLines: Bool) -> (frames: Int, pending: Int, fast: Int, lines: Int) {
+    if let reader { return reader.counts(from: from, settled: settled, includingLines: includingLines) }
     return queue.sync {
       queryOne("""
-        SELECT (SELECT count(*) FROM frames WHERE time < ?),
+        SELECT (SELECT count(*) FROM frames WHERE time >= ? AND time < ?),
                (SELECT count(*) FROM frames WHERE ocr_state=0 AND time < ?),
                (SELECT count(*) FROM frames WHERE ocr_state=3 AND time < ?),
-               (SELECT count(*) FROM lines)
-        """, [settled, settled, settled]) { (Int(int64($0, 0)), Int(int64($0, 1)), Int(int64($0, 2)), Int(int64($0, 3))) }
-        ?? (0, 0, 0, 0)
+               \(includingLines ? "(SELECT count(*) FROM lines)" : "0")
+        """, [from ?? -Double.greatestFiniteMagnitude, settled, settled, settled]) {
+        (Int(int64($0, 0)), Int(int64($0, 1)), Int(int64($0, 2)), Int(int64($0, 3)))
+      } ?? (0, 0, 0, 0)
     }
+  }
+
+  /// A number that changes whenever something has been written to the database (by the app; nil if
+  /// that can't be told): what was read at one number is still what's there at the same number.
+  func dataVersion() -> Int? {
+    guard let reader else { return nil }
+    return reader.queue.sync { reader.queryOne("PRAGMA data_version", []) { Int(reader.int64($0, 0)) } }
   }
 
   func spanCount() -> Int {
@@ -1110,6 +1172,8 @@ final class TextDatabase: @unchecked Sendable {
   /// screen, moving bookmarks to the stretch's first frame, and recording the stretch as inactive.
   /// Frames are renumbered to match the rewritten video.
   func collapseIdle(segmentPath: String, stretches: [(first: TimeInterval, last: TimeInterval)]) {
+    structureChanged()
+    defer { structureChanged() }
     queue.sync {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
       openSpans[segID] = nil
@@ -1176,7 +1240,7 @@ final class TextDatabase: @unchecked Sendable {
                 source: Caption.Source(rawValue: string($0, 3) ?? "") ?? .system,
                 engine: string($0, 5).flatMap(Caption.Engine.init),
                 embedding: blob($0, 4).flatMap(SpeakerDiarizer.vector),
-                speaker: sqlite3_column_type($0, 6) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 6)),
+                speaker: optionalInt($0, 6),
                 speakerName: string($0, 8), speakerNameSource: string($0, 9).flatMap(Caption.NameSource.init),
                 originalText: string($0, 10), refineTask: string($0, 11), rowIDs: [sqlite3_column_int64($0, 7)])
       }
@@ -1194,7 +1258,7 @@ final class TextDatabase: @unchecked Sendable {
         Caption(start: double($0, 0), end: double($0, 1), text: "",
                 source: Caption.Source(rawValue: string($0, 2) ?? "") ?? .system,
                 embedding: blob($0, 4).flatMap(SpeakerDiarizer.vector),
-                speaker: sqlite3_column_type($0, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int64($0, 3)),
+                speaker: optionalInt($0, 3),
                 speakerName: string($0, 5), speakerNameSource: string($0, 6).flatMap(Caption.NameSource.init))
       }
     }
@@ -1303,17 +1367,15 @@ final class TextDatabase: @unchecked Sendable {
   func nearestFrame(to t: TimeInterval, beforeOnly: Bool = false) -> (path: String, index: Int, time: TimeInterval)? {
     if let reader { return reader.nearestFrame(to: t, beforeOnly: beforeOnly) }
     return queue.sync {
-      func one(_ sql: String) -> (String, Int, Double)? {
-        queryOne(sql, [t]) { (string($0, 0) ?? "", Int(int64($0, 1)), double($0, 2)) }
+      // The first frame at a time that is `comparison` t, going back from it or forward.
+      func one(_ comparison: String, _ order: String) -> (path: String, index: Int, time: TimeInterval)? {
+        queryOne("""
+          SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
+          WHERE f.time \(comparison) ? ORDER BY f.time \(order) LIMIT 1
+          """, [t]) { (string($0, 0) ?? "", Int(int64($0, 1)), double($0, 2)) }
       }
-      if beforeOnly {
-        return one("SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE f.time < ? ORDER BY f.time DESC LIMIT 1")
-          .map { (path: $0.0, index: $0.1, time: $0.2) }
-      }
-      let before = one("SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE f.time <= ? ORDER BY f.time DESC LIMIT 1")
-      let after = one("SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE f.time >= ? ORDER BY f.time ASC LIMIT 1")
-      let best = [before, after].compactMap { $0 }.min { abs($0.2 - t) < abs($1.2 - t) }
-      return best.map { (path: $0.0, index: $0.1, time: $0.2) }
+      if beforeOnly { return one("<", "DESC") }
+      return [one("<=", "DESC"), one(">=", "ASC")].compactMap { $0 }.min { abs($0.time - t) < abs($1.time - t) }
     }
   }
 
@@ -1408,12 +1470,12 @@ final class TextDatabase: @unchecked Sendable {
       query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript FROM agent_tasks ORDER BY asked", []) {
         AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
                         asked: double($0, 3),
-                        started: sqlite3_column_type($0, 4) == SQLITE_NULL ? nil : double($0, 4),
-                        finished: sqlite3_column_type($0, 5) == SQLITE_NULL ? nil : double($0, 5),
+                        started: optionalDouble($0, 4),
+                        finished: optionalDouble($0, 5),
                         state: string($0, 6) ?? "", answer: string($0, 7), steps: string($0, 8),
                         collapsed: int64($0, 9) != 0,
-                        prologue: sqlite3_column_type($0, 10) == SQLITE_NULL ? nil : double($0, 10),
-                        transcript: sqlite3_column_type($0, 11) == SQLITE_NULL ? nil : double($0, 11))
+                        prologue: optionalDouble($0, 10),
+                        transcript: optionalDouble($0, 11))
       }
     }
   }
@@ -1507,7 +1569,7 @@ final class TextDatabase: @unchecked Sendable {
   static func ftsQuery(_ raw: String) -> String? {
     let words = queryTerms(raw)
     guard !words.isEmpty else { return nil }
-    return words.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }.joined(separator: " ")
+    return words.map { "\"\($0)\"*" }.joined(separator: " ")  // (letters and digits only: nothing to escape)
   }
 
   /// The words actually searched: single letters and digits are skipped (they match nearly
@@ -1569,9 +1631,6 @@ final class TextDatabase: @unchecked Sendable {
       case let v as String: sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT)
       case let v as Data:
         _ = v.withUnsafeBytes { sqlite3_bind_blob(stmt, idx, $0.baseAddress, Int32(v.count), SQLITE_TRANSIENT) }
-      case let v as Int64?: if let v { sqlite3_bind_int64(stmt, idx, v) } else { sqlite3_bind_null(stmt, idx) }
-      case let v as String?: if let v { sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, idx) }
-      case let v as Double?: if let v { sqlite3_bind_double(stmt, idx, v) } else { sqlite3_bind_null(stmt, idx) }
       default: sqlite3_bind_null(stmt, idx)
       }
     }
@@ -1608,6 +1667,13 @@ final class TextDatabase: @unchecked Sendable {
 
   private func int64(_ s: OpaquePointer, _ i: Int32) -> Int64 { sqlite3_column_int64(s, i) }
   private func double(_ s: OpaquePointer, _ i: Int32) -> Double { sqlite3_column_double(s, i) }
+  /// (nil for NULL)
+  private func optionalDouble(_ s: OpaquePointer, _ i: Int32) -> Double? {
+    sqlite3_column_type(s, i) == SQLITE_NULL ? nil : sqlite3_column_double(s, i)
+  }
+  private func optionalInt(_ s: OpaquePointer, _ i: Int32) -> Int? {
+    sqlite3_column_type(s, i) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(s, i))
+  }
   private func blob(_ s: OpaquePointer, _ i: Int32) -> Data? {
     guard let p = sqlite3_column_blob(s, i) else { return nil }
     return Data(bytes: p, count: Int(sqlite3_column_bytes(s, i)))

@@ -345,8 +345,6 @@ enum Diorama {
 
 // MARK: - The state of a world at a moment
 
-private func smoothstep(_ x: Double, _ a: Double, _ b: Double) -> Double { smooth(x, a, b) }
-
 private func seeded(_ i: Int, _ salt: Int) -> Double {
   var z = UInt64(bitPattern: Int64(i &* 7919 &+ salt &* 104_729 &+ 777)) &+ 0x9E37_79B9_7F4A_7C15
   z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9

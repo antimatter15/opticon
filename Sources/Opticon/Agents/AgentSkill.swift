@@ -44,6 +44,8 @@ enum AgentSkill {
     var isInstalledOnMac: Bool { FileManager.default.fileExists(atPath: home.path) }
   }
 
+  /// Whether something Opticon installs for an agent (this skill, the Claude Desktop connector) is there,
+  /// and current.
   enum Status: Equatable { case notInstalled, installed, outdated }
 
   static let name = "opticon"

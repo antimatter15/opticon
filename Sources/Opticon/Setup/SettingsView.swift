@@ -247,7 +247,7 @@ struct SettingsView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       if status.pending > 0 && settings.ocrEnabled {
-        Text(TextIndexer.onBattery
+        Text(PowerSource.isOnBattery()
              ? "Waiting for power to read the remaining frames."
              : "Reading text in the background…")
           .font(.caption).foregroundStyle(.secondary)

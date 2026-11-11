@@ -34,12 +34,7 @@ final class ContextReader: @unchecked Sendable {
     "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
     "org.mozilla.firefox", "app.zen-browser.zen", "com.openai.atlas", "ai.perplexity.comet",
   ]
-  static var chromiumBundleIDs: Set<String> { chromium }
-
-  /// The page URL shown in a browser window (its web area), bounded search.
-  static func webAreaURL(in window: AXUIElement) -> String? { findWebAreaURL(in: window) }
-
-  private static let chromium: Set<String> = [
+  static let chromiumBundleIDs: Set<String> = [
     "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
     "company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",
     "com.operasoftware.Opera", "com.openai.atlas", "ai.perplexity.comet",
@@ -50,11 +45,8 @@ final class ContextReader: @unchecked Sendable {
   /// URL lookups walk the AX tree, so reuse a result while the window title is unchanged.
   private var urlCache: (pid: pid_t, title: String?, url: String?, at: Date)?
 
-  private let queue = DispatchQueue(label: "opticon.context", qos: .utility)
-  private var busy = false  // guarded by `lock`
+  private let worker = BoundedWorker(label: "opticon.context", qos: .utility)
 
-  /// Reads the context on its own queue, giving up after `timeout`. If a previous read is still
-  /// stuck, returns nil right away instead of queueing more work behind it.
   /// Context plus (optionally) the frontmost app's on-screen text from Accessibility.
   struct Snapshot: Sendable {
     var context: AppContext
@@ -65,61 +57,27 @@ final class ContextReader: @unchecked Sendable {
 
   /// Reads app/window/URL and, when `textDisplay` is given, the frontmost app's visible text on
   /// that display (global, top-left coordinates). Skips text for excluded apps and `skipText`.
+  /// Read on its own queue, giving up after `timeout`; if a previous read is still stuck, nil right
+  /// away instead of queueing more work behind it.
   func snapshot(timeout: TimeInterval, excluding excluded: [String], passwordManagers: Bool,
                 textDisplay: CGRect?, skipText: Set<String>, hiddenWindows: Set<CGWindowID> = []) async -> Snapshot? {
-    let start = lock.withLock { () -> Bool in
-      guard !busy else { return false }
-      busy = true
-      return true
-    }
-    guard start else { return nil }
-    return await withCheckedContinuation { (c: CheckedContinuation<Snapshot?, Never>) in
-      let once = OnceFlag()
-      queue.async { [self] in
-        var snap = Snapshot(context: current(excluding: excluded, passwordManagers: passwordManagers, hiddenWindows: hiddenWindows))
-        snap.frontWindowID = NSWorkspace.shared.frontmostApplication.flatMap { Self.frontWindowID(pid: $0.processIdentifier) }
-        if let display = textDisplay, AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication,
-          front.processIdentifier != ProcessInfo.processInfo.processIdentifier,  // never index Opticon's own UI
-          !Settings.isExcluded(front.bundleIdentifier, name: front.localizedName, in: excluded, passwordManagers: passwordManagers),
-          !skipText.contains(front.bundleIdentifier ?? "")
-        {
-          snap.text = AXTextReader.read(pid: front.processIdentifier, display: display, skipWindows: hiddenWindows)
-        }
-        lock.withLock { busy = false }
-        if once.claim() { c.resume(returning: snap) }
+    await worker.run(timeout: timeout, ifBusy: nil, ifLate: nil) { [self] in
+      var snap = Snapshot(context: current(excluding: excluded, passwordManagers: passwordManagers, hiddenWindows: hiddenWindows))
+      snap.frontWindowID = NSWorkspace.shared.frontmostApplication.flatMap { Self.frontWindowID(pid: $0.processIdentifier) }
+      if let display = textDisplay, AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication,
+        front.processIdentifier != ProcessInfo.processInfo.processIdentifier,  // never index Opticon's own UI
+        !Settings.isExcluded(front.bundleIdentifier, name: front.localizedName, in: excluded, passwordManagers: passwordManagers),
+        !skipText.contains(front.bundleIdentifier ?? "")
+      {
+        snap.text = AXTextReader.read(pid: front.processIdentifier, display: display, skipWindows: hiddenWindows)
       }
-      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-        if once.claim() { c.resume(returning: nil) }
-      }
-    }
-  }
-
-  func current(timeout: TimeInterval, excluding excluded: [String] = [], passwordManagers: Bool = true) async -> AppContext? {
-    let start = lock.withLock { () -> Bool in
-      guard !busy else { return false }
-      busy = true
-      return true
-    }
-    guard start else { return nil }
-    return await withCheckedContinuation { (c: CheckedContinuation<AppContext?, Never>) in
-      let once = OnceFlag()
-      queue.async { [self] in
-        let ctx = current(excluding: excluded, passwordManagers: passwordManagers)
-        lock.withLock { busy = false }
-        if once.claim() { c.resume(returning: ctx) }
-      }
-      DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-        if once.claim() { c.resume(returning: nil) }
-      }
+      return snap
     }
   }
 
   /// The app's frontmost normal window on screen (the window list is ordered front to back).
   static func frontWindowID(pid: pid_t) -> CGWindowID? {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    return list.first {
-      ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
-    }?[kCGWindowNumber as String] as? CGWindowID
+    ScreenWindows.list().first { $0.pid == pid && $0.layer == 0 }?.id
   }
 
   /// Synchronous read; AX calls are bounded by a messaging timeout, Apple Events by `with timeout`.
@@ -137,20 +95,16 @@ final class ContextReader: @unchecked Sendable {
       return v
     }
 
-    let cgWindows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-      as? [[String: Any]] ?? []
+    let windows = ScreenWindows.list().filter { $0.layer == 0 }
     let ownPID = ProcessInfo.processInfo.processIdentifier
     var seen = Set<AppContext.VisibleWindow>()
-    for w in cgWindows {
-      guard (w[kCGWindowLayer as String] as? Int) == 0,
-        let owner = w[kCGWindowOwnerName as String] as? String,
-        let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID,
-        !hiddenWindows.contains((w[kCGWindowNumber as String] as? CGWindowID) ?? 0),  // e.g. an excluded website
-        !isExcluded(pid)  // e.g. 1Password: its window titles can name vault items
+    for w in windows {
+      guard let owner = w.owner, w.pid != ownPID,
+        !hiddenWindows.contains(w.id),  // e.g. an excluded website
+        !isExcluded(w.pid),  // e.g. 1Password: its window titles can name vault items
+        w.frame.width >= 50, w.frame.height >= 50
       else { continue }
-      if let b = w[kCGWindowBounds as String] as? [String: CGFloat], (b["Width"] ?? 0) < 50 || (b["Height"] ?? 0) < 50 { continue }
-      let title = (w[kCGWindowName as String] as? String).flatMap { $0.isEmpty ? nil : $0 }
-      let vw = AppContext.VisibleWindow(app: owner, title: title)
+      let vw = AppContext.VisibleWindow(app: owner, title: w.title.isEmpty ? nil : w.title)
       if seen.insert(vw).inserted { ctx.windows.append(vw) }
     }
 
@@ -159,27 +113,25 @@ final class ContextReader: @unchecked Sendable {
     // An excluded app in front, or Opticon itself (its windows show indexed text): keep only its name.
     if isExcluded(pid) || pid == ownPID { return ctx }
     // The front window is left out of the image (e.g. an excluded website): keep nothing about it.
-    let frontCG = cgWindows.first {
-      ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
-    }
-    if let id = frontCG?[kCGWindowNumber as String] as? CGWindowID, hiddenWindows.contains(id) { return ctx }
-    ctx.windowFrame = (frontCG?[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+    let frontWindow = windows.first { $0.pid == pid }
+    if let id = frontWindow?.id, hiddenWindows.contains(id) { return ctx }
+    ctx.windowFrame = frontWindow?.frame
 
     if AXIsProcessTrusted() {
       let appEl = AXUIElementCreateApplication(pid)
       AXUIElementSetMessagingTimeout(appEl, 0.25)
-      if let w = Self.attr(appEl, kAXFocusedWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() {
+      if let w = AX.value(appEl, kAXFocusedWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() {
         let win = w as! AXUIElement
         if let id = WebsiteGuard.windowID(of: win), hiddenWindows.contains(id) { return ctx }
-        ctx.window = (Self.attr(win, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
-        ctx.document = Self.documentPath(Self.attr(win, kAXDocumentAttribute))
+        ctx.window = (AX.value(win, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ctx.document = Self.documentPath(AX.value(win, kAXDocumentAttribute))
         if let id = front.bundleIdentifier, Self.browsers.contains(id) {
           ctx.url = browserURL(pid: pid, bundleID: id, app: appEl, window: win, title: ctx.window)
         }
       }
     }
     if ctx.window == nil {
-      ctx.window = frontCG.flatMap { ($0[kCGWindowName as String] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+      ctx.window = frontWindow.flatMap { $0.title.isEmpty ? nil : $0.title }
     }
     if ctx.url == nil, let id = front.bundleIdentifier, IncognitoMonitor.chromeBundleIDs.contains(id) {
       ctx.url = Self.chromeURLViaAppleEvents(bundleID: id)
@@ -192,29 +144,29 @@ final class ContextReader: @unchecked Sendable {
       return c.url
     }
     // Chromium only builds its accessibility tree once asked to.
-    if Self.chromium.contains(bundleID) {
+    if Self.chromiumBundleIDs.contains(bundleID) {
       let first = lock.withLock { axEnabledPIDs.insert(pid).inserted }
       if first { AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) }
     }
-    let url = Self.findWebAreaURL(in: window)
+    let url = Self.webAreaURL(in: window)
     lock.withLock { urlCache = (pid, title, url, Date()) }
     return url
   }
 
   /// Breadth-first search for the first AXWebArea with an AXURL, bounded in depth and size.
-  private static func findWebAreaURL(in root: AXUIElement) -> String? {
+  static func webAreaURL(in root: AXUIElement) -> String? {
     var queue: [(AXUIElement, Int)] = [(root, 0)]
     var visited = 0
     while !queue.isEmpty, visited < 600 {
       let (el, depth) = queue.removeFirst()
       visited += 1
-      if (attr(el, kAXRoleAttribute) as? String) == "AXWebArea" {
-        if let u = attr(el, kAXURLAttribute) {
+      if (AX.value(el, kAXRoleAttribute) as? String) == "AXWebArea" {
+        if let u = AX.value(el, kAXURLAttribute) {
           if let url = u as? URL { return url.absoluteString }
           if let s = u as? String { return s }
         }
       }
-      guard depth < 14, let kids = attr(el, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+      guard depth < 14, let kids = AX.value(el, kAXChildrenAttribute) as? [AXUIElement] else { continue }
       queue.append(contentsOf: kids.map { ($0, depth + 1) })
     }
     return nil
@@ -228,17 +180,9 @@ final class ContextReader: @unchecked Sendable {
     return raw
   }
 
-  private static func attr(_ el: AXUIElement, _ name: String) -> AnyObject? {
-    var v: AnyObject?
-    return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
-  }
-
   /// Only used when Accessibility is off; needs the Chrome automation grant we already ask for.
   private static func chromeURLViaAppleEvents(bundleID: String) -> String? {
-    let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
-    guard let desc = target.aeDesc,
-      AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, false) == noErr
-    else { return nil }
+    guard ChromeQuery.permission(for: bundleID, askUser: false) == noErr else { return nil }
     let src = """
       tell application id "\(bundleID)"
         with timeout of 1 second
@@ -340,7 +284,7 @@ enum ContextInference {
   }
 
   /// Timeline grouping key: the site for browsers, otherwise the app.
-  static func key(app: String?, bundleID: String?, url: String?) -> String? {
+  static func key(app: String?, url: String?) -> String? {
     if let url, let host = host(of: url) { return host }
     return app
   }

@@ -18,9 +18,9 @@ final class AppSwitchLog {
     }
   }
 
-  init(database: @escaping () -> TextDatabase?, settings: Settings? = nil) {
+  init(database: @escaping () -> TextDatabase?) {
     self.database = database
-    self.settings = settings ?? .shared
+    self.settings = .shared
     NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
     ) { [weak self] note in

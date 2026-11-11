@@ -19,7 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   private var bookmarksWindow: NSWindow?
   private var bookmarks: BookmarksModel?
 
-  private var retentionTimer: Timer?
   /// Text index for the current storage folder (rebuilt when the folder changes).
   let indexBox = IndexerBox()
   let indexStatus = IndexStatus()
@@ -78,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       guard let self else { return nil }
       if !self.settings.ocrEnabled { return "text reading is off" }
       if ProcessInfo.processInfo.isLowPowerModeEnabled { return "paused in Low Power Mode" }
-      if TextIndexer.onBattery { return "waiting for power" }
+      if PowerSource.isOnBattery() { return "waiting for power" }
       return nil
     }
     setUpIndexer()
@@ -88,7 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     controller.recorder.sink.onSegmentFinished = { [indexBox] in indexBox.indexer?.segmentFinished() }
     controller.recorder.sink.onFrame = { [indexBox] image, url, start, index, time, info in
       indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
-                                      context: info.context, axText: info.axText, input: info.input, display: info.display)
+                                      context: info.context, axText: info.axText, input: info.input, display: info.display,
+                                      precomputedOCR: info.ocr)
     }
     settings.$redactSecrets.combineLatest(settings.$redactPII)
       .sink { [weak self] _, _ in
@@ -161,6 +161,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
   /// `kill`/`pkill` and logout send SIGTERM; route it through a normal quit so the segment is finalized.
   private func handleTerminationSignals() {
+    // Writing to a subprocess that has already exited (an agent, the microphone helper) is an error to
+    // handle, not a reason to die.
+    signal(SIGPIPE, SIG_IGN)
     for sig in [SIGTERM, SIGINT] {
       signal(sig, SIG_IGN)
       let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -232,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
   func showOnboarding() {
     if onboardingWindow == nil {
-      let view = OnboardingView(settings: settings, perms: perms, incognito: controller.incognito) { [weak self] login in
+      let view = OnboardingView(settings: settings, perms: perms) { [weak self] login in
         guard let self else { return }
         LaunchAtLogin.set(login)
         self.settings.userPaused = false
@@ -299,10 +302,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     TextIndexer.scrubKinds = kinds
     let sink = controller.recorder.sink
     guard !kinds.isEmpty else {
-      sink.setPrepare(nil, onFramePrepared: nil)
+      sink.setPrepare(nil)
       return
     }
-    let prepare: SegmentSink.Prepare = { [indexBox] image, context, axText in
+    sink.setPrepare { [indexBox] image, context, axText in
       let lines = indexBox.indexer?.recognizeNow(image, app: context?.bundleID ?? context?.app)
         ?? ((try? TileOCREngine().recognize(image, context: nil)) ?? [])
       let rects = Redactor.secretRects(in: image, lines: lines, ax: axText, kinds: kinds)
@@ -319,11 +322,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         ocr: lines.map { TextDatabase.TextBox(text: SecretPatterns.scrub($0.text, kinds: kinds), rect: $0.rect) },
         context: ctx,
         axText: axText.map { AXTextItem(text: SecretPatterns.scrub($0.text, kinds: kinds), rect: $0.rect, isLabel: $0.isLabel) })
-    }
-    sink.setPrepare(prepare) { [indexBox] image, url, start, index, time, info, ocr in
-      indexBox.indexer?.frameCaptured(image, segment: url, segmentStart: start, index: index, time: time,
-                                      context: info.context, axText: info.axText, input: info.input, display: info.display,
-                                      precomputedOCR: ocr)
     }
   }
 
@@ -380,7 +378,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   /// will be lost, then typing DELETE, then a final button naming exactly what happens.
   func confirmDeleteAll() {
     let folder = settings.storageFolder
-    let size = formatBytes(RecordingsLibrary.totalSize(of: folder))
+    // Adding up the folder reads every file's size: not on the main thread.
+    Task {
+      let bytes = await onBackgroundThread { RecordingsLibrary.totalSize(of: folder) }
+      confirmDeleteAll(folder: folder, size: formatBytes(bytes))
+    }
+  }
+
+  private func confirmDeleteAll(folder: URL, size: String) {
     // The oldest frame, from the read-only connection (quick, and never waits on indexing).
     guard let first = indexBox.indexer?.db.firstFrameTime().map(Date.init(timeIntervalSince1970:)) else {
       let a = NSAlert()
@@ -428,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       let err = await deleteRecordings(Date.distantPast...Date())
       if let spill = indexBox.indexer?.spillFolder { try? FileManager.default.removeItem(at: spill) }
       // Videos the index never knew about (e.g. recorded while it couldn't be opened).
-      let active = controller.recorder.activeSegmentURLs
+      let active = controller.recorder.sink.activeSegmentURLs
       let db = indexBox.indexer?.db
       await onBackgroundThread {
         RecordingsLibrary.removeAllVideos(in: folder, except: active)
@@ -479,7 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       guard let self else { return }
       let folder = self.settings.storageFolder
       let days = self.settings.retentionDays
-      let active = self.controller.recorder.activeSegmentURLs
+      let active = self.controller.recorder.sink.activeSegmentURLs
       let indexer = self.indexBox.indexer
       let db = indexer?.db
       DispatchQueue.global(qos: .utility).async {
@@ -501,8 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     }
     run()
     let t = Timer(timeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { run() } }
-    RunLoop.main.add(t, forMode: .common)
-    retentionTimer = t
+    RunLoop.main.add(t, forMode: .common)  // (for as long as the app runs)
   }
 
   /// Gives windows standard Edit shortcuts (copy/paste, close, quit).
@@ -539,9 +543,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 }
 
 /// Runs blocking work on a GCD thread and awaits it, keeping it off Swift's small shared pool.
-func onBackgroundThread<T: Sendable>(qos: DispatchQoS.QoSClass = .userInitiated, _ work: @escaping @Sendable () -> T) async -> T {
+func onBackgroundThread<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
   await withCheckedContinuation { c in
-    DispatchQueue.global(qos: qos).async { c.resume(returning: work()) }
+    DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: work()) }
   }
 }
 

@@ -25,7 +25,7 @@ enum ClipExporter {
 
   /// `crop`: normalized region (top-left origin) of the screen to keep; nil for the whole frame.
   static func export(segments: [Segment], frames: [FrameRef], range: ClosedRange<TimeInterval>,
-                     crop: CGRect?, to url: URL) async throws {
+                     crop: CGRect?, to url: URL, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws {
     // Frame-index runs per segment, in time order.
     var runs: [(segment: Int, first: Int, last: Int)] = []
     for f in frames where range.contains(f.time) {
@@ -80,9 +80,22 @@ enum ClipExporter {
       video.frameDuration = CMTime(value: 1, timescale: fps)
       session.videoComposition = video
     }
-    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-      session.exportAsynchronously { done.resume() }
+    // How far along, a few times a second; cancelling the task stops the export.
+    let watch = Task { @MainActor in
+      while !Task.isCancelled {
+        progress?(Double(session.progress))
+        try? await Task.sleep(nanoseconds: 250_000_000)
+      }
     }
+    defer { watch.cancel() }
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        session.exportAsynchronously { done.resume() }
+      }
+    } onCancel: {
+      session.cancelExport()
+    }
+    if session.status == .cancelled || Task.isCancelled { throw CancellationError() }
     if session.status != .completed {
       throw ExportError.cannotExport(session.error?.localizedDescription ?? "status \(session.status.rawValue)")
     }
@@ -99,6 +112,15 @@ enum ClipExporter {
   static func historyFrameCount(_ range: ClosedRange<Double>, maxSeconds: Double = historyMaxSeconds) -> Int {
     let seconds = min(maxSeconds, (range.upperBound - range.lowerBound) / historyUnitsPerSecond)
     return max(1, Int(seconds * Double(historyFPS)))
+  }
+
+  /// The history's scene at one moment, drawn at `size` points and `scale` pixels per point.
+  @MainActor
+  static func historyImage(at position: Double, size: CGSize, scale: CGFloat) -> CGImage? {
+    let renderer = ImageRenderer(content: CosmicScene(position: position).frame(width: size.width, height: size.height)
+      .environment(\.colorScheme, .dark))
+    renderer.scale = scale
+    return renderer.cgImage
   }
 
   /// Draws the history from `range.lowerBound` to `range.upperBound` (at `size`, cropped to `crop`)
@@ -133,16 +155,17 @@ enum ClipExporter {
     writer.startSession(atSourceTime: .zero)
 
     for k in 0..<n {
+      if Task.isCancelled {
+        writer.cancelWriting()
+        throw CancellationError()
+      }
       let p = range.lowerBound + (range.upperBound - range.lowerBound) * Double(k) / Double(max(1, n - 1))
       // The scene alone, or whatever `render` draws for this moment (e.g. all of Playback).
       var drawn: CGImage?
       if let render {
         drawn = await render(p)
       } else {
-        let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: size.width, height: size.height)
-          .environment(\.colorScheme, .dark))
-        renderer.scale = scale
-        drawn = renderer.cgImage
+        drawn = historyImage(at: p, size: size, scale: scale)
       }
       guard let full = drawn else { continue }
       // (A renderer may draw at another scale: crop in its pixels.)

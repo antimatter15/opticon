@@ -108,11 +108,11 @@ final class PlaybackModel: ObservableObject {
   /// A click on the screen (not a drag): a moment's reminder of what to do instead.
   @Published private(set) var clickHintShown = false
   /// Where the click was (window coordinates), to show the hint beside the pointer.
-  @Published private(set) var clickHintAt: CGPoint?
+  @Published private(set) var clickHintAt = CGPoint.zero
   private var clickHintTask: Task<Void, Never>?
 
   /// A plain click on the frame or the history: clears a selection, or (with none) shows the hint.
-  func clickedScreen(at point: CGPoint? = nil) {
+  func clickedScreen(at point: CGPoint) {
     if selection != nil {
       selection = nil
       return
@@ -167,14 +167,7 @@ final class PlaybackModel: ObservableObject {
     var end: TimeInterval
     let key: String          // site for browsers, else app; "Unknown" when not recorded
     let app: String?
-    let bundleID: String?
     var id: TimeInterval { start }
-  }
-  struct LegendItem: Identifiable {
-    let key: String
-    let duration: TimeInterval
-    let bundleID: String?
-    var id: String { key }
   }
   /// How much the timeline shows at first: an hour of active time, centered on the playhead.
   nonisolated static let defaultTimelineSpan: TimeInterval = 3600
@@ -192,7 +185,6 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var dayIdle: [ClosedRange<TimeInterval>] = []
   /// Copying from a selection also bookmarks it (Settings).
   var bookmarkCopies = true
-  @Published private(set) var dayLegend: [LegendItem] = []
   /// Palette index per key for the shown day (collision-free).
   @Published private(set) var dayColors: [String: Int] = [:]
   private var loadedRunsDay: TimeInterval?
@@ -225,7 +217,7 @@ final class PlaybackModel: ObservableObject {
   private var relativePaths: [String] = []
   private var segmentByPath: [String: Int] = [:]
 
-  private let decoder = FrameDecoder()
+  private let decoder = FrameDecoder(keepsFrames: true)
   private var decoding = false
   private var pendingPosition: Int?
   /// The decode loop running (a newer one replaces one that got stuck), and when its current frame started.
@@ -342,7 +334,8 @@ final class PlaybackModel: ObservableObject {
   @Published var searchOffset: CGSize = .zero
 
   /// The stretch of speech around `time`: lines with no gap longer than `maxGap` between them.
-  func transcript(around time: TimeInterval, maxGap: TimeInterval = 120) -> [Caption] {
+  func transcript(around time: TimeInterval) -> [Caption] {
+    let maxGap: TimeInterval = 120
     let lines = dayCaptions
     guard let i = lines.firstIndex(where: { $0.end >= time - 0.5 }) ?? lines.indices.last else { return [] }
     var lo = i, hi = i
@@ -429,13 +422,23 @@ final class PlaybackModel: ObservableObject {
 
   /// Time covered by each day's frames: the gap to the next frame, capped so breaks and
   /// unrecorded stretches don't count.
-  nonisolated static func dailyActivity(_ frames: [FrameRef], cap: TimeInterval = 10) -> [Date: TimeInterval] {
+  nonisolated static func dailyActivity(_ frames: [FrameRef]) -> [Date: TimeInterval] {
+    let cap: TimeInterval = 10
     let cal = Calendar.current
     var out: [Date: TimeInterval] = [:]
+    // The calendar is asked once per day, not once per frame (there can be millions).
+    var day = Date.distantPast, dayStart = TimeInterval.infinity, dayEnd = -TimeInterval.infinity, total: TimeInterval = 0
     for (i, f) in frames.enumerated() {
-      let gap = i + 1 < frames.count ? min(cap, max(0, frames[i + 1].time - f.time)) : 2
-      out[cal.startOfDay(for: Date(timeIntervalSince1970: f.time)), default: 0] += gap
+      if f.time < dayStart || f.time >= dayEnd {
+        if total > 0 { out[day, default: 0] += total }
+        total = 0
+        day = cal.startOfDay(for: Date(timeIntervalSince1970: f.time))
+        dayStart = day.timeIntervalSince1970
+        dayEnd = cal.date(byAdding: .day, value: 1, to: day)?.timeIntervalSince1970 ?? dayStart + 86400
+      }
+      total += i + 1 < frames.count ? min(cap, max(0, frames[i + 1].time - f.time)) : 2
     }
+    if total > 0 { out[day, default: 0] += total }
     return out
   }
 
@@ -461,7 +464,8 @@ final class PlaybackModel: ObservableObject {
     hasShownFrame = true
   }
 
-  func load(folder: URL) async {
+  /// `startAt`: asked once the recordings are listed; the moment to open at instead of the newest frame.
+  func load(folder: URL, startAt: () -> TimeInterval? = { nil }) async {
     self.folder = folder
     loading = true
     let slowTimer = Task { [weak self] in
@@ -471,10 +475,9 @@ final class PlaybackModel: ObservableObject {
     defer { slowTimer.cancel() }
     let db = database
     let (segs, frs, activity, sizes) = await Task.detached(priority: .userInitiated) {
-      let s = RecordingsLibrary.loadSegments(in: folder, db: db)
-      let f = RecordingsLibrary.frames(for: s)
-      let sizes = s.map { Int64((try? $0.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-      return (s, f, Self.dailyActivity(f), sizes)
+      // Kept between opens: after the first, only what's been recorded since is read.
+      let list = RecordingsLibrary.list(in: folder, db: db)
+      return (list.segments, list.frames, Self.dailyActivity(list.frames), list.sizes)
     }.value
     segments = segs
     frames = frs
@@ -486,7 +489,7 @@ final class PlaybackModel: ObservableObject {
     if frs.isEmpty { image = nil }
     loaded = true
     if prologue == nil {
-      seek(to: max(0, frs.count - 1))
+      seek(to: startAt().map(index(nearest:)) ?? max(0, frs.count - 1))
       // Scrolling done while it was opening counts from the newest frame.
       if let held = scrollBeforeLoaded {
         scrollBeforeLoaded = nil
@@ -603,14 +606,12 @@ final class PlaybackModel: ObservableObject {
         guard generation == decodeGeneration else { return }
         // Only show it if it's still the frame wanted (not when another request came in meanwhile).
         if let img = decoded, t == position {
+          image = img
           if !hasShownFrame {
             // Faded in by the view (opacity only, scoped there), not withAnimation, which would
             // also animate any layout change in the same update.
-            image = img
             hasShownFrame = true
             loadingIsSlow = false
-          } else {
-            image = img
           }
           imagePosition = t
           refreshOverlay()
@@ -693,7 +694,7 @@ final class PlaybackModel: ObservableObject {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let runner = AgentRunner.shared
     guard bookmarks == nil, !q.isEmpty, runner.activeAgent != nil else { return false }
-    runner.submit(q, storage: folder, viewing: prologue == nil ? currentTime : nil, history: historyContext)
+    runner.submit(q, storage: folder, viewing: viewedTime, history: historyContext)
     query = ""  // sent: the bar is ready for the next search or question
     return true
   }
@@ -764,7 +765,7 @@ final class PlaybackModel: ObservableObject {
 
   /// Asks the agent, and doesn't offer this one again.
   func runSuggestion(_ action: SuggestedAction) {
-    AgentRunner.shared.submit(action.prompt, storage: folder, viewing: prologue == nil ? currentTime : nil, history: historyContext)
+    AgentRunner.shared.submit(action.prompt, storage: folder, viewing: viewedTime, history: historyContext)
     UserDefaults.standard.set(Array((Self.handled + [action.id]).suffix(100)), forKey: Self.handledKey)
     withAnimation(.easeOut(duration: 0.2)) { suggestions.removeAll { $0.id == action.id } }
   }
@@ -801,9 +802,8 @@ final class PlaybackModel: ObservableObject {
 
   nonisolated static func meetingPrompt(_ m: MeetingDetector.Sighting, now: Date = Date()) -> String {
     let start = Date(timeIntervalSince1970: m.start), end = Date(timeIntervalSince1970: m.end)
-    let day = DateFormatter(), time = DateFormatter()
+    let day = DateFormatter(), time = TimeFormat.minutes
     day.dateFormat = "MMM d"
-    time.dateFormat = "h:mm a"
     let when = (Calendar.current.isDate(start, inSameDayAs: now) ? "today" : "on " + day.string(from: start))
       + ", \(time.string(from: start))–\(time.string(from: end))"
     return "Transcribe my recent \(m.app) meeting (\(when)): the transcript with who said what. I'm the microphone; "
@@ -815,18 +815,15 @@ final class PlaybackModel: ObservableObject {
   private let thumbnailDecoder = FrameDecoder()
 
   /// The frame nearest `time` (cropped to `region`, normalized top-left, if given), scaled down for a thumbnail.
-  func thumbnail(at time: TimeInterval, region: CGRect?, maxPixels: CGFloat = 720) async -> CGImage? {
+  func thumbnail(at time: TimeInterval, region: CGRect?) async -> CGImage? {
+    let maxPixels: CGFloat = 720
     guard !frames.isEmpty else { return nil }
     let ref = frames[index(nearest: time)]
     guard segments.indices.contains(ref.segment),
       let full = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
     else { return nil }
     var img = full
-    if let r = region {
-      let W = CGFloat(full.width), H = CGFloat(full.height)
-      let rect = CGRect(x: r.minX * W, y: r.minY * H, width: r.width * W, height: r.height * H).integral
-      img = full.cropping(to: rect) ?? full
-    }
+    if let r = region { img = full.cropping(toNormalized: r) ?? full }
     let scale = min(1, maxPixels / CGFloat(max(img.width, img.height)))
     guard scale < 1 else { return img }
     let w = max(1, Int(CGFloat(img.width) * scale)), h = max(1, Int(CGFloat(img.height) * scale))
@@ -1008,11 +1005,16 @@ final class PlaybackModel: ObservableObject {
   /// selection from (as an image, or its text read off it like a recording's).
   private func prologueImage() -> CGImage? {
     guard let p = prologue else { return nil }
-    let size = prologueSceneSize.width > 0 ? prologueSceneSize : (PlaybackController.screen?.frame.size ?? CGSize(width: 1440, height: 900))
-    let renderer = ImageRenderer(content: CosmicScene(position: p).frame(width: size.width, height: size.height).environment(\.colorScheme, .dark))
-    renderer.scale = PlaybackController.screen?.backingScaleFactor ?? 2
-    return renderer.cgImage
+    return ClipExporter.historyImage(at: p, size: prologueRenderSize, scale: PlaybackController.screen?.backingScaleFactor ?? 2)
   }
+
+  /// The size the history's scene is drawn at: as on screen, or the screen's before it has been shown.
+  private var prologueRenderSize: CGSize {
+    prologueSceneSize.width > 0 ? prologueSceneSize : (PlaybackController.screen?.frame.size ?? CGSize(width: 1440, height: 900))
+  }
+
+  /// The moment of the recordings being looked at, for a question to an agent (none in the history).
+  private var viewedTime: Date? { prologue == nil ? currentTime : nil }
 
   /// The selected part of the current frame at full recorded resolution.
   func selectedImage() -> CGImage? {
@@ -1021,12 +1023,17 @@ final class PlaybackModel: ObservableObject {
 
   /// A region (normalized) of the current frame at full recorded resolution.
   private func croppedImage(_ sel: CGRect) -> CGImage? {
-    guard let img = currentImage else { return nil }
-    let w = CGFloat(img.width), h = CGFloat(img.height)
-    let px = CGRect(x: sel.minX * w, y: sel.minY * h, width: sel.width * w, height: sel.height * h).integral
-      .intersection(CGRect(x: 0, y: 0, width: w, height: h))
-    guard px.width >= 1, px.height >= 1 else { return nil }
-    return img.cropping(to: px)
+    currentImage?.cropping(toNormalized: sel)
+  }
+
+  /// Puts an image on the clipboard.
+  private func copyToClipboard(_ image: CGImage) {
+    let rep = NSBitmapImageRep(cgImage: image)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setData(png, forType: .png)
+    pb.setData(rep.tiffRepresentation, forType: .tiff)  // for apps that only paste TIFF
   }
 
   func copySelectionAsImage() {
@@ -1034,12 +1041,7 @@ final class PlaybackModel: ObservableObject {
     if bookmarkCopies { addBookmark(kind: .image) }
     // Close first so it feels instant; encoding the PNG is quick but needn't hold the UI.
     dismiss?()
-    let rep = NSBitmapImageRep(cgImage: cropped)
-    guard let png = rep.representation(using: .png, properties: [:]) else { return }
-    let pb = NSPasteboard.general
-    pb.clearContents()
-    pb.setData(png, forType: .png)
-    pb.setData(rep.tiffRepresentation, forType: .tiff)  // for apps that only paste TIFF
+    copyToClipboard(cropped)
   }
 
   /// Closes Playback immediately and puts a *promise* of the text on the clipboard: reading it
@@ -1068,12 +1070,7 @@ final class PlaybackModel: ObservableObject {
       return
     }
     dismiss?()
-    let rep = NSBitmapImageRep(cgImage: cropped)
-    guard let png = rep.representation(using: .png, properties: [:]) else { return }
-    let pb = NSPasteboard.general
-    pb.clearContents()
-    pb.setData(png, forType: .png)
-    pb.setData(rep.tiffRepresentation, forType: .tiff)
+    copyToClipboard(cropped)
   }
 
   /// Copies the text in a bookmarked region of this frame.
@@ -1180,6 +1177,54 @@ final class PlaybackModel: ObservableObject {
   @Published var prologueClip: ClosedRange<Double>?
   /// A range is picked (of recordings or of the history), with video to save or copy.
   var hasClip: Bool { clipRange != nil || prologueClip != nil }
+
+  /// A drag across the picture, from `a` to `b` (normalized): the selection so far. `bottom` is how far
+  /// down the view it reaches: under the search bar and timeline pushes them out of the way.
+  func dragSelection(from a: CGPoint, to b: CGPoint, bottom: CGFloat, viewHeight: CGFloat) {
+    switch (b.x >= a.x, b.y >= a.y) {
+    case (true, true): selectionCorner = .bottomRight
+    case (false, true): selectionCorner = .bottomLeft
+    case (true, false): selectionCorner = .topRight
+    case (false, false): selectionCorner = .topLeft
+    }
+    selection = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+    if bottom > viewHeight - Self.bottomChromeHeight { setChromeCollapsed(true) }
+  }
+
+  /// The drag ended: a tiny box (on a picture this size) is almost certainly an accident.
+  func endDragSelection(pictureSize: CGSize) {
+    if let s = selection, s.width * pictureSize.width < 6 || s.height * pictureSize.height < 6 { selection = nil }
+  }
+
+  /// Puts the delete card away without deleting.
+  func cancelDelete() {
+    deleting = false
+    pendingDeleteRange = nil
+  }
+
+  /// Esc: backs out of the topmost thing (the delete card, the transcript, bookmarks, an export, a
+  /// selection, a clip range, the search), one per press. False when there's nothing left but to close
+  /// Playback. From the search field, bookmarks' filter is cleared before leaving them.
+  func escape(fromSearchField: Bool) -> Bool {
+    if deleting {
+      cancelDelete()
+    } else if transcriptTime != nil {
+      transcriptTime = nil
+    } else if bookmarks != nil {
+      if fromSearchField, !query.isEmpty { query = "" } else { toggleBookmarks() }
+    } else if exportingClip {
+      cancelClipExport()
+    } else if selection != nil {
+      selection = nil
+    } else if hasClip {
+      clearClip()
+    } else if !query.isEmpty {
+      query = ""
+    } else {
+      return false
+    }
+    return true
+  }
   func clearClip() {
     clipRange = nil
     prologueClip = nil
@@ -1197,8 +1242,7 @@ final class PlaybackModel: ObservableObject {
       return "\(year(r.lowerBound)) – \(year(r.upperBound)) · \(Int((Double(clipFrameCount) / Double(ClipExporter.historyFPS)).rounded())) s"
     }
     guard let r = clipRange else { return "" }
-    let f = DateFormatter()
-    f.dateFormat = "h:mm:ss a"
+    let f = TimeFormat.seconds
     let n = clipFrameCount
     return "\(f.string(from: Date(timeIntervalSince1970: r.lowerBound))) – \(f.string(from: Date(timeIntervalSince1970: r.upperBound))) · \(n == 1 ? "1 frame" : "\(n) frames")"
   }
@@ -1216,8 +1260,25 @@ final class PlaybackModel: ObservableObject {
     panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
     panel.begin { [weak self] response in
       guard response == .OK, let url = panel.url else { return }
-      Task { @MainActor in await self?.exportClip(range, history: history, crop: crop, to: url, copy: false) }
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.clipExportIsCopy = false
+        self.clipExport = Task { _ = await self.exportClip(range, history: history, crop: crop, to: url, copy: false) }
+      }
     }
+  }
+
+  private var clipExport: Task<Void, Never>?
+  private var clipExportIsCopy = false
+
+  /// Stops the export in progress (Esc).
+  func cancelClipExport() { clipExport?.cancel() }
+
+  /// Playback is closing: a video being made for the clipboard is dropped (it would land there
+  /// unannounced, whenever it finished, over whatever had been copied since). One being saved to a
+  /// file carries on.
+  func playbackClosing() {
+    if clipExportIsCopy { clipExport?.cancel() }
   }
 
   /// Export the clip to a temporary file and put that file on the clipboard (paste into Finder,
@@ -1228,10 +1289,12 @@ final class PlaybackModel: ObservableObject {
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let url = dir.appendingPathComponent(clipName + ".mp4")
     let range = clipRange, history = prologueClip, crop = selection
-    // Close right away, like any other copy; the video lands on the clipboard once it's exported
-    // (the task keeps the model alive after Playback closes).
-    Task { await exportClip(range, history: history, crop: crop, to: url, copy: true) }
-    dismiss?()
+    // Unlike other copies, Playback stays up until the video is made (it can take a while: the
+    // progress shows by the buttons, and Esc cancels), then closes with it on the clipboard.
+    clipExportIsCopy = true
+    clipExport = Task {
+      if await exportClip(range, history: history, crop: crop, to: url, copy: true) { dismiss?() }
+    }
   }
 
   private var clipName: String {
@@ -1242,20 +1305,23 @@ final class PlaybackModel: ObservableObject {
     return clipRange.map(ClipExporter.name(for:)) ?? "Opticon"
   }
 
-  private func exportClip(_ range: ClosedRange<TimeInterval>?, history: ClosedRange<Double>?, crop: CGRect?, to url: URL, copy: Bool) async {
+  /// True if the video was made (and copied or saved).
+  private func exportClip(_ range: ClosedRange<TimeInterval>?, history: ClosedRange<Double>?, crop: CGRect?, to url: URL, copy: Bool) async -> Bool {
     exportingClip = true
     showFeedback("Exporting video…", sticky: true)
     defer { exportingClip = false }
     do {
       if let history {
         // The history isn't recorded: each frame is drawn, the way it's shown.
-        let size = prologueSceneSize.width > 0 ? prologueSceneSize : (PlaybackController.screen?.frame.size ?? CGSize(width: 1440, height: 900))
-        try await ClipExporter.exportHistory(history, size: size, crop: crop, to: url) { [weak self] done in
+        try await ClipExporter.exportHistory(history, size: prologueRenderSize, crop: crop, to: url) { [weak self] done in
           self?.showFeedback("Exporting video… \(Int(done * 100))%", sticky: true)
         }
       } else if let range {
-        try await ClipExporter.export(segments: segments, frames: frames, range: range, crop: crop, to: url)
+        try await ClipExporter.export(segments: segments, frames: frames, range: range, crop: crop, to: url) { [weak self] done in
+          self?.showFeedback("Exporting video… \(Int(done * 100))%", sticky: true)
+        }
       }
+      try Task.checkCancellation()
       if copy {
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -1264,9 +1330,14 @@ final class PlaybackModel: ObservableObject {
       } else {
         showFeedback("Saved video")
       }
+      return true
+    } catch is CancellationError {
+      try? FileManager.default.removeItem(at: url)
+      showFeedback("Export cancelled")
     } catch {
       showFeedback(error.localizedDescription)
     }
+    return false
   }
 
   private func showFeedback(_ msg: String, sticky: Bool = false) {
@@ -1317,15 +1388,15 @@ final class PlaybackModel: ObservableObject {
     loadedRunsWide = wide
     runsTask?.cancel()
     runsTask = Task { [weak self] in
-      let (runs, legend, marks, idle, captions) = await Task.detached(priority: .userInitiated) {
+      let (runs, keys, marks, idle, captions) = await Task.detached(priority: .userInitiated) {
         let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
         // The timeline shows a window around the playhead, so it reaches into the neighboring
-        // days (a week each way when zoomed out): load a margin on each side. The legend covers
+        // days (a week each way when zoomed out): load a margin on each side. Colors go by
         // just this day.
         let pad: TimeInterval = wide ? 8 * 86_400 : 8 * 3600
         let samples = db.appSamples(from: lo - pad, to: hi + pad)
-        let (r, _) = PlaybackModel.buildRuns(samples)
-        let (_, l) = PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi })
+        let r = PlaybackModel.buildRuns(samples)
+        let l = PlaybackModel.busiestKeys(PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi }))
         let captions = db.captions(from: lo, to: hi)
         // Read and condensed here, off the main thread: only the profiles are kept.
         // Before the day and after it: naming someone later also suggests their name on earlier days.
@@ -1343,34 +1414,34 @@ final class PlaybackModel: ObservableObject {
       self.dayIdle = idle
       self.dayRuns = runs
       self.activeTime = TimelineAxis.splitAtMidnights(TimelineAxis.activeTime(runs: runs.map { ($0.start, $0.end) }, idle: idle))
-      self.dayLegend = legend
-      self.dayColors = AppPalette.assign(legend.map(\.key))
+      self.dayColors = AppPalette.assign(keys)
     }
   }
 
   /// Groups consecutive frames with the same app/site. A gap of over 2 minutes ends a run.
-  nonisolated static func buildRuns(_ samples: [TextDatabase.AppSample]) -> ([AppRun], [LegendItem]) {
+  nonisolated static func buildRuns(_ samples: [TextDatabase.AppSample]) -> [AppRun] {
     let maxGap: TimeInterval = 120
     var runs: [AppRun] = []
     for (i, s) in samples.enumerated() {
-      let key = ContextInference.key(app: s.app, bundleID: s.bundleID, url: s.url) ?? "Unknown"
+      let key = ContextInference.key(app: s.app, url: s.url) ?? "Unknown"
       // Each frame stands for the time until the next one (capped), so runs have real width.
       let next = i + 1 < samples.count ? samples[i + 1].time : s.time + 2
-      let until = next - s.time <= maxGap ? next : s.time + min(10, maxGap)
+      let until = next - s.time <= maxGap ? next : s.time + 10
       if var last = runs.last, last.key == key, s.time - last.end <= maxGap {
         last.end = until
         runs[runs.count - 1] = last
       } else {
-        runs.append(AppRun(start: s.time, end: until, key: key, app: s.app, bundleID: s.bundleID))
+        runs.append(AppRun(start: s.time, end: until, key: key, app: s.app))
       }
     }
-    var totals: [String: (TimeInterval, String?)] = [:]
-    for r in runs where r.key != "Unknown" {
-      totals[r.key, default: (0, r.bundleID)].0 += r.end - r.start
-    }
-    let legend = totals.map { LegendItem(key: $0.key, duration: $0.value.0, bundleID: $0.value.1) }
-      .sorted { $0.duration > $1.duration }
-    return (runs, legend)
+    return runs
+  }
+
+  /// The apps and sites of these runs, the one with the most time first (it gets first pick of a color).
+  nonisolated static func busiestKeys(_ runs: [AppRun]) -> [String] {
+    var totals: [String: TimeInterval] = [:]
+    for r in runs where r.key != "Unknown" { totals[r.key, default: 0] += r.end - r.start }
+    return totals.sorted { $0.value > $1.value }.map(\.key)
   }
 
   // MARK: Indexing progress
@@ -1379,15 +1450,29 @@ final class PlaybackModel: ObservableObject {
     indexPoll?.cancel()
     indexPoll = Task { [weak self] in
       var tick = 0
+      // Nothing is read again while nothing has been written (recording is paused under Playback, so
+      // that's most of the time): the counts only change, and the day only gains apps, captions or
+      // bookmarks, when the index does.
+      var counted: Int?, runsAt: Int?
+      var stats = (frames: 0, pending: 0, fast: 0, lines: 0)
       while !Task.isCancelled {
         guard let self, let db = self.database else { return }
-        let stats = await Task.detached(priority: .utility) { db.stats() }.value
+        let version = await Task.detached(priority: .utility) { db.dataVersion() }.value
+        if tick == 0 { runsAt = version }
+        // (Every minute regardless: frames count once they've settled, a minute after they're taken.)
+        if version == nil || version != counted || tick % 30 == 0 {
+          stats = await Task.detached(priority: .utility) { db.stats(includingLines: false) }.value
+          counted = version
+        }
         // Fast-read frames still need a full-quality read, so they count as remaining work.
-        self.updateIndex(total: stats.frames, pending: stats.pending + stats.fast, unreadOnly: stats.pending)
+        self.updateIndex(total: stats.frames, pending: stats.pending + stats.fast)
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         // Inference keeps filling in apps for imported frames; pick that up now and then.
         tick += 1
-        if tick % 8 == 0 { self.refreshRuns(force: true) }
+        if tick % 8 == 0, version == nil || version != runsAt {
+          self.refreshRuns(force: true)
+          runsAt = version
+        }
       }
     }
   }
@@ -1397,7 +1482,7 @@ final class PlaybackModel: ObservableObject {
     indexPoll = nil
   }
 
-  private func updateIndex(total: Int, pending: Int, unreadOnly: Int) {
+  private func updateIndex(total: Int, pending: Int) {
     indexTotal = total
     indexPending = pending
     indexPausedReason = pending > 0 ? pausedReason() : nil
@@ -1548,13 +1633,6 @@ final class PlaybackPanel: NSPanel {
       onScroll?(event)
       return
     }
-    // ⌘F focuses search even while the text field has focus.
-    if event.type == .keyDown, event.modifierFlags.contains(.command),
-      ["f", "c", "b"].contains(event.charactersIgnoringModifiers?.lowercased() ?? "")
-    {
-      // ⌘F always; ⌘C (image) / ⇧⌘C (text) only when a region is selected (onKey decides), else the field copies.
-      if onKey?(event) == true { return }
-    }
     super.sendEvent(event)
   }
 
@@ -1619,8 +1697,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   /// Opens Playback at a moment, with `region` (normalized, top-left) selected if given; for
   /// bookmarks and opticon:// links.
   func show(moment time: TimeInterval, region: CGRect?) {
-    if !isVisible { show() }
+    // Before opening: Playback then opens there, instead of on the newest frame first.
     pendingMoment = (time, region)
+    if !isVisible { show() }
     if let model, !model.frames.isEmpty {
       model.show(moment: time, region: region)
       pendingMoment = nil
@@ -1709,23 +1788,20 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         model.toggleBookmarks()
         return true
       }
-      // The bookmarks grid handles its own keys; Esc that reaches here leaves it.
+      if e.keyCode == 53 {
+        if !model.escape(fromSearchField: false) { self?.close() }
+        return true
+      }
+      // The bookmarks grid handles its own keys.
       if model.bookmarks != nil {
-        if e.keyCode == 53 { model.toggleBookmarks(); return true }
         if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "f" {
           model.focusSearch()
           return true
         }
         return false
       }
-      // The delete card is up: Esc cancels it, and other keys mustn't move the frame behind it.
-      if model.deleting {
-        if e.keyCode == 53 {
-          model.deleting = false
-          model.pendingDeleteRange = nil
-        }
-        return true
-      }
+      // The delete card is up: other keys mustn't move the frame behind it.
+      if model.deleting { return true }
       // The transcript is open: ⌘C copies its picked lines, ⌘A picks them all.
       if model.transcriptTime != nil, e.modifierFlags.contains(.command), !e.modifierFlags.contains(.shift) {
         switch e.charactersIgnoringModifiers?.lowercased() {
@@ -1733,10 +1809,6 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         case "a": model.selectAllTranscript(); return true
         default: break
         }
-      }
-      if model.transcriptTime != nil, e.keyCode == 53 {
-        model.transcriptTime = nil
-        return true
       }
       if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "f" {
         model.focusSearch()
@@ -1766,20 +1838,6 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         return true
       }
       switch e.keyCode {
-      case 53:  // esc: selection, then the delete panel, then search, then close Playback
-        if model.selection != nil {
-          model.selection = nil
-        } else if model.hasClip {
-          model.clearClip()
-        } else if model.deleting {
-          model.deleting = false
-          model.pendingDeleteRange = nil
-        } else if !model.query.isEmpty {
-          model.query = ""
-        } else {
-          self?.close()
-        }
-        return true
       case 36: model.submitSearch(); return true  // return
       // Arrow keys belong to the search field (cursor, results); time moves only by scrolling
       // or the timeline. Swallow them here so they never step frames.
@@ -1811,7 +1869,11 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     Task {
       // Close the in-progress segment so the last few minutes are viewable too.
       await recorder.finishSegment()
-      await model.load(folder: folder)
+      await model.load(folder: folder) { [weak self, weak model] in
+        // (Only for the Playback it was asked of: not one closed and reopened while this was loading.)
+        self?.model === model ? self?.pendingMoment?.time : nil
+      }
+      guard self.model === model else { return }
       if initialScroll != 0 { model.scroll(delta: initialScroll, precise: true) }
       if let m = pendingMoment {
         model.show(moment: m.time, region: m.region)
@@ -1841,6 +1903,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   }
 
   func windowWillClose(_ notification: Notification) {
+    model?.playbackClosing()
     model?.stopIndexPolling()
     Self.openOn = nil
     panel = nil
@@ -1858,6 +1921,33 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     // macOS 14+: an app may only activate another one it has explicitly yielded to.
     NSApp.yieldActivation(to: app)
     app.activate()
+  }
+}
+
+/// Times as Playback writes them (local time, 12-hour).
+enum TimeFormat {
+  /// "4:02:15 PM"
+  static let seconds = make("h:mm:ss a")
+  /// "4:02 PM"
+  static let minutes = make("h:mm a")
+  /// "Nov 10, 4:02 PM"
+  static let dayMinutes = make("MMM d, h:mm a")
+
+  private static func make(_ format: String) -> DateFormatter {
+    let f = DateFormatter()
+    f.dateFormat = format
+    return f
+  }
+}
+
+extension CGImage {
+  /// The part of the image in `region` (normalized, top-left origin), or nil if that's nothing.
+  func cropping(toNormalized region: CGRect) -> CGImage? {
+    let w = CGFloat(width), h = CGFloat(height)
+    let px = CGRect(x: region.minX * w, y: region.minY * h, width: region.width * w, height: region.height * h).integral
+      .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+    guard px.width >= 1, px.height >= 1 else { return nil }
+    return cropping(to: px)
   }
 }
 
@@ -1928,12 +2018,12 @@ struct PlaybackView: View {
       PlaybackEdgeGlow()
 
       // After a click: how to leave, and how to select.
-      // (Centred just below the pointer, kept on screen; above the search bar if there's no point.
+      // (Centred just below the pointer, kept on screen.
       // The zIndex lets it fade out, not just vanish, when it's removed.)
       if model.clickHintShown {
         GeometryReader { geo in
           let hint = CGSize(width: 330, height: 40)
-          let at = model.clickHintAt ?? CGPoint(x: geo.size.width / 2, y: geo.size.height - 220)
+          let at = model.clickHintAt
           ClickHint()
             .fixedSize()
             .position(x: min(max(at.x, hint.width / 2 + 12), geo.size.width - hint.width / 2 - 12),
@@ -2012,11 +2102,7 @@ struct PlaybackView: View {
                     PlaybackHUD(model: model, showCalendar: showCalendar)
                   }
                 }
-                  .background(GeometryReader { g in
-                    Color.clear
-                      .onAppear { hudHeight = g.size.height }
-                      .onChange(of: g.size.height) { _, h in hudHeight = h }
-                  })
+                  .measuringHeight { hudHeight = $0 }
                   // Opening Playback: the timeline slides up from the bottom edge.
                   .offset(y: timelineEntered ? 0 : hudHeight + 20)
                   .onAppear {
@@ -2038,10 +2124,7 @@ struct PlaybackView: View {
 
       if model.deleting {
         Color.black.opacity(0.45).ignoresSafeArea()
-          .onTapGesture {
-            model.deleting = false
-            model.pendingDeleteRange = nil
-          }
+          .onTapGesture { model.cancelDelete() }
         DeleteRangeCard(model: model)
       }
 
@@ -2096,12 +2179,12 @@ struct FrameWithHighlights: View {
   let image: CGImage
   let highlights: [CGRect]
   /// Bookmarked regions on this frame, outlined.
-  var bookmarks: [CGRect] = []
-  var model: PlaybackModel? = nil
+  let bookmarks: [CGRect]
+  let model: PlaybackModel
   /// The page's address on the frame (clickable), and the debug view's text boxes and details (Option held).
   /// Passed in (not read from `model`, which this view doesn't observe) so it redraws when they change.
-  var pageLink: (rect: CGRect, url: URL)? = nil
-  var debug: (boxes: [TextDatabase.TextBox], info: [(key: String, value: String)])? = nil
+  let pageLink: (rect: CGRect, url: URL)?
+  let debug: (boxes: [TextDatabase.TextBox], info: [(key: String, value: String)])?
 
   var body: some View {
     GeometryReader { geo in
@@ -2120,7 +2203,7 @@ struct FrameWithHighlights: View {
           .frame(width: fw, height: fh)
           .offset(x: ox, y: oy)
           // A plain click on the frame clears the selection (the toolbar isn't inside this view).
-          .onTapGesture(coordinateSpace: .global) { p in model?.clickedScreen(at: p) }
+          .onTapGesture(coordinateSpace: .global) { p in model.clickedScreen(at: p) }
         ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, r in
           RoundedRectangle(cornerRadius: 4)
             .strokeBorder(Color.orange, lineWidth: 2.5)
@@ -2141,7 +2224,7 @@ struct FrameWithHighlights: View {
                           frame: CGRect(x: ox, y: oy, width: fw, height: fh))
             .allowsHitTesting(false)
         }
-        if let model, let link = pageLink {
+        if let link = pageLink {
           PageLinkArea(url: link.url, open: { model.openLink(link.url) })
             .frame(width: link.rect.width * fw + 6, height: link.rect.height * fh + 4)
             .offset(x: ox + link.rect.minX * fw - 3, y: oy + link.rect.minY * fh - 2)
@@ -2152,7 +2235,7 @@ struct FrameWithHighlights: View {
             .offset(x: ox + r.minX * fw - 3, y: oy + r.minY * fh - 2)
             .allowsHitTesting(false)
         }
-        if let model, model.selection == nil {
+        if model.selection == nil {
           ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, r in
             BookmarkRegionToolbar(model: model, region: r,
                                   rect: CGRect(x: ox + r.minX * fw - 4, y: oy + r.minY * fh - 4,
@@ -2160,50 +2243,33 @@ struct FrameWithHighlights: View {
                                   containerSize: geo.size, shortcuts: bookmarks.count == 1)
           }
         }
-        if let model {
-          SelectionOverlay(model: model, frameRect: CGRect(x: ox, y: oy, width: fw, height: fh),
-                           containerSize: geo.size)
-          // A time range but no region: the whole screen is what gets saved.
-          ClipToolbar(model: model)
-            .frame(width: geo.size.width, height: geo.size.height)
-        }
+        SelectionOverlay(model: model, frameRect: CGRect(x: ox, y: oy, width: fw, height: fh),
+                         containerSize: geo.size)
+        // A time range but no region: the whole screen is what gets saved.
+        ClipToolbar(model: model)
+          .frame(width: geo.size.width, height: geo.size.height)
       }
       .contentShape(Rectangle())
       // A search match drawn where the timeline sits: move the timeline out of its way.
-      .onAppear { model?.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size) }
+      .onAppear { model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size) }
       .onChange(of: highlights) { _, _ in
-        model?.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size)
+        model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size)
       }
       .onChange(of: geo.size) { _, size in
-        model?.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: size)
+        model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: size)
       }
       .gesture(
         DragGesture(minimumDistance: 4)
           .onChanged { v in
-            guard let model else { return }
             let a = norm(v.startLocation), b = norm(v.location)
-            switch (b.x >= a.x, b.y >= a.y) {
-            case (true, true): model.selectionCorner = .bottomRight
-            case (false, true): model.selectionCorner = .bottomLeft
-            case (true, false): model.selectionCorner = .topRight
-            case (false, false): model.selectionCorner = .topLeft
-            }
-            model.selection = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
-            // Reaching under the search bar/timeline pushes them out of the way.
-            let bottom = oy + max(a.y, b.y) * fh
-            if bottom > geo.size.height - PlaybackModel.bottomChromeHeight { model.setChromeCollapsed(true) }
+            model.dragSelection(from: a, to: b, bottom: oy + max(a.y, b.y) * fh, viewHeight: geo.size.height)
           }
-          .onEnded { _ in
-            // A tiny box is almost certainly an accidental drag.
-            if let s = model?.selection, s.width * fw < 6 || s.height * fh < 6 { model?.selection = nil }
-          }
+          .onEnded { _ in model.endDragSelection(pictureSize: CGSize(width: fw, height: fh)) }
       )
     }
   }
 }
 
-/// A search match on the frame: a yellow box whose outline has a soft bright pulse gliding around it
-/// at a steady pace, so it's easy to spot on a busy screen. Still if the user prefers reduced motion.
 /// Playback's debug view (Option held): every OCR text box on the frame, outlined with its text (the page
 /// address it matched in blue), and what's stored about the frame in a corner.
 private struct OCRDebugOverlay: View {
@@ -2286,6 +2352,8 @@ private struct PageLinkArea: View {
   }
 }
 
+/// A search match on the frame: a yellow box whose outline has a soft bright pulse gliding around it
+/// at a steady pace, so it's easy to spot on a busy screen. Still if the user prefers reduced motion.
 private struct MatchHighlight: View {
   /// Yellow for search matches; blue for a link under the pointer.
   var tint: (r: Double, g: Double, b: Double) = (1, 1, 0)
@@ -2382,18 +2450,9 @@ private struct PrologueSelectionLayer: View {
         DragGesture(minimumDistance: 4)
           .onChanged { v in
             let a = norm(v.startLocation), b = norm(v.location)
-            switch (b.x >= a.x, b.y >= a.y) {
-            case (true, true): model.selectionCorner = .bottomRight
-            case (false, true): model.selectionCorner = .bottomLeft
-            case (true, false): model.selectionCorner = .topRight
-            case (false, false): model.selectionCorner = .topLeft
-            }
-            model.selection = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
-            if max(a.y, b.y) * size.height > size.height - PlaybackModel.bottomChromeHeight { model.setChromeCollapsed(true) }
+            model.dragSelection(from: a, to: b, bottom: max(a.y, b.y) * size.height, viewHeight: size.height)
           }
-          .onEnded { _ in
-            if let s = model.selection, s.width * size.width < 6 || s.height * size.height < 6 { model.selection = nil }
-          }
+          .onEnded { _ in model.endDragSelection(pictureSize: size) }
       )
     }
   }
@@ -2431,11 +2490,7 @@ private struct ChromeNub: View {
   var help = "Show search and timeline"
   var action: (() -> Void)? = nil
   @State private var hover = false
-  private static let fmt: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm:ss a"
-    return f
-  }()
+  private static let fmt = TimeFormat.seconds
 
   var body: some View {
     Button { action.map { $0() } ?? model.setChromeCollapsed(false) } label: {
@@ -2478,10 +2533,7 @@ private struct SelectionOverlay: View {
         Text(fb).font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
       }
       if model.hasClip {
-        // The time range being exported (or how the export went).
-        Text(model.copyFeedback ?? model.clipSummary)
-          .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-          .padding(.horizontal, 6)
+        ClipSummary(model: model)
         ClipButtons(model: model)
       } else {
         ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: "⌘C") { model.copySelectionAsImage() }
@@ -2490,18 +2542,12 @@ private struct SelectionOverlay: View {
         ToolbarButton(title: "Bookmark", symbol: "bookmark", shortcut: "⌘B") { model.bookmarkSelection() }
           .disabled(model.prologue != nil)
       }
-      Button { model.selection = nil } label: {
-        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26)
-      }
-      .buttonStyle(.plain)
-      .help("Clear selection (Esc)")
+      ToolbarCloseButton(help: "Clear selection (Esc)") { model.selection = nil }
       if !model.hasClip, let fb = model.copyFeedback, !model.selectionCorner.isRight {
         Text(fb).font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 4)
       }
     }
-    .padding(5)
-    .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.13)))
-    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.12)))
+    .toolbarCapsule()
   }
 
   /// Top-left point for the toolbar: just outside the corner where the drag ended, aligned to
@@ -2577,21 +2623,58 @@ private struct ClipToolbar: View {
 
   private var bar: some View {
     HStack(spacing: 6) {
-      Text(model.copyFeedback ?? model.clipSummary)
-        .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-        .padding(.horizontal, 6)
+      ClipSummary(model: model)
       ClipButtons(model: model)
-      Button { model.clearClip() } label: {
-        Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26)
-      }
-      .buttonStyle(.plain)
-      .help("Clear the time range (Esc)")
+      ToolbarCloseButton(help: "Clear the time range (Esc)") { model.clearClip() }
     }
-    .padding(5)
-    .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.13)))
-    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.12)))
+    .toolbarCapsule()
     .environment(\.colorScheme, .dark)
     .fixedSize()
+  }
+}
+
+/// The time range being exported (or how the export went), in a toolbar.
+private struct ClipSummary: View {
+  @ObservedObject var model: PlaybackModel
+
+  var body: some View {
+    Text(model.copyFeedback ?? model.clipSummary)
+      .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+      .padding(.horizontal, 6)
+  }
+}
+
+/// The ✕ at the end of a toolbar.
+private struct ToolbarCloseButton: View {
+  let help: String
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26)
+    }
+    .buttonStyle(.plain)
+    .help(help)
+  }
+}
+
+extension View {
+  /// Reports the view's height, when it appears and whenever it changes.
+  func measuringHeight(_ report: @escaping (CGFloat) -> Void) -> some View {
+    background(GeometryReader { g in
+      Color.clear
+        .onAppear { report(g.size.height) }
+        .onChange(of: g.size.height) { _, h in report(h) }
+    })
+  }
+}
+
+private extension View {
+  /// The dark rounded box the selection and clip toolbars sit in.
+  func toolbarCapsule() -> some View {
+    padding(5)
+      .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.13)))
+      .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.12)))
   }
 }
 
@@ -2630,13 +2713,13 @@ private struct ToolbarButton: View {
 private struct CaptionsView: View {
   let lines: [Caption]
   /// Search words to pick out in the captions.
-  var terms: [String] = []
+  let terms: [String]
   /// Speakers' colors (`PlaybackModel.speakerColors`).
-  var colors = SpeakerColors()
+  let colors: SpeakerColors
   /// Speakers' names (given or suggested).
-  var names = SpeakerNames()
+  let names: SpeakerNames
   /// A line was clicked: open the full transcript there.
-  var open: ((Caption) -> Void)? = nil
+  let open: (Caption) -> Void
   @State private var hover = false
 
   var body: some View {
@@ -2647,7 +2730,7 @@ private struct CaptionsView: View {
           .foregroundStyle(.white)
           .multilineTextAlignment(.center)
           .lineLimit(3)
-          .onTapGesture { open?(c) }
+          .onTapGesture { open(c) }
       }
     }
     .padding(.horizontal, 14).padding(.vertical, 7)
@@ -2694,8 +2777,8 @@ enum CaptionText {
   /// (white when the speaker isn't known). With a `name`, it comes first ("Priya: …"): solid when the
   /// user gave it, faded when it's suggested (or an agent's guess). Refined text replaces the original.
   /// `showsName` false: the name only sets the color (the transcript shows names in a column of their own).
-  static func line(_ c: Caption, terms: [String], colors: SpeakerColors = SpeakerColors(),
-                   name: (name: String, kind: SpeakerNames.Kind)? = nil, showsName: Bool = true) -> Text {
+  static func line(_ c: Caption, terms: [String], colors: SpeakerColors,
+                   name: (name: String, kind: SpeakerNames.Kind)?, showsName: Bool = true) -> Text {
     let color = colors.color(for: c, name: name?.name)
     var out = Text("")
     if c.source == .microphone {
@@ -2738,7 +2821,7 @@ enum CaptionText {
   }
 
   /// Words that start with a search term in bold yellow, like the result previews; the rest in `color`.
-  static func highlighted(_ text: String, terms: [String], color: Color = .white) -> Text {
+  static func highlighted(_ text: String, terms: [String], color: Color) -> Text {
     guard !terms.isEmpty else { return Text(text).foregroundColor(color) }
     var out = Text("")
     for (i, word) in text.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
@@ -2890,19 +2973,11 @@ private struct TranscriptCard: View {
     return lines.last { $0.start <= t + 0.5 && $0.end >= t - 2.5 }?.id
   }
 
-  private static let time: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm:ss a"
-    return f
-  }()
+  private static let time = TimeFormat.seconds
   /// The lines' or summary's height when there are both (the card's most, less its header).
   private static let tabbedHeight: CGFloat = 460
 
-  private static let range: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "MMM d, h:mm a"
-    return f
-  }()
+  private static let range = TimeFormat.dayMinutes
 
   var body: some View {
     let terms = TextDatabase.queryTerms(model.query)
@@ -3182,11 +3257,6 @@ private struct SearchPanel: View {
   @ObservedObject private var runner = AgentRunner.shared
   @FocusState private var focused: Bool
 
-  private static let timeFormat: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "MMM d, h:mm a"
-    return f
-  }()
 
   /// Matching moments, above the field; the newest is next to it.
   @ViewBuilder private var results: some View {
@@ -3200,7 +3270,7 @@ private struct SearchPanel: View {
               // One identity per row (the hit's id). A second `.id(index)` here made the lazy
               // list reuse rows for the wrong hit, so the highlight drifted from the selection.
               ForEach(Array(model.hits.enumerated()).reversed(), id: \.element.id) { i, hit in
-                HitRow(hit: hit, selected: model.selectedHit == i, timeFormat: Self.timeFormat)
+                HitRow(hit: hit, selected: model.selectedHit == i)
                   .contentShape(Rectangle())
                   .onTapGesture { model.selectHit(i) }
               }
@@ -3244,29 +3314,14 @@ private struct SearchPanel: View {
           .onSubmit { model.submitSearchOrAsk() }
           // ↑/↓ are for moving through search results only, never through frames.
           .onKeyPress(.upArrow) {
-            if !model.hits.isEmpty { model.nextHit() }
+            model.nextHit()
             return .handled
           }
           .onKeyPress(.downArrow) {
-            if !model.hits.isEmpty { model.nextHit(backwards: true) }
+            model.nextHit(backwards: true)
             return .handled
           }
-          .onExitCommand {
-            if model.transcriptTime != nil {
-              model.transcriptTime = nil
-            } else if model.bookmarks != nil {
-              if model.query.isEmpty { model.toggleBookmarks() } else { model.query = "" }
-            } else if model.selection != nil {
-              model.selection = nil
-            } else if model.deleting {
-              model.deleting = false
-              model.pendingDeleteRange = nil
-            } else if model.query.isEmpty {
-              close()
-            } else {
-              model.query = ""
-            }
-          }
+          .onExitCommand { if !model.escape(fromSearchField: true) { close() } }
         if model.searching {
           ProgressView().controlSize(.small)
         } else if !model.query.isEmpty {
@@ -3336,16 +3391,13 @@ private struct SearchPanel: View {
   }
 }
 
-/// "Indexing 18% · ~40 min left" with a progress ring. Compact (ring only) while searching.
+/// "Indexing 18% · ~40 min left" with a progress ring.
 private struct IndexingIndicator: View {
   @ObservedObject var model: PlaybackModel
-  let compact: Bool
 
   var body: some View {
     HStack(spacing: 6) {
-      if !compact {
-        Text(label).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-      }
+      Text(label).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
       ZStack {
         Circle().stroke(Color.white.opacity(0.15), lineWidth: 2.5)
         Circle().trim(from: 0, to: model.indexFraction)
@@ -3396,7 +3448,7 @@ private struct IndexingIndicator: View {
 private struct HitRow: View {
   let hit: TextDatabase.SearchHit
   let selected: Bool
-  let timeFormat: DateFormatter
+  private let timeFormat = TimeFormat.dayMinutes
 
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
@@ -3441,8 +3493,7 @@ private struct HitRow: View {
   private var timeLabel: String {
     let end = timeFormat.string(from: Date(timeIntervalSince1970: hit.time))
     guard hit.time - hit.start >= 60 else { return end }
-    let f = DateFormatter()
-    f.dateFormat = "h:mm a"
+    let f = TimeFormat.minutes
     return "\(timeFormat.string(from: Date(timeIntervalSince1970: hit.start))) – \(f.string(from: Date(timeIntervalSince1970: hit.time)))"
   }
 
@@ -3469,10 +3520,12 @@ private struct DeleteRangeCard: View {
   @State private var from = Date()
   @State private var to = Date()
   @State private var confirming = false
+  /// The range picked, whichever way round the two times are.
+  private var range: ClosedRange<Date> { min(from, to)...max(from, to) }
 
   var body: some View {
-    let count = model.framesIn(min(from, to)...max(from, to))
-    let bytes = model.bytesIn(min(from, to)...max(from, to))
+    let count = model.framesIn(range)
+    let bytes = model.bytesIn(range)
     VStack(alignment: .leading, spacing: 16) {
       HStack {
         Image(systemName: "trash").foregroundStyle(.red)
@@ -3510,13 +3563,10 @@ private struct DeleteRangeCard: View {
           .foregroundStyle(.secondary).monospacedDigit()
           .help("Estimated video size; the actual space freed can differ a little")
         Spacer()
-        Button("Cancel") {
-          model.deleting = false
-          model.pendingDeleteRange = nil
-        }
+        Button("Cancel") { model.cancelDelete() }
         if confirming {
           Button("Delete \(count) frames", role: .destructive) {
-            Task { await model.delete(min(from, to)...max(from, to)) }
+            Task { await model.delete(range) }
           }
           .buttonStyle(.borderedProminent).tint(.red)
           .disabled(model.deleteMessage == "Deleting…")
@@ -3543,7 +3593,7 @@ private struct DeleteRangeCard: View {
 
   private func sync() {
     confirming = false
-    model.pendingDeleteRange = min(from, to)...max(from, to)
+    model.pendingDeleteRange = range
   }
 
   private func around(_ seconds: TimeInterval) -> ClosedRange<Date>? {
@@ -3583,11 +3633,7 @@ private struct DeleteRangeCard: View {
 private struct PlaybackHUD: View {
   @ObservedObject var model: PlaybackModel
 
-  private static let timeFormat: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm:ss a"
-    return f
-  }()
+  private static let timeFormat = TimeFormat.seconds
   private static let dayFormat: DateFormatter = {
     let f = DateFormatter()
     f.dateFormat = "EEEE, MMMM d"
@@ -3641,7 +3687,7 @@ private struct PlaybackHUD: View {
       Spacer()
       // While frames are still being indexed, their progress takes the place of "x minutes ago".
       if model.indexPending > 0 {
-        IndexingIndicator(model: model, compact: false)
+        IndexingIndicator(model: model)
       } else {
         Text(relative(t)).font(.system(size: 12)).foregroundStyle(.secondary)
       }
@@ -3653,7 +3699,7 @@ private struct PlaybackHUD: View {
   private func idleNote(_ d: Date) -> String? {
     let t = d.timeIntervalSince1970
     for r in model.dayIdle {
-      let len = AppLegend.duration(r.upperBound - r.lowerBound)
+      let len = shortDuration(r.upperBound - r.lowerBound)
       if abs(r.lowerBound - t) < 0.5 { return "Inactive for \(len) after this" }
       if abs(r.upperBound - t) < 0.5 { return "After \(len) inactive" }
     }
@@ -3814,7 +3860,7 @@ private struct ActivityCalendar: View {
     }
     .buttonStyle(.plain)
     .disabled(!recorded)
-    .help(recorded ? "\(AppLegend.duration(seconds)) recorded" : "Nothing recorded")
+    .help(recorded ? "\(shortDuration(seconds)) recorded" : "Nothing recorded")
   }
 
   private func step(_ months: Int) {
@@ -4123,13 +4169,15 @@ private struct DayTimeline: View {
           let time: (CGFloat) -> TimeInterval = { win.time(atX: min(max(0, $0), geo.size.width)) }
           if pickingRange == nil {
             pickingRange = NSEvent.modifierFlags.contains(.shift)
-            dragStartTime = model.currentTime.map { win.axis.position($0.timeIntervalSince1970) }
+            dragStartTime = model.currentTime?.timeIntervalSince1970
           }
           guard pickingRange == true else {
             // Dragging pans the strip under the fixed playhead, like pulling a strip of film.
-            guard panned || abs(v.translation.width) >= 3, let p0 = dragStartTime else { return }
+            guard panned || abs(v.translation.width) >= 3, let t0 = dragStartTime else { return }
             panned = true
-            model.seek(toTime: win.axis.time(p0 - Double(v.translation.width) * win.secondsPerPoint))
+            // From the time the drag began at, placed on the strip as it is now: the strip is laid out
+            // again when the drag reaches another day, and a place on the old one means nothing on it.
+            model.seek(toTime: win.axis.time(win.axis.position(t0) - Double(v.translation.width) * win.secondsPerPoint))
             return
           }
           // Shift-drag: the range dragged over. Shift-click: from the playhead to the click.
@@ -4165,8 +4213,7 @@ private struct DayTimeline: View {
   }
 
   private func bookmarkHelp(_ b: TextDatabase.Bookmark) -> String {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm:ss a"
+    let f = TimeFormat.seconds
     let what = b.text.map { " — " + String($0.prefix(80)) } ?? ""
     return "Bookmark, \(f.string(from: Date(timeIntervalSince1970: b.time)))\(what)"
   }
@@ -4213,54 +4260,23 @@ enum AppPalette {
   }
 }
 
-private struct AppLegend: View {
-  let items: [PlaybackModel.LegendItem]
-  let colors: [String: Int]
-  var idle: TimeInterval = 0
-
-  var body: some View {
-    HStack(spacing: 14) {
-      ForEach(items) { item in
-        HStack(spacing: 5) {
-          RoundedRectangle(cornerRadius: 2).fill(AppPalette.color(for: item.key, in: colors)).frame(width: 9, height: 9)
-          Text(item.key).lineLimit(1)
-          Text(Self.duration(item.duration)).foregroundStyle(.tertiary).monospacedDigit()
-        }
-      }
-      if idle >= 60 {
-        HStack(spacing: 5) {
-          RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.22)).frame(width: 9, height: 9)
-          Text("Inactive")
-          Text(Self.duration(idle)).foregroundStyle(.tertiary).monospacedDigit()
-        }
-      }
-      Spacer(minLength: 0)
-    }
-    .font(.system(size: 11))
-    .foregroundStyle(.secondary)
-  }
-
-  static func duration(_ t: TimeInterval) -> String {
-    let m = Int(t / 60)
-    return m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(max(1, m))m"
-  }
+/// A length of time in a few characters: "5m", "2h 10m".
+private func shortDuration(_ t: TimeInterval) -> String {
+  let m = Int(t / 60)
+  return m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(max(1, m))m"
 }
 
 /// A break in the timeline: inactive (screen unchanged) or not recorded at all.
 private struct IdleHoverLabel: View {
   let range: ClosedRange<TimeInterval>
-  var idle = true
-  private static let fmt: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm a"
-    return f
-  }()
+  let idle: Bool
+  private static let fmt = TimeFormat.minutes
 
   var body: some View {
     HStack(spacing: 6) {
       Image(systemName: idle ? "moon.zzz" : "pause.circle").font(.system(size: 10))
       Text(idle ? "Inactive" : "Not recorded").font(.system(size: 12, weight: .semibold))
-      Text("\(Self.fmt.string(from: Date(timeIntervalSince1970: range.lowerBound)))–\(Self.fmt.string(from: Date(timeIntervalSince1970: range.upperBound))) · \(AppLegend.duration(range.upperBound - range.lowerBound))")
+      Text("\(Self.fmt.string(from: Date(timeIntervalSince1970: range.lowerBound)))–\(Self.fmt.string(from: Date(timeIntervalSince1970: range.upperBound))) · \(shortDuration(range.upperBound - range.lowerBound))")
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
     }
     .padding(.horizontal, 9).padding(.vertical, 5)
@@ -4292,11 +4308,7 @@ private struct ClipEdgeLabel: View {
   let isStart: Bool
   static let width: CGFloat = 168
   static let height: CGFloat = 132
-  private static let fmt: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm:ss a"
-    return f
-  }()
+  private static let fmt = TimeFormat.seconds
 
   var body: some View {
     VStack(spacing: 5) {
@@ -4324,11 +4336,7 @@ private struct ClipEdgeLabel: View {
 private struct HoverLabel: View {
   let run: PlaybackModel.AppRun
   let color: Color
-  private static let fmt: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "h:mm a"
-    return f
-  }()
+  private static let fmt = TimeFormat.minutes
 
   var body: some View {
     HStack(spacing: 6) {

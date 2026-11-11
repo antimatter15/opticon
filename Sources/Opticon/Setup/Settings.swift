@@ -10,7 +10,6 @@ final class Settings: ObservableObject {
 
   static let intervalOptions: [TimeInterval] = [1, 2, 5, 10, 30]
   static let retentionOptions: [Int] = [0, 1, 3, 7, 14, 30, 90]  // days, 0 = forever
-  static let qualityOptions: [CaptureQuality] = CaptureQuality.allCases
 
   @Published var onboardingComplete: Bool {
     didSet { defaults.set(onboardingComplete, forKey: "onboardingComplete") }
@@ -78,9 +77,6 @@ final class Settings: ObservableObject {
   @Published var excludedFolders: [String] {
     didSet { defaults.set(excludedFolders, forKey: "excludedFolders") }
   }
-
-  /// The user's own additions (password managers are covered separately, see below).
-  static let defaultExcludedApps = ["com.1password.1password", "com.agilebits.onepassword7"]
 
   /// Never record password managers. On by default.
   @Published var excludePasswordManagers: Bool {

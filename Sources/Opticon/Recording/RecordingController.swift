@@ -43,7 +43,13 @@ final class RecordingController: ObservableObject {
   }
 
   @Published private(set) var state: State = .notSetUp
-  @Published private(set) var lastError: String?
+  /// Why nothing is being saved although recording is on (the screen can't be captured, or the folder
+  /// can't be written), for the menu; nil while frames are being saved.
+  @Published private(set) var problem: String?
+  private var captureFailures = 0, saveFailures = 0
+  private var captureProblem: String?, saveProblem: String?
+  /// One failed capture or frame happens (a display changing, the encoder busy); several in a row is a problem.
+  private static let failuresBeforeProblem = 3
   /// What excluded thing is on screen while `state == .pausedExcluded` (the recorder keeps checking).
   @Published private(set) var exclusion: ExclusionReason?
 
@@ -55,7 +61,6 @@ final class RecordingController: ObservableObject {
   private var systemPaused: Bool { !systemPauseReasons.isEmpty }
   private var screenPermission = CGPreflightScreenCaptureAccess()
   private var bag = Set<AnyCancellable>()
-  private var permissionTimer: Timer?
   private var resumeTimer: Timer?
 
   init() {
@@ -66,7 +71,9 @@ final class RecordingController: ObservableObject {
       self.folders.refresh()
       self.update()
       // A browser's windows just changed and haven't been checked for private ones: skip this frame.
-      if self.settings.pauseForIncognito && self.incognito.status == .checking { return false }
+      if self.settings.pauseForIncognito, self.incognito.status == .checking || self.incognito.hasUncheckedWindows {
+        return false
+      }
       // Same for Finder's windows and excluded folders.
       if self.folders.status == .checking { return false }
       // While something excluded is on screen the recorder keeps ticking, to notice when it's gone.
@@ -84,10 +91,35 @@ final class RecordingController: ObservableObject {
     }
     recorder.onError = { [weak self] msg in
       guard let self else { return }
-      if self.lastError != msg { self.lastError = msg }
+      if let msg {
+        self.captureFailures += 1
+        if self.captureFailures >= Self.failuresBeforeProblem || self.recorder.captureIsStuck { self.captureProblem = msg }
+      } else {
+        self.captureFailures = 0
+        self.captureProblem = nil
+      }
+      self.refreshProblem()
       if !CGPreflightScreenCaptureAccess() {
         self.screenPermission = false
         self.update()
+      }
+    }
+    // Frames that couldn't be written (disk full, the folder's volume gone); on the encode queue.
+    recorder.sink.onSaved = { [weak self] saved, folder in
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          if saved {
+            self.saveFailures = 0
+            self.saveProblem = nil
+          } else {
+            self.saveFailures += 1
+            if self.saveFailures >= Self.failuresBeforeProblem {
+              self.saveProblem = "can't save to “\(folder.lastPathComponent)”"
+            }
+          }
+          self.refreshProblem()
+        }
       }
     }
 
@@ -132,8 +164,7 @@ final class RecordingController: ObservableObject {
         }
       }
     }
-    RunLoop.main.add(t, forMode: .common)
-    permissionTimer = t
+    RunLoop.main.add(t, forMode: .common)  // (for as long as the app runs)
 
     update()
   }
@@ -183,7 +214,7 @@ final class RecordingController: ObservableObject {
     guard settings.onboardingComplete, !isUserPaused, !systemPaused else { return false }
     if settings.pauseForIncognito {
       incognito.refresh()
-      guard incognito.status == .clear else { return false }
+      guard incognito.status == .clear, !incognito.hasUncheckedWindows else { return false }
     }
     return exclusion == nil && folders.refresh() == .clear
   }
@@ -191,10 +222,6 @@ final class RecordingController: ObservableObject {
   /// Recording stops while Playback is on screen; otherwise it would only capture what's behind it.
   var playbackActive = false {
     didSet { if oldValue != playbackActive { update() } }
-  }
-
-  func togglePause() {
-    isUserPaused ? resume() : pause(minutes: nil)
   }
 
   var isUserPaused: Bool {
@@ -220,6 +247,11 @@ final class RecordingController: ObservableObject {
     }
     RunLoop.main.add(t, forMode: .common)
     resumeTimer = t
+  }
+
+  private func refreshProblem() {
+    let p = state == .recording ? saveProblem ?? captureProblem : nil
+    if problem != p { problem = p }
   }
 
   /// Published values update after `willSet`, so re-evaluate on the next runloop turn.
@@ -267,7 +299,12 @@ final class RecordingController: ObservableObject {
       recorder.stop()
       // Checked again when recording resumes.
       if exclusion != nil { exclusion = nil }
+      captureFailures = 0
+      saveFailures = 0
+      captureProblem = nil
+      saveProblem = nil
     }
+    refreshProblem()
   }
 
   private func observeSystem() {

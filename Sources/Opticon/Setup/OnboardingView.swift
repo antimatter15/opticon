@@ -35,7 +35,6 @@ enum SetupStep: Int, CaseIterable, Identifiable {
 struct OnboardingView: View {
   @ObservedObject var settings: Settings
   @ObservedObject var perms: PermissionState
-  let incognito: IncognitoMonitor
   let finish: (_ launchAtLogin: Bool) -> Void
 
   @State var step: SetupStep = .welcome
@@ -269,13 +268,6 @@ struct OnboardingView: View {
     }
   }
 
-  private func bullet(_ text: String) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 6) {
-      Text("•").foregroundStyle(.secondary)
-      Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-    }
-  }
-
   private var storage: some View {
     stepLayout(
       title: "Where should recordings go?",
@@ -382,9 +374,9 @@ struct OnboardingView: View {
     }
   }
 
-  private func bullet(_ symbol: String, tint: Color = .secondary, _ text: String) -> some View {
+  private func bullet(_ symbol: String, _ text: String) -> some View {
     HStack(alignment: .top, spacing: 10) {
-      Image(systemName: symbol).foregroundStyle(tint).font(.system(size: symbol == "circle.fill" ? 9 : 15)).frame(width: 18, height: 18)
+      Image(systemName: symbol).foregroundStyle(.secondary).font(.system(size: 15)).frame(width: 18, height: 18)
       Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
     }
   }
@@ -453,15 +445,6 @@ struct OnboardingView: View {
     HStack(spacing: 10) {
       Image(systemName: symbol).font(.system(size: 16)).frame(width: 22)
       Text(text)
-    }
-  }
-
-  private func openChrome() {
-    for id in IncognitoMonitor.chromeBundleIDs {
-      if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
-        NSWorkspace.shared.openApplication(at: url, configuration: .init())
-        return
-      }
     }
   }
 }

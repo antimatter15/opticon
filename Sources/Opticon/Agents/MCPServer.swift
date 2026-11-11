@@ -274,18 +274,8 @@ enum MCPServer {
       gen.requestedTimeToleranceBefore = .zero
       gen.requestedTimeToleranceAfter = .zero
       gen.appliesPreferredTrackTransform = true
-      let time = CMTime(value: CMTimeValue(index), timescale: SegmentFormat.playbackFPS)
-      let done = DispatchSemaphore(value: 0)
-      let box = ImageBox()
-      gen.generateCGImageAsynchronously(for: time) { image, _, _ in
-        box.image = image
-        done.signal()
-      }
-      _ = done.wait(timeout: .now() + 20)
-      return box.image
+      return gen.imageNow(at: CMTime(value: CMTimeValue(index), timescale: SegmentFormat.playbackFPS), deadline: .now() + 20)
     }
-
-    private final class ImageBox: @unchecked Sendable { var image: CGImage? }
 
     static func scaled(_ img: CGImage, max side: CGFloat) -> CGImage {
       let scale = min(1, side / CGFloat(Swift.max(img.width, img.height)))
@@ -333,7 +323,7 @@ enum MCPServer {
     [
       "name": "search",
       "title": "Search screen history",
-      "description": "Full-text search over everything that was on screen (OCR and app text), app names, window titles, URLs and transcribed audio. Returns the matching moments, newest first, with time, app, window, URL and the matching text. Supports \"exact phrase\", prefix* and OR.",
+      "description": "Full-text search over everything that was on screen (OCR and app text), app names, window titles, URLs and transcribed audio. Returns the matching moments, newest first, with time, app, window, URL and the matching text. Every word of the query must be there, in any order, and each also matches as the start of a longer word (deploy finds deployment); quotes, OR and other operators mean nothing here. For those, use the sql tool with FTS5.",
       "inputSchema": [
         "type": "object",
         "properties": [

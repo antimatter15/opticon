@@ -746,7 +746,6 @@ private enum Scenes {
     let journeys = uses.filter { $0.artifact.app == "maps" }
     let stripHeight: CGFloat = journeys.isEmpty ? 0 : min(200, wr.height * 0.32)
     let area = CGRect(x: wr.minX, y: wr.minY, width: wr.width, height: wr.height - stripHeight)
-    let lastEarth = CosmicPrologue.chapters[10].events.count - 1
     // The apps on screen after the uses up to (chapter c, event e): the four most recently used,
     // in the order they first opened (so windows keep their places). Opening a fifth closes the
     // one used longest ago.

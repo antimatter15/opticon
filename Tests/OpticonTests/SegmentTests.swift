@@ -62,6 +62,71 @@ final class SegmentTests: XCTestCase {
     }
   }
 
+  /// The list Playback opens with is kept between opens and only extended with new frames; it must
+  /// always equal a fresh read, including after frames are removed.
+  func testRecordingsListIsExtendedAndStartsOverAfterDeletes() throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let t0: TimeInterval = 1_800_000_000
+    func file(_ name: String) -> String {
+      let url = folder.appendingPathComponent(name)
+      FileManager.default.createFile(atPath: url.path, contents: Data([0]))
+      return name
+    }
+    func assertMatchesFreshRead(_ list: RecordingsList, file: StaticString = #filePath, line: UInt = #line) {
+      let segs = RecordingsLibrary.loadSegments(in: folder, db: db)
+      let frames = RecordingsLibrary.frames(for: segs)
+      XCTAssertEqual(list.segments.map(\.url), segs.map(\.url), file: file, line: line)
+      XCTAssertEqual(list.segments.map(\.frameTimes), segs.map(\.frameTimes), file: file, line: line)
+      XCTAssertEqual(list.segments.map(\.end), segs.map(\.end), file: file, line: line)
+      XCTAssertEqual(list.frames.map(\.time), frames.map(\.time), file: file, line: line)
+      XCTAssertEqual(list.frames.map(\.segment), frames.map(\.segment), file: file, line: line)
+      XCTAssertEqual(list.frames.map(\.index), frames.map(\.index), file: file, line: line)
+      XCTAssertEqual(list.sizes.count, segs.count, file: file, line: line)
+    }
+    RecordingsLibrary.forgetList()
+    let a = file("a.mp4"), b = file("b.mp4")
+    for i in 0..<5 { _ = db.insertFrame(segmentPath: a, segmentStart: t0, index: i, time: t0 + Double(i) * 2, context: nil) }
+    let first = RecordingsLibrary.list(in: folder, db: db)
+    XCTAssertEqual(first.frames.count, 5)
+    assertMatchesFreshRead(first)
+
+    // More frames of the same video, a new video, and one whose file is gone.
+    for i in 5..<8 { _ = db.insertFrame(segmentPath: a, segmentStart: t0, index: i, time: t0 + Double(i) * 2, context: nil) }
+    for i in 0..<4 { _ = db.insertFrame(segmentPath: b, segmentStart: t0 + 100, index: i, time: t0 + 100 + Double(i) * 2, context: nil) }
+    _ = db.insertFrame(segmentPath: "gone.mp4", segmentStart: t0 + 200, index: 0, time: t0 + 200, context: nil)
+    let second = RecordingsLibrary.list(in: folder, db: db)
+    XCTAssertEqual(second.frames.count, 12)
+    XCTAssertEqual(second.segments.count, 2)
+    assertMatchesFreshRead(second)
+    // Nothing new: the same again.
+    assertMatchesFreshRead(RecordingsLibrary.list(in: folder, db: db))
+
+    // Frames removed from the middle renumber the rest: the kept list can't be extended.
+    db.deleteFrames(segmentPath: a, from: t0 + 2, to: t0 + 6)
+    _ = db.insertFrame(segmentPath: b, segmentStart: t0 + 100, index: 4, time: t0 + 108, context: nil)
+    let third = RecordingsLibrary.list(in: folder, db: db)
+    XCTAssertEqual(third.frames.count, 10)
+    assertMatchesFreshRead(third)
+    RecordingsLibrary.forgetList()
+  }
+
+  func testDailyActivitySplitsAtMidnight() {
+    let cal = Calendar.current
+    let midnight = cal.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)).timeIntervalSince1970
+    // Three frames before midnight, two after, 4 s apart; then a long gap (capped) and a last frame.
+    let times = [-10.0, -6, -2, 2, 6, 5000].map { midnight + $0 }
+    let frames = times.enumerated().map { FrameRef(time: $1, segment: 0, index: $0) }
+    var expected: [Date: TimeInterval] = [:]
+    for (i, f) in frames.enumerated() {
+      let gap = i + 1 < frames.count ? min(10, max(0, frames[i + 1].time - f.time)) : 2
+      expected[cal.startOfDay(for: Date(timeIntervalSince1970: f.time)), default: 0] += gap
+    }
+    XCTAssertEqual(PlaybackModel.dailyActivity(frames), expected)
+    XCTAssertEqual(expected.count, 2)
+    XCTAssertEqual(MemoryLayout<FrameRef>.size, 16)
+  }
+
   func testEmptySegmentIsDeleted() throws {
     let folder = tempFolder()
     let url = SegmentFormat.newSegmentURL(in: folder, at: Date())

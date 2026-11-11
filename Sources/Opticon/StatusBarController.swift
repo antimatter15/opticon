@@ -31,12 +31,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     controller.$exclusion.sink { [weak self] _ in
       DispatchQueue.main.async { if let self { self.updateIcon(self.controller.state) } }
     }.store(in: &bag)
+    // Recording is on but nothing is being saved (capture failing, the folder unwritable).
+    controller.$problem.removeDuplicates().sink { [weak self] _ in
+      DispatchQueue.main.async { if let self { self.updateIcon(self.controller.state) } }
+    }.store(in: &bag)
   }
 
   private func updateIcon(_ state: RecordingController.State) {
     let symbol: String
     switch state {
-    case .recording: symbol = "record.circle"
+    case .recording: symbol = controller.problem == nil ? "record.circle" : "exclamationmark.circle"
     case .pausedByUser, .pausedSystem, .pausedPlayback: symbol = "pause.circle"
     case .pausedIncognito, .pausedFolder, .pausedExcluded: symbol = "eye.slash.circle"
     case .pausedChromePermission, .pausedChromeUnresponsive, .pausedFinderPermission, .pausedFinderUnresponsive,
@@ -77,7 +81,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     let header = NSMenuItem(title: headerTitle(state), action: nil, keyEquivalent: "")
     header.isEnabled = false
-    header.image = dot(state == .recording ? .systemRed : .systemGray)
+    header.image = dot(state == .recording && controller.problem == nil ? .systemRed : .systemGray)
     menu.addItem(header)
     headerItem = header
 
@@ -205,6 +209,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
   /// Header text, with a live countdown during a timed pause.
   private func headerTitle(_ state: RecordingController.State) -> String {
+    if state == .recording, let problem = controller.problem { return "Not recording — \(problem)" }
     if state == .pausedExcluded, let reason = controller.exclusion { return reason.title }
     if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
       return "Paused — Private window on screen in \(b)"
@@ -258,12 +263,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
   }
 
-  @objc private func requestChromeAccess() {
-    Task {
-      let ok = await controller.incognito.requestPermission()
-      if !ok { Permissions.openAutomationSettings() }
-    }
-  }
   @objc private func requestFinderAccess() {
     Task.detached {
       let status = FinderQuery.permission(askUser: true)

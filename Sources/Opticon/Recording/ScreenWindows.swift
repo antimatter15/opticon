@@ -11,6 +11,8 @@ enum ScreenWindows {
     let frame: CGRect  // global, top-left origin
     let title: String
     let alpha: Double
+    /// The owning app's name, if the window list gives one.
+    var owner: String? = nil
   }
 
   /// On-screen windows (current Space, not minimized or hidden), front to back; with `onScreenOnly`
@@ -23,7 +25,8 @@ enum ScreenWindows {
         let b = w[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: b)
       else { return nil }
       return Window(id: id, pid: pid, layer: w[kCGWindowLayer as String] as? Int ?? 0, frame: frame,
-                    title: w[kCGWindowName as String] as? String ?? "", alpha: w[kCGWindowAlpha as String] as? Double ?? 1)
+                    title: w[kCGWindowName as String] as? String ?? "", alpha: w[kCGWindowAlpha as String] as? Double ?? 1,
+                    owner: w[kCGWindowOwnerName as String] as? String)
     }
   }
 
@@ -37,18 +40,19 @@ enum ScreenWindows {
   /// The real windows matching `include` that are at least partly visible: some point of them (on a
   /// display) isn't covered by a window in front. `windows` is front to back, as `list()` returns it.
   /// Windows in front count as covering even if they're translucent (the window list can't tell).
-  static func uncovered(_ windows: [Window], displays: [CGRect] = displayBounds(), step: CGFloat = 12,
-                        where include: (Window) -> Bool) -> [Window] {
+  static func uncovered(_ windows: [Window], displays: [CGRect] = displayBounds(), where include: (Window) -> Bool) -> [Window] {
+    let step: CGFloat = 12
     var out: [Window] = []
     for (i, w) in windows.enumerated() where isReal(w) && include(w) {
       let front = windows[..<i].filter { $0.layer >= 0 && $0.alpha > 0 && $0.frame.intersects(w.frame) }.map(\.frame)
-      if isPartlyVisible(w.frame, coveredBy: front, displays: displays, step: step) { out.append(w) }
+      if isPartlyVisible(w.frame, coveredBy: front, displays: displays) { out.append(w) }
     }
     return out
   }
 
   /// Samples a grid over `rect`: true if a sample on a display isn't inside any of `covers`.
-  static func isPartlyVisible(_ rect: CGRect, coveredBy covers: [CGRect], displays: [CGRect], step: CGFloat = 12) -> Bool {
+  static func isPartlyVisible(_ rect: CGRect, coveredBy covers: [CGRect], displays: [CGRect]) -> Bool {
+    let step: CGFloat = 12
     let r = rect.insetBy(dx: 1, dy: 1)
     guard r.width > 0, r.height > 0 else { return false }
     // Always sample the edges too, so a strip narrower than `step` along one isn't missed.

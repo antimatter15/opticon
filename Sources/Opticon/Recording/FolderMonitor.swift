@@ -256,8 +256,6 @@ final class FinderQuery: @unchecked Sendable {
   /// Whether Opticon may send Apple Events to Finder. `askUser` shows the system prompt (blocks
   /// until it's answered, so call it off the main thread).
   nonisolated static func permission(askUser: Bool) -> OSStatus {
-    let target = NSAppleEventDescriptor(bundleIdentifier: FolderMonitor.finderBundleID)
-    guard let desc = target.aeDesc else { return OSStatus(procNotFound) }
-    return AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, askUser)
+    ChromeQuery.permission(for: FolderMonitor.finderBundleID, askUser: askUser)
   }
 }

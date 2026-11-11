@@ -109,10 +109,7 @@ final class InputRecorder: @unchecked Sendable {
     AXUIElementSetMessagingTimeout(system, 0.1)
     var el: AXUIElement?
     guard AXUIElementCopyElementAtPosition(system, x, y, &el) == .success, let el else { return nil }
-    func attr(_ name: String) -> String? {
-      var v: AnyObject?
-      return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v as? String : nil
-    }
+    func attr(_ name: String) -> String? { AX.value(el, name) as? String }
     let role = attr(kAXRoleAttribute) ?? ""
     if role == "AXSecureTextField" || attr(kAXSubroleAttribute) == "AXSecureTextField" { return nil }
     let label = [attr(kAXTitleAttribute), attr(kAXDescriptionAttribute), attr(kAXHelpAttribute)]

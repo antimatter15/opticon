@@ -421,8 +421,6 @@ enum ProloguePhotos {
 
 // MARK: - The apps
 
-private func ease(_ t: Double, _ a: Double, _ b: Double) -> Double { smooth(t, a, b) }
-
 /// An artifact `t` of the way through its event; if the app was showing something else before
 /// (`previous`), that crossfades into this, as if the app moved on to the next thing.
 struct ArtifactView: View {
@@ -435,7 +433,7 @@ struct ArtifactView: View {
       // (Not when the page simply scrolls on.)
       let fade = previous != nil && !Self.continuous(artifact)
       if let previous, fade, t < 0.2 { Self.content(previous, 1) }
-      Self.content(artifact, t).opacity(fade ? ease(t, 0.02, 0.15) : 1)
+      Self.content(artifact, t).opacity(fade ? smooth(t, 0.02, 0.15) : 1)
     }
   }
 
@@ -545,8 +543,8 @@ private struct PhotosApp: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
-        .opacity(ease(t, 0.15, 0.3))
-        .offset(y: 20 * (1 - ease(t, 0.15, 0.3)))
+        .opacity(smooth(t, 0.15, 0.3))
+        .offset(y: 20 * (1 - smooth(t, 0.15, 0.3)))
       }
       .background(Color.black)
     }
@@ -559,7 +557,7 @@ private struct FinderApp: View {
   let preview: String?
   let t: Double
   var body: some View {
-    let shown = max(1, min(items.count, Int(Double(items.count) * ease(t, 0.05, 0.7)) + (items.count > 6 ? 0 : 1)))
+    let shown = max(1, min(items.count, Int(Double(items.count) * smooth(t, 0.05, 0.7)) + (items.count > 6 ? 0 : 1)))
     let newest = shown - 1
     HStack(spacing: 0) {
       Sidebar {
@@ -602,7 +600,7 @@ private struct FinderApp: View {
         .padding(12)
         .frame(width: 200)
         .background(Color(white: 0.15))
-        .opacity(ease(t, 0.3, 0.5))
+        .opacity(smooth(t, 0.3, 0.5))
       }
     }
   }
@@ -613,7 +611,7 @@ private struct BooksApp: View {
   let t: Double
   var body: some View {
     let chars = Array(text)
-    let shown = Int(Double(chars.count) * ease(t, 0.05, 0.85))
+    let shown = Int(Double(chars.count) * smooth(t, 0.05, 0.85))
     VStack(alignment: .leading, spacing: 14) {
       HStack {
         Text(title).font(.system(size: 11)).foregroundStyle(Color(white: 0.45))
@@ -688,7 +686,7 @@ private struct SafariApp: View {
   let url: String
   let t: Double
   var body: some View {
-    let load = ease(t, 0.05, 0.4)
+    let load = smooth(t, 0.05, 0.4)
     VStack(spacing: 0) {
       HStack(spacing: 10) {
         Image(systemName: "chevron.left").foregroundStyle(.secondary)
@@ -710,7 +708,7 @@ private struct SafariApp: View {
           .font(.custom("Times New Roman", size: 15))
         ForEach(Array(["What's out there?", "Help", "Software Products", "Technical", "Bibliography", "People", "History"].enumerated()), id: \.offset) { k, link in
           Text(link).font(.custom("Times New Roman", size: 15)).foregroundStyle(.blue).underline()
-            .opacity(ease(t, 0.4 + 0.05 * Double(k), 0.45 + 0.05 * Double(k)))
+            .opacity(smooth(t, 0.4 + 0.05 * Double(k), 0.45 + 0.05 * Double(k)))
         }
         Spacer()
       }
@@ -718,7 +716,7 @@ private struct SafariApp: View {
       .padding(24)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(Color.white)
-      .opacity(ease(t, 0.3, 0.45))
+      .opacity(smooth(t, 0.3, 0.45))
     }
     .background(Color.white)
   }
@@ -731,7 +729,7 @@ private struct WeatherApp: View {
   let note: String
   let t: Double
   var body: some View {
-    let temp = Int((Double(from) + Double(to - from) * ease(t, 0.1, 0.8)).rounded())
+    let temp = Int((Double(from) + Double(to - from) * smooth(t, 0.1, 0.8)).rounded())
     VStack(spacing: 6) {
       Text(place).font(.system(size: 22, weight: .medium))
       Text("\(temp)°").font(.system(size: 72, weight: .thin)).monospacedDigit()
@@ -796,7 +794,7 @@ private struct MapsApp: View {
     }
   }
   var body: some View {
-    let go = ease(t, 0.1, 0.85)
+    let go = smooth(t, 0.1, 0.85)
     ZStack(alignment: .bottom) {
       Canvas { ctx, size in
         ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.66, green: 0.81, blue: 0.93)))
@@ -921,7 +919,7 @@ struct XtinctionApp: View {
   static let iceAge = 100
 
   var body: some View {
-    let load = stage == Self.posts.first!.stage || stage == Self.dmStage ? ease(t, 0.02, 0.2) : 1
+    let load = stage == Self.posts.first!.stage || stage == Self.dmStage ? smooth(t, 0.02, 0.2) : 1
     VStack(spacing: 0) {
       // The browser.
       HStack(spacing: 10) {
@@ -1049,7 +1047,7 @@ struct XtinctionApp: View {
     func shown(_ n: Int) -> Double {
       guard let j = mine.firstIndex(of: n) else { return 1 }
       let step = 0.6 / Double(max(1, mine.count))
-      return ease(t, 0.1 + step * Double(j), 0.1 + step * Double(j) + 0.08)
+      return smooth(t, 0.1 + step * Double(j), 0.1 + step * Double(j) + 0.08)
     }
     let view: CGFloat = 540
     let height = posts.indices.reduce(CGFloat(0)) { $0 + posts[$1].height * CGFloat(shown($1)) }
@@ -1097,7 +1095,7 @@ struct XtinctionApp: View {
       .padding(12).overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
       VStack(spacing: 8) {
         ForEach(Array(lines.enumerated()), id: \.offset) { k, line in
-          let shown = ease(t, 0.04 + 0.075 * Double(k), 0.07 + 0.075 * Double(k))
+          let shown = smooth(t, 0.04 + 0.075 * Double(k), 0.07 + 0.075 * Double(k))
           HStack {
             if line.mine { Spacer() }
             Text(line.text).font(.system(size: 13)).padding(.horizontal, 12).padding(.vertical, 7)
@@ -1180,7 +1178,7 @@ private struct LedgerApp: View {
   let rows: [(String, String)]
   let t: Double
   var body: some View {
-    let shown = Int(Double(rows.count) * ease(t, 0.1, 0.8) + 0.5)
+    let shown = Int(Double(rows.count) * smooth(t, 0.1, 0.8) + 0.5)
     VStack(alignment: .leading, spacing: 0) {
       Text(title).font(.system(size: 20, weight: .bold)).foregroundStyle(.black).padding(14)
       Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
@@ -1204,7 +1202,7 @@ private struct LedgerApp: View {
       .foregroundStyle(.black)
       .padding(.horizontal, 14)
       Spacer()
-      Text("Writing began as bookkeeping.").font(.system(size: 11)).foregroundStyle(Color(white: 0.4)).padding(14).opacity(ease(t, 0.8, 0.95))
+      Text("Writing began as bookkeeping.").font(.system(size: 11)).foregroundStyle(Color(white: 0.4)).padding(14).opacity(smooth(t, 0.8, 0.95))
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .background(Color.white)
@@ -1216,11 +1214,11 @@ private struct TranslateApp: View {
   let t: Double
   var body: some View {
     let chars = Array(result)
-    let typed = String(chars.prefix(Int(Double(chars.count) * ease(t, 0.35, 0.8))))
+    let typed = String(chars.prefix(Int(Double(chars.count) * smooth(t, 0.35, 0.8))))
     HStack(spacing: 1) {
       VStack(alignment: .leading, spacing: 10) {
         Text(language).font(.system(size: 12, weight: .semibold)).foregroundStyle(.blue)
-        Text(source).font(.system(size: 54)).foregroundStyle(.white).opacity(ease(t, 0.05, 0.25))
+        Text(source).font(.system(size: 54)).foregroundStyle(.white).opacity(smooth(t, 0.05, 0.25))
         Spacer()
       }
       .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(Color(white: 0.16))
@@ -1242,7 +1240,7 @@ private struct ContactApp: View {
   var body: some View {
     VStack(spacing: 10) {
       PhotoImage(key: photo).frame(width: 96, height: 96).clipShape(Circle()).overlay(Circle().stroke(.white.opacity(0.3)))
-        .scaleEffect(0.8 + 0.2 * ease(t, 0, 0.2))
+        .scaleEffect(0.8 + 0.2 * smooth(t, 0, 0.2))
       Text(name).font(.system(size: 24, weight: .semibold)).foregroundStyle(.white)
       Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
       VStack(alignment: .leading, spacing: 8) {
@@ -1251,7 +1249,7 @@ private struct ContactApp: View {
             Text(f.0).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 90, alignment: .trailing)
             Text(f.1).font(.system(size: 13)).foregroundStyle(.white)
           }
-          .opacity(ease(t, 0.2 + 0.1 * Double(k), 0.3 + 0.1 * Double(k)))
+          .opacity(smooth(t, 0.2 + 0.1 * Double(k), 0.3 + 0.1 * Double(k)))
         }
       }
       .padding(.top, 6)
@@ -1303,7 +1301,7 @@ private struct FindMyApp: View {
         .foregroundStyle(.white)
         .frame(maxHeight: .infinity, alignment: .bottom)
         .padding(12)
-        .opacity(ease(t, 0.25, 0.4))
+        .opacity(smooth(t, 0.25, 0.4))
       }
     }
   }
@@ -1314,7 +1312,7 @@ private struct UpdateApp: View {
   let notes: [String]
   let t: Double
   var body: some View {
-    let progress = ease(t, 0.15, 0.75)
+    let progress = smooth(t, 0.15, 0.75)
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 14) {
         Image(systemName: "gearshape.2.fill").font(.system(size: 40)).foregroundStyle(.gray)
@@ -1330,7 +1328,7 @@ private struct UpdateApp: View {
           Label(n, systemImage: k == notes.count - 1 && n.hasPrefix("Known issue") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
             .font(.system(size: 12))
             .foregroundStyle(n.hasPrefix("Known issue") ? Color.orange : .white)
-            .opacity(ease(t, 0.1 + 0.1 * Double(k), 0.2 + 0.1 * Double(k)))
+            .opacity(smooth(t, 0.1 + 0.1 * Double(k), 0.2 + 0.1 * Double(k)))
         }
       }
       Spacer()
@@ -1347,7 +1345,7 @@ private struct TrashApp: View {
   let items: [String]
   let t: Double
   var body: some View {
-    let emptied = ease(t, 0.55, 0.8)
+    let emptied = smooth(t, 0.55, 0.8)
     ZStack {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(Array(items.enumerated()), id: \.offset) { k, item in
@@ -1357,7 +1355,7 @@ private struct TrashApp: View {
             Spacer()
           }
           .padding(.horizontal, 14).padding(.vertical, 6)
-          .opacity(1 - ease(emptied, Double(k) * 0.12, Double(k) * 0.12 + 0.4))
+          .opacity(1 - smooth(emptied, Double(k) * 0.12, Double(k) * 0.12 + 0.4))
         }
         Spacer()
         Text(emptied >= 1 ? "Trash is empty" : "\(items.count) items").font(.system(size: 11)).foregroundStyle(.secondary).padding(12)
@@ -1382,8 +1380,8 @@ private struct TrashApp: View {
       .frame(width: 300)
       .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.2)))
       .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
-      .opacity(ease(t, 0.05, 0.15) * (1 - ease(t, 0.5, 0.56)))
-      .scaleEffect(0.95 + 0.05 * ease(t, 0.05, 0.15))
+      .opacity(smooth(t, 0.05, 0.15) * (1 - smooth(t, 0.5, 0.56)))
+      .scaleEffect(0.95 + 0.05 * smooth(t, 0.05, 0.15))
     }
   }
 }
@@ -1393,7 +1391,7 @@ private struct TrashApp: View {
 private struct ActivityApp: View {
   let t: Double
   var body: some View {
-    let f = ease(t, 0.1, 0.85)
+    let f = smooth(t, 0.1, 0.85)
     // (process, symbol, share in 1760, share in 1840)
     let rows: [(String, String, Double, Double)] = [
       ("Steam engines (coal)", "flame.fill", 0.05, 0.6), ("Horses", "hare.fill", 0.45, 0.2),
@@ -1446,7 +1444,7 @@ private struct StocksApp: View {
   let note: String
   let t: Double
   var body: some View {
-    let f = ease(t, 0.1, 0.8)
+    let f = smooth(t, 0.1, 0.8)
     let shown = max(1, Int((Double(points.count - 1) * f).rounded()) + 1)
     let last = points[min(points.count, shown) - 1]
     VStack(alignment: .leading, spacing: 6) {
@@ -1472,7 +1470,7 @@ private struct StocksApp: View {
                    at: CGPoint(x: pt(p).x, y: size.height - 2), anchor: k == 0 ? .bottomLeading : k == points.count - 1 ? .bottomTrailing : .bottom)
         }
       }
-      Text(note).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).opacity(ease(t, 0.75, 0.9))
+      Text(note).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).opacity(smooth(t, 0.75, 0.9))
     }
     .foregroundStyle(.white)
     .padding(16)
@@ -1491,7 +1489,7 @@ private struct NewsApp: View {
         .frame(maxWidth: .infinity).padding(.vertical, 10)
       Rectangle().fill(Color.black).frame(height: 2).padding(.horizontal, 16)
       ForEach(Array(items.enumerated()), id: \.offset) { k, item in
-        let shown = ease(t, 0.08 + 0.7 * Double(k) / Double(max(1, items.count)), 0.16 + 0.7 * Double(k) / Double(max(1, items.count)))
+        let shown = smooth(t, 0.08 + 0.7 * Double(k) / Double(max(1, items.count)), 0.16 + 0.7 * Double(k) / Double(max(1, items.count)))
         VStack(alignment: .leading, spacing: 3) {
           Text(item.0.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.4))
           Text(item.1).font(.custom("Times New Roman", size: k == items.count - 1 ? 20 : 17).bold()).foregroundStyle(.black)
@@ -1512,7 +1510,7 @@ private struct CalculatorApp: View {
   let keys, result, note: String
   let t: Double
   var body: some View {
-    let typed = String(Array(keys).prefix(Int(Double(keys.count) * ease(t, 0.05, 0.5) + 0.5)))
+    let typed = String(Array(keys).prefix(Int(Double(keys.count) * smooth(t, 0.05, 0.5) + 0.5)))
     let done = t > 0.6
     VStack(spacing: 8) {
       Text(done ? result : (typed.isEmpty ? "0" : typed)).font(.system(size: 44, weight: .light)).monospacedDigit().foregroundStyle(.white)
@@ -1541,7 +1539,7 @@ private struct TextEditApp: View {
   let t: Double
   var body: some View {
     let chars = Array(text)
-    let shown = Int(Double(chars.count) * ease(t, 0.05, 0.8))
+    let shown = Int(Double(chars.count) * smooth(t, 0.05, 0.8))
     VStack(alignment: .leading) {
       (Text(String(chars.prefix(shown))) + Text(shown < chars.count && Int(t * 20) % 2 == 0 ? "|" : ""))
         .font(.system(size: chars.count < 20 ? 54 : 17, weight: chars.count < 20 ? .light : .regular, design: .serif))
@@ -1644,7 +1642,7 @@ private struct DiffApp: View {
       Canvas { ctx, size in draw(&ctx, size) }
         .background(Color(white: 0.1))
       Text(verdict).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).padding(10)
-        .frame(maxWidth: .infinity).background(Color(white: 0.18)).opacity(ease(t, 0.7, 0.8))
+        .frame(maxWidth: .infinity).background(Color(white: 0.18)).opacity(smooth(t, 0.7, 0.8))
     }
   }
 
@@ -1677,7 +1675,7 @@ private struct DiffApp: View {
         }
       case let .change(nl, nr):
         // Each difference lights up in turn.
-        let shown = ease(t, 0.08 + 0.14 * Double(diff), 0.16 + 0.14 * Double(diff))
+        let shown = smooth(t, 0.08 + 0.14 * Double(diff), 0.16 + 0.14 * Double(diff))
         diff += 1
         let color = nl == 0 ? green : nr == 0 ? red : blue
         let ly0 = top + CGFloat(l) * rowH, ly1 = ly0 + CGFloat(nl) * rowH
@@ -1797,7 +1795,7 @@ private struct CodeApp: View {
   }
 
   var body: some View {
-    let typed = String(code.prefix(Int(Double(code.count) * ease(t, 0.03, 0.85))))
+    let typed = String(code.prefix(Int(Double(code.count) * smooth(t, 0.03, 0.85))))
     let all = typed.components(separatedBy: "\n")
     // Scrolled to keep the line being typed in view.
     let first = max(0, all.count - 26)
@@ -1888,7 +1886,7 @@ private struct LatexApp: View {
   let t: Double
   var body: some View {
     let code = (["\\documentclass{article}", "\\begin{document}", "\\begin{align*}"] + source.map { "  " + $0 + " \\\\" } + ["\\end{align*}", "\\end{document}"]).joined(separator: "\n")
-    let typed = String(code.prefix(Int(Double(code.count) * ease(t, 0.03, 0.55))))
+    let typed = String(code.prefix(Int(Double(code.count) * smooth(t, 0.03, 0.55))))
     let compiling = t > 0.55 && t < 0.65
     let compiled = t >= 0.65
     VStack(spacing: 0) {
