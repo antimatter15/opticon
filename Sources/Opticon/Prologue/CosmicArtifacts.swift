@@ -33,8 +33,10 @@ enum Artifact {
   case textEdit(String, String)
   case music(String, String, photo: String)
   /// xtinction.com in a browser at event `k` of the Mesozoic: the feed scrolling on as things happen,
-  /// then (at the impact) the asteroid's DM and the great unfollowing.
+  /// then (at the impact) the asteroid's DM, in a window of its own, and the great unfollowing.
   case xtinction(Int)
+  /// The asteroid's DM, in a browser window of its own (opened over xtinction.com at the impact).
+  case xtinctionDM
   case voiceMemo(String)
   case diff(String, String, String)
   case reminders(String, [String])
@@ -79,6 +81,7 @@ enum Artifact {
     case .latex: return "latex"
     case .code: return "code"
     case .xtinction: return "xtinction"
+    case .xtinctionDM: return "xtinction-dm"
     }
   }
 
@@ -112,6 +115,7 @@ enum Artifact {
     case .latex(let file, _, _, _, _): return "TeX — \(file)"
     case .code(let file, _, _): return "\(file) — Code"
     case .xtinction: return "Xtinction — the everything app"
+    case .xtinctionDM: return "Asteroid (@10km_rock) — Xtinction"
     }
   }
 
@@ -139,6 +143,7 @@ enum Artifact {
     case .voiceMemo: return CGSize(width: 440, height: 260)
     case .diff: return CGSize(width: 640, height: 400)
     case .xtinction: return CGSize(width: 640, height: 720)  // the whole height of the scene (scaled to fit)
+    case .xtinctionDM: return CGSize(width: 400, height: 430)
     case .reminders: return CGSize(width: 360, height: 360)
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
@@ -462,6 +467,7 @@ struct ArtifactView: View {
     case let .news(masthead, items): NewsApp(masthead: masthead, items: items, t: t)
     case let .music(track, artist, photo): MusicApp(track: track, artist: artist, photo: photo, t: t)
     case .xtinction(let stage): XtinctionApp(stage: stage, t: t)
+    case .xtinctionDM: XtinctionApp(stage: XtinctionApp.dmStage, t: t, messages: true)
     case .voiceMemo(let title): VoiceMemoApp(title: title, t: t)
     case let .diff(a, b, verdict): DiffApp(a: a, b: b, verdict: verdict, t: t)
     case let .reminders(list, items): RemindersApp(list: list, items: items, t: t)
@@ -877,11 +883,14 @@ private struct MapsApp: View {
 }
 
 /// xtinction.com, the everything app, late in the Cretaceous: the dinosaurs posting away (while
-/// the Deccan Traps erupt), then a DM from an asteroid, and unfollowing everyone who won't make it.
+/// the Deccan Traps erupt), then a DM from an asteroid, and unfollowing everyone who won't make it
+/// from the cards over their names in the feed.
 /// (The birds stay: they're the dinosaurs that survive.)
 struct XtinctionApp: View {
   let stage: Int
   let t: Double
+  /// The window the asteroid's DM opens in: just the conversation, no sidebar.
+  var messages = false
 
   struct Account { let name, handle, image: String; var survives = false; var note: String? = nil }
   static let following: [Account] = [
@@ -893,7 +902,7 @@ struct XtinctionApp: View {
     Account(name: "Ammonite", handle: "@coiled", image: "x-ammonite"),
     Account(name: "Little Bird", handle: "@tiny_dino", image: "x-bird", survives: true, note: "birds are dinosaurs too 🐦"),
   ]
-  /// The extinctions, as unfollowings: who goes (and who stays) at each.
+  /// The extinctions, as unfollowings: who goes (and who stays) at each. Each has a post in the feed.
   static let culls: [Int: [Account]] = [
     // End-Triassic.
     5: [
@@ -919,7 +928,7 @@ struct XtinctionApp: View {
   static let iceAge = 100
 
   var body: some View {
-    let load = stage == Self.posts.first!.stage || stage == Self.dmStage ? smooth(t, 0.02, 0.2) : 1
+    let load = stage == Self.posts.first!.stage || stage == Self.iceAge || messages ? smooth(t, 0.02, messages ? 0.1 : 0.2) : 1
     VStack(spacing: 0) {
       // The browser.
       HStack(spacing: 10) {
@@ -927,7 +936,7 @@ struct XtinctionApp: View {
         Image(systemName: "chevron.right").foregroundStyle(.secondary)
         HStack(spacing: 5) {
           Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.secondary)
-          Text(culling ? "xtinction.com/following" : stage == Self.dmStage ? "xtinction.com/messages/10km_rock" : "xtinction.com/home")
+          Text(messages ? "xtinction.com/messages/10km_rock" : "xtinction.com/home")
             .font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
         }
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity)
@@ -936,16 +945,19 @@ struct XtinctionApp: View {
       }
       .font(.system(size: 12)).padding(8).background(Color(white: 0.18))
       GeometryReader { g in Rectangle().fill(Color.blue).frame(width: g.size.width * load, height: 2).opacity(load < 1 ? 1 : 0) }.frame(height: 2)
-      HStack(spacing: 0) {
-        sidebar
-        Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
-        // (Pinned to the top and cut off at the bottom, however long the page.)
-        Color.black.overlay(alignment: .top) {
-          if let cull = Self.culls[stage], culling { unfollowing(cull, from: stage == Self.dmStage ? 0.56 : 0.15) } else if stage == Self.dmStage { dm } else { feed }
+      if messages {
+        dm.background(Color.black)
+      } else {
+        HStack(spacing: 0) {
+          sidebar
+          Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1)
+          // (Pinned to the top and cut off at the bottom, however long the page. The asteroid's DM is in
+          // a window of its own, and the unfollowing happens right here in the feed.)
+          Color.black.overlay(alignment: .top) { feed }
+          .clipped()
         }
-        .clipped()
+        .background(Color.black)
       }
-      .background(Color.black)
     }
     .foregroundStyle(.white)
   }
@@ -955,7 +967,7 @@ struct XtinctionApp: View {
       Text("𝕏").font(.system(size: 24, weight: .black))
       ForEach(Array(["house.fill", "magnifyingglass", "bell", "envelope", "person"].enumerated()), id: \.offset) { k, icon in
         Image(systemName: icon).font(.system(size: 17))
-          .foregroundStyle((k == 4 && culling) || (k == 3 && stage == Self.dmStage && !culling) ? Color.blue : .white)
+          .foregroundStyle(k == 0 ? Color.blue : .white)
           .overlay(alignment: .topTrailing) {
             if k == 3 && stage == Self.dmStage - 1 && t > 0.85 {
               Circle().fill(Color.blue).frame(width: 9, height: 9).offset(x: 4, y: -3)
@@ -974,7 +986,38 @@ struct XtinctionApp: View {
     .frame(width: size, height: size).clipShape(Circle())
   }
 
-  private func post(_ p: Post, shown: Double) -> some View {
+  /// The card that opens over a name in the feed: who it is and a Following button, which turns to
+  /// Unfollow under the pointer and to Follow once clicked. A survivor's is left alone.
+  private func card(_ u: Turn) -> some View {
+    let p = (t - u.from) / u.length
+    let state = u.who.survives || p < 0.5 ? 0 : p < 0.65 ? 1 : 2
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .top) {
+        avatar(u.who.image, 44)
+        Spacer()
+        Text(["Following", "Unfollow", "Follow"][state]).font(.system(size: 11, weight: .bold))
+          .foregroundStyle(state == 2 ? Color.black : state == 1 ? .red : .white)
+          .padding(.horizontal, 12).padding(.vertical, 5)
+          .background(Capsule().fill(state == 2 ? Color.white : state == 1 ? Color.red.opacity(0.15) : .clear))
+          .overlay(Capsule().strokeBorder(state == 1 ? Color.red.opacity(0.6) : Color.white.opacity(state == 2 ? 0 : 0.35)))
+      }
+      VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 4) {
+          Text(state == 2 ? "Blocked: \(u.who.name)" : u.who.name).font(.system(size: 13, weight: .bold))
+          Image(systemName: "checkmark.seal.fill").font(.system(size: 10)).foregroundStyle(.blue)
+        }
+        Text(u.who.handle).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
+      }
+      if let note = u.who.note { Text(note).font(.system(size: 12)) }
+    }
+    .padding(12).frame(width: 240, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 14).fill(Color.black))
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.22)))
+    .shadow(color: .white.opacity(0.22), radius: 8)
+    .opacity(smooth(p, 0.2, 0.35) * (1 - smooth(p, 0.88, 1)))
+  }
+
+  private func post(_ p: Post, shown: Double, unfollowed: Bool = false) -> some View {
     let who = p.image.map { Account(name: p.name, handle: p.handle, image: $0) }
     let name = p.name, handle = p.handle, text = p.text, photo = p.photo, stats = p.likes
     let symbol: String? = nil
@@ -985,7 +1028,7 @@ struct XtinctionApp: View {
       }
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 4) {
-          Text(name).font(.system(size: 12, weight: .bold))
+          Text(unfollowed ? "Blocked: \(name)" : name).font(.system(size: 12, weight: .bold))
           Image(systemName: "checkmark.seal.fill").font(.system(size: 10)).foregroundStyle(.blue)
           Text("\(handle) · \(p.when)").font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
         }
@@ -1003,8 +1046,9 @@ struct XtinctionApp: View {
     .padding(.horizontal, 12).padding(.vertical, 9)
     .frame(maxWidth: .infinity, alignment: .topLeading)
     .frame(height: p.height, alignment: .top)
+    .saturation(unfollowed ? 0 : 1)
     .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
-    .opacity(shown).offset(y: 10 * (1 - shown))
+    .opacity(shown * (unfollowed ? 0.4 : 1)).offset(y: 10 * (1 - shown))
   }
 
   /// A post, and the event it goes up at.
@@ -1022,6 +1066,9 @@ struct XtinctionApp: View {
     Post(stage: 0, name: "Ichthyosaur", handle: "@back2sea", image: "x-ichthyosaur", when: "248 Ma", text: "reptile, but make it ocean 🌊 legs are so Permian", likes: "8.2K"),
     Post(stage: 1, name: "Eoraptor", handle: "@eoraptor", image: "x-eoraptor", when: "231 Ma", text: "f1rst p0st!!1 🦖", likes: "12"),
     Post(stage: 2, name: "Pterosaur", handle: "@wingspan7m", image: "x-pteranodon", when: "228 Ma", text: "WE CAN FLY. first vertebrates in the air, no big deal 🪽", likes: "3.4K"),
+    Post(stage: 3, name: "Conodont", handle: "@conodont", image: "x-conodont", when: "210 Ma", text: "300 million years of being mostly teeth. feeling good about the next 300 🦷", likes: "5.1K"),
+    Post(stage: 3, name: "Phytosaur", handle: "@not_a_croc", image: "x-phytosaur", when: "208 Ma", text: "for the last time: NOT a crocodile 🐊", likes: "940"),
+    Post(stage: 3, name: "Metoposaurus", handle: "@big_amphibian", image: "x-metoposaurus", when: "206 Ma", text: "is it me or is the pond lower every year 💧", likes: "310"),
     Post(stage: 3, name: "Morganucodon", handle: "@tiny_mammal", image: "x-morganucodon", when: "205 Ma", text: "night shift again 🌙 hiding from dinosaurs til further notice. someday this will pay off", likes: "88"),
     Post(stage: 7, name: "Brachiosaurus", handle: "@long_neck", image: "x-brachiosaurus", when: "152 Ma", text: "can't see my feet from up here. is something biting them? 🐜", likes: "21K"),
     Post(stage: 7, name: "Ant", handle: "@the_colony", image: nil, when: "150 Ma", text: "we're a superorganism now. we will outlast all of you", likes: "1M"),
@@ -1032,26 +1079,64 @@ struct XtinctionApp: View {
     Post(stage: 15, name: "T. rex", handle: "@apex_rex", image: "x-trex", when: "67 Ma", text: "arms day 💪 (it's every day)", likes: "41K"),
     Post(stage: 15, name: "Triceratops", handle: "@trike_life", image: "x-triceratops", when: "66 Ma", text: "golden hour with the herd 🌿 #LateCretaceous", photo: "x-post", likes: "88K"),
     Post(stage: 15, name: "Velociraptor", handle: "@raptor_ceo", image: "x-velociraptor", when: "66 Ma", text: "Feathers are the future. A thread 🧵 1/47", likes: "2.1K"),
+    Post(stage: 15, name: "Mosasaurus", handle: "@deep_end", image: "x-mosasaurus", when: "66 Ma", text: "top of the food chain, bottom of the sea 🌊 nothing can touch me", likes: "19K"),
+    Post(stage: 15, name: "Ammonite", handle: "@coiled", image: "x-ammonite", when: "66 Ma", text: "340 million years of spirals. never going out of style 🐚", likes: "7.7K"),
+    Post(stage: 15, name: "Little Bird", handle: "@tiny_dino", image: "x-bird", when: "66 Ma", text: "small, feathered, eats seeds. nobody notices me 🐦", likes: "3"),
     Post(stage: 15, name: "Deccan Traps", handle: "@deccan_traps", image: nil, when: "66 Ma", text: "erupting in India for the next ~700,000 years. sorry about the air 🌋", likes: "666"),
     Post(stage: 15, name: "Pteranodon", handle: "@wingspan7m", image: "x-pteranodon", when: "66 Ma", text: "anyone else seeing a really bright star lately?? ✨", likes: "12K"),
+    // The Ice Age's feed (its own page: see `feed`).
+    Post(stage: iceAge, name: "Woolly mammoth", handle: "@mammuthus", image: "x-mammoth", when: "40 ka", text: "steppe as far as the trunk can reach ❄️ life is good", likes: "14K"),
+    Post(stage: iceAge, name: "Ground sloth", handle: "@megatherium", image: "x-sloth", when: "30 ka", text: "four tonnes. nothing here has ever tried to eat me 🦥", likes: "6.2K"),
+    Post(stage: iceAge, name: "Cave bear", handle: "@ursus_spelaeus", image: "x-cavebear", when: "30 ka", text: "found a great cave. some two-legged things keep drawing on the walls 🎨", likes: "2.8K"),
+    Post(stage: iceAge, name: "Sabre-tooth", handle: "@smilodon", image: "x-smilodon", when: "20 ka", text: "teeth too big to close my mouth. zero regrets", likes: "31K"),
+    Post(stage: iceAge, name: "Diprotodon", handle: "@giant_wombat", image: "x-diprotodon", when: "45 ka", text: "biggest marsupial ever, nbd. new neighbours just arrived by boat 🛶", likes: "1.1K"),
+    Post(stage: iceAge, name: "Wolf", handle: "@canis_lupus", image: "x-wolf", when: "20 ka", text: "the two-legs leave bones by their fire. going to see how close I can sit 🔥", likes: "450"),
   ]
   /// Every picture the page uses.
   static var images: [String] { culls.values.flatMap { $0.map(\.image) } + posts.compactMap(\.image) + ["x-asteroid", "x-post"] }
-  /// Showing a Following list being culled (at the impact, after the DM).
-  private var culling: Bool { Self.culls[stage] != nil && !(stage == Self.dmStage && t < 0.5) }
+  /// One account's turn at an extinction: its card opens over its name in the feed (on `post`), and unless
+  /// it survives, the card's button is clicked.
+  private struct Turn { let post: Int; let who: Account; let from, length: Double }
+  /// At an extinction, everyone who won't make it is unfollowed from the feed, one after another down the
+  /// page; then the survivors' cards say why they're still here.
+  private func turns(in posts: [Post]) -> [Turn] {
+    guard let cull = Self.culls[stage] else { return [] }
+    // (At the impact, once the asteroid's DM has closed; in the Ice Age, once the posts are up.)
+    let start = stage == Self.dmStage ? 0.5 : stage == Self.iceAge ? 0.45 : 0.15
+    let found = cull.compactMap { who in posts.lastIndex { $0.handle == who.handle }.map { (post: $0, who: who) } }
+    let ordered = found.filter { !$0.who.survives }.sorted { $0.post < $1.post } + found.filter { $0.who.survives }.sorted { $0.post < $1.post }
+    // (Done by 0.86: the impact is its section's last event, and the desktop fades out after that.)
+    let length = min(0.14, (0.86 - start) / Double(max(1, ordered.count)))
+    return ordered.enumerated().map { Turn(post: $1.post, who: $1.who, from: start + length * Double($0), length: length) }
+  }
 
   private var feed: some View {
-    let posts = Self.posts.filter { $0.stage <= stage }
+    // (The Ice Age's feed is its own: the dinosaurs' posts are long gone.)
+    let posts = Self.posts.filter { stage == Self.iceAge ? $0.stage == stage : $0.stage <= stage }
     // This event's posts come in one after another; the page scrolls to keep the newest in view.
     let mine = posts.indices.filter { posts[$0].stage == stage }
     func shown(_ n: Int) -> Double {
       guard let j = mine.firstIndex(of: n) else { return 1 }
-      let step = 0.6 / Double(max(1, mine.count))
+      let step = (Self.culls[stage] == nil ? 0.6 : 0.25) / Double(max(1, mine.count))
       return smooth(t, 0.1 + step * Double(j), 0.1 + step * Double(j) + 0.08)
     }
     let view: CGFloat = 540
-    let height = posts.indices.reduce(CGFloat(0)) { $0 + posts[$1].height * CGFloat(shown($1)) }
-    let scroll = max(0, height - view)
+    var tops: [CGFloat] = [], height: CGFloat = 0
+    for n in posts.indices {
+      tops.append(height)
+      height += posts[n].height * CGFloat(shown(n))
+    }
+    let bottom = max(0, height - view)
+    // The page scrolls to each account as its turn comes.
+    let turns = turns(in: posts)
+    func rest(_ u: Turn) -> CGFloat { min(bottom, max(0, tops[u.post] - 50)) }
+    var scroll = bottom
+    for (j, u) in turns.enumerated() where t >= u.from {
+      let before = j == 0 ? bottom : rest(turns[j - 1])
+      scroll = before + (rest(u) - before) * CGFloat(smooth(t, u.from, u.from + 0.25 * u.length))
+    }
+    let unfollowed = Set(turns.filter { !$0.who.survives && t > $0.from + 0.65 * $0.length }.map(\.who.handle))
+    let turn = turns.last { t >= $0.from }
     return VStack(spacing: 0) {
       HStack(spacing: 0) {
         Text("For you").font(.system(size: 12, weight: .bold)).frame(maxWidth: .infinity)
@@ -1071,7 +1156,10 @@ struct XtinctionApp: View {
       .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
       .zIndex(1)
       VStack(spacing: 0) {
-        ForEach(posts.indices, id: \.self) { n in post(posts[n], shown: shown(n)) }
+        ForEach(posts.indices, id: \.self) { n in post(posts[n], shown: shown(n), unfollowed: unfollowed.contains(posts[n].handle)) }
+      }
+      .overlay(alignment: .topLeading) {
+        if let turn { card(turn).offset(x: 56, y: tops[turn.post] + 30) }
       }
       .offset(y: -scroll)
     }
@@ -1136,40 +1224,6 @@ struct XtinctionApp: View {
       .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
     }
     .frame(maxHeight: .infinity)
-  }
-
-  private func unfollowing(_ a: [Account], from start: Double) -> some View {
-    // One by one, everyone who won't make it.
-    func gone(_ k: Int) -> Bool { !a[k].survives && t > start + 0.055 * Double(k) }
-    let left = a.count - a.indices.filter(gone).count
-    return VStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text("You").font(.system(size: 13, weight: .bold))
-        Text("Following \(left)").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).monospacedDigit()
-      }
-      .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-      .overlay(alignment: .bottom) { Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1) }
-      ForEach(Array(a.enumerated()), id: \.offset) { k, who in
-        let off = gone(k)
-        HStack(spacing: 10) {
-          avatar(who.image, 34).saturation(off ? 0 : 1)
-          VStack(alignment: .leading, spacing: 1) {
-            Text(who.name).font(.system(size: 12, weight: .bold))
-            Text(who.note.map { "\(who.handle) · \($0)" } ?? who.handle).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
-          }
-          Spacer()
-          Text(off ? "Follow" : "Following").font(.system(size: 11, weight: .bold))
-            .foregroundStyle(off ? Color.black : .white)
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .background(Capsule().fill(off ? Color.white : .clear))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(off ? 0 : 0.35)))
-            .frame(width: 92)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .opacity(off ? 0.45 : 1)
-      }
-      Spacer()
-    }
   }
 }
 

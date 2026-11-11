@@ -891,6 +891,38 @@ private enum Scenes {
       }
     }
     f.windows += onTop
+    // The asteroid's DM opens in a browser window of its own and stays open through the unfollowing. It
+    // goes where it covers nothing of xtinction.com, and as little as it can of the globe and the rest.
+    if case .xtinction(XtinctionApp.dmStage)? = Artifacts.table[i]?[k] {
+      let dm = Artifact.xtinctionDM, page = Artifact.xtinction(XtinctionApp.dmStage)
+      let r = spot(page.app, page.size)
+      let scale = min(r.width / page.size.width, r.height / page.size.height, 1)
+      let w = dm.size.width * scale, h = dm.size.height * scale
+      var busy: [(CGRect, Double)] = [(r, 100), (s.map, 8)]
+      if chapters.contains(where: Scenes.hasClimate) { busy.append((s.climate, 8)) }
+      busy += after.filter { $0 != page.app }.compactMap { places[$0] }.map { ($0, 1) }
+      var best = CGRect(x: room.maxX - w, y: room.maxY - h, width: w, height: h), bestCost = Double.infinity
+      let steps = 16
+      for yi in 0...steps {
+        for xi in 0...steps {
+          let c = CGRect(x: room.minX + (room.width - w) * CGFloat(xi) / CGFloat(steps),
+                         y: room.minY + (room.height - h) * CGFloat(yi) / CGFloat(steps), width: w, height: h)
+          var cost = 0.0
+          for (o, weight) in busy {
+            let x = c.intersection(o)
+            if !x.isNull { cost += weight * Double(x.width * x.height) }
+          }
+          cost += Double(abs(c.minX - r.maxX) + abs(c.maxY - r.maxY)) * 0.01  // ties: by xtinction.com's lower right
+          if cost < bestCost { bestCost = cost; best = c }
+        }
+      }
+      let open = smooth(lu, 0, 0.05)
+      f.windows.append(Win(id: "app-\(dm.app)", title: dm.title, center: CGPoint(x: best.midX, y: best.midY), size: dm.size,
+                           content: .artifact(dm, lu, nil), opacity: open, scale: scale * (0.94 + 0.06 * open)))
+      // The pointer is on the DM, then goes back to the feed.
+      let onDM = CGPoint(x: best.minX + w * 0.8, y: best.minY + h * 0.92)
+      cursorTo = cursorTo.map { mix(onDM, $0, smooth(lu, 0.44, 0.5)) } ?? onDM
+    }
     if let a = Artifacts.table[i]?[k], modal.contains(a.app) {
       let r = area.insetBy(dx: area.width * 0.08, dy: area.height * 0.12)
       let scale = min(r.width / a.size.width, r.height / a.size.height, 1)

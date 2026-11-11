@@ -14,6 +14,8 @@ enum Diorama {
     case dot(String, String)
     // The geologic globe:
     case assemble(String), rift(String), bombard, core, iceCaps, collide(String), join(String)
+    /// The asteroid that ended the Cretaceous, coming in and striking Chicxulub.
+    case impact
   }
 
   enum Act {
@@ -21,6 +23,11 @@ enum Diorama {
     case tree(String)
     case brain(Double)
   }
+
+  /// Where the end-Cretaceous asteroid landed (the Yucatán, about where it was then), and when in its
+  /// event: after the asteroid's last message on xtinction.com, before the unfollowing.
+  static let chicxulub = (lon: -68.5, lat: 21.0)
+  static let impactAt = 0.47
 
   /// Chapters with a map: the drifting continents (geologic) or the world (human).
   static func hasMap(_ chapter: Int) -> Bool { chapter >= 11 }
@@ -113,7 +120,7 @@ enum Diorama {
       [],
       [],
       [],
-      [],
+      [.map(.impact)],  // the asteroid, at Chicxulub
     ],
     15: [
       [.tree("primates")],
@@ -373,6 +380,8 @@ struct DioramaState {
   var core = 0.0, iceCaps = 0.0
   var collide: (String, Double)?
   var join: (String, Double)?
+  /// The end-Cretaceous asteroid: how far through its event.
+  var impact: Double?
   var branches: [(String, Double)] = []
   /// Where the globe should face (longitude) and how firmly (0 free spinning … 1 facing it).
   var focus: (lon: Double, weight: Double)?
@@ -419,6 +428,12 @@ struct DioramaState {
             st.collide = (name, prog)
             if current { st.focus = (80, smooth(lu, 0, 0.2)) }
           case .join(let name): st.join = (name, prog)
+          case .impact:
+            // (The globe turns to where it lands.)
+            if current {
+              st.impact = lu
+              st.focus = (Diorama.chicxulub.lon, smooth(lu, 0, 0.2))
+            }
           }
         case .tree(let label): st.branches.append((label, born))
         case .brain(let cc): st.brain += (cc - st.brain) * born
@@ -784,6 +799,7 @@ struct DioramaMap: View {
   /// What to face: the current event's place in the human era; the gathered land in deep time.
   private func focus(_ st: DioramaState, human: Bool, slices: (PaleoCoastlines.Slice, PaleoCoastlines.Slice, Double)?, known: Bool) -> (lon: Double, lat: Double, weight: Double)? {
     if let f = st.focus, f.lon == 80 { return (80, 20, f.weight) }
+    if st.impact != nil, let f = st.focus { return (f.lon, Diorama.chicxulub.lat, f.weight) }
     let ramp = 1.0
     if human {
       if let route = st.routes.last(where: \.current) {
@@ -876,6 +892,42 @@ struct DioramaMap: View {
       for k in 0..<14 where seeded(k, 52) < b * 1.4 {
         let (pt, vis) = g.project(PaleoCoastlines.vector(seeded(k, 53) * 360 - 180, seeded(k, 54) * 120 - 60))
         if vis { ctx.circle(pt, 3 + 3 * CGFloat(seeded(k, 55)), .orange); ctx.ring(pt, 8, .orange.opacity(0.5), 1) }
+      }
+    }
+    if let u = st.impact {
+      let site = PaleoCoastlines.vector(Diorama.chicxulub.lon, Diorama.chicxulub.lat)
+      let (pt, _) = g.project(site)
+      let hit = Diorama.impactAt
+      // In from the upper right, trailing fire.
+      let fly = smooth(u, hit - 0.14, hit)
+      if fly > 0 && u < hit {
+        let from = CGPoint(x: c.x + r * 1.15, y: c.y - r * 1.2)
+        let at = CGPoint(x: from.x + (pt.x - from.x) * CGFloat(fly), y: from.y + (pt.y - from.y) * CGFloat(fly))
+        let tail = CGPoint(x: at.x + (from.x - pt.x) * 0.22, y: at.y + (from.y - pt.y) * 0.22)
+        var trail = Path()
+        trail.move(to: tail)
+        trail.addLine(to: at)
+        ctx.stroke(trail, with: .linearGradient(Gradient(colors: [.clear, .orange]), startPoint: tail, endPoint: at),
+                   style: StrokeStyle(lineWidth: 4, lineCap: .round))
+        ctx.circle(at, 7, .orange.opacity(0.5))
+        ctx.circle(at, 3.5, .white)
+      }
+      if u >= hit {
+        // The flash, the blast spreading over the globe, and the dust that follows it round.
+        let dust = smooth(u, hit + 0.04, 0.9)
+        ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                 with: .color(Color(red: 0.2, green: 0.13, blue: 0.08).opacity(0.5 * dust)))
+        let blast = smooth(u, hit, 0.92)
+        ctx.stroke(g.cap(site, max(0.01, 1.3 * blast)), with: .color(.orange.opacity(0.85 * (1 - blast))), lineWidth: 2.5)
+        let flash = 1 - smooth(u, hit, hit + 0.12)
+        if flash > 0 {
+          let fr = r * (0.25 + 0.5 * CGFloat(1 - flash))
+          ctx.fill(Path(ellipseIn: CGRect(x: pt.x - fr, y: pt.y - fr, width: 2 * fr, height: 2 * fr)),
+                   with: .radialGradient(Gradient(colors: [.white.opacity(flash), .orange.opacity(0.7 * flash), .clear]), center: pt, startRadius: 0, endRadius: fr))
+        }
+        ctx.circle(pt, 5, .orange)
+        ctx.circle(pt, 2.5, .yellow)
+        ctx.text("Chicxulub", at: CGPoint(x: pt.x, y: pt.y + 14), size: 9)
       }
     }
     if let hit = st.collide {

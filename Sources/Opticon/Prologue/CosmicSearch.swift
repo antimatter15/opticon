@@ -24,6 +24,7 @@ extension CosmicPrologue {
           texts += XtinctionApp.posts.filter { $0.stage == k }.map { "\($0.name) \($0.handle): \($0.text)" }
         }
         if case .xtinction(let stage) = Artifacts.table[i]?[k] {
+          if stage == XtinctionApp.iceAge { texts += XtinctionApp.posts.filter { $0.stage == stage }.map { "\($0.name) \($0.handle): \($0.text)" } }
           texts += (XtinctionApp.culls[stage] ?? []).map { "\($0.name) \($0.handle)" + ($0.note.map { " · \($0)" } ?? "") }
         }
         if k == 0 { texts += [c.title, c.article] }
