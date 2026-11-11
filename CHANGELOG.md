@@ -62,36 +62,23 @@ timestamp build number (`CFBundleVersion`).
 
 ## 0.1.0 — 2026-11-05
 
-The first release: a menu bar app for macOS 14+ that screenshots your screen every few seconds into video,
-reads the text on it, and lets you search and scrub back through it.
+The first release.
 
-- **Recording:** HEVC timelapse segments with the app, window title, URL and mouse input for each frame.
-- **Search:** on-device OCR, stored in SQLite full-text search.
-- **Captions** from system and meeting audio, transcribed on device, with echo cancellation.
-- **Playback:** ⌘⇧ + scroll opens it; search, calendar, video clips and bookmarks.
+- **Captions** from system and meeting audio, transcribed on device and searchable, with echo cancellation.
+- **Video clips:** shift-drag the timeline, then Save Video or Copy Video.
+- Mouse movement, clicks and scrolling saved with each frame.
+- A calendar on the date, shaded by activity. The search bar can be dragged.
+- Pause for 30 minutes, an hour, until plugged in, or until the Mac next sleeps.
+- Privacy checks fail closed when they can't be made.
+
+## Before 0.1.0 — 2026-11-04
+
+Day one: a menu bar app for macOS 14+ that screenshots your screen every few seconds into video, reads the
+text on it, and lets you search and scrub back through it.
+
+- **Recording:** HEVC timelapse segments with the app, window title and URL for each frame.
+- **Search:** on-device OCR, stored in SQLite full-text search; fast on battery, redone on power.
+- **Playback:** ⌘⇧ + scroll opens it; search, select a region to copy, and bookmarks.
 - **Privacy:** pauses for private browsing; never records password managers, chosen apps and websites.
-- Delete any time range, with retention. An agent skill for Claude Code and Codex. Guided setup.
-
-## Before 0.1.0
-
-Day by day, from Opticon's own recordings (there are no commits before the night of Nov 4).
-
-### 2026-11-04: day one
-
-Started at 2:05 PM as "a minimal version of Dayflow"; first commit at 11:44 PM.
-
-- **Afternoon:** a menu bar app that screenshots into HEVC video and pauses for private Chrome windows, with a
-  setup wizard, a timed pause, and a full-screen "rewind" view opened by scrolling.
-- On-device OCR into SQLite with search in the rewind view; delete parts of recordings; no recording while
-  the view is open.
-- The timeline spans whole days, colored by app or website, with indexing progress.
-- **Evening:** each line of text stored once with the stretches it was on screen, not once per frame.
-- Drag to select a region, then Copy Text or Copy Image. Bookmarks, and a Bookmarks window.
-- 1Password and Photos' hidden albums left out; fast OCR on battery, redone on power; inactive stretches
-  compacted; apps' own text through Accessibility preferred over OCR.
-- **Night:** "rewind" renamed Playback; the agent skill; Developer ID signing and a notarized build.
-
-### 2026-11-02 and 2026-11-03
-
-No development. Trying existing screen recorders; Opticon's history for these days was imported from
-Dayflow's recordings on Nov 4 (a one-time import, removed the same evening).
+- Delete any time range, with retention. Inactive stretches are compacted.
+- An agent skill for Claude Code and Codex. Guided setup. Notarized builds.
