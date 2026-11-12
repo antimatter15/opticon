@@ -205,11 +205,11 @@ final class AgentRunner: ObservableObject {
   func removeStrayFolders(storage: URL) {
     let agents = AgentPrompt.agentsFolder(storage: storage)
     // (Monitors' scripts, and the pages of tasks that became reports.)
-    let kept = Set(tasks.filter { $0.monitor != nil || $0.report != nil }.map { $0.id.uuidString })
+    let kept = Set(tasks.filter { $0.monitor != nil || $0.report != nil }.map { $0.id.string })
       .union(reportFolders(storage: storage))
-    let busy = Set(tasks.filter { !$0.state.isFinished }.map { $0.id.uuidString })
+    let busy = Set(tasks.filter { !$0.state.isFinished }.map { $0.id.string })
     for name in (try? FileManager.default.contentsOfDirectory(atPath: agents.path)) ?? []
-    where UUID(uuidString: name) != nil && !kept.contains(name) && !busy.contains(name) {
+    where AgentTaskID.isOne(name) && !kept.contains(name) && !busy.contains(name) {
       try? FileManager.default.removeItem(at: agents.appendingPathComponent(name))
     }
   }
@@ -220,7 +220,7 @@ final class AgentRunner: ObservableObject {
     let base = AgentPrompt.agentsFolder(storage: storage).standardizedFileURL.path + "/"
     let path = report.standardizedFileURL.path
     guard path.hasPrefix(base), let name = path.dropFirst(base.count).split(separator: "/").first.map(String.init),
-      UUID(uuidString: name) != nil
+      AgentTaskID.isOne(name)
     else { return nil }
     return name
   }
@@ -276,7 +276,7 @@ final class AgentRunner: ObservableObject {
   /// and the agent decides what to do (notify the user, or nothing).
   var monitors: [AgentTask] { tasks.filter { $0.monitor != nil } }
   private var monitorTimer: Timer?
-  private var checking: Set<UUID> = []
+  private var checking: Set<AgentTaskID> = []
   /// More wakes than this in an hour pauses a monitor (a script that never goes quiet would run the
   /// agent, and its cost, without end).
   nonisolated static let maxWakesPerHour = 20
@@ -432,13 +432,13 @@ final class AgentRunner: ObservableObject {
     let storage = Settings.shared.storageFolder
     tasks.removeAll { $0 === task }
     // (Not while reports it posted are still listed: their pages are in its folder. It goes with the last of them.)
-    if !reportFolders(storage: storage).contains(task.id.uuidString) { task.removeFolder(storage: storage) }
-    if let home = Self.agentFolderName(of: task.report, storage: storage), home != task.id.uuidString,
-      !tasks.contains(where: { $0.id.uuidString == home }), !reportFolders(storage: storage).contains(home)
+    if !reportFolders(storage: storage).contains(task.id.string) { task.removeFolder(storage: storage) }
+    if let home = Self.agentFolderName(of: task.report, storage: storage), home != task.id.string,
+      !tasks.contains(where: { $0.id.string == home }), !reportFolders(storage: storage).contains(home)
     {
       try? FileManager.default.removeItem(at: AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(home, isDirectory: true))
     }
-    database?.deleteAgentTask(id: task.id.uuidString)
+    database?.deleteAgentTask(id: task.id.string)
     startNext()
   }
 
@@ -481,7 +481,7 @@ final class AgentTask: ObservableObject, Identifiable {
     var time: Date? = nil
   }
 
-  let id: UUID
+  let id: AgentTaskID
   /// What the user asked (or the task's title): shown and saved.
   @Published private(set) var prompt: String
   /// A Refine Transcript task: when its transcript starts. Clicking the task opens that transcript.
@@ -556,7 +556,7 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   init(report title: String, text: String, url: URL, agent: AgentSkill.Agent, time: Date) {
-    id = UUID()
+    id = AgentTaskID()
     prompt = title
     request = title
     purpose = nil
@@ -620,13 +620,13 @@ final class AgentTask: ObservableObject, Identifiable {
   private(set) var wakeAnswer: AgentAnswer?
 
   /// Its own folder in `<storage>/Agents`: scratch space while it runs, and a monitor's home after.
-  var folder: URL { AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(id.uuidString, isDirectory: true) }
+  var folder: URL { AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(id.string, isDirectory: true) }
 
   /// `storage`: where the recordings are, for a task restored after a relaunch (it doesn't know yet).
   func removeFolder(storage given: URL? = nil) {
     guard equipped || given != nil else { return }
     let agents = AgentPrompt.agentsFolder(storage: equipped ? storage : given!)
-    try? FileManager.default.removeItem(at: agents.appendingPathComponent(id.uuidString, isDirectory: true))
+    try? FileManager.default.removeItem(at: agents.appendingPathComponent(id.string, isDirectory: true))
   }
 
   func checked(at time: Date) { monitor?.lastCheck = time.timeIntervalSince1970 }
@@ -741,7 +741,7 @@ final class AgentTask: ObservableObject, Identifiable {
   init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String,
        history: (position: Double, description: String)? = nil, title: String? = nil, purpose: String? = nil,
        transcript: TimeInterval? = nil) {
-    id = UUID()
+    id = AgentTaskID()
     self.prompt = title ?? prompt
     self.transcript = transcript
     report = nil
@@ -760,7 +760,7 @@ final class AgentTask: ObservableObject, Identifiable {
   /// A finished task with a given answer (for screenshots and tests).
   init(preview prompt: String, agent: AgentSkill.Agent, answer: AgentAnswer?, steps: [String], running: Bool = false,
        asked: Date = Date()) {
-    id = UUID()
+    id = AgentTaskID()
     self.prompt = prompt
     request = prompt
     purpose = nil
@@ -800,7 +800,7 @@ final class AgentTask: ObservableObject, Identifiable {
       return d
     }
     let stepJSON = (try? JSONSerialization.data(withJSONObject: stepList)).flatMap { String(data: $0, encoding: .utf8) }
-    return .init(id: id.uuidString, prompt: prompt, agent: agent.rawValue, asked: asked.timeIntervalSince1970,
+    return .init(id: id.string, prompt: prompt, agent: agent.rawValue, asked: asked.timeIntervalSince1970,
                  started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
                  state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue, transcript: transcript,
                  monitor: monitor.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) },
@@ -809,8 +809,8 @@ final class AgentTask: ObservableObject, Identifiable {
 
   /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
   init?(restoring r: TextDatabase.AgentTaskRecord) {
-    guard let uuid = UUID(uuidString: r.id), let agent = AgentSkill.Agent(rawValue: r.agent) else { return nil }
-    id = uuid
+    guard AgentTaskID.isOne(r.id), let agent = AgentSkill.Agent(rawValue: r.agent) else { return nil }
+    id = AgentTaskID(string: r.id)
     prompt = r.prompt
     request = r.prompt
     purpose = nil
@@ -1647,7 +1647,7 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     content.sound = .default
     // (A task that turned into a report: a click opens it.)
     if let url = task.report { content.userInfo = ["url": url.absoluteString] }
-    center.add(UNNotificationRequest(identifier: task.id.uuidString, content: content, trigger: nil))
+    center.add(UNNotificationRequest(identifier: task.id.string, content: content, trigger: nil))
   }
 
   /// When a notification was last clicked. macOS also "reopens" the app then, as if its icon had been
@@ -1689,9 +1689,9 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     content.body = text
     content.sound = .default
     // A click opens what it points at, or with nothing given, the monitor's record.
-    content.userInfo = url.map { ["url": $0.absoluteString] } ?? ["monitor": task.id.uuidString]
+    content.userInfo = url.map { ["url": $0.absoluteString] } ?? ["monitor": task.id.string]
     // (Each one its own: a later one doesn't replace an earlier one still on screen.)
-    post(UNNotificationRequest(identifier: "\(task.id.uuidString)-\(UUID().uuidString)", content: content, trigger: nil))
+    post(UNNotificationRequest(identifier: "\(task.id.string)-\(UUID().uuidString)", content: content, trigger: nil))
   }
 
   /// A monitor posted a report: announced now if Playback is closed (it's listed in Playback either way,
@@ -1705,7 +1705,7 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     if let name = monitor.monitor?.title, name != report.prompt { content.subtitle = name }
     content.sound = .default
     content.userInfo = ["url": url.absoluteString]
-    center.add(UNNotificationRequest(identifier: report.id.uuidString, content: content, trigger: nil))
+    center.add(UNNotificationRequest(identifier: report.id.string, content: content, trigger: nil))
   }
 
   /// The answer's first text, as plain text.
@@ -1735,7 +1735,7 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let url {
           // Where the notification points: a report file, a web page, a moment in Playback (opticon://).
           NSWorkspace.shared.open(url)
-        } else if let task = runner.tasks.first(where: { $0.id.uuidString == monitor && $0.monitor != nil }), let open = runner.openMonitor {
+        } else if let task = runner.tasks.first(where: { $0.id.string == monitor && $0.monitor != nil }), let open = runner.openMonitor {
           open(task)  // the monitor's record
         } else {
           runner.openPlayback?()
@@ -2035,5 +2035,30 @@ enum MonitorScript {
     err.fileHandleForReading.readabilityHandler = nil
     func text(_ d: Data) -> String { String(String(decoding: d, as: UTF8.self).prefix(4000)) }
     return lock.withLock { Result(output: text(outData), errors: text(errData), status: p.terminationStatus, timedOut: timedOut, folder: folder) }
+  }
+}
+
+/// What names an agent task, its row in `agent_tasks` and its folder under Agents: the day it was asked
+/// and a few random hex digits, e.g. `2026-11-12-3fa9c1` (short enough to read and type; tasks from
+/// before this have a UUID, which still works).
+struct AgentTaskID: Hashable, Sendable, CustomStringConvertible {
+  let string: String
+  var description: String { string }
+
+  init(string: String) { self.string = string }
+
+  /// A new one, for a task asked at `date`.
+  init(at date: Date = Date()) {
+    let day = Calendar.current.dateComponents([.year, .month, .day], from: date)
+    string = String(format: "%04d-%02d-%02d-%06x", day.year ?? 0, day.month ?? 0, day.day ?? 0, UInt32.random(in: 0...0xFFFFFF))
+  }
+
+  /// Whether `name` is a task's (and so a folder under Agents is a task's own): this form, or a UUID.
+  static func isOne(_ name: String) -> Bool {
+    if UUID(uuidString: name) != nil { return true }
+    let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+    return parts.count == 4 && parts[0].count == 4 && parts[1].count == 2 && parts[2].count == 2
+      && parts[..<3].allSatisfy { $0.allSatisfy(\.isNumber) }
+      && (4...16).contains(parts[3].count) && parts[3].allSatisfy { $0.isHexDigit && !$0.isUppercase }
   }
 }

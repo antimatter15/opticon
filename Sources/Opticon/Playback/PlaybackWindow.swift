@@ -3184,7 +3184,7 @@ struct TranscriptCard: View {
   private var refineTask: AgentTask? {
     let ids = lines.compactMap(\.refineTask)
     guard let id = Dictionary(grouping: ids, by: { $0 }).max(by: { $0.value.count < $1.value.count })?.key else { return nil }
-    return agents.tasks.first { $0.id.uuidString == id }
+    return agents.tasks.first { $0.id.string == id }
   }
 
   /// Width of the names column: the widest name shown (so every line's text starts in one place).

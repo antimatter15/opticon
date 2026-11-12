@@ -175,7 +175,7 @@ final class TranscriptRefinements: ObservableObject {
         if let t = result.title { task.rename(t) }
         task.collapsed = true
       }
-      let id = started?.id.uuidString
+      let id = started?.id.string
       Task {
         await Task.detached(priority: .userInitiated) { TranscriptRefiner.store(result, in: db, task: id) }.value
         revision += 1

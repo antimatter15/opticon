@@ -998,7 +998,7 @@ struct MonitorRecordCard: View {
 
   /// Its folder, in the storage folder Playback has open (a task restored after a relaunch doesn't know its own yet).
   private var folder: URL {
-    AgentPrompt.agentsFolder(storage: model.folder).appendingPathComponent(task.id.uuidString, isDirectory: true)
+    AgentPrompt.agentsFolder(storage: model.folder).appendingPathComponent(task.id.string, isDirectory: true)
   }
 
   var body: some View {

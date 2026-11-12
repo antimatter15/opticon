@@ -112,8 +112,8 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertEqual(restored[0].asked.timeIntervalSince1970, 1_762_000_000)
     // Saving again keeps its answer; deleting removes it.
     db.saveAgentTask(restored[1].record)
-    XCTAssertEqual(db.agentTasks().first { $0.id == done.id.uuidString }?.answer, raw)
-    db.deleteAgentTask(id: done.id.uuidString)
+    XCTAssertEqual(db.agentTasks().first { $0.id == done.id.string }?.answer, raw)
+    db.deleteAgentTask(id: done.id.string)
     XCTAssertEqual(db.agentTasks().map(\.prompt), ["q2"])
   }
 
@@ -231,7 +231,7 @@ final class AgentRunnerTests: XCTestCase {
     print("answer:", task.answer.map { String(describing: $0.blocks) } ?? "nil")
     XCTAssertEqual(task.state, .done)
     // Saved with its answer, and it comes back the same after a restart.
-    let saved = try XCTUnwrap(db.agentTasks().first { $0.id == task.id.uuidString })
+    let saved = try XCTUnwrap(db.agentTasks().first { $0.id == task.id.string })
     XCTAssertEqual(saved.state, "done")
     XCTAssertEqual(AgentTask(restoring: saved)?.answer, task.answer)
     XCTAssertTrue(task.answer?.blocks.contains { if case .text = $0 { return true } else { return false } } ?? false)
@@ -519,6 +519,21 @@ final class CodexModelFallbackTests: XCTestCase {
     // Dismissed: the page goes with it.
     task.removeFolder()
     XCTAssertFalse(FileManager.default.fileExists(atPath: page.path))
+  }
+
+  /// A task is named by the day it was asked and a few hex digits (its row and its folder); older
+  /// tasks' UUIDs still count.
+  func testTaskIDs() {
+    let day = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 12, hour: 9))!
+    let id = AgentTaskID(at: day)
+    XCTAssertTrue(id.string.hasPrefix("2026-11-12-"), id.string)
+    XCTAssertEqual(id.string.count, "2026-11-12-".count + 6)
+    XCTAssertTrue(AgentTaskID.isOne(id.string))
+    XCTAssertTrue(AgentTaskID.isOne("F3ACC2C5-5339-4603-BE94-A954CC5BBC09"))
+    XCTAssertNotEqual(AgentTaskID(at: day), AgentTaskID(at: day))
+    for other in ["bin", "2026-11-12", "2026-11-12-", "2026-11-12-xyz123", "2026-11-12-ab", "notes-2026-11-12-abcdef"] {
+      XCTAssertFalse(AgentTaskID.isOne(other), other)
+    }
   }
 
   /// `opticon-pdf`: a check script, in its sandbox, asks Opticon for a PDF of the page it wrote, and gets it.
