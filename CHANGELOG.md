@@ -3,6 +3,17 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.0 — 2026-11-12
+
+- **Search:** results from recent recordings appear at once, then the whole history. A long query is
+  fast, and one of small words ("to be or not to be") finds the phrase, not every screen with those words.
+- Highlights mark words that start with what you typed, not ones that merely contain it.
+- **Drag a range's ends** by the Start and End labels over the timeline.
+- **Delete recordings** opens on the selected range, shows its ends on the timeline and a progress bar.
+- Selecting lines in a transcript selects that time on the timeline.
+- Speakers keep their colors while a transcript is coming in.
+- A spoken search result shows the line that matched. Agent tasks show when they were asked.
+
 ## 0.4.9 — 2026-11-11
 
 - Fixed: a search for several words that fill the screen together (a table, a log) could use tens of gigabytes
