@@ -174,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // Writing to a subprocess that has already exited (an agent, the microphone helper) is an error to
     // handle, not a reason to die.
     signal(SIGPIPE, SIG_IGN)
+    AX.limitWaiting()
     for sig in [SIGTERM, SIGINT] {
       signal(sig, SIG_IGN)
       let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)

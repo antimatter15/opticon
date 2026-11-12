@@ -25,8 +25,13 @@ enum ExcludedSites {
 /// paused for. Reads each window's page URL through Accessibility.
 final class WebsiteGuard: @unchecked Sendable {
   private let worker = BoundedWorker(label: "opticon.website-guard", qos: .userInitiated)
-  /// Per window: (title when read, URL, when) — the URL is re-read when the title changes.
-  private var cache: [CGWindowID: (title: String, url: String?, at: Date)] = [:]
+  /// Per window: (title when read, URL, when) — the URL is re-read when the title changes. `misses`:
+  /// reads in a row that found no URL.
+  private var cache: [CGWindowID: (title: String, url: String?, at: Date, misses: Int)] = [:]
+  /// A window with no URL is only taken to have none (for as long as one with a URL is) once this many
+  /// reads in a row found none: the first ones can come back empty because the browser was busy, or
+  /// (Chromium) was still building the tree it was just asked for, with an excluded site on screen.
+  private static let missesBeforeKept = 3
   private var accessibilityEnabledPIDs = Set<pid_t>()
 
   /// Window IDs to leave out. nil means "couldn't check in time": the caller should skip the frame.
@@ -41,12 +46,15 @@ final class WebsiteGuard: @unchecked Sendable {
     // than risk recording an excluded site.
     guard AXIsProcessTrusted() else { return Set(visible.keys) }
     let pids = browsers.map { ($0.pid, $0.bundleID ?? "") }
+    let visiblePIDs = Set(ScreenWindows.list().filter { visible[$0.id] != nil }.map(\.pid))
     return await worker.run(timeout: timeout, ifBusy: nil, ifLate: nil) { [self] in
-      check(pids: pids, visible: visible, sites: sites)
+      check(pids: pids.filter { visiblePIDs.contains($0.0) }, visible: visible, sites: sites)
     }
   }
 
-  private func check(pids: [(pid_t, String)], visible: [CGWindowID: String], sites: [String]) -> Set<CGWindowID> {
+  /// nil: a browser with a window on screen didn't say what its windows are (busy), so what they show
+  /// isn't known.
+  private func check(pids: [(pid_t, String)], visible: [CGWindowID: String], sites: [String]) -> Set<CGWindowID>? {
     var blocked = Set<CGWindowID>()
     for (pid, bundleID) in pids {
       let app = AXUIElementCreateApplication(pid)
@@ -57,15 +65,18 @@ final class WebsiteGuard: @unchecked Sendable {
       var value: AnyObject?
       guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
         let windows = value as? [AXUIElement]
-      else { continue }
+      else { return nil }
       for w in windows {
         guard let id = Self.windowID(of: w), let title = visible[id] else { continue }
         let url: String?
-        if let c = cache[id], c.title == title, Date().timeIntervalSince(c.at) < 10 {
+        if let c = cache[id], c.title == title, Date().timeIntervalSince(c.at) < 10,
+          c.url != nil || c.misses >= Self.missesBeforeKept
+        {
           url = c.url
         } else {
           url = ContextReader.webAreaURL(in: w)
-          cache[id] = (title, url, Date())
+          let before = cache[id].flatMap { $0.title == title ? $0.misses : nil } ?? 0
+          cache[id] = (title, url, Date(), url == nil ? before + 1 : 0)
         }
         if ExcludedSites.matches(url, sites: sites) { blocked.insert(id) }
       }

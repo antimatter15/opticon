@@ -5,6 +5,8 @@ import os
 /// A source of microphone audio for meeting captions.
 protocol MicrophoneSource: AnyObject {
   var onBuffer: ((AVAudioPCMBuffer, Date) -> Void)? { get set }
+  /// Whether audio is arriving.
+  var isHealthy: Bool { get }
   func start() throws
   func stop()
 }
@@ -82,7 +84,13 @@ struct MicHelperStream {
 /// The microphone with voice processing on, captured by the `OpticonMicHelper` process (it can't be
 /// done in this one: voice processing here silences the system audio tap). See `MicrophoneMode`.
 final class VoiceProcessedMicrophone: MicrophoneSource, @unchecked Sendable {
-  var onBuffer: ((AVAudioPCMBuffer, Date) -> Void)?
+  /// (Set from the main thread, called where the helper's output is read: kept under a lock.)
+  var onBuffer: ((AVAudioPCMBuffer, Date) -> Void)? {
+    get { handlerLock.withLock { handler } }
+    set { handlerLock.withLock { handler = newValue } }
+  }
+  private let handlerLock = NSLock()
+  private var handler: ((AVAudioPCMBuffer, Date) -> Void)?
 
   private var process: Process?
   private var stdin: Pipe?
@@ -181,6 +189,7 @@ final class VoiceProcessedMicrophone: MicrophoneSource, @unchecked Sendable {
         return (buffer, Date(timeIntervalSince1970: f.time))
       }
     }
-    for (buffer, time) in buffers { onBuffer?(buffer, time) }
+    guard !buffers.isEmpty, let onBuffer else { return }
+    for (buffer, time) in buffers { onBuffer(buffer, time) }
   }
 }

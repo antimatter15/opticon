@@ -16,9 +16,30 @@ final class SystemAudioCapture: @unchecked Sendable {
   private var aggregateID = AudioObjectID(kAudioObjectUnknown)
   private var procID: AudioDeviceIOProcID?
   private var format: AVAudioFormat?
+  /// Guards `format` and `lastBuffer`, and is held while a buffer is handed over: once `stop()` has
+  /// returned, no more arrive.
+  private let lock = NSLock()
+  private var lastBuffer = Date()
+  /// The processes left out (as Core Audio knows them) and the output device, as of `start`.
+  private(set) var excludedObjects: Set<AudioObjectID> = []
+  private var outputUID: String?
   private let queue = DispatchQueue(label: "opticon.audio.capture", qos: .userInitiated)
 
   var isRunning: Bool { procID != nil }
+
+  /// The Mac now plays through another device than the one this capture follows (its clock): the
+  /// capture gets nothing more, or audio in a format it doesn't expect.
+  var outputChanged: Bool { isRunning && Self.defaultOutputUID() != outputUID }
+
+  /// The output device changed, or no audio has arrived for a while: stop this capture and start another.
+  var needsRestart: Bool {
+    isRunning && (outputChanged || Date().timeIntervalSince(lock.withLock { lastBuffer }) > 6)
+  }
+
+  /// The Core Audio process objects of these PIDs (only processes that have opened audio have one).
+  static func audioObjects(forPIDs pids: Set<pid_t>) -> Set<AudioObjectID> {
+    Set(pids.compactMap(audioObject(forPID:)))
+  }
 
   enum CaptureError: Error { case tap(OSStatus), aggregate(OSStatus), format, start(OSStatus) }
 
@@ -28,6 +49,7 @@ final class SystemAudioCapture: @unchecked Sendable {
     var exclude = excludingPIDs
     exclude.insert(ProcessInfo.processInfo.processIdentifier)
     let excluded = exclude.compactMap(Self.audioObject(forPID:))
+    excludedObjects = Set(excluded)
 
     let desc = CATapDescription(monoGlobalTapButExcludeProcesses: excluded)
     desc.uuid = UUID()
@@ -39,7 +61,8 @@ final class SystemAudioCapture: @unchecked Sendable {
     tapID = tap
 
     // A private aggregate device with the tap as its input; its IO proc receives the audio.
-    let outputUID = Self.defaultOutputUID() ?? ""
+    self.outputUID = Self.defaultOutputUID()
+    let outputUID = self.outputUID ?? ""
     let aggregate: [String: Any] = [
       kAudioAggregateDeviceNameKey: "Opticon audio tap",
       kAudioAggregateDeviceUIDKey: UUID().uuidString,
@@ -68,19 +91,26 @@ final class SystemAudioCapture: @unchecked Sendable {
       stop()
       throw CaptureError.format
     }
-    format = fmt
+    lock.withLock {
+      format = fmt
+      lastBuffer = Date()
+    }
 
     var proc: AudioDeviceIOProcID?
     err = AudioDeviceCreateIOProcIDWithBlock(&proc, agg, queue) { [weak self] _, input, inputTime, _, _ in
-      guard let self, let format = self.format,
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
-      else { return }
-      // Host time of the first sample → wall clock.
-      let host = inputTime.pointee.mHostTime
-      let ageSeconds = host > 0
-        ? Double(Int64(mach_absolute_time()) - Int64(host)) * Self.hostTicksToSeconds : 0
-      guard let copy = Self.copy(buffer) else { return }
-      self.onBuffer?(copy, Date().addingTimeInterval(-ageSeconds))
+      guard let self else { return }
+      self.lock.withLock {
+        guard let format = self.format,  // (nil: stopped)
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
+        else { return }
+        self.lastBuffer = Date()
+        // Host time of the first sample → wall clock.
+        let host = inputTime.pointee.mHostTime
+        let ageSeconds = host > 0
+          ? Double(Int64(mach_absolute_time()) - Int64(host)) * Self.hostTicksToSeconds : 0
+        guard let copy = Self.copy(buffer) else { return }
+        self.onBuffer?(copy, Date().addingTimeInterval(-ageSeconds))
+      }
     }
     guard err == noErr, let proc else {
       stop()
@@ -104,7 +134,7 @@ final class SystemAudioCapture: @unchecked Sendable {
     aggregateID = kAudioObjectUnknown
     if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
     tapID = kAudioObjectUnknown
-    format = nil
+    lock.withLock { format = nil }
   }
 
   deinit { stop() }

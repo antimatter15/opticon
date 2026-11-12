@@ -899,6 +899,44 @@ final class IdleCompactionTests: XCTestCase {
     XCTAssertTrue(db.searchAll("alpha beta omega").hits.isEmpty)
   }
 
+  /// A long query is answered from its rarest word: the others are only checked where that one was on
+  /// screen, with the same answers as looking every word up; repeated words count once; a search that's
+  /// no longer wanted stops.
+  func testALongQueryStartsFromItsRarestWord() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-rare-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    func frame(_ index: Int, _ lines: [String]) throws {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: index, time: 1000 + Double(index) * 600,
+                                            context: AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Page \(index)", url: nil)))
+      db.setText(frameID: id, boxes: lines.enumerated().map {
+        .init(text: $0.element, rect: CGRect(x: 0.1, y: 0.1 + Double($0.offset) * 0.05, width: 0.5, height: 0.04))
+      })
+    }
+    try frame(0, ["To be, or not to be, that is the question:", "Whether 'tis nobler in the mind to suffer"])
+    try frame(1, ["The nobler course", "a question for the café", "said \u{201C}quoted\u{201D} then\u{2014}dashed, and non\u{00A0}breaking"])
+    for i in 2..<40 { try frame(i, ["to be or not, that is the thing in mind \(i)"]) }
+    let line = "to be or not to be that is the question whether tis nobler in the mind"
+    let limit = TextDatabase.narrowLimit
+    defer { TextDatabase.narrowLimit = limit }
+    for narrow in [limit, -1] {  // (-1: every word looked up across the history, as before)
+      TextDatabase.narrowLimit = narrow
+      XCTAssertEqual(db.searchAll(line).hits.map(\.window), ["Page 0"], "\(narrow)")
+      XCTAssertEqual(db.searchAll("nobler the question").hits.map(\.window), ["Page 1", "Page 0"], "\(narrow)")
+      XCTAssertEqual(db.searchAll("nobler cafe quest").hits.map(\.window), ["Page 1"], "accents and word starts, \(narrow)")
+      for word in ["quoted", "dashed", "breaking"] {
+        XCTAssertEqual(db.searchAll("nobler \(word)").hits.map(\.window), ["Page 1"], "after punctuation that isn't ASCII, \(narrow)")
+      }
+      XCTAssertTrue(db.searchAll("nobler suffering").hits.isEmpty, "\(narrow)")
+      XCTAssertTrue(db.searchAll("nobler thing").hits.isEmpty, "never on screen together, \(narrow)")
+      XCTAssertEqual(db.searchAll("to be to be to be mind").hits.count, 39, "\(narrow)")
+    }
+    XCTAssertTrue(db.searchAll(line, cancelled: { true }).hits.isEmpty)
+    XCTAssertEqual(TextDatabase.wordStarts(in: "Whether 'tis NOBLER, in-the mind2", of: ["tis", "nob", "the", "ind", "mind2", "her"].map { Array($0.utf8) }),
+                   [true, true, true, false, true, false])
+  }
+
   /// A page's address is found by any part of it, however it is typed: with "www." or another
   /// scheme the recorded one lacks, from the middle of a word, with a trailing slash.
   func testAddressesAreFoundByAnyPart() throws {

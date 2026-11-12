@@ -384,6 +384,15 @@ final class CaptionTranscriber: @unchecked Sendable {
   /// The level that counts as sound, given the background noise level.
   static func speechThreshold(noiseFloor: Float) -> Float { max(silenceLevel, noiseFloor * 2.5) }
 
+  /// The background level after hearing `seconds` of audio at `level`: it falls to a quieter level
+  /// quickly (half the way every 0.1 s) and rises to a louder one slowly (0.5% of the way every 0.1 s).
+  /// By time, not by buffer: the microphone's buffers are ~85 ms and the system tap's ~10 ms, and a rise
+  /// counted per buffer took steady sound (music) for silence within a second or two.
+  static func noiseFloor(_ floor: Float, level: Float, seconds: Double) -> Float {
+    let keep = Float(pow(level < floor ? 0.5 : 0.995, max(0, seconds) / 0.1))
+    return floor * keep + level * (1 - keep)
+  }
+
   /// Recorded on each caption line.
   let source: Caption.Source
 
@@ -435,7 +444,7 @@ final class CaptionTranscriber: @unchecked Sendable {
     queue.async { [self] in
       let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
       let level = Self.rms(buffer)
-      noiseFloor = level < noiseFloor ? noiseFloor * 0.5 + level * 0.5 : noiseFloor * 0.995 + level * 0.005
+      noiseFloor = Self.noiseFloor(noiseFloor, level: level, seconds: seconds)
       // Sound means clearly above the background, not just above digital silence: a room's hum would
       // otherwise never count as a pause, and a chunk would never end.
       let loud = level >= Self.speechThreshold(noiseFloor: noiseFloor)
@@ -749,6 +758,10 @@ final class AudioCaptions {
   /// The voice-processing helper didn't work during the current call (reset when the call ends).
   private var meetingVoiceProcessingFailed = false
   private var micStartFailureNoted = false
+  /// Times the microphone was started again during the current call because no audio was arriving.
+  private var micRestarts = 0
+  /// When the system capture was last started again for having gone quiet.
+  private var stallRestartedAt = Date.distantPast
   /// Each microphone's usual number of channels (by device ID), noted while nothing is recording.
   private var usualInputChannels: [String: Int] = [:]
   private let micTranscriber = CaptionTranscriber(source: .microphone)
@@ -774,16 +787,26 @@ final class AudioCaptions {
 
   init() {
     transcriber.onCaptions = { [weak self] lines in
-      DispatchQueue.main.async { self?.store?(lines) }
+      DispatchQueue.main.async { MainActor.assumeIsolated { self?.hold(lines) } }
     }
     micTranscriber.onCaptions = { [weak self] lines in
-      DispatchQueue.main.async { self?.store?(lines) }
+      DispatchQueue.main.async { MainActor.assumeIsolated { self?.hold(lines) } }
     }
     // What's being said right now, for open transcripts (only worked out while one is open).
     for (t, source) in [(transcriber, Caption.Source.system), (micTranscriber, .microphone)] {
       t.wantsLive = { LiveCaptions.shared.hasViewers }
       t.onLive = { lines in DispatchQueue.main.async { LiveCaptions.shared.set(lines, for: source) } }
     }
+  }
+
+  /// Lines transcribed since the last check, stored at the next one if captions are still allowed
+  /// then. A private window is only noticed at a check (every 2 s): what was said after it opened can
+  /// be transcribed before that, and is dropped instead. (The raw audio is held back the same way.)
+  private var held: [Caption] = []
+
+  private func hold(_ lines: [Caption]) {
+    // Not checking anymore (stopped, quitting): what was kept when stopping is stored as it comes.
+    if timer == nil { store?(lines) } else { held += lines }
   }
 
   func start() {
@@ -797,6 +820,9 @@ final class AudioCaptions {
   func stop() {
     timer?.invalidate()
     timer = nil
+    // (Allowed as of the last check.)
+    if !held.isEmpty { store?(held) }
+    held.removeAll()
     stopCapture(keep: true)
     stopMic(keep: true)
   }
@@ -812,9 +838,13 @@ final class AudioCaptions {
     let keep = settings.keepRawAudio ? AudioArchive.folder(in: settings.storageFolder) : nil
     archiveFolder.withLock { $0 = keep }
     // Nothing to do with both kinds of captions off (and nothing running from when they were on).
-    guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil else { return }
+    guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil || !held.isEmpty else { return }
     // (Asked once for both kinds: it looks at every browser and Finder window.)
     let permitted = isAllowed()
+    if !held.isEmpty {
+      if permitted { store?(held) }
+      held.removeAll()
+    }
     tickMeeting(permitted: permitted)
     writeStatus()
     guard #available(macOS 14.2, *) else { return }
@@ -834,6 +864,21 @@ final class AudioCaptions {
       .subtracting([ProcessInfo.processInfo.processIdentifier])
     if !playing.isEmpty {
       quietSince = nil
+      if let c = capture as? SystemAudioCapture {
+        // An excluded app started (or first made a sound) since the capture did: it isn't left out of
+        // a capture already running, so start again without it, dropping what was being transcribed.
+        if !SystemAudioCapture.audioObjects(forPIDs: excluded).isSubset(of: c.excludedObjects) {
+          stopCapture(keep: false, reason: "an excluded app started")
+        } else if c.outputChanged {
+          // (Headphones connected or gone.)
+          stopCapture(keep: true, reason: "output device changed")
+        } else if c.needsRestart, Date().timeIntervalSince(stallRestartedAt) > 60 {
+          // Nothing is arriving. (At most once a minute: if a capture is simply given nothing while
+          // what's playing is silent, starting another every few seconds wouldn't help.)
+          stallRestartedAt = Date()
+          stopCapture(keep: true, reason: "no audio arriving")
+        }
+      }
       if capture == nil { startCapture(excluding: excluded) }
     } else if capture != nil {
       if quietSince == nil { quietSince = Date() }
@@ -862,9 +907,9 @@ final class AudioCaptions {
     }
   }
 
-  private func stopCapture(keep: Bool) {
+  private func stopCapture(keep: Bool, reason: String? = nil) {
     guard let c = capture else { return }
-    note("system stopped (\(keep ? "quiet" : "not allowed"))")
+    note("system stopped (\(reason ?? (keep ? "quiet" : "not allowed")))")
     if #available(macOS 14.2, *) { (c as? SystemAudioCapture)?.stop() }
     capture = nil
     quietSince = nil
@@ -933,6 +978,7 @@ final class AudioCaptions {
     guard !others.isEmpty else {
       meetingVoiceProcessingFailed = false
       micStartFailureNoted = false
+      micRestarts = 0
       guard mic != nil else { return }
       // With voice processing on, Opticon would be the one keeping the microphone in that mode: stop at once.
       if micMode == .voiceProcessed { return stopMic(keep: true) }
@@ -942,10 +988,18 @@ final class AudioCaptions {
     }
     meetingEndedSince = nil
 
-    // The helper stopped delivering audio: the ordinary way for the rest of this call.
-    if let vp = mic as? VoiceProcessedMicrophone, !vp.isHealthy {
-      meetingVoiceProcessingFailed = true
-      note("mic: voice processing delivered no audio, back to plain")
+    // No audio is arriving (the microphone changed mid-call: headphones connected or gone): start it
+    // again the same way, a few times at most. The helper still silent after that: the ordinary way
+    // for the rest of this call.
+    var restart = false
+    if let m = mic, !m.isHealthy {
+      if micMode == .voiceProcessed, micRestarts >= 1 {
+        meetingVoiceProcessingFailed = true
+        note("mic: voice processing delivered no audio, back to plain")
+      } else if micRestarts < 3 {
+        micRestarts += 1
+        restart = true
+      }
     }
     let raised = input.map { $0.channels > (usualInputChannels[$0.uid] ?? ($0.isBuiltIn ? 1 : .max)) } ?? false
     let signature = others.contains(where: AudioActivity.usesVoiceProcessing)
@@ -958,6 +1012,8 @@ final class AudioCaptions {
     if mic != nil, mode != micMode {
       // The calling app turned voice processing on or off (or the helper failed): follow it.
       stopMic(keep: true, reason: "switching to \(mode.rawValue)")
+    } else if restart {
+      stopMic(keep: true, reason: "no audio arriving, starting again")
     }
     if mic == nil { startMic(mode, recorders: names) }
   }
@@ -1033,19 +1089,56 @@ final class AudioCaptions {
 final class MicrophoneCapture: @unchecked Sendable {
   var onBuffer: ((AVAudioPCMBuffer, Date) -> Void)?
   private let engine = AVAudioEngine()
+  /// (Started and stopped on the main thread.)
+  private var running = false
+  private var observer: NSObjectProtocol?
+  /// When the last buffer arrived (or, before the first, when capture started).
+  private let lastBuffer = OSAllocatedUnfairLock(initialState: Date())
+
+  enum CaptureError: LocalizedError {
+    case noInput
+    var errorDescription: String? { "the microphone isn't ready" }
+  }
+
+  /// Whether audio is arriving: false once nothing has for a few seconds.
+  var isHealthy: Bool { Date().timeIntervalSince(lastBuffer.withLock { $0 }) < 5 }
 
   func start() throws {
+    try startEngine()
+    running = true
+    // The microphone changed (headphones connected or gone, another sample rate): the engine stops
+    // itself, and has to be set up again for the new one.
+    observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+      guard let self, self.running else { return }
+      self.engine.inputNode.removeTap(onBus: 0)
+      self.engine.stop()
+      // (If it can't be yet, `isHealthy` goes false and it's started again from outside.)
+      try? self.startEngine()
+    }
+  }
+
+  private func startEngine() throws {
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
+    // (A device that's mid-change reports no format; a tap with one raises an exception.)
+    guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.noInput }
+    lastBuffer.withLock { $0 = Date() }
     input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, when in
       let age = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: mach_absolute_time()) - AVAudioTime.seconds(forHostTime: when.hostTime) : 0
+      self?.lastBuffer.withLock { $0 = Date() }
       self?.onBuffer?(buffer, Date().addingTimeInterval(-max(0, age)))
     }
     engine.prepare()
-    try engine.start()
+    do { try engine.start() } catch {
+      input.removeTap(onBus: 0)
+      throw error
+    }
   }
 
   func stop() {
+    running = false
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    observer = nil
     engine.inputNode.removeTap(onBus: 0)
     engine.stop()
   }

@@ -666,9 +666,12 @@ final class TextIndexer: @unchecked Sendable {
   /// Fills in app/URL for frames recorded without it (e.g. the app info read timed out) from their OCR'd
   /// menu bar and address bar. Cheap: no image work, and frames sharing text share the result.
   func inferMissingContexts() {
+    var last: Int64?
     while true {
       let batch = db.framesNeedingInference(limit: 2000)
-      if batch.isEmpty { return }
+      // (The same frames again: they couldn't be written, and asking again would never end.)
+      if batch.isEmpty || batch.first?.frameID == last { return }
+      last = batch.first?.frameID
       // Group frames by what was inferred so each context is written once.
       var byContext: [AppContext?: [Int64]] = [:]
       for f in batch {
@@ -714,6 +717,8 @@ enum HighlightLocator {
       // Fall back to the estimate if Vision reads the line differently this time.
       out += found.isEmpty ? PlaybackModel.matchRects([line], terms: terms) : found
     }
+    // The rest keep their estimates (they'd vanish otherwise, once these replace the rough boxes).
+    out += PlaybackModel.matchRects(Array(candidates.dropFirst(24)), terms: terms)
     return out
   }
 

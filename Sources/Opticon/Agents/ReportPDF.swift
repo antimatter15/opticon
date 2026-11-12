@@ -127,13 +127,17 @@ final class PDFRequests {
     agents = folder
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
-    let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
-      guard let info else { return }
+    // Only the requests among the files that changed are looked at (an agent pulling frames out of a
+    // video changes many files a second: not a walk of the whole folder for each).
+    let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
+      guard let info, let changed = (Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray) as? [String] else { return }
+      let requests = changed.filter { $0.hasSuffix(".pdf-request") }
+      guard !requests.isEmpty else { return }
       let me = Unmanaged<PDFRequests>.fromOpaque(info).takeUnretainedValue()
-      DispatchQueue.main.async { MainActor.assumeIsolated { me.scan() } }
+      DispatchQueue.main.async { MainActor.assumeIsolated { requests.forEach { me.handle(URL(fileURLWithPath: $0)) } } }
     }
     guard let s = FSEventStreamCreate(nil, callback, &context, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.1,
-                                      FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer))
+                                      FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes))
     else { return }
     FSEventStreamSetDispatchQueue(s, DispatchQueue.main)
     FSEventStreamStart(s)
@@ -160,6 +164,8 @@ final class PDFRequests {
   private func handle(_ request: URL) {
     guard let agents, !handling.contains(request.path), let text = try? String(contentsOf: request, encoding: .utf8) else { return }
     let lines = text.split(separator: "\n").map(String.init)
+    // Still being written (made, its two lines not in it yet): it's looked at again when they are.
+    guard lines.count >= 2, text.hasSuffix("\n") else { return }
     func answer(_ failure: String?) {
       try? FileManager.default.removeItem(at: request)
       let name = request.path + (failure == nil ? ".done" : ".failed")

@@ -180,7 +180,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     deleteItem.submenu = sub
     menu.addItem(deleteItem)
     // The disk is nearly full and recordings are a good part of what's on it: the way to make room.
-    if StorageFit.isRunningLow(folder: Settings.shared.storageFolder) {
+    if diskIsRunningLow() {
       let old = item("Delete Old Recordings…", #selector(openPlaybackToDeleteOldest), icon: "exclamationmark.triangle")
       old.toolTip = "This disk is almost full"
       menu.addItem(old)
@@ -189,6 +189,32 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     menu.addItem(.separator())
     menu.addItem(item("Settings…", #selector(openSettings), key: ",", icon: "gearshape"))
     menu.addItem(item("Quit Opticon", #selector(quit), key: "q", icon: "power"))
+  }
+
+  /// Whether the disk is nearly full with recordings a good part of it, as last measured. Measuring
+  /// adds up every recording's size, so it's done off the main thread (and at most once a minute, only
+  /// while the disk is nearly full): the menu opens with the last answer, and the next opening has the new one.
+  private var runningLow = false
+  private var runningLowMeasured = Date.distantPast
+  private var measuringRunningLow = false
+
+  private func diskIsRunningLow() -> Bool {
+    let folder = Settings.shared.storageFolder
+    guard let free = StorageFit.freeBytes(at: folder), free < 1_000_000_000 else {
+      runningLow = false
+      runningLowMeasured = .distantPast
+      return false
+    }
+    if !measuringRunningLow, Date().timeIntervalSince(runningLowMeasured) > 60 {
+      measuringRunningLow = true
+      Task { [weak self] in
+        let low = await onBackgroundThread { StorageFit.isRunningLow(folder: folder) }
+        self?.runningLow = low
+        self?.runningLowMeasured = Date()
+        self?.measuringRunningLow = false
+      }
+    }
+    return runningLow
   }
 
   /// Every item gets an icon so titles share one text column (macOS adds some icons on its own).

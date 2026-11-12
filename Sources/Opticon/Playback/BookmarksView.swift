@@ -21,7 +21,13 @@ final class BookmarksModel: ObservableObject {
   @Published var selection: Set<Int64> = []
   /// Each bookmark's picture, once made. (Not published: each tile keeps its own, so one arriving
   /// doesn't lay the whole grid out again.)
-  private var images: [Int64: CGImage] = [:]
+  /// Bounded by size (a bookmark can be most of a 5K screen, and there can be thousands); one let go
+  /// is made again when its tile next asks.
+  private let images: NSCache<NSNumber, CGImage> = {
+    let c = NSCache<NSNumber, CGImage>()
+    c.totalCostLimit = 256 << 20
+    return c
+  }()
   /// Pictures being made right now, and tiles waiting their turn: every tile asks at once when the
   /// grid appears, and each needs a whole frame decoded.
   private var decoding = 0
@@ -54,7 +60,7 @@ final class BookmarksModel: ObservableObject {
 
   /// The bookmarked region, cropped from its frame (cached).
   func image(for b: TextDatabase.Bookmark) async -> CGImage? {
-    if let img = images[b.id] { return img }
+    if let img = images.object(forKey: NSNumber(value: b.id)) { return img }
     // A couple at a time, in the order asked (the top of the grid first).
     if decoding >= Self.maxDecoding {
       await withCheckedContinuation { waiting.append($0) }
@@ -65,7 +71,7 @@ final class BookmarksModel: ObservableObject {
       // Hand the turn to the next one waiting, if any.
       if waiting.isEmpty { decoding -= 1 } else { waiting.removeFirst().resume() }
     }
-    if let img = images[b.id] { return img }
+    if let img = images.object(forKey: NSNumber(value: b.id)) { return img }
     guard !Task.isCancelled,
       let frame = await decoder.image(url: folder.appendingPathComponent(b.segmentPath), index: b.frameIndex)
     else { return nil }
@@ -73,7 +79,7 @@ final class BookmarksModel: ObservableObject {
     // A copy of just the region: a crop shares the whole frame's pixels, and would keep every
     // bookmark's full frame in memory.
     let own = Self.copy(crop) ?? crop
-    images[b.id] = own
+    images.setObject(own, forKey: NSNumber(value: b.id), cost: own.bytesPerRow * own.height)
     return own
   }
 

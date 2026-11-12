@@ -715,18 +715,23 @@ final class PlaybackModel: ObservableObject {
         pendingPosition = nil
         guard frames.indices.contains(t) else { continue }
         let ref = frames[t]
+        // (The segment as listed now: the list can be replaced, by a delete, while the frame is decoded.)
+        guard segments.indices.contains(ref.segment) else { continue }
+        let seg = segments[ref.segment]
         decodeStarted = Date()
-        var decoded = await decoder.image(segment: segments[ref.segment], index: ref.index)
+        var decoded = await decoder.image(segment: seg, index: ref.index)
         if decoded == nil, generation == decodeGeneration {
           // The file may have been replaced while open, or the frame's time rounds just past it: read it
           // afresh, allowing a frame either side.
-          decoder.forget(segments[ref.segment].url)
-          decoded = await decoder.image(segment: segments[ref.segment], index: ref.index, exact: false)
-          if decoded == nil { NSLog("Opticon: couldn't decode frame \(ref.index) of \(segments[ref.segment].url.path)") }
+          decoder.forget(seg.url)
+          decoded = await decoder.image(segment: seg, index: ref.index, exact: false)
+          if decoded == nil { NSLog("Opticon: couldn't decode frame \(ref.index) of \(seg.url.path)") }
         }
         guard generation == decodeGeneration else { return }
-        // Only show it if it's still the frame wanted (not when another request came in meanwhile).
-        if let img = decoded, t == position {
+        // Only show it if it's still the frame wanted (not when another request came in meanwhile, and
+        // not one from a list of recordings that has been replaced since).
+        if let img = decoded, t == position, frames.indices.contains(t), frames[t].time == ref.time,
+          segments.indices.contains(ref.segment), segments[ref.segment].url == seg.url {
           image = img
           if !hasShownFrame {
             // Faded in by the view (opacity only, scoped there), not withAnimation, which would
@@ -768,7 +773,11 @@ final class PlaybackModel: ObservableObject {
     searchTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 220_000_000)
       if Task.isCancelled { return }
-      let (h, t) = await Task.detached(priority: .userInitiated) { db.searchAll(q) }.value
+      // (Given up as soon as the next keystroke replaces it, so searches don't queue up behind each other.)
+      let flag = SearchCancellation()
+      let (h, t) = await withTaskCancellationHandler {
+        await Task.detached(priority: .userInitiated) { db.searchAll(q, cancelled: { flag.isCancelled }) }.value
+      } onCancel: { flag.cancel() }
       guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
       let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
       self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
@@ -951,6 +960,14 @@ final class PlaybackModel: ObservableObject {
       decoded = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
     }
     guard let full = decoded else { return nil }
+    // (Cropped and scaled off the main thread: a full frame resampled there is a hitch, and a summary
+    // shows several at once.)
+    return await Task.detached(priority: .userInitiated) {
+      Self.scaledDown(full, region: region, maxPixels: maxPixels)
+    }.value
+  }
+
+  nonisolated private static func scaledDown(_ full: CGImage, region: CGRect?, maxPixels: CGFloat) -> CGImage {
     var img = full
     if let r = region { img = full.cropping(toNormalized: r) ?? full }
     let scale = min(1, maxPixels / CGFloat(max(img.width, img.height)))
@@ -1237,7 +1254,8 @@ final class PlaybackModel: ObservableObject {
       // On the UI Vision queue (never the shared pool); a unique key so it's never skipped.
       Task {
         let text = await VisionWorker.shared.run(key: "bookmark-\(id)", timeout: 30) { SelectionText.read(img, region: sel) } ?? ""
-        if !text.isEmpty { db.setBookmarkText(id: id, text: text) }
+        // (Not from the main thread: the write waits its turn behind the indexer's.)
+        if !text.isEmpty { await Task.detached(priority: .utility) { db.setBookmarkText(id: id, text: text) }.value }
       }
     }
     refreshRuns(force: true)
@@ -1298,6 +1316,8 @@ final class PlaybackModel: ObservableObject {
       guard let self, !Task.isCancelled else { return }
       var out: [(time: TimeInterval, image: CGImage?)] = []
       for f in refs {
+        // (The list can have been replaced, by a delete, since the range was picked.)
+        guard self.segments.indices.contains(f.segment) else { return }
         let img = await self.decoder.image(segment: self.segments[f.segment], index: f.index)
         out.append((f.time, img))
       }
@@ -1501,7 +1521,9 @@ final class PlaybackModel: ObservableObject {
     var total: Double = 0
     for (i, seg) in segments.enumerated() where i < segmentSizes.count {
       guard seg.end.timeIntervalSince1970 >= lo, seg.start.timeIntervalSince1970 <= hi, !seg.frameTimes.isEmpty else { continue }
-      let inRange = seg.frameTimes.lazy.filter { $0 >= lo && $0 <= hi }.count
+      // (A segment wholly inside the range, which most are, needs no counting.)
+      let inside = seg.start.timeIntervalSince1970 >= lo && seg.end.timeIntervalSince1970 <= hi
+      let inRange = inside ? seg.frameTimes.count : seg.frameTimes.lazy.filter { $0 >= lo && $0 <= hi }.count
       total += Double(segmentSizes[i]) * Double(inRange) / Double(seg.frameTimes.count)
     }
     return Int64(total)
@@ -1509,7 +1531,18 @@ final class PlaybackModel: ObservableObject {
 
   func framesIn(_ range: ClosedRange<Date>) -> Int {
     let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
-    return frames.lazy.filter { $0.time >= lo && $0.time <= hi }.count
+    // (Frames are in time order: two binary searches, not a pass over every frame.)
+    return max(0, Self.firstIndex(in: frames) { $0 > hi } - Self.firstIndex(in: frames) { $0 >= lo })
+  }
+
+  /// The index of the first of `frames` (in time order) whose time passes `pred`; their count if none does.
+  nonisolated static func firstIndex(in frames: [FrameRef], where pred: (TimeInterval) -> Bool) -> Int {
+    var lo = 0, hi = frames.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if pred(frames[mid].time) { hi = mid } else { lo = mid + 1 }
+    }
+    return lo
   }
 
   // MARK: App runs
@@ -3334,11 +3367,13 @@ struct TranscriptCard: View {
             .frame(height: Self.tabbedHeight, alignment: .top)
         }
       } else {
+      // (Measured once here, not again for every row.)
+      let nameWidth = nameWidth
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(lines) { c in
-              row(c, terms: terms, isNow: c.id == current)
+              row(c, terms: terms, isNow: c.id == current, nameWidth: nameWidth)
                 .id(c.id)
                 .zIndex(naming == c.id ? 1 : 0)
                 .background(GeometryReader { g in
@@ -3405,7 +3440,7 @@ struct TranscriptCard: View {
     }
   }
 
-  private func row(_ c: Caption, terms: [String], isNow: Bool) -> some View {
+  private func row(_ c: Caption, terms: [String], isNow: Bool, nameWidth: CGFloat) -> some View {
     // Naming: a small panel over the name and the text beside it, lined up with the names column (row
     // padding, time column, spacing). It's inside the row, which grows to hold it, so its buttons get its
     // clicks (hanging over the next rows, clicks went to them); the text doesn't move sideways.
@@ -3868,12 +3903,14 @@ private struct DeleteRangeCard: View {
   /// from now on. `excludedTimes` is when those frames were captured, once counted.
   @State private var excluding: ExclusionTarget?
   @State private var excludedTimes: Set<TimeInterval>?
+  /// Roughly how much video those frames take up (worked out once, when they're counted).
+  @State private var excludedBytes: Int64 = 0
   /// The range picked, whichever way round the two times are.
   private var range: ClosedRange<Date> { min(from, to)...max(from, to) }
 
   var body: some View {
     let count = excluding != nil ? excludedTimes?.count ?? 0 : model.framesIn(range)
-    let bytes = excluding != nil ? model.bytes(of: excludedTimes ?? []) : model.bytesIn(range)
+    let bytes = excluding != nil ? excludedBytes : model.bytesIn(range)
     let running = model.excludeProgress != nil
     VStack(alignment: .leading, spacing: 16) {
       HStack {
@@ -4052,6 +4089,7 @@ private struct DeleteRangeCard: View {
     Task {
       let times = await model.frameTimes(showing: t)
       guard excluding == t else { return }
+      excludedBytes = model.bytes(of: times)
       excludedTimes = times
       model.pendingDeleteStretches = RecordingEditor.stretches(of: times, among: model.frames.map(\.time))
     }
@@ -4958,4 +4996,12 @@ private struct SuggestionPill: View {
     .onHover { hovered = $0 }
     .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
   }
+}
+
+/// Tells a search running on the database's queue that its results are no longer wanted.
+final class SearchCancellation: @unchecked Sendable {
+  private let lock = NSLock()
+  private var cancelled = false
+  var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+  func cancel() { lock.lock(); cancelled = true; lock.unlock() }
 }

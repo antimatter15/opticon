@@ -324,6 +324,17 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertFalse(second.steps.contains { $0.text.contains("isn't available") })
   }
 
+  /// A report's page in a task's folder (a monitor's, for the reports it posts) says whose folder it's in.
+  func testAReportsPageNamesItsTaskFolder() {
+    let storage = URL(fileURLWithPath: "/tmp/opticon-storage")
+    let id = UUID().uuidString
+    let agents = AgentPrompt.agentsFolder(storage: storage)
+    XCTAssertEqual(AgentRunner.agentFolderName(of: agents.appendingPathComponent("\(id)/reports/today.html"), storage: storage), id)
+    XCTAssertNil(AgentRunner.agentFolderName(of: agents.appendingPathComponent("bin/opticon-pdf"), storage: storage))
+    XCTAssertNil(AgentRunner.agentFolderName(of: URL(string: "https://example.com/\(id)/x.html"), storage: storage))
+    XCTAssertNil(AgentRunner.agentFolderName(of: nil, storage: storage))
+  }
+
   /// A monitor's check script runs in its folder, in a sandbox: quiet means nothing to report; output or a
   /// failure is a report; it can write in its own folder but nowhere else, and has no network.
   func testMonitorScriptsRunSandboxed() throws {
@@ -337,6 +348,10 @@ final class CodexModelFallbackTests: XCTestCase {
       return MonitorScript.run(script: script, folder: folder, storage: storage, path: "/usr/bin:/bin", timeout: timeout)
     }
     XCTAssertNil(try run("exit 0").report, "quiet: nothing to report")
+    // Something it leaves running (still holding its output) isn't waited for; what it said itself is kept.
+    let began = Date()
+    XCTAssertEqual(try run("echo 'left one behind'; sleep 30 & exit 0").report, "left one behind")
+    XCTAssertLessThan(Date().timeIntervalSince(began), 10)
     XCTAssertEqual(try run("echo 'x.com: 3 minutes this hour'").report, "x.com: 3 minutes this hour")
     let failed = try run("echo oops >&2; exit 3")
     XCTAssertEqual(failed.status, 3)

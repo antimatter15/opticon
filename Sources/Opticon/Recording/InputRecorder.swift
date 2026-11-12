@@ -105,8 +105,8 @@ final class InputRecorder: @unchecked Sendable {
 
   /// "AXButton Send" for the element at a point; nil for password fields (never describe those).
   static func element(atX x: Float, y: Float) -> String? {
+    AX.limitWaiting()  // (not set here: a timeout on the system-wide element is every call's)
     let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.1)
     var el: AXUIElement?
     guard AXUIElementCopyElementAtPosition(system, x, y, &el) == .success, let el else { return nil }
     func attr(_ name: String) -> String? { AX.value(el, name) as? String }

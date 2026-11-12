@@ -230,7 +230,10 @@ final class TextDatabase: @unchecked Sendable {
         x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
         fast INTEGER NOT NULL DEFAULT 0  -- from fast (battery) recognition; replaced later
       );
-      CREATE INDEX IF NOT EXISTS spans_line ON line_spans(line_id, segment_id, end);
+      -- (With both times, so a search reads a word's spans from the index alone: half the time. It replaces
+      -- the index without `start`; on an existing history that's about a second, once.)
+      CREATE INDEX IF NOT EXISTS spans_line_times ON line_spans(line_id, segment_id, end, start);
+      DROP INDEX IF EXISTS spans_line;
       CREATE TABLE IF NOT EXISTS bookmarks(
         id INTEGER PRIMARY KEY,
         segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
@@ -872,10 +875,23 @@ final class TextDatabase: @unchecked Sendable {
     var lineIDs: [Int64]
   }
 
-  /// Intervals when all words of the query were on screen at once.
-  private func textIntervals(_ terms: [String]) -> [MatchInterval] {
+  /// Intervals when all words of the query were on screen at once. The rarest word is looked up first:
+  /// once it has narrowed things to a few places, the other words are only checked there (so a long
+  /// query costs about what its rarest word does, not a full lookup for each "to" and "the").
+  private func textIntervals(_ allTerms: [String], cancelled: () -> Bool = { false }) -> [MatchInterval] {
+    var seen = Set<String>()
+    let unique = allTerms.filter { seen.insert($0).inserted }  // ("to be or not to be": each word once)
+    // How many lines have each word, counted only up to a cap (it's the order that matters).
+    let terms = unique.count < 2 ? unique : unique.map { term -> (String, Int64) in
+      (term, queryOne("SELECT count(*) FROM (SELECT 1 FROM lines_fts WHERE lines_fts MATCH ? LIMIT ?)",
+                      ["\"\(term)\"*", Self.rarityCap]) { int64($0, 0) } ?? 0)
+    }.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.count > $1.0.count }.map(\.0)
     var result: [MatchInterval]?
-    for term in terms {
+    for (n, term) in terms.enumerated() {
+      if cancelled() { return [] }
+      if let current = result, current.count <= Self.narrowLimit {
+        return narrowed(current, to: Array(terms[n...]), cancelled: cancelled)
+      }
       let match = "\"\(term)\"*"  // (terms are letters and digits only)
       // The newest matches (a common prefix can match much of the history), oldest first.
       let found: [MatchInterval] = query("""
@@ -892,25 +908,103 @@ final class TextDatabase: @unchecked Sendable {
         result = spans
         continue
       }
-      // Intersect: keep the overlap of every pair of intervals (both sorted by start).
-      var out: [MatchInterval] = []
-      var j0 = 0
-      for a in current {
-        while j0 < spans.count, spans[j0].end < a.start - 0.001 && spans[j0].start < a.start { j0 += 1 }
-        var j = j0
-        while j < spans.count, spans[j].start <= a.end + 0.001 {
-          let b = spans[j]
-          if b.end >= a.start - 0.001, b.segmentID == a.segmentID {
-            out.append(MatchInterval(start: max(a.start, b.start), end: min(a.end, b.end), segmentID: a.segmentID,
-                                     lineIDs: Self.lines(a.lineIDs, b.lineIDs)))
-          }
-          j += 1
-        }
-      }
-      result = out.sorted { $0.start < $1.start }
+      result = Self.intersect(current, spans)
       if result!.isEmpty { return [] }
     }
     return result ?? []
+  }
+
+  /// Fewer places than this: the remaining words are checked there, not looked up across the history.
+  nonisolated(unsafe) static var narrowLimit = 400
+  private static let rarityCap = 3000
+
+  /// The overlap of every pair of intervals in the same segment (both lists sorted by start).
+  private static func intersect(_ current: [MatchInterval], _ spans: [MatchInterval]) -> [MatchInterval] {
+    var out: [MatchInterval] = []
+    var j0 = 0
+    for a in current {
+      while j0 < spans.count, spans[j0].end < a.start - 0.001 && spans[j0].start < a.start { j0 += 1 }
+      var j = j0
+      while j < spans.count, spans[j].start <= a.end + 0.001 {
+        let b = spans[j]
+        if b.end >= a.start - 0.001, b.segmentID == a.segmentID {
+          out.append(MatchInterval(start: max(a.start, b.start), end: min(a.end, b.end), segmentID: a.segmentID,
+                                   lineIDs: lines(a.lineIDs, b.lineIDs)))
+        }
+        j += 1
+      }
+    }
+    return out.sorted { $0.start < $1.start }
+  }
+
+  /// `candidates` cut down to when every one of `terms` was on screen too, by reading the lines that
+  /// were on screen during each candidate (a word matches as in the index: the start of a word).
+  private func narrowed(_ candidates: [MatchInterval], to terms: [String], cancelled: () -> Bool) -> [MatchInterval] {
+    let wanted = terms.map { Array(Self.folded($0).utf8) }
+    var has: [Int64: [Bool]] = [:]  // line → which of the words it has
+    func words(of line: Int64) -> [Bool] {
+      if let known = has[line] { return known }
+      let text = (queryOne("SELECT text FROM lines WHERE id=?", [line]) { string($0, 0) } ?? nil) ?? ""
+      let found = Self.wordStarts(in: text, of: wanted)
+      has[line] = found
+      return found
+    }
+    var out: [MatchInterval] = []
+    for (segment, group) in Dictionary(grouping: candidates, by: \.segmentID) {
+      if cancelled() { return [] }
+      // Everything on screen in this segment over the candidates' whole stretch, once.
+      let from = group.map(\.start).min() ?? 0, to = group.map(\.end).max() ?? 0
+      let onScreen: [MatchInterval] = query("""
+        SELECT start, end, line_id FROM line_spans WHERE segment_id = ? AND start <= ? AND end >= ? ORDER BY start
+        """, [segment, to + 0.001, from - 0.001]) { MatchInterval(start: double($0, 0), end: double($0, 1), segmentID: segment, lineIDs: [int64($0, 2)]) }
+      var current = group.sorted { $0.start < $1.start }
+      for n in wanted.indices {
+        current = Self.intersect(current, Self.coalesce(onScreen.filter { words(of: $0.lineIDs[0])[n] }))
+        if current.isEmpty { break }
+      }
+      out += current
+    }
+    return out.sorted { $0.start < $1.start }
+  }
+
+  /// Which of `words` (lowercase UTF-8) start a word of `text`, as the index's prefix match would say.
+  static func wordStarts(in text: String, of words: [[UInt8]]) -> [Bool] {
+    var bytes = Array(text.utf8)
+    if bytes.contains(where: { $0 >= 0x80 }) {
+      // Accents and other scripts: compared as the index does, and what isn't a letter or a digit there
+      // (a curly quote, a dash, a non-breaking space) ends a word, as a space would.
+      bytes = []
+      for scalar in folded(text).unicodeScalars {
+        if scalar.isASCII || CharacterSet.alphanumerics.contains(scalar) {
+          bytes.append(contentsOf: String(scalar).utf8)
+        } else {
+          bytes.append(0x20)
+        }
+      }
+    }
+    func isWord(_ b: UInt8) -> Bool { (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b >= 0x80 }
+    var found = [Bool](repeating: false, count: words.count)
+    var missing = words.count
+    var i = 0
+    while i < bytes.count, missing > 0 {
+      if isWord(bytes[i]), i == 0 || !isWord(bytes[i - 1]) {
+        for (n, w) in words.enumerated() where !found[n] && i + w.count <= bytes.count {
+          var same = true
+          for k in 0..<w.count {
+            let b = bytes[i + k]
+            if (b >= 0x41 && b <= 0x5A ? b + 0x20 : b) != w[k] { same = false; break }
+          }
+          if same { found[n] = true; missing -= 1 }
+        }
+      }
+      i += 1
+    }
+    return found
+  }
+
+  /// Lowercased, without accents: how the index compares words.
+  private static func folded(_ text: String) -> String {
+    text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
   }
 
   /// The most matching lines kept for a stretch (enough to show; the rest only cost memory).
@@ -963,13 +1057,19 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Full-text search over screen text and app/window/URL: results, newest first (one per stretch of
   /// time the match was on screen), and when it was on screen, for the timeline. One pass over the index.
-  func searchAll(_ raw: String, limit: Int = 300) -> (hits: [SearchHit], ranges: [ClosedRange<TimeInterval>]) {
-    if let reader { return reader.searchAll(raw, limit: limit) }
+  /// `cancelled`: asked now and then; once true the search is given up (and returns nothing).
+  func searchAll(_ raw: String, limit: Int = 300, cancelled: @escaping () -> Bool = { false })
+    -> (hits: [SearchHit], ranges: [ClosedRange<TimeInterval>])
+  {
+    if let reader { return reader.searchAll(raw, limit: limit, cancelled: cancelled) }
     let terms = Self.queryTerms(raw)
     guard let match = Self.ftsQuery(raw) else { return ([], []) }
     let urlPart = Self.urlPart(raw)
     return queue.sync {
-      let textIntervals = textIntervals(terms)
+      // (A search waiting behind another may already be out of date: one keystroke later.)
+      if cancelled() { return ([], []) }
+      let textIntervals = textIntervals(terms, cancelled: cancelled)
+      if cancelled() { return ([], []) }
       let ctxFrames: [MatchInterval] = query("""
         SELECT f.time, f.segment_id FROM frames f
         WHERE f.context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?
@@ -978,6 +1078,7 @@ final class TextDatabase: @unchecked Sendable {
         """, [match, urlPart.map(Self.likePattern), Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 0), segmentID: int64($0, 1), lineIDs: []) }
         .reversed()
 
+      if cancelled() { return ([], []) }
       var hits: [SearchHit] = []
       let textGroups = group(textIntervals, gap: Self.resultGap)
       for g in textGroups.reversed().prefix(limit) {

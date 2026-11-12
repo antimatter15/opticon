@@ -137,14 +137,17 @@ final class ContextReader: @unchecked Sendable {
     if ctx.window == nil {
       ctx.window = frontWindow.flatMap { $0.title.isEmpty ? nil : $0.title }
     }
-    if ctx.url == nil, let id = front.bundleIdentifier, IncognitoMonitor.chromeBundleIDs.contains(id) {
+    if ctx.url == nil, !AXIsProcessTrusted(), let id = front.bundleIdentifier, IncognitoMonitor.chromeBundleIDs.contains(id) {
       ctx.url = Self.chromeURLViaAppleEvents(bundleID: id)
     }
     return ctx
   }
 
   private func browserURL(pid: pid_t, bundleID: String, app: AXUIElement, window: AXUIElement, title: String?) -> String? {
-    if let c = lock.withLock({ urlCache }), c.pid == pid, c.title == title, Date().timeIntervalSince(c.at) < 10 {
+    // (A read that found no URL isn't kept as long: the page may not have been readable yet.)
+    if let c = lock.withLock({ urlCache }), c.pid == pid, c.title == title,
+      Date().timeIntervalSince(c.at) < (c.url == nil ? 3 : 10)
+    {
       return c.url
     }
     // Chromium only builds its accessibility tree once asked to.

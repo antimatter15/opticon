@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import Vision
 
 /// Recognizes sensitive text with a few simple patterns: API keys and tokens, and personal
@@ -71,6 +72,27 @@ enum SecretPatterns {
 
   /// Character ranges of sensitive text of the given kinds in `text`.
   static func ranges(in text: String, kinds: Kinds = .all) -> [Range<String.Index>] {
+    let key = Seen(text: text, kinds: kinds.rawValue)
+    if let known = seen.withLock({ $0.found[key] }) { return known.compactMap { Range($0, in: text) } }
+    let found = search(text, kinds: kinds)
+    seen.withLock {
+      // (Emptied when full: what's on screen now is found again in a frame.)
+      if $0.size > 2_000_000 { $0 = ([:], 0) }
+      $0.found[key] = found.map { NSRange($0, in: text) }
+      $0.size += text.utf16.count + 64
+    }
+    return found
+  }
+
+  /// What was found in text looked at lately. Every line on screen is checked on every frame (and more
+  /// than once: to paint it out, then to scrub the text), and nearly all of them were there the frame before.
+  private struct Seen: Hashable {
+    let text: String
+    let kinds: Int
+  }
+  private static let seen = OSAllocatedUnfairLock<(found: [Seen: [NSRange]], size: Int)>(initialState: ([:], 0))
+
+  private static func search(_ text: String, kinds: Kinds) -> [Range<String.Index>] {
     let ns = NSRange(text.startIndex..., in: text)
     var out: [Range<String.Index>] = []
     for pat in patterns where kinds.contains(pat.kind) {

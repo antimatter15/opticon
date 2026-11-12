@@ -45,6 +45,19 @@ final class CaptionTests: XCTestCase {
     XCTAssertTrue(lines.allSatisfy { $0.end - $0.start <= 10.5 })
   }
 
+  /// The background level follows the sound by how long it lasts, not by how many buffers it comes in:
+  /// two seconds of steady sound in 10 ms buffers (the system tap's) raise it as far as in 100 ms ones.
+  func testBackgroundLevelGoesByTimeNotBuffers() {
+    XCTAssertEqual(CaptionTranscriber.noiseFloor(0.002, level: 0.1, seconds: 0.1), 0.002 * 0.995 + 0.1 * 0.005, accuracy: 1e-7)
+    XCTAssertEqual(CaptionTranscriber.noiseFloor(0.1, level: 0.002, seconds: 0.1), 0.1 * 0.5 + 0.002 * 0.5, accuracy: 1e-7)
+    var coarse: Float = 0.002, fine: Float = 0.002
+    for _ in 0..<20 { coarse = CaptionTranscriber.noiseFloor(coarse, level: 0.1, seconds: 0.1) }
+    for _ in 0..<200 { fine = CaptionTranscriber.noiseFloor(fine, level: 0.1, seconds: 0.01) }
+    XCTAssertEqual(coarse, fine, accuracy: 1e-4)
+    // Still sound after those two seconds (counted per buffer, the 10 ms ones had it as silence by then).
+    XCTAssertGreaterThan(0.1, CaptionTranscriber.speechThreshold(noiseFloor: fine))
+  }
+
   /// With room noise on the microphone (above the fixed silence level), pauses still end a chunk.
   func testNoisyMicrophoneStillFindsPauses() throws {
     let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false))

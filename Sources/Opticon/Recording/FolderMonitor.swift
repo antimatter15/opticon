@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// Folders the user never wants recorded (subfolders included), and whether a path is in one.
 enum ExcludedFolders {
@@ -14,12 +15,27 @@ enum ExcludedFolders {
   /// The excluded folder `path` is (or is inside), if any. Case-insensitive, like the default Mac disk.
   static func match(_ path: String?, folders: [String]) -> String? {
     guard let path, !path.isEmpty, !folders.isEmpty else { return nil }
-    let p = normalize(path).lowercased()
+    let p = compared(path)
     return folders.first { f in
-      let f = normalize(f).lowercased()
+      let f = compared(f)
       return f == "/" || p == f || p.hasPrefix(f + "/")
     }
   }
+
+  /// A folder as compared (normalized, lowercased), remembered for a few seconds: this is asked about
+  /// every Finder window and every excluded folder each second, on the main thread, and working it out
+  /// reads the disk (which can take a long time for a folder on a network volume that's gone away).
+  private static func compared(_ path: String) -> String {
+    let now = Date()
+    if let known = comparedPaths.withLock({ $0[path] }), now.timeIntervalSince(known.at) < 10 { return known.path }
+    let p = normalize(path).lowercased()
+    comparedPaths.withLock {
+      if $0.count > 500 { $0.removeAll() }
+      $0[path] = (p, now)
+    }
+    return p
+  }
+  private static let comparedPaths = OSAllocatedUnfairLock<[String: (path: String, at: Date)]>(initialState: [:])
 
   static func contains(_ path: String?, folders: [String]) -> Bool { match(path, folders: folders) != nil }
 

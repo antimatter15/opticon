@@ -114,6 +114,14 @@ enum AXTextReader {
 
 /// Accessibility attributes of an element.
 enum AX {
+  /// Sets how long any Accessibility call waits for an app to answer, once. A timeout set on an app's
+  /// element covers only calls on that element; calls on its windows and what's in them go by this one
+  /// (by default several seconds, so one stuck app held up every read).
+  static func limitWaiting() { _ = limited }
+  private static let limited: Void = {
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25)
+  }()
+
   static func value(_ el: AXUIElement, _ name: String) -> AnyObject? {
     var v: AnyObject?
     return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
@@ -182,6 +190,7 @@ enum TextMerger {
 
     // Accessibility text OCR didn't produce: add short single-line items that aren't already
     // contained in an overlapping OCR line (e.g. "Edit" inside OCR's "File Edit View").
+    var boxTexts: [String]?  // each box's text as compared, made once (when first needed)
     for (i, item) in ax.enumerated() where !usedAX.contains(i) && !item.isLabel {
       guard item.text.count >= 2, item.rect.height >= 0.004, item.text.count <= 200, !item.text.contains("\n"),
         item.rect.minX >= 0, item.rect.minY >= 0, item.rect.maxX <= 1, item.rect.maxY <= 1
@@ -192,8 +201,11 @@ enum TextMerger {
       let covered = result.boxes.contains { b in
         b.rect.insetBy(dx: -margin, dy: -margin).intersects(item.rect)
       }
-      if covered || result.boxes.contains(where: { normalized($0.text).contains(lower) }) { continue }
+      if covered { continue }
+      if boxTexts == nil { boxTexts = result.boxes.map { normalized($0.text) } }
+      if boxTexts?.contains(where: { $0.contains(lower) }) == true { continue }
       result.boxes.append(TextDatabase.TextBox(text: item.text, rect: item.rect))
+      boxTexts?.append(lower)
       result.added += 1
     }
     return result

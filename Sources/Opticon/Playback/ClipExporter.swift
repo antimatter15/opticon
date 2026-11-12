@@ -20,7 +20,16 @@ enum ClipExporter {
 
   /// Frames captured inside `range`.
   static func frameCount(_ frames: [FrameRef], in range: ClosedRange<TimeInterval>) -> Int {
-    frames.reduce(0) { $0 + (range.contains($1.time) ? 1 : 0) }
+    // (Frames are in time order: two binary searches, not a pass over every frame.)
+    func firstIndex(_ pred: (TimeInterval) -> Bool) -> Int {
+      var lo = 0, hi = frames.count
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if pred(frames[mid].time) { hi = mid } else { lo = mid + 1 }
+      }
+      return lo
+    }
+    return max(0, firstIndex { $0 > range.upperBound } - firstIndex { $0 >= range.lowerBound })
   }
 
   /// `crop`: normalized region (top-left origin) of the screen to keep; nil for the whole frame.
@@ -172,8 +181,19 @@ enum ClipExporter {
       let ratio = CGFloat(full.width) / (size.width * scale)
       let src = CGRect(x: px.minX * ratio, y: px.minY * ratio, width: px.width * ratio, height: px.height * ratio).integral
       guard let img = full.cropping(to: src) else { continue }
-      while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
-      guard let pool = adaptor.pixelBufferPool else { throw ExportError.cannotExport("no buffers") }
+      // (A writer that has failed, the disk full, is never ready again: give up, don't wait for it.)
+      while !input.isReadyForMoreMediaData {
+        guard writer.status == .writing, !Task.isCancelled else {
+          writer.cancelWriting()
+          if Task.isCancelled { throw CancellationError() }
+          throw ExportError.cannotExport(writer.error?.localizedDescription ?? "status \(writer.status.rawValue)")
+        }
+        try? await Task.sleep(nanoseconds: 2_000_000)
+      }
+      guard let pool = adaptor.pixelBufferPool else {
+        writer.cancelWriting()
+        throw ExportError.cannotExport("no buffers")
+      }
       var buffer: CVPixelBuffer?
       CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
       guard let buffer else { continue }
@@ -184,7 +204,10 @@ enum ClipExporter {
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
       }
       CVPixelBufferUnlockBaseAddress(buffer, [])
-      adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(k), timescale: historyFPS))
+      guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(k), timescale: historyFPS)) else {
+        writer.cancelWriting()
+        throw ExportError.cannotExport(writer.error?.localizedDescription ?? "status \(writer.status.rawValue)")
+      }
       if k % 10 == 0 {
         progress(Double(k) / Double(n))
         await Task.yield()  // keep Playback responsive while drawing

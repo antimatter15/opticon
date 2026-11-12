@@ -206,11 +206,28 @@ final class AgentRunner: ObservableObject {
     let agents = AgentPrompt.agentsFolder(storage: storage)
     // (Monitors' scripts, and the pages of tasks that became reports.)
     let kept = Set(tasks.filter { $0.monitor != nil || $0.report != nil }.map { $0.id.uuidString })
+      .union(reportFolders(storage: storage))
     let busy = Set(tasks.filter { !$0.state.isFinished }.map { $0.id.uuidString })
     for name in (try? FileManager.default.contentsOfDirectory(atPath: agents.path)) ?? []
     where UUID(uuidString: name) != nil && !kept.contains(name) && !busy.contains(name) {
       try? FileManager.default.removeItem(at: agents.appendingPathComponent(name))
     }
+  }
+
+  /// The task folder (its name) a report's page is in, if it's a file in one.
+  nonisolated static func agentFolderName(of report: URL?, storage: URL) -> String? {
+    guard let report, report.isFileURL else { return nil }
+    let base = AgentPrompt.agentsFolder(storage: storage).standardizedFileURL.path + "/"
+    let path = report.standardizedFileURL.path
+    guard path.hasPrefix(base), let name = path.dropFirst(base.count).split(separator: "/").first.map(String.init),
+      UUID(uuidString: name) != nil
+    else { return nil }
+    return name
+  }
+
+  /// The task folders that hold the page of a report still listed (a monitor's reports are in its folder).
+  private func reportFolders(storage: URL) -> Set<String> {
+    Set(tasks.compactMap { Self.agentFolderName(of: $0.report, storage: storage) })
   }
 
   /// Tests: forget the tasks shown and save to `db` instead (never the real database).
@@ -412,8 +429,15 @@ final class AgentRunner: ObservableObject {
     task.terminate()
     // (A monitor's script and state live on in its folder until now. One restored after a relaunch is
     // told where that is first.)
-    task.removeFolder(storage: Settings.shared.storageFolder)
+    let storage = Settings.shared.storageFolder
     tasks.removeAll { $0 === task }
+    // (Not while reports it posted are still listed: their pages are in its folder. It goes with the last of them.)
+    if !reportFolders(storage: storage).contains(task.id.uuidString) { task.removeFolder(storage: storage) }
+    if let home = Self.agentFolderName(of: task.report, storage: storage), home != task.id.uuidString,
+      !tasks.contains(where: { $0.id.uuidString == home }), !reportFolders(storage: storage).contains(home)
+    {
+      try? FileManager.default.removeItem(at: AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(home, isDirectory: true))
+    }
     database?.deleteAgentTask(id: task.id.uuidString)
     startNext()
   }
@@ -867,6 +891,29 @@ final class AgentTask: ObservableObject, Identifiable {
 
   /// Bumped for each launch: output and exits from a process that was replaced are ignored.
   private var generation = 0
+  /// Counts the output received: a run that says nothing for too long (the agent stuck on the network or
+  /// in a tool) is given up on, or everything waiting behind it would wait for ever.
+  private var activity = 0
+  /// How long a run may say nothing: a question, and a monitor's wake (nobody is watching those).
+  nonisolated static let quietLimit: TimeInterval = 30 * 60, wakeQuietLimit: TimeInterval = 15 * 60
+  private static let watchEvery: TimeInterval = 30
+
+  /// Looks every half minute whether the run started as `gen` has said anything since the last look.
+  /// (Counted in looks, not by the clock: time the Mac spent asleep isn't silence.)
+  private func watch(_ gen: Int, seen: Int, quiet: Int = 0) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.watchEvery) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.generation == gen, self.state == .running else { return }
+        let quiet = self.activity == seen ? quiet + 1 : 0
+        let limit = self.isWake ? Self.wakeQuietLimit : Self.quietLimit
+        if Double(quiet) * Self.watchEvery >= limit {
+          self.finish(.failed("\(self.agent.name) stopped responding (nothing from it for \(Int(limit / 60)) minutes)."))
+        } else {
+          self.watch(gen, seen: self.activity, quiet: quiet)
+        }
+      }
+    }
+  }
   /// Codex: the model asked for (nil: Codex's own choice), and ones that turned out to be unavailable.
   private var model: String?
   private var unavailableModels: Set<String> = []
@@ -929,6 +976,7 @@ final class AgentTask: ObservableObject, Identifiable {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           guard let self, self.generation == gen else { return }
+          self.activity += 1
           self.received(data)
         }
       }
@@ -939,6 +987,7 @@ final class AgentTask: ObservableObject, Identifiable {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           guard let self, self.generation == gen else { return }
+          self.activity += 1
           self.stderrTail.append(data)
           if self.stderrTail.count > 8000 { self.stderrTail = self.stderrTail.suffix(4000) }
         }
@@ -957,6 +1006,7 @@ final class AgentTask: ObservableObject, Identifiable {
     do {
       try p.run()
       process = p
+      watch(gen, seen: activity)
       // Off the main thread: a long prompt (a whole transcript) is more than a pipe holds, and writing
       // it waits for the agent to read. An agent that quit at once just makes the write fail.
       let input = inPipe.fileHandleForWriting, bytes = Data(stdin.utf8)
@@ -1021,6 +1071,10 @@ final class AgentTask: ObservableObject, Identifiable {
       state = .failed(m + "\n\nTo sign in to Claude Code, open Terminal and run `claude` once (or `claude auth login`).")
     }
     finished = Date()
+    // Its answer is in (or it's been given up on): a process that lingers after that is stopped.
+    if let p = process, p.isRunning {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if p.isRunning { p.terminate() } }
+    }
     if let onResult {
       let file = resultFile.flatMap { name in workDir.map { $0.appendingPathComponent(name) } }
       onResult(s == .done ? file.flatMap { try? Data(contentsOf: $0) } : nil)
@@ -1160,8 +1214,9 @@ final class AgentTask: ObservableObject, Identifiable {
     if status == 0, !lastMessage.isEmpty {
       complete(with: lastMessage)
     } else {
-      let err = String(data: stderrTail, encoding: .utf8)?
-        .split(separator: "\n").suffix(4).joined(separator: "\n") ?? ""
+      // (Lossy: the tail is cut by bytes, which can land inside a character.)
+      let err = String(decoding: stderrTail, as: UTF8.self)
+        .split(separator: "\n").suffix(4).joined(separator: "\n")
       if retryWithAnotherModel(error: err + "\n" + lastMessage) { return }
       finish(.failed(err.isEmpty ? "\(agent.name) exited with status \(status)" : err))
     }
@@ -1636,7 +1691,7 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     // A click opens what it points at, or with nothing given, the monitor's record.
     content.userInfo = url.map { ["url": $0.absoluteString] } ?? ["monitor": task.id.uuidString]
     // (Each one its own: a later one doesn't replace an earlier one still on screen.)
-    post(UNNotificationRequest(identifier: "\(task.id.uuidString)-\(Int(Date().timeIntervalSince1970))", content: content, trigger: nil))
+    post(UNNotificationRequest(identifier: "\(task.id.uuidString)-\(UUID().uuidString)", content: content, trigger: nil))
   }
 
   /// A monitor posted a report: announced now if Playback is closed (it's listed in Playback either way,
@@ -1949,13 +2004,16 @@ enum MonitorScript {
     // (Read as it comes, so a chatty script can't fill the pipe and hang.)
     let lock = NSLock()
     var outData = Data(), errData = Data()
+    var open = 2  // pipes not yet at their end
     out.fileHandleForReading.readabilityHandler = { h in
       let d = h.availableData
-      lock.withLock { if outData.count < 16_000 { outData.append(d) } }
+      if d.isEmpty { h.readabilityHandler = nil }
+      lock.withLock { if d.isEmpty { open -= 1 } else if outData.count < 16_000 { outData.append(d) } }
     }
     err.fileHandleForReading.readabilityHandler = { h in
       let d = h.availableData
-      lock.withLock { if errData.count < 16_000 { errData.append(d) } }
+      if d.isEmpty { h.readabilityHandler = nil }
+      lock.withLock { if d.isEmpty { open -= 1 } else if errData.count < 16_000 { errData.append(d) } }
     }
     do { try p.run() } catch {
       return Result(output: "", errors: "Couldn't run the script: \(error.localizedDescription)", status: -1)
@@ -1969,12 +2027,12 @@ enum MonitorScript {
       if p.isRunning { kill(p.processIdentifier, SIGKILL) }
     }
     p.waitUntilExit()
+    // The last of its output arrives in a moment. Something the script left running that still holds
+    // the pipes isn't waited for (reading them here would block until it exits, and the monitor with it).
+    let drained = Date().addingTimeInterval(2)
+    while lock.withLock({ open > 0 }), Date() < drained { Thread.sleep(forTimeInterval: 0.01) }
     out.fileHandleForReading.readabilityHandler = nil
     err.fileHandleForReading.readabilityHandler = nil
-    lock.withLock {
-      outData.append(out.fileHandleForReading.availableData)
-      errData.append(err.fileHandleForReading.availableData)
-    }
     func text(_ d: Data) -> String { String(String(decoding: d, as: UTF8.self).prefix(4000)) }
     return lock.withLock { Result(output: text(outData), errors: text(errData), status: p.terminationStatus, timedOut: timedOut, folder: folder) }
   }
