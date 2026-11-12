@@ -166,7 +166,9 @@ final class PlaybackModel: ObservableObject {
     bookmarks = m
   }
 
-  var performDelete: ((ClosedRange<Date>) async -> String?)?
+  var performDelete: ((ClosedRange<Date>, @escaping @MainActor (Double) -> Void) async -> String?)?
+  /// How far a delete of a time range has got (0…1) while it runs.
+  @Published private(set) var deleteProgress: Double?
   var performExclude: ((ExclusionTarget, @escaping @MainActor (Double) -> Void) async -> String?)?
   /// How far along "Exclude & Delete" is (0…1) while it runs.
   @Published private(set) var excludeProgress: Double?
@@ -333,7 +335,19 @@ final class PlaybackModel: ObservableObject {
     withAnimation(.easeOut(duration: 0.25)) { transcriptTime = time }
   }
   /// Lines picked in the transcript card (`Caption.id`s), for ⌘C.
-  @Published var transcriptSelection: Set<String> = []
+  @Published var transcriptSelection: Set<String> = [] {
+    didSet { if transcriptSelection != oldValue { selectTimeOfTranscriptSelection() } }
+  }
+
+  /// Several lines picked in the transcript: the time they span becomes the range picked on the timeline
+  /// (to save as video, or to delete), as if shift-dragged there.
+  private func selectTimeOfTranscriptSelection() {
+    guard !isStandalone, transcriptSelection.count >= 2 else { return }
+    let picked = transcriptLines.filter { transcriptSelection.contains($0.id) }
+    guard picked.count >= 2, let from = picked.map(\.start).min(), let to = picked.map(\.end).max() else { return }
+    let start = withinRecordings(from), end = withinRecordings(to)
+    if start < end { clipRange = start...end }
+  }
 
   /// The transcript card's lines (consecutive lines by the same speaker shown as one).
   var transcriptLines: [Caption] {
@@ -1290,6 +1304,13 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var clipEdges: [(time: TimeInterval, image: CGImage?)] = []
   private var clipEdgesTask: Task<Void, Never>?
 
+  /// What the delete card opens set to: the range picked on the timeline, if there is one; else the
+  /// few minutes before (and `around` seconds after) the frame shown.
+  func rangeToDelete(before: TimeInterval? = nil, around: TimeInterval = 0) -> ClosedRange<Date>? {
+    if let r = clipRange { return Date(timeIntervalSince1970: r.lowerBound)...Date(timeIntervalSince1970: r.upperBound) }
+    return currentTime.map { $0.addingTimeInterval(-(before ?? around))...$0.addingTimeInterval(around) }
+  }
+
   /// `t`, kept between the first and the last recorded frame: a range's ends don't go past the timeline's.
   func withinRecordings(_ t: TimeInterval) -> TimeInterval {
     guard let first = frames.first?.time, let last = frames.last?.time else { return t }
@@ -1728,7 +1749,12 @@ final class PlaybackModel: ObservableObject {
   func delete(_ range: ClosedRange<Date>) async {
     guard let performDelete else { return }
     deleteMessage = "Deleting…"
-    await finishDelete(error: await performDelete(range))
+    deleteProgress = 0
+    let error = await performDelete(range) { [weak self] p in
+      if self?.deleteProgress != nil { self?.deleteProgress = p }
+    }
+    deleteProgress = nil
+    await finishDelete(error: error)
   }
 
   /// After recordings were removed: says what went wrong, or puts the card away and reloads what's left.
@@ -1742,6 +1768,13 @@ final class PlaybackModel: ObservableObject {
     }
     deleteMessage = nil
     deleting = false
+    // (A range picked on the timeline that the delete took, or took part of, is gone with it.)
+    if let clip = clipRange, let gone = pendingDeleteRange,
+      gone.lowerBound.timeIntervalSince1970 <= clip.upperBound, gone.upperBound.timeIntervalSince1970 >= clip.lowerBound
+    {
+      clipRange = nil
+    }
+    if !pendingDeleteStretches.isEmpty { clipRange = nil }  // (an app or site's frames, wherever they were)
     pendingDeleteRange = nil
     pendingDeleteStretches = []
     image = nil
@@ -1909,7 +1942,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   var onVisibilityChange: (Bool) -> Void = { _ in }
   var database: () -> TextDatabase? = { nil }
   /// Deletes a range; returns an error message on failure.
-  var deleteRange: (ClosedRange<Date>) async -> String? = { _ in nil }
+  var deleteRange: (ClosedRange<Date>, @escaping @MainActor (Double) -> Void) async -> String? = { _, _ in nil }
   /// Excludes an app or website and deletes every frame of it, reporting progress (0…1); returns an
   /// error message on failure.
   var excludeAndDelete: (ExclusionTarget, @escaping @MainActor (Double) -> Void) async -> String? = { _, _ in nil }
@@ -1979,7 +2012,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     pendingDeleting = false
     model.deletingOldest = pendingDeletingOldest
     pendingDeletingOldest = false
-    model.pendingDeleteRange = model.currentTime.map { $0.addingTimeInterval(-300)...$0 }
+    model.pendingDeleteRange = model.rangeToDelete(before: 300)
     model.deleting = true
   }
 
@@ -1998,7 +2031,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
     let model = PlaybackModel()
     model.database = database()
-    model.performDelete = { [weak self] range in await self?.deleteRange(range) }
+    model.performDelete = { [weak self] range, progress in await self?.deleteRange(range, progress) }
     model.performExclude = { [weak self] target, progress in await self?.excludeAndDelete(target, progress) }
     model.pausedReason = { [weak self] in self?.indexPausedReason() }
     model.bookmarkCopies = Settings.shared.bookmarkCopies
@@ -2352,7 +2385,7 @@ struct PlaybackView: View {
             }
             .disabled(model.database == nil)
             CircleButton(symbol: "trash", help: "Delete recordings…") {
-              model.pendingDeleteRange = model.currentTime.map { $0.addingTimeInterval(-300)...$0.addingTimeInterval(300) }
+              model.pendingDeleteRange = model.rangeToDelete(around: 300)
               model.deleting = true
             }
             .disabled(model.frames.isEmpty || model.bookmarks != nil)
@@ -2408,7 +2441,8 @@ struct PlaybackView: View {
                   .measuringHeight { hudHeight = $0 }
                   // A range's start and end frames, which can be dragged: in a layer of their own that
                   // reaches above the bar (so a drag there is theirs, not the frame's region selection).
-                  if model.prologue == nil { RangeEdgeHandles(model: model) }
+                  // (While deleting they're drawn over the shade instead.)
+                  if model.prologue == nil, !model.deleting { RangeEdgeHandles(model: model) }
                 }
                   // Opening Playback: the timeline slides up from the bottom edge.
                   .offset(y: timelineEntered ? 0 : hudHeight + 20)
@@ -2431,10 +2465,18 @@ struct PlaybackView: View {
 
       if model.deleting {
         // (Not over the timeline and the range's two labels above it: its ends are dragged there.)
+        // The shade reaches down to the timeline bar (no bright strip of the frame above it), but
+        // the part the labels stand in isn't the shade's to click; the labels are drawn again over it.
         VStack(spacing: 0) {
           Color.black.opacity(0.45)
             .onTapGesture { model.cancelDelete() }
-          Color.clear.frame(height: 196).allowsHitTesting(false)
+          Color.black.opacity(0.45).frame(height: max(0, RangeEdgeHandles.height - hudHeight + 8)).allowsHitTesting(false)
+          Color.clear.frame(height: hudHeight).allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
+        VStack(spacing: 0) {
+          Spacer(minLength: 0)
+          RangeEdgeHandles(model: model)
         }
         .ignoresSafeArea()
         DeleteRangeCard(model: model)
@@ -4041,12 +4083,13 @@ private struct DeleteRangeCard: View {
         }
       }
 
-      if let msg = model.deleteMessage {
+      if let msg = model.deleteMessage, model.deleteProgress == nil {
         Text(msg).font(.callout).foregroundStyle(msg == "Deleting…" ? Color.secondary : Color.orange)
       }
 
       HStack {
-        Text((count == 1 ? "1 frame" : "\(count) frames") + (count > 0 ? " · about \(formatBytes(bytes))" : ""))
+        Text(model.deleteProgress.map { "Deleting… \(Int(($0 * 100).rounded()))%" }
+             ?? (count == 1 ? "1 frame" : "\(count) frames") + (count > 0 ? " · about \(formatBytes(bytes))" : ""))
           .foregroundStyle(.secondary).monospacedDigit()
           .help("Estimated video size; the actual space freed can differ a little")
         Spacer()
@@ -4079,6 +4122,15 @@ private struct DeleteRangeCard: View {
     }
     .padding(22)
     .frame(width: 560)
+    // How far the delete has got: under the buttons, in the card's bottom margin (nothing moves for it).
+    .overlay(alignment: .bottom) {
+      if let p = model.deleteProgress {
+        ProgressView(value: p)
+          .progressViewStyle(.linear)
+          .padding(.horizontal, 22).padding(.bottom, 7)
+          .accessibilityLabel("Deleting recordings")
+      }
+    }
     .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.13)))
     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.1)))
     .onAppear {

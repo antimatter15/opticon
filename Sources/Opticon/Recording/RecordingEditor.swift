@@ -118,22 +118,29 @@ enum RecordingEditor {
 
   /// Removes every frame captured in `range` from disk and from the text index.
   /// Segments entirely inside the range are deleted; others are re-encoded without those frames.
-  static func deleteRange(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?) throws -> DeleteResult {
-    try SegmentRewrites.withLock { try deleteRangeLocked(range, folder: folder, db: db) }
+  /// `progress` is told how far along it is (0…1) as each video is done.
+  static func deleteRange(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?,
+                          progress: (Double) -> Void = { _ in }) throws -> DeleteResult {
+    try SegmentRewrites.withLock { try deleteRangeLocked(range, folder: folder, db: db, progress: progress) }
   }
 
-  private static func deleteRangeLocked(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?) throws -> DeleteResult {
+  private static func deleteRangeLocked(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?,
+                                        progress: (Double) -> Void) throws -> DeleteResult {
     var result = DeleteResult()
     let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
     db?.deleteCaptions(from: lo, to: hi)
     db?.deleteAppSwitches(from: lo, to: hi)
     AudioArchive.delete(from: lo, to: hi, in: folder)
     let fm = FileManager.default
-    for seg in RecordingsLibrary.loadSegments(in: folder, db: db) {
-      guard seg.end.timeIntervalSince1970 >= lo, seg.start.timeIntervalSince1970 <= hi else { continue }
+    // The videos that lose frames (known first, so progress can be told as each is done).
+    let affected = RecordingsLibrary.loadSegments(in: folder, db: db).filter { seg in
+      seg.end.timeIntervalSince1970 >= lo && seg.start.timeIntervalSince1970 <= hi
+        && seg.frameTimes.contains { $0 >= lo && $0 <= hi }
+    }
+    for (n, seg) in affected.enumerated() {
+      defer { progress(Double(n + 1) / Double(affected.count)) }
       let keep = seg.frameTimes.indices.filter { seg.frameTimes[$0] < lo || seg.frameTimes[$0] > hi }
       let removed = seg.frameTimes.count - keep.count
-      guard removed > 0 else { continue }
       let rel = relativePath(seg.url, in: folder)
 
       if keep.isEmpty {

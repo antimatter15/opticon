@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // Clicking "Claude Code answered" opens Playback, where the answer is.
     AgentRunner.shared.openPlayback = { [weak self] in self?.playback.show() }
     AgentRunner.shared.openMonitor = { [weak self] task in self?.playback.show(monitor: task) }
-    playback.deleteRange = { [weak self] range in await self?.deleteRecordings(range) }
+    playback.deleteRange = { [weak self] range, progress in await self?.deleteRecordings(range, progress: progress) }
     playback.excludeAndDelete = { [weak self] target, progress in await self?.excludeAndDelete(target, progress: progress) }
     playback.indexPausedReason = { [weak self] in
       guard let self else { return nil }
@@ -369,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   }
 
   /// Deletes recordings in `range` from disk and the index. Returns an error message on failure.
-  func deleteRecordings(_ range: ClosedRange<Date>) async -> String? {
+  func deleteRecordings(_ range: ClosedRange<Date>, progress: @escaping @MainActor (Double) -> Void = { _ in }) async -> String? {
     // The segment being written may overlap; close it so it can be edited.
     await controller.recorder.finishSegment()
     // The newest frame kept in memory (for opening Playback quickly) may be among those deleted.
@@ -385,7 +385,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         db?.purgeDeleted()
       }
       do {
-        let r = try RecordingEditor.deleteRange(range, folder: folder, db: db)
+        let r = try RecordingEditor.deleteRange(range, folder: folder, db: db) { p in
+          Task { @MainActor in progress(p) }
+        }
         NSLog("Opticon: deleted \(r.framesDeleted) frames (\(r.segmentsDeleted) segments removed, \(r.segmentsTrimmed) trimmed)")
         return nil
       } catch {
