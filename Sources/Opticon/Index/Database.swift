@@ -878,21 +878,26 @@ final class TextDatabase: @unchecked Sendable {
   /// Intervals when all words of the query were on screen at once. The rarest word is looked up first:
   /// once it has narrowed things to a few places, the other words are only checked there (so a long
   /// query costs about what its rarest word does, not a full lookup for each "to" and "the").
-  private func textIntervals(_ allTerms: [String], cancelled: () -> Bool = { false }) -> [MatchInterval] {
+  /// `since`: only in segments from this one on (the recent ones: a first, quick look), else everywhere.
+  private func textIntervals(_ allTerms: [String], since: Int64? = nil, cancelled: () -> Bool = { false }) -> [MatchInterval] {
     var seen = Set<String>()
     let unique = allTerms.filter { seen.insert($0).inserted }  // ("to be or not to be": each word once)
+    let plan = Self.plan(unique)
     // How many lines have each word, counted only up to a cap (it's the order that matters).
-    let terms = unique.count < 2 ? unique : unique.map { term -> (String, Int64) in
+    let words = plan.words.count < 2 ? plan.words : plan.words.map { term -> (String, Int64) in
       (term, queryOne("SELECT count(*) FROM (SELECT 1 FROM lines_fts WHERE lines_fts MATCH ? LIMIT ?)",
                       ["\"\(term)\"*", Self.rarityCap]) { int64($0, 0) } ?? 0)
     }.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.count > $1.0.count }.map(\.0)
+    // What's looked up: the lines where the query's words gather (if it has small words), then each word.
+    let lookups: [(match: String, word: String?)] = (plan.gathered.map { [($0, nil)] } ?? [])
+      + words.map { ("\"\($0)\"*", $0) }  // (terms are letters and digits only)
     var result: [MatchInterval]?
-    for (n, term) in terms.enumerated() {
+    for (n, lookup) in lookups.enumerated() {
       if cancelled() { return [] }
-      if let current = result, current.count <= Self.narrowLimit {
-        return narrowed(current, to: Array(terms[n...]), cancelled: cancelled)
+      if let current = result, current.count <= Self.narrowLimit, lookup.word != nil {
+        return narrowed(current, to: lookups[n...].compactMap(\.word), cancelled: cancelled)
       }
-      let match = "\"\(term)\"*"  // (terms are letters and digits only)
+      let match = lookup.match
       // Every time the word was on screen, oldest first, across the whole history (a common word is on
       // hundreds of thousands of lines: none are left out, however old). Merged as they're read into one
       // stretch per time it was on screen, however many lines had it: that keeps what's held small, and
@@ -900,11 +905,16 @@ final class TextDatabase: @unchecked Sendable {
       // tens of gigabytes of them).
       var merging = Coalescer()
       var read = 0
-      forEach("""
+      // (The recent segments' spans are read by segment, a few thousand each, not by matching line.)
+      forEach(since == nil ? """
         SELECT start, end, segment_id, line_id FROM line_spans
         WHERE line_id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)
         ORDER BY start
-        """, [match]) { st in
+        """ : """
+        SELECT start, end, segment_id, line_id FROM line_spans INDEXED BY spans_seg
+        WHERE line_id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?) AND segment_id >= ?
+        ORDER BY start
+        """, since.map { [match, $0] } ?? [match]) { st in
         merging.add(MatchInterval(start: double(st, 0), end: double(st, 1), segmentID: int64(st, 2), lineIDs: [int64(st, 3)]))
         read += 1
         return read % 8192 != 0 || !cancelled()
@@ -920,6 +930,33 @@ final class TextDatabase: @unchecked Sendable {
       if result!.isEmpty { return [] }
     }
     return result ?? []
+  }
+
+  /// How a query's words are looked for in the text on screen. Small words ("to", "is", "the":
+  /// `MatchWords.small`) are on every screen, so a frame that merely has each of them somewhere isn't a
+  /// match:
+  /// - none of them, or a query of one word: every word on screen at once, anywhere (`words`);
+  /// - one small word among others ("the invoice"): it's left out;
+  /// - several: besides the other words, some line must have most of the query's words close together
+  ///   (`gathered`: an index query for such lines; three of "to be or not", in any order, with a word or
+  ///   two between), so the phrase is found and not every screenful of prose.
+  static func plan(_ unique: [String]) -> (gathered: String?, words: [String]) {
+    let small = unique.count > 1 ? unique.filter(MatchWords.small.contains) : []
+    guard !small.isEmpty else { return (nil, unique) }
+    let others = unique.filter { !MatchWords.small.contains($0) }
+    guard small.count > 1 else { return (nil, others) }
+    // (At most 8 words: the ways of choosing most of them multiply.)
+    let among = Array(unique.prefix(8))
+    let need = max(2, Int((Double(among.count) * 0.6).rounded(.up)))
+    func combinations(_ from: ArraySlice<String>, _ k: Int) -> [[String]] {
+      if k == 0 { return [[]] }
+      guard let first = from.first, from.count >= k else { return [] }
+      return combinations(from.dropFirst(), k - 1).map { [first] + $0 } + combinations(from.dropFirst(), k)
+    }
+    let near = combinations(among[...], need).map { words in
+      "NEAR(" + words.map { MatchWords.small.contains($0) ? "\"\($0)\"" : "\"\($0)\"*" }.joined(separator: " ") + ", \(among.count + 2))"
+    }
+    return (near.joined(separator: " OR "), others)
   }
 
   /// Fewer places than this: the remaining words are checked there, not looked up across the history.
@@ -1072,17 +1109,48 @@ final class TextDatabase: @unchecked Sendable {
   /// Full-text search over screen text and app/window/URL: results, newest first (one per stretch of
   /// time the match was on screen), and when it was on screen, for the timeline. One pass over the index.
   /// `cancelled`: asked now and then; once true the search is given up (and returns nothing).
-  func searchAll(_ raw: String, limit: Int = 300, cancelled: @escaping () -> Bool = { false })
+  /// `early`: given what the most recent recordings alone turn up, as soon as that's known (a fraction
+  /// of the time the whole history takes for a common word), when there's older history still to read;
+  /// what's returned in the end replaces it.
+  func searchAll(_ raw: String, limit: Int = 300, cancelled: @escaping () -> Bool = { false },
+                 early: (((hits: [SearchHit], ranges: [ClosedRange<TimeInterval>])) -> Void)? = nil)
     -> (hits: [SearchHit], ranges: [ClosedRange<TimeInterval>])
   {
-    if let reader { return reader.searchAll(raw, limit: limit, cancelled: cancelled) }
+    if let reader { return reader.searchAll(raw, limit: limit, cancelled: cancelled, early: early) }
     let terms = Self.queryTerms(raw)
     guard let match = Self.ftsQuery(raw) else { return ([], []) }
     let urlPart = Self.urlPart(raw)
     return queue.sync {
       // (A search waiting behind another may already be out of date: one keystroke later.)
       if cancelled() { return ([], []) }
-      let textIntervals = textIntervals(terms, cancelled: cancelled)
+      if let early, let since = recentSegmentsFloor() {
+        let recent = searchLocked(terms: terms, match: match, urlPart: urlPart, limit: limit, since: since, cancelled: cancelled)
+        if cancelled() { return ([], []) }
+        early(recent)
+      }
+      return searchLocked(terms: terms, match: match, urlPart: urlPart, limit: limit, since: nil, cancelled: cancelled)
+    }
+  }
+
+  /// How many of the newest segments the first, quick look of a search covers.
+  nonisolated(unsafe) static var recentSegments = 150
+
+  /// The oldest of the `recentSegments` newest segments, if there are older ones still (else nil: a
+  /// quick look would be the whole search).
+  private func recentSegmentsFloor() -> Int64? {
+    guard let floor = (queryOne("SELECT id FROM segments ORDER BY id DESC LIMIT 1 OFFSET ?", [Self.recentSegments - 1]) { int64($0, 0) }),
+      (queryOne("SELECT 1 FROM segments WHERE id < ? LIMIT 1", [floor]) { int64($0, 0) }) != nil
+    else { return nil }
+    return floor
+  }
+
+  private func searchLocked(terms: [String], match: String, urlPart: String?, limit: Int, since: Int64?, cancelled: () -> Bool)
+    -> (hits: [SearchHit], ranges: [ClosedRange<TimeInterval>])
+  {
+    do {
+      // (A search waiting behind another may already be out of date: one keystroke later.)
+      if cancelled() { return ([], []) }
+      let textIntervals = textIntervals(terms, since: since, cancelled: cancelled)
       if cancelled() { return ([], []) }
       // Every frame of a matching app, window or page, oldest first, across the whole history (an app's
       // name matches every frame of it). Frames a few seconds apart are merged as they're read.
@@ -1092,8 +1160,9 @@ final class TextDatabase: @unchecked Sendable {
         SELECT f.time, f.segment_id FROM frames f
         WHERE f.context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?
                                UNION SELECT id FROM contexts WHERE url LIKE ? ESCAPE '\\')
+          AND f.segment_id >= ?
         ORDER BY f.time
-        """, [match, urlPart.map(Self.likePattern)]) { st in
+        """, [match, urlPart.map(Self.likePattern), since ?? 0]) { st in
         let t = double(st, 0)
         if let n = ctxFrames.indices.last, t - ctxFrames[n].end <= Self.rangeGap {
           ctxFrames[n].end = t
@@ -1208,22 +1277,13 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Wraps each word that starts with a query term in [brackets] for the UI to highlight.
   static func mark(_ text: String, terms: [String]) -> String {
-    var out = ""
-    var word = ""
-    func flush() {
-      guard !word.isEmpty else { return }
-      let lower = word.lowercased()
-      out += terms.contains(where: { lower.hasPrefix($0) }) ? "[\(word)]" : word
-      word = ""
+    // (The words the yellow boxes on the frame would pick: not "together" for "to", nor a stray "not".)
+    var out = "", at = text.startIndex
+    for r in MatchWords.ranges(in: text, terms: terms, near: MatchWords.near(for: [text], terms: terms)) {
+      out += text[at..<r.lowerBound] + "[" + text[r] + "]"
+      at = r.upperBound
     }
-    for ch in text {
-      if ch.isLetter || ch.isNumber { word.append(ch) } else {
-        flush()
-        out.append(ch)
-      }
-    }
-    flush()
-    return out
+    return out + text[at...]
   }
 
   /// Whether a frame's text still needs a full-quality read: not read yet (`ocr_state` 0), or read fast on
@@ -1752,7 +1812,8 @@ final class TextDatabase: @unchecked Sendable {
     }
     if present == terms.count { score += 4 }
     if terms.count > 1, words.joined(separator: " ").contains(terms.joined(separator: " ")) { score += 4 }
-    return score
+    // Where the query's words gather (most of a phrase, close together) beats a line with one of them.
+    return score + 3 * MatchWords.gathered(in: line, terms: terms)
   }
 
   /// A result's preview: the best-matching line, joined with the lines that continue it on screen
@@ -1807,17 +1868,10 @@ final class TextDatabase: @unchecked Sendable {
   /// A long line starts a little before its first match (with "…"), so the match is visible in a
   /// one-line preview; short ones are left alone.
   static func window(_ text: String, around terms: [String], lead: Int = 30, maxLength: Int = 160) -> String {
-    let lower = text.lowercased()
-    guard let first = terms.compactMap({ t -> String.Index? in
-      // The start of a word beginning with the term.
-      var from = lower.startIndex
-      while let r = lower.range(of: t, range: from..<lower.endIndex) {
-        if r.lowerBound == lower.startIndex || !lower[lower.index(before: r.lowerBound)].isLetter { return r.lowerBound }
-        from = r.upperBound
-      }
-      return nil
-    }).min() else { return text }
-    let offset = lower.distance(from: lower.startIndex, to: first)
+    // (The first word that would be marked.)
+    guard let first = MatchWords.ranges(in: text, terms: terms, near: MatchWords.near(for: [text], terms: terms)).first?.lowerBound
+    else { return text }
+    let offset = text.distance(from: text.startIndex, to: first)
     guard offset > lead else { return String(text.prefix(maxLength)) }
     // Start at a word boundary a little before the match.
     var start = text.index(text.startIndex, offsetBy: offset - lead)
@@ -1825,11 +1879,15 @@ final class TextDatabase: @unchecked Sendable {
     return "…" + String(text[start...].prefix(maxLength))
   }
 
-  /// Turns user input into an FTS5 query: every word must appear, each as a prefix match.
+  /// Turns user input into an FTS5 query (for window titles, addresses and speech): every word must appear,
+  /// each as a prefix match.
   static func ftsQuery(_ raw: String) -> String? {
     let words = queryTerms(raw)
     guard !words.isEmpty else { return nil }
-    return words.map { "\"\($0)\"*" }.joined(separator: " ")  // (letters and digits only: nothing to escape)
+    // (Letters and digits only: nothing to escape. Among other words a small one is that very word,
+    // not the start of one: "to" isn't "today".)
+    let several = Set(words).count > 1
+    return words.map { several && MatchWords.small.contains($0) ? "\"\($0)\"" : "\"\($0)\"*" }.joined(separator: " ")
   }
 
   /// What to look for anywhere inside a page's address, when the query is one unbroken piece

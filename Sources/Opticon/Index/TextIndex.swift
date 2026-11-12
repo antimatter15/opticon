@@ -705,20 +705,18 @@ extension AVAssetImageGenerator {
 enum HighlightLocator {
   /// `lines` are the frame's stored line boxes; returns normalized top-left rects.
   static func locate(in image: CGImage, lines: [TextDatabase.TextBox], terms: [String]) -> [CGRect] {
-    let candidates = lines.filter { b in
-      let lower = b.text.lowercased()
-      return terms.contains { lower.contains($0) }
-    }
+    let near = MatchWords.near(for: lines.map(\.text), terms: terms)
+    let candidates = lines.filter { !MatchWords.ranges(in: $0.text, terms: terms, near: near).isEmpty }
     var out: [CGRect] = []
     for line in candidates.prefix(24) {
       // Pad the line a little so edge characters aren't clipped, staying inside the image.
       let padded = TileOCREngine.clampToUnit(line.rect.insetBy(dx: -0.01, dy: -line.rect.height * 0.6))
-      let found = (try? words(in: image, region: padded, terms: terms)) ?? []
+      let found = (try? words(in: image, region: padded, terms: terms, near: near)) ?? []
       // Fall back to the estimate if Vision reads the line differently this time.
-      out += found.isEmpty ? PlaybackModel.matchRects([line], terms: terms) : found
+      out += found.isEmpty ? PlaybackModel.matchRects([line], terms: terms, near: near) : found
     }
     // The rest keep their estimates (they'd vanish otherwise, once these replace the rough boxes).
-    out += PlaybackModel.matchRects(Array(candidates.dropFirst(24)), terms: terms)
+    out += PlaybackModel.matchRects(Array(candidates.dropFirst(24)), terms: terms, near: near)
     return out
   }
 
@@ -728,39 +726,111 @@ enum HighlightLocator {
     (try? words(in: image, region: CGRect(x: 0, y: 0, width: 1, height: 1), terms: terms)) ?? []
   }
 
-  private static func words(in image: CGImage, region: CGRect, terms: [String]) throws -> [CGRect] {
+  /// `near` nil: decided from what's read here (see `MatchWords.near`).
+  private static func words(in image: CGImage, region: CGRect, terms: [String], near: Int? = nil) throws -> [CGRect] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
     let roi = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
     request.regionOfInterest = roi
     try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    let read = (request.results ?? []).compactMap { $0.topCandidates(1).first }
+    let near = near ?? MatchWords.near(for: read.map(\.string), terms: terms)
     var out: [CGRect] = []
-    for obs in request.results ?? [] {
-      guard let c = obs.topCandidates(1).first else { continue }
-      let s = c.string
-      let lower = s.lowercased()
-      for term in terms {
-        var from = lower.startIndex
-        while let r = lower.range(of: term, range: from..<lower.endIndex) {
-          // Extend to the end of the word (search matches prefixes).
-          var end = r.upperBound
-          while end < lower.endIndex, lower[end].isLetter || lower[end].isNumber { end = lower.index(after: end) }
-          // Same offsets in the original string (lowercasing can change length in rare scripts).
-          if let lo = s.index(s.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: r.lowerBound), limitedBy: s.endIndex),
-            let hi = s.index(s.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: end), limitedBy: s.endIndex),
-            let box = try? c.boundingBox(for: lo..<hi)?.boundingBox
-          {
-            // Relative to the region of interest, bottom-left origin → full image, top-left.
-            let full = CGRect(x: roi.minX + box.minX * roi.width, y: roi.minY + box.minY * roi.height,
-                              width: box.width * roi.width, height: box.height * roi.height)
-            out.append(CGRect(x: full.minX, y: 1 - full.maxY, width: full.width, height: full.height))
-          }
-          from = end
-        }
+    for c in read {
+      for range in MatchWords.ranges(in: c.string, terms: terms, near: near) {
+        guard let box = try? c.boundingBox(for: range)?.boundingBox else { continue }
+        // Relative to the region of interest, bottom-left origin → full image, top-left.
+        let full = CGRect(x: roi.minX + box.minX * roi.width, y: roi.minY + box.minY * roi.height,
+                          width: box.width * roi.width, height: box.height * roi.height)
+        out.append(CGRect(x: full.minX, y: 1 - full.maxY, width: full.width, height: full.height))
       }
     }
     return out
+  }
+}
+
+/// Which words of a line of text a search's words pick out, for the yellow boxes on a frame.
+enum MatchWords {
+  /// Words that are everywhere on a page and say nothing alone (short "nob" or "api" isn't one): see `ranges`.
+  static let small: Set<String> = [
+    "a", "an", "the", "to", "of", "in", "on", "at", "by", "as", "is", "it", "be", "or", "and", "not", "no", "for", "but",
+    "if", "so", "do", "we", "he", "she", "me", "my", "us", "am", "are", "was", "has", "had", "his", "her", "its", "our",
+    "you", "all", "any", "can", "did", "get", "him", "how", "may", "new", "now", "one", "out", "see", "two", "who", "up",
+    "that", "this", "with", "from", "have", "what", "when", "will", "your", "they", "them", "then", "than", "been", "were",
+  ]
+
+  /// The words of `text` to mark (each whole word, as a range of `text`). A word matches a query word
+  /// that it starts with, as in the index ("or" finds "order", not "for" or "Color").
+  ///
+  /// In a query of several words the small ones (`small`) are held to more, since every "the" and "to" on a page
+  /// says nothing: a small word must be that very word (not "today" for "to"), and with `near` it's only marked where at least that many different
+  /// words of the query are close by, itself included (the phrase, or most of it, in whatever order and
+  /// with a word or two between). `near` 0: wherever it is.
+  static func ranges(in text: String, terms: [String], near: Int) -> [Range<String.Index>] {
+    let words = words(of: text, terms: terms)
+    let close = closeBy(words, terms: terms)
+    return words.indices.compactMap { n in
+      let marked = words[n].terms.contains { p in !isSmall(p, of: terms) || near <= 1 || close[n] >= near }
+      return marked ? words[n].range : nil
+    }
+  }
+
+  /// The `near` to mark these lines with: two thirds of the most of the query's words found close
+  /// together anywhere in them (so the phrase itself is marked where it's there, and not every pair of
+  /// its words elsewhere). 0 if its small words are never near another: then every match is marked, so
+  /// something always is.
+  static func near(for texts: [String], terms: [String]) -> Int {
+    var most = 0
+    for text in texts {
+      let words = words(of: text, terms: terms)
+      for (n, count) in closeBy(words, terms: terms).enumerated()
+      where words[n].terms.contains(where: { isSmall($0, of: terms) }) { most = max(most, count) }
+    }
+    return most < 2 ? 0 : max(2, (most * 2 + 2) / 3)
+  }
+
+  /// The most different query words found close together in `text` (0 if none of them is there).
+  static func gathered(in text: String, terms: [String]) -> Int {
+    closeBy(words(of: text, terms: terms), terms: terms).max() ?? 0
+  }
+
+  private static func isSmall(_ p: Int, of terms: [String]) -> Bool {
+    small.contains(terms[p]) && Set(terms).count > 1
+  }
+
+  /// The words, and which of the query's words (by place in it) each one matches.
+  private static func words(of text: String, terms: [String]) -> [(range: Range<String.Index>, terms: [Int])] {
+    let wanted = terms.map(folded)
+    var out: [(range: Range<String.Index>, terms: [Int])] = []
+    var i = text.startIndex
+    while i < text.endIndex {
+      guard text[i].isLetter || text[i].isNumber else { i = text.index(after: i); continue }
+      var end = i
+      while end < text.endIndex, text[end].isLetter || text[end].isNumber { end = text.index(after: end) }
+      let word = folded(String(text[i..<end]))
+      out.append((i..<end, wanted.indices.filter { p in
+        isSmall(p, of: terms) ? word == wanted[p] : word.hasPrefix(wanted[p])
+      }))
+      i = end
+    }
+    return out
+  }
+
+  /// For each word: how many different words of the query are within reach of it in the line (as many
+  /// words either side as the query has different words, and one more), itself included.
+  private static func closeBy(_ words: [(range: Range<String.Index>, terms: [Int])], terms: [String]) -> [Int] {
+    let reach = Set(terms).count + 1
+    return words.indices.map { n in
+      guard !words[n].terms.isEmpty else { return 0 }
+      var found = Set<String>()
+      for m in max(0, n - reach)...min(words.count - 1, n + reach) { for p in words[m].terms { found.insert(terms[p]) } }
+      return found.count
+    }
+  }
+
+  private static func folded(_ s: String) -> String {
+    s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
   }
 }
 

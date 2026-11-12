@@ -945,6 +945,110 @@ final class IdleCompactionTests: XCTestCase {
                    [true, true, true, false, true, false])
   }
 
+  /// A search first reports what the most recent recordings turn up (quick, however long the history),
+  /// then returns the whole answer; with no older history there's nothing to report early.
+  func testASearchReportsRecentResultsEarly() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-early-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let kept = TextDatabase.recentSegments
+    defer { TextDatabase.recentSegments = kept }
+    TextDatabase.recentSegments = 2
+    func segment(_ n: Int) throws {
+      let start = 1000 + Double(n) * 1000
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-06/seg-\(n).mp4", segmentStart: start, index: 0, time: start,
+                                            context: AppContext(app: n == 0 ? "Marmalade" : "Safari", bundleID: "x", window: "Page \(n)", url: nil)))
+      db.setText(frameID: id, boxes: [.init(text: "quince jam recipe \(n)", rect: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.05))])
+    }
+    try segment(0)
+    try segment(1)
+    var early: [[String?]] = []
+    // Two segments, both recent: one pass.
+    XCTAssertEqual(db.searchAll("quince jam", early: { early.append($0.hits.map(\.window)) }).hits.count, 2)
+    XCTAssertTrue(early.isEmpty)
+    for n in 2..<5 { try segment(n) }
+    let all = db.searchAll("quince jam", early: { early.append($0.hits.map(\.window)) })
+    XCTAssertEqual(early, [["Page 4", "Page 3"]], "the two newest segments, first")
+    XCTAssertEqual(all.hits.map(\.window), ["Page 4", "Page 3", "Page 2", "Page 1", "Page 0"])
+    XCTAssertEqual(all.ranges.count, 5)
+    // An app's name, only in the oldest segment: nothing early, found in the end.
+    early = []
+    XCTAssertEqual(db.searchAll("marmalade", early: { early.append($0.hits.map(\.window)) }).hits.map(\.window), ["Page 0"])
+    XCTAssertEqual(early, [[]])
+    // Without `early` (other callers), one pass over everything.
+    XCTAssertEqual(db.searchAll("quince").hits.count, 5)
+    // Given up before the whole answer: nothing more is reported.
+    var reported = 0
+    XCTAssertTrue(db.searchAll("quince", cancelled: { reported > 0 }, early: { _ in reported += 1 }).hits.isEmpty)
+    XCTAssertEqual(reported, 1)
+  }
+
+  /// The yellow boxes: words that start with a query word (not ones that merely contain it); in a
+  /// query of several words, a small one only as that very word, and where many of the query's words
+  /// are close together (the phrase, or most of it: not every pair of its words).
+  func testOnlyTellingWordsAreMarked() {
+    func marked(_ lines: [String], _ query: String) -> [String] {
+      let terms = TextDatabase.queryTerms(query), near = MatchWords.near(for: lines, terms: terms)
+      return lines.flatMap { text in MatchWords.ranges(in: text, terms: terms, near: near).map { String(text[$0]) } }
+    }
+    // The start of a word, whole word marked; never the middle of one.
+    XCTAssertEqual(marked(["Color for the order of Weber or Tambor"], "or"), ["order", "or"])
+    XCTAssertEqual(marked(["Café NOBLER"], "cafe nob"), ["Café", "NOBLER"])
+    XCTAssertEqual(marked(["to the top, together"], "to"), ["to", "top", "together"], "one word alone: every match")
+    // "to be or not to be": where the phrase is (or most of it, in any order, a word or two between),
+    // not the pairs of its words elsewhere, nor words that only start like them.
+    let page = ["To be, or perhaps not to be, that is the question:", "he wants to be better and today notes to become", "whether or not it is to be"]
+    XCTAssertEqual(marked(page, "to be or not to be"), ["To", "be", "or", "not", "to", "be", "or", "not", "to", "be"])
+    // Only pairs anywhere: the pairs.
+    XCTAssertEqual(marked(["he wants to be better", "notes or other things, today"], "to be or not to be"), ["to", "be"])
+    // The small words never near each other: every one of them (something is always marked), but as words.
+    XCTAssertEqual(marked(["the board of directors and the committee of members are", "there is a vote on Tokyo and this"], "is to the"), ["the", "the", "is"])
+    // Longer words wherever they are; small ones where the query's words gather.
+    let line = "to be or not to be that is the question"
+    XCTAssertEqual(marked(["a question for the board", "that is the question to ask"], line), ["question", "that", "is", "the", "question", "to"])
+    // A small word is only itself, even the last one typed; a longer one may be half typed.
+    XCTAssertEqual(marked(["to be or nothing"], "to be or no"), ["to", "be", "or"])
+    XCTAssertEqual(marked(["to be or nothing"], "to be or noth"), ["to", "be", "or", "nothing"])
+    XCTAssertEqual(marked(["the API and the apiary"], "the api"), ["the", "API", "the", "apiary"], "a short word that isn't a small one")
+    let boxes = [TextDatabase.TextBox(text: "is it so, to vote with all of them on the board", rect: CGRect(x: 0, y: 0, width: 0.5, height: 0.05))]
+    XCTAssertEqual(PlaybackModel.matchRects(boxes, terms: TextDatabase.queryTerms("is the board")).count, 2, "\"the board\", and not the far-off \"is\"")
+  }
+
+  /// A query with small words ("to be or not to be") finds where they gather on a line, not every
+  /// screen that has each of them somewhere; its results mark only those words.
+  func testSmallWordsMustGather() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-small-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    func frame(_ index: Int, _ lines: [String]) throws {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: index, time: 1000 + Double(index) * 600,
+                                            context: AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Page \(index)", url: nil)))
+      db.setText(frameID: id, boxes: lines.enumerated().map {
+        .init(text: $0.element, rect: CGRect(x: 0.1, y: 0.1 + Double($0.offset) * 0.05, width: 0.5, height: 0.04))
+      })
+    }
+    try frame(0, ["Add a message to the queue", "checks x and y, but not width", "it will be shut", "this or that original"])  // scattered
+    try frame(1, ["Close together wins, not before", "notes to become organized, or better"])                          // only starts of words
+    try frame(2, ["Hamlet: To be, or not to be, that is the question"])
+    try frame(3, ["whether it is to be or perhaps not, he said"])                                                     // most of it, close by
+    try frame(4, ["The invoice", "Total due"])
+    XCTAssertEqual(db.searchAll("to be or not to be").hits.map(\.window), ["Page 3", "Page 2"])
+    XCTAssertEqual(db.searchAll("to be or not to be").hits.last?.snippet, "Hamlet: [To] [be], [or] [not] [to] [be], that is the question")
+    XCTAssertEqual(db.searchAll("to be or not to be that is the question").hits.map(\.window), ["Page 2"])
+    // One small word among others doesn't count; none, as before.
+    XCTAssertEqual(db.searchAll("the invoice total").hits.map(\.window), ["Page 4"])
+    XCTAssertEqual(db.searchAll("invoice total").hits.map(\.window), ["Page 4"])
+    XCTAssertEqual(db.searchAll("to").hits.count, 5, "one word alone: wherever a word starts with it (\"Total\" too)")
+    XCTAssertEqual(TextDatabase.mark("Close together wins, not before the original", terms: ["to", "be", "or", "not"]),
+                   "Close together wins, [not] before the original")
+    XCTAssertEqual(TextDatabase.ftsQuery("to be quest"), "\"to\" \"be\" \"quest\"*")
+    XCTAssertEqual(TextDatabase.plan(["invoice", "total"]).gathered, nil)
+    XCTAssertEqual(TextDatabase.plan(["the", "invoice"]).words, ["invoice"])
+    XCTAssertEqual(TextDatabase.plan(["to", "be"]).gathered, "NEAR(\"to\" \"be\", 4)")
+  }
+
   /// A page's address is found by any part of it, however it is typed: with "www." or another
   /// scheme the recorded one lacks, from the middle of a word, with a trailing slash.
   func testAddressesAreFoundByAnyPart() throws {

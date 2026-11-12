@@ -498,7 +498,13 @@ final class PlaybackModel: ObservableObject {
   /// What was being said around the frame shown: lines overlapping the time since the previous
   /// capture (frames are seconds apart, so a line said in between still shows), newest last.
   var captionsNow: [Caption] {
-    guard let t = currentTime?.timeIntervalSince1970 else { return [] }
+    guard var t = currentTime?.timeIntervalSince1970 else { return [] }
+    // A search result that's something said, just picked: the line that matched. (The frame it's shown
+    // with is the first one captured after it began, which can be seconds later, when the next thing is
+    // already being said.)
+    if let i = selectedHit, hits.indices.contains(i), hits[i].fromCaption, abs(hits[i].time - t) < 0.05 {
+      t = hits[i].start + 0.25
+    }
     // Consecutive lines by one speaker read as one (their name once), as in the transcript.
     return Caption.mergedBySpeaker(Array(dayCaptions.filter { $0.end >= t - 2.5 && $0.start <= t + 0.5 }.suffix(2)))
   }
@@ -805,17 +811,28 @@ final class PlaybackModel: ObservableObject {
       if Task.isCancelled { return }
       // (Given up as soon as the next keystroke replaces it, so searches don't queue up behind each other.)
       let flag = SearchCancellation()
+      // Shows results (keeping the same one selected if it's still there: they can land after ↑/↓ was pressed).
+      let show: @MainActor ([TextDatabase.SearchHit], [ClosedRange<TimeInterval>], Bool) -> Void = { [weak self] h, t, final in
+        guard let self, !flag.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
+        let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
+        self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
+        self.matchRanges = t
+        self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
+        if final { self.searching = false }
+        self.refreshOverlay()
+      }
+      // What the recent recordings turn up is shown at once; the rest of the history follows.
+      let whole = SearchCancellation()  // (set once the whole answer is in: a late early one isn't shown over it)
       let (h, t) = await withTaskCancellationHandler {
-        await Task.detached(priority: .userInitiated) { db.searchAll(q, cancelled: { flag.isCancelled }) }.value
+        await Task.detached(priority: .userInitiated) {
+          db.searchAll(q, cancelled: { flag.isCancelled }, early: { recent in
+            Task { @MainActor in if !whole.isCancelled { show(recent.hits, recent.ranges, false) } }
+          })
+        }.value
       } onCancel: { flag.cancel() }
-      guard let self, !Task.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
-      let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
-      self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
-      self.matchRanges = t
-      // Keep the same result selected if it's still there (results can land after ↑/↓ was pressed).
-      self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
-      self.searching = false
-      self.refreshOverlay()
+      guard !Task.isCancelled else { return }
+      whole.cancel()
+      show(h, t, true)
     }
   }
 
@@ -1115,25 +1132,19 @@ final class PlaybackModel: ObservableObject {
   }
 
   /// Approximates each match's rect inside its OCR line by character position.
-  nonisolated static func matchRects(_ boxes: [TextDatabase.TextBox], terms: [String]) -> [CGRect] {
+  /// (Which words: `MatchWords.ranges`. `near` nil: decided from these lines.)
+  nonisolated static func matchRects(_ boxes: [TextDatabase.TextBox], terms: [String], near: Int? = nil) -> [CGRect] {
+    let near = near ?? MatchWords.near(for: boxes.map(\.text), terms: terms)
     var out: [CGRect] = []
     for b in boxes {
-      let lower = b.text.lowercased()
-      let n = max(1, lower.count)
-      for term in terms {
-        var searchStart = lower.startIndex
-        while let r = lower.range(of: term, range: searchStart..<lower.endIndex) {
-          let start = lower.distance(from: lower.startIndex, to: r.lowerBound)
-          // Extend to the end of the word, since search is by prefix.
-          var end = r.upperBound
-          while end < lower.endIndex, lower[end].isLetter || lower[end].isNumber { end = lower.index(after: end) }
-          let len = lower.distance(from: r.lowerBound, to: end)
-          out.append(CGRect(x: b.rect.minX + b.rect.width * CGFloat(start) / CGFloat(n),
-                            y: b.rect.minY,
-                            width: b.rect.width * CGFloat(len) / CGFloat(n),
-                            height: b.rect.height))
-          searchStart = end
-        }
+      let n = max(1, b.text.count)
+      for r in MatchWords.ranges(in: b.text, terms: terms, near: near) {
+        let start = b.text.distance(from: b.text.startIndex, to: r.lowerBound)
+        let len = b.text.distance(from: r.lowerBound, to: r.upperBound)
+        out.append(CGRect(x: b.rect.minX + b.rect.width * CGFloat(start) / CGFloat(n),
+                          y: b.rect.minY,
+                          width: b.rect.width * CGFloat(len) / CGFloat(n),
+                          height: b.rect.height))
       }
     }
     return out
@@ -3207,13 +3218,13 @@ enum CaptionText {
   /// Words that start with a search term in bold yellow, like the result previews; the rest in `color`.
   static func highlighted(_ text: String, terms: [String], color: Color) -> Text {
     guard !terms.isEmpty else { return Text(text).foregroundColor(color) }
-    var out = Text("")
-    for (i, word) in text.split(separator: " ", omittingEmptySubsequences: false).enumerated() {
-      let w = String(word)
-      let hit = terms.contains { w.lowercased().drop { !$0.isLetter && !$0.isNumber }.hasPrefix($0) }
-      out = out + Text(i == 0 ? "" : " ") + (hit ? Text(w).bold().foregroundColor(.yellow) : Text(w).foregroundColor(color))
+    // (The same words the search marks elsewhere: not "today" for "to", nor every stray "the".)
+    var out = Text(""), at = text.startIndex
+    for r in MatchWords.ranges(in: text, terms: terms, near: MatchWords.near(for: [text], terms: terms)) {
+      out = out + Text(String(text[at..<r.lowerBound])).foregroundColor(color) + Text(String(text[r])).bold().foregroundColor(.yellow)
+      at = r.upperBound
     }
-    return out
+    return out + Text(String(text[at...])).foregroundColor(color)
   }
 }
 
