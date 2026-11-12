@@ -43,6 +43,39 @@ final class CaptionColorTests: XCTestCase {
     XCTAssertEqual(slots, Caption.speakerSlots(lines.reversed(), slots: CaptionText.speakerColors.count), "deterministic")
   }
 
+  /// While a transcript is coming in, people keep the color they have, however the voices' averages
+  /// shift; a new voice gets one nobody in the conversation has; a name keeps its color too.
+  func testColorsStayAsLinesComeIn() {
+    func voice(_ k: Int, _ noise: Float) -> [Float] {
+      SpeakerDiarizer.normalized((0..<128).map { i in (i == k ? 1 : 0.3) + Float((i * 31 + k * 7) % 11) * noise })
+    }
+    let count = CaptionText.speakerColors.count
+    var lines: [Caption] = []
+    var shown: [Int: Int] = [:]
+    var recolored = false
+    for n in 0..<60 {
+      let s = n < 6 ? 1 + n % 2 : 1 + n % 4  // (two people, then two more join)
+      lines.append(Caption(start: Double(n) * 5, end: Double(n) * 5 + Double(1 + n % 5), text: "x",
+                           embedding: voice(s * 9, 0.02 * Float(n % 13)), speaker: s))
+      let fresh = Caption.speakerSlots(lines, slots: count)
+      let kept = Caption.speakerSlots(lines, slots: count, keeping: shown)
+      for (speaker, slot) in shown {
+        XCTAssertEqual(kept[speaker], slot, "speaker \(speaker) at line \(n)")
+        if fresh[speaker] != slot { recolored = true }
+      }
+      XCTAssertEqual(Set(kept.values).count, kept.count, "no two in the conversation alike, line \(n)")
+      shown = kept
+    }
+    XCTAssertEqual(shown.count, 4)
+    XCTAssertTrue(recolored, "(worked out afresh each time, someone would have changed color: what keeping prevents)")
+    // Names: "Priya" keeps slot 2 though most of her lines are now voice 5's (slot 4).
+    let named = [Caption(start: 0, end: 1, text: "a", speaker: 1, speakerName: "Priya", speakerNameSource: .user)]
+      + (1...3).map { Caption(start: Double($0), end: Double($0) + 1, text: "b", speaker: 5, speakerName: "Priya", speakerNameSource: .user) }
+    let names = SpeakerNames(named)
+    XCTAssertEqual(SpeakerColors(slots: [1: 2, 5: 4], captions: named, names: names).byName["Priya"], 4)
+    XCTAssertEqual(SpeakerColors(slots: [1: 2, 5: 4], captions: named, names: names, keeping: ["Priya": 2, "Gone": 1]).byName, ["Priya": 2])
+  }
+
   /// A name colors every line it's on (given or suggested) alike, even across voice numbers: the color
   /// its voice has most often. The microphone stays white.
   func testNamesSetTheColor() {

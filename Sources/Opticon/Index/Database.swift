@@ -28,8 +28,6 @@ final class TextDatabase: @unchecked Sendable {
   private let structure = OSAllocatedUnfairLock(initialState: 0)
   private func structureChanged() { structure.withLock { $0 += 1 } }
 
-  /// Most matching text spans looked at per search term, newest first. (Settable for tests.)
-  nonisolated(unsafe) static var spanLimit = 50_000
 
   /// `frames.ocr_state`. `doneFast`: read with fast recognition on battery; redone at full quality on
   /// power. (0 is not read yet and 2 failed; those are only ever written as numbers in SQL.)
@@ -38,6 +36,8 @@ final class TextDatabase: @unchecked Sendable {
   /// A line seen this long after the previous sighting (at the same place) continues its span.
   /// Covers slower capture intervals and the odd skipped frame.
   static let spanGap: TimeInterval = 25
+  /// Matches closer than this in time are one band on the timeline.
+  static let rangeGap: TimeInterval = 5
   /// Matches closer than this in time are one search result.
   static let resultGap: TimeInterval = 120
 
@@ -893,17 +893,25 @@ final class TextDatabase: @unchecked Sendable {
         return narrowed(current, to: Array(terms[n...]), cancelled: cancelled)
       }
       let match = "\"\(term)\"*"  // (terms are letters and digits only)
-      // The newest matches (a common prefix can match much of the history), oldest first.
-      let found: [MatchInterval] = query("""
+      // Every time the word was on screen, oldest first, across the whole history (a common word is on
+      // hundreds of thousands of lines: none are left out, however old). Merged as they're read into one
+      // stretch per time it was on screen, however many lines had it: that keeps what's held small, and
+      // each further word would otherwise multiply the pairs (a screenful of lines with every word made
+      // tens of gigabytes of them).
+      var merging = Coalescer()
+      var read = 0
+      forEach("""
         SELECT start, end, segment_id, line_id FROM line_spans
         WHERE line_id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)
-        ORDER BY start DESC LIMIT ?
-        """, [match, Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 1), segmentID: int64($0, 2), lineIDs: [int64($0, 3)]) }
-        .reversed()
-      if found.isEmpty { return [] }
-      // One stretch per time the word was on screen, however many lines had it: or each further word
-      // multiplies the pairs (a screenful of lines with every word made tens of gigabytes of them).
-      let spans = Self.coalesce(found)
+        ORDER BY start
+        """, [match]) { st in
+        merging.add(MatchInterval(start: double(st, 0), end: double(st, 1), segmentID: int64(st, 2), lineIDs: [int64(st, 3)]))
+        read += 1
+        return read % 8192 != 0 || !cancelled()
+      }
+      if cancelled() { return [] }
+      let spans = merging.out
+      if spans.isEmpty { return [] }
       guard let current = result else {
         result = spans
         continue
@@ -1016,25 +1024,31 @@ final class TextDatabase: @unchecked Sendable {
     return out
   }
 
-  /// Spans (sorted by start) with those of a segment that overlap merged into one: disjoint within a
-  /// segment, still sorted by start.
-  private static func coalesce(_ spans: [MatchInterval]) -> [MatchInterval] {
-    var out: [MatchInterval] = []
-    var last: [Int64: Int] = [:]  // segment → index in `out` of its latest stretch
-    for iv in spans {
+  /// Spans (given in order of start) with those of a segment that overlap merged into one: disjoint
+  /// within a segment, still in order of start.
+  private struct Coalescer {
+    private(set) var out: [MatchInterval] = []
+    private var last: [Int64: Int] = [:]  // segment → index in `out` of its latest stretch
+
+    mutating func add(_ iv: MatchInterval) {
       if let i = last[iv.segmentID], iv.start <= out[i].end + 0.001 {
         if iv.end > out[i].end {
           out[i].end = iv.end
-          out[i].lineIDs = lines(iv.lineIDs, out[i].lineIDs)  // (the lines on screen latest, first)
+          out[i].lineIDs = TextDatabase.lines(iv.lineIDs, out[i].lineIDs)  // (the lines on screen latest, first)
         } else {
-          out[i].lineIDs = lines(out[i].lineIDs, iv.lineIDs)
+          out[i].lineIDs = TextDatabase.lines(out[i].lineIDs, iv.lineIDs)
         }
       } else {
         last[iv.segmentID] = out.count
         out.append(iv)
       }
     }
-    return out
+  }
+
+  private static func coalesce(_ spans: [MatchInterval]) -> [MatchInterval] {
+    var c = Coalescer()
+    for iv in spans { c.add(iv) }
+    return c.out
   }
 
   /// Merges intervals that are within `gap` of each other.
@@ -1070,13 +1084,26 @@ final class TextDatabase: @unchecked Sendable {
       if cancelled() { return ([], []) }
       let textIntervals = textIntervals(terms, cancelled: cancelled)
       if cancelled() { return ([], []) }
-      let ctxFrames: [MatchInterval] = query("""
+      // Every frame of a matching app, window or page, oldest first, across the whole history (an app's
+      // name matches every frame of it). Frames a few seconds apart are merged as they're read.
+      var ctxFrames: [MatchInterval] = []
+      var read = 0
+      forEach("""
         SELECT f.time, f.segment_id FROM frames f
         WHERE f.context_id IN (SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ?
                                UNION SELECT id FROM contexts WHERE url LIKE ? ESCAPE '\\')
-        ORDER BY f.time DESC LIMIT ?
-        """, [match, urlPart.map(Self.likePattern), Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 0), segmentID: int64($0, 1), lineIDs: []) }
-        .reversed()
+        ORDER BY f.time
+        """, [match, urlPart.map(Self.likePattern)]) { st in
+        let t = double(st, 0)
+        if let n = ctxFrames.indices.last, t - ctxFrames[n].end <= Self.rangeGap {
+          ctxFrames[n].end = t
+          ctxFrames[n].segmentID = int64(st, 1)
+        } else {
+          ctxFrames.append(MatchInterval(start: t, end: t, segmentID: int64(st, 1), lineIDs: []))
+        }
+        read += 1
+        return read % 8192 != 0 || !cancelled()
+      }
 
       if cancelled() { return ([], []) }
       var hits: [SearchHit] = []
@@ -1113,19 +1140,22 @@ final class TextDatabase: @unchecked Sendable {
         hits.append(hit)
       }
       // Something said in the Mac's audio. Lines said close together are one result.
-      let captionLines: [(start: Double, end: Double, text: String)] = query("""
-        SELECT c.start, c.end, c.text FROM captions_fts JOIN captions c ON c.id = captions_fts.rowid
-        WHERE captions_fts MATCH ? ORDER BY c.start DESC LIMIT ?
-        """, [match, Self.spanLimit]) { (double($0, 0), double($0, 1), string($0, 2) ?? "") }
       var captionGroups: [(start: Double, end: Double, text: String)] = []
-      for c in captionLines {  // newest first
+      forEach("""
+        SELECT c.start, c.end, c.text FROM captions_fts JOIN captions c ON c.id = captions_fts.rowid
+        WHERE captions_fts MATCH ? ORDER BY c.start DESC
+        """, [match]) { st in  // newest first
+        let c = (start: double(st, 0), end: double(st, 1), text: string(st, 2) ?? "")
         if var g = captionGroups.last, g.start - c.end <= Self.resultGap {
           g.start = c.start
           g.text = c.text      // the earliest line of the stretch
           captionGroups[captionGroups.count - 1] = g
-        } else {
+        } else if captionGroups.count < limit {
           captionGroups.append(c)
+        } else {
+          return false         // enough results: older ones wouldn't be shown
         }
+        return true
       }
       var captionIntervals: [MatchInterval] = []
       for g in captionGroups.prefix(limit) {
@@ -1159,7 +1189,7 @@ final class TextDatabase: @unchecked Sendable {
         if a.onSearchedSite != b.onSearchedSite { return a.onSearchedSite }
         return a.time > b.time
       }.filter { seen.insert($0.id).inserted }.prefix(limit))
-      let ranges = group(textIntervals + ctxFrames + captionIntervals, gap: 5).map { $0.start...$0.end }
+      let ranges = group(textIntervals + ctxFrames + captionIntervals, gap: Self.rangeGap).map { $0.start...$0.end }
       return (deduped, ranges)
     }
   }
@@ -1923,6 +1953,13 @@ final class TextDatabase: @unchecked Sendable {
     var out: [T] = []
     while sqlite3_step(stmt) == SQLITE_ROW { out.append(row(stmt)) }
     return out
+  }
+
+  /// Each row handed over as it's read, nothing kept; `row` returns false to stop early.
+  private func forEach(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> Bool) {
+    guard let stmt = prepare(sql, args) else { return }
+    defer { finish(stmt) }
+    while sqlite3_step(stmt) == SQLITE_ROW { if !row(stmt) { break } }
   }
 
   private func queryOne<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> T? {

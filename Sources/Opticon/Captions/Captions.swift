@@ -146,7 +146,11 @@ extension Caption {
   /// - the slots are ranked by how close the voice is to a fixed direction for each;
   /// - speakers in the same conversation (lines no more than `maxGap` apart) never share a slot while
   ///   there are enough; those who talk most choose first.
-  static func speakerSlots(_ lines: [Caption], slots: Int) -> [Int: Int] {
+  ///
+  /// `keeping`: the slots speakers were given before, for the same lines and some more (a transcript
+  /// that's still coming in). They keep them: a little more of someone's voice, or a new voice joining,
+  /// shifts every measure above a little, and would otherwise recolor people as they talk.
+  static func speakerSlots(_ lines: [Caption], slots: Int, keeping: [Int: Int] = [:]) -> [Int: Int] {
     let maxGap: TimeInterval = 120
     guard slots > 0 else { return [:] }
     let dims = SpeakerDiarizer.dimensions
@@ -188,8 +192,8 @@ extension Caption {
       last = max(last ?? c.end, c.end)
     }
     close()
-    var out: [Int: Int] = [:]
-    for s in voices.keys.sorted(by: { (talk[$0] ?? 0, $1) > (talk[$1] ?? 0, $0) }) {
+    var out: [Int: Int] = keeping.filter { voices[$0.key] != nil && $0.value < slots }
+    for s in voices.keys.sorted(by: { (talk[$0] ?? 0, $1) > (talk[$1] ?? 0, $0) }) where out[s] == nil {
       let taken = Set((together[s] ?? []).compactMap { out[$0] })
       out[s] = preference[s]!.first { !taken.contains($0) } ?? preference[s]![0]
     }

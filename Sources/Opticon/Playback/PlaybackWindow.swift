@@ -282,7 +282,7 @@ final class PlaybackModel: ObservableObject {
     didSet {
       mergedTranscript = nil
       speakerNames = SpeakerNames(dayCaptions, history: namedVoices)
-      speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames)
+      recolorSpeakers()
     }
   }
   /// Voices named in the two weeks before or after the day shown (condensed): they suggest names on this day too.
@@ -305,7 +305,19 @@ final class PlaybackModel: ObservableObject {
   }
   /// Each speaker's color (a slot in `CaptionText.speakerColors`), from their voice.
   @Published private(set) var speakerSlots: [Int: Int] = [:] {
-    didSet { speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames) }
+    didSet { recolorSpeakers() }
+  }
+
+  /// The day `speakerColors` were worked out for (the start of `captionRange`).
+  private var coloredDay: TimeInterval?
+
+  /// Works the colors out again. While it's still the same day (more lines came in, or a name was given),
+  /// a name that has a color keeps it.
+  private func recolorSpeakers() {
+    let day = captionRange?.lo
+    speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames,
+                                  keeping: day == coloredDay ? speakerColors.byName : [:])
+    coloredDay = day
   }
   /// Colors for the day's lines: by name where they have one (given or suggested), else by voice.
   @Published private(set) var speakerColors = SpeakerColors()
@@ -401,9 +413,11 @@ final class PlaybackModel: ObservableObject {
   func reloadCaptions() {
     guard let db = database, let range = captionRange else { return }
     Task {
+      // (The same day, with more said: everyone keeps the color they have.)
+      let shown = speakerSlots
       let (captions, slots) = await Task.detached(priority: .userInitiated) {
         let captions = db.captions(from: range.lo, to: range.hi)
-        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count))
+        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count, keeping: shown))
       }.value
       guard captionRange?.lo == range.lo else { return }
       dayCaptions = captions
@@ -3116,7 +3130,8 @@ struct SpeakerColors: Equatable {
 
   init() {}
 
-  init(slots: [Int: Int], captions: [Caption], names: SpeakerNames) {
+  /// `keeping`: the colors names already have (see `Caption.speakerSlots`); they don't change with the count.
+  init(slots: [Int: Int], captions: [Caption], names: SpeakerNames, keeping: [String: Int] = [:]) {
     bySpeaker = slots
     var votes: [String: [Int: Int]] = [:]
     for c in captions where c.source == .system {
@@ -3125,6 +3140,7 @@ struct SpeakerColors: Equatable {
       votes[n, default: [:]][slot, default: 0] += 1
     }
     byName = votes.mapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }!.key }
+    for (name, slot) in keeping where byName[name] != nil { byName[name] = slot }
   }
 
   /// White for the microphone (the user); gray for what the Mac played when the speaker isn't known.

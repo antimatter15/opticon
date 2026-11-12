@@ -411,22 +411,30 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(db.search("plan a").count, 1, "a single letter next to a real word is ignored, not required")
   }
 
-  /// A common term can match more spans than the cap; the newest are the ones kept.
-  func testSearchKeepsNewestMatchesPastTheCap() throws {
-    let saved = TextDatabase.spanLimit
-    TextDatabase.spanLimit = 3
-    defer { TextDatabase.spanLimit = saved }
+  /// A common word is found wherever it was on screen, however many places that is (only the newest
+  /// 50,000 used to be read): on its own, and next to a rarer word that's in too many places to check
+  /// one by one.
+  func testCommonWordsAreFoundAcrossTheWholeHistory() throws {
+    let saved = TextDatabase.narrowLimit
+    TextDatabase.narrowLimit = 2
+    defer { TextDatabase.narrowLimit = saved }
     let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
     let seg = "2026-11-05/11-00-00.mp4"
-    // The same word at a new place each time, far apart in time: one span (and one result) each.
-    for i in 0..<6 {
+    // "the" at a new place each time, far apart in time: one span (and one result) each; "deadline"
+    // next to it every other time; Mail in front throughout.
+    for i in 0..<60 {
       let t = 1000 + Double(i) * 1000
-      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 1000, index: i, time: t, context: nil))
-      db.setText(frameID: id, boxes: [.init(text: "deadline", rect: CGRect(x: 0.1, y: 0.1 + Double(i) * 0.1, width: 0.2, height: 0.03))])
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 1000, index: i, time: t,
+                                            context: AppContext(app: "Mail", bundleID: "com.apple.mail", window: nil, url: nil)))
+      var boxes: [TextDatabase.TextBox] = [.init(text: "the \(i)th note", rect: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.03))]
+      if i % 2 == 0 { boxes.append(.init(text: "deadline \(i)", rect: CGRect(x: 0.1, y: 0.5, width: 0.2, height: 0.03))) }
+      db.setText(frameID: id, boxes: boxes)
     }
-    let hits = db.search("deadline")
-    XCTAssertEqual(hits.map(\.time), [6000, 5000, 4000])
-    XCTAssertEqual(db.matchingRanges("deadline").map(\.lowerBound), [4000, 5000, 6000])
+    XCTAssertEqual(db.matchingRanges("the").count, 60)
+    XCTAssertEqual(db.search("the", limit: 100).count, 60)
+    XCTAssertEqual(db.search("the").first?.time, 60000, "newest first")
+    XCTAssertEqual(db.matchingRanges("the deadline").map(\.lowerBound), stride(from: 0, to: 60, by: 2).map { 1000 + Double($0) * 1000 })
+    XCTAssertEqual(db.matchingRanges("mail").count, 60, "every frame of an app, not only the newest")
   }
 
   /// Deleting a segment removes text and contexts only it used, and keeps shared ones.
