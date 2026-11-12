@@ -133,7 +133,9 @@ final class PlaybackModel: ObservableObject {
   @Published var deleting = false {
     didSet { if deleting != oldValue { deleteMessage = nil } }  // an old error doesn't carry over
   }
-  @Published var pendingDeleteRange: ClosedRange<Date>?
+  @Published var pendingDeleteRange: ClosedRange<Date>? {
+    didSet { if pendingDeleteRange != oldValue { loadDeleteEdges() } }
+  }
   /// The stretches "Exclude & Delete" would remove (an app's or website's frames), for the timeline.
   @Published var pendingDeleteStretches: [ClosedRange<TimeInterval>] = []
   /// The delete card opens on "Oldest" (asked for from the menu, when the disk is nearly full).
@@ -1288,10 +1290,32 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var clipEdges: [(time: TimeInterval, image: CGImage?)] = []
   private var clipEdgesTask: Task<Void, Never>?
 
+  /// `t`, kept between the first and the last recorded frame: a range's ends don't go past the timeline's.
+  func withinRecordings(_ t: TimeInterval) -> TimeInterval {
+    guard let first = frames.first?.time, let last = frames.last?.time else { return t }
+    return min(max(t, first), last)
+  }
+
   private func loadClipEdges() {
-    clipEdgesTask?.cancel()
-    guard let r = clipRange else {
-      clipEdges = []
+    loadEdges(of: clipRange, task: \.clipEdgesTask, into: \.clipEdges)
+  }
+
+  /// The same for the range about to be deleted (its ends can be dragged on the timeline too).
+  @Published private(set) var deleteEdges: [(time: TimeInterval, image: CGImage?)] = []
+  private var deleteEdgesTask: Task<Void, Never>?
+
+  private func loadDeleteEdges() {
+    loadEdges(of: pendingDeleteRange.map { $0.lowerBound.timeIntervalSince1970...$0.upperBound.timeIntervalSince1970 },
+              task: \.deleteEdgesTask, into: \.deleteEdges)
+  }
+
+  private typealias RangeEdges = [(time: TimeInterval, image: CGImage?)]
+
+  private func loadEdges(of range: ClosedRange<TimeInterval>?, task: ReferenceWritableKeyPath<PlaybackModel, Task<Void, Never>?>,
+                         into edges: ReferenceWritableKeyPath<PlaybackModel, RangeEdges>) {
+    self[keyPath: task]?.cancel()
+    guard let r = range else {
+      self[keyPath: edges] = []
       return
     }
     // Frames are sorted by time: binary search for the first inside and the first after.
@@ -1303,25 +1327,31 @@ final class PlaybackModel: ObservableObject {
       }
       return lo
     }
-    let a = firstIndex { $0 >= r.lowerBound }, b = firstIndex { $0 > r.upperBound } - 1
-    guard a <= b, frames.indices.contains(a), frames.indices.contains(b) else {
-      clipEdges = []
+    var a = firstIndex { $0 >= r.lowerBound }, b = firstIndex { $0 > r.upperBound } - 1
+    guard !frames.isEmpty else {
+      self[keyPath: edges] = []
       return
+    }
+    // (No frame inside, as while an end is dragged across a gap: the nearest one, so the labels stay to drag.)
+    if a > b {
+      a = min(max(a, 0), frames.count - 1)
+      b = a
     }
     let refs = [frames[a], frames[b]]
     // Times right away; pictures once the range stops changing for a moment (dragging).
-    clipEdges = refs.enumerated().map { i, f in (f.time, clipEdges.indices.contains(i) ? clipEdges[i].image : nil) }
-    clipEdgesTask = Task { [weak self] in
+    let shown = self[keyPath: edges]
+    self[keyPath: edges] = refs.enumerated().map { i, f in (f.time, shown.indices.contains(i) ? shown[i].image : nil) }
+    self[keyPath: task] = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 60_000_000)
       guard let self, !Task.isCancelled else { return }
-      var out: [(time: TimeInterval, image: CGImage?)] = []
+      var out: RangeEdges = []
       for f in refs {
         // (The list can have been replaced, by a delete, since the range was picked.)
         guard self.segments.indices.contains(f.segment) else { return }
         let img = await self.decoder.image(segment: self.segments[f.segment], index: f.index)
         out.append((f.time, img))
       }
-      if !Task.isCancelled { self.clipEdges = out }
+      if !Task.isCancelled { self[keyPath: edges] = out }
     }
   }
   @Published private(set) var exportingClip = false
@@ -2367,14 +2397,19 @@ struct PlaybackView: View {
               .padding(.horizontal, 40)
               .padding(.bottom, model.bookmarks == nil ? hudHeight + 16 : 28)
               if !model.timelineHidden && model.bookmarks == nil {
-                Group {
-                  if model.prologue != nil {
-                    PrologueTimeline(model: model)
-                  } else {
-                    PlaybackHUD(model: model, showCalendar: showCalendar)
+                ZStack(alignment: .bottom) {
+                  Group {
+                    if model.prologue != nil {
+                      PrologueTimeline(model: model)
+                    } else {
+                      PlaybackHUD(model: model, showCalendar: showCalendar)
+                    }
                   }
-                }
                   .measuringHeight { hudHeight = $0 }
+                  // A range's start and end frames, which can be dragged: in a layer of their own that
+                  // reaches above the bar (so a drag there is theirs, not the frame's region selection).
+                  if model.prologue == nil { RangeEdgeHandles(model: model) }
+                }
                   // Opening Playback: the timeline slides up from the bottom edge.
                   .offset(y: timelineEntered ? 0 : hudHeight + 20)
                   .onAppear {
@@ -2395,8 +2430,13 @@ struct PlaybackView: View {
       }
 
       if model.deleting {
-        Color.black.opacity(0.45).ignoresSafeArea()
-          .onTapGesture { model.cancelDelete() }
+        // (Not over the timeline and the range's two labels above it: its ends are dragged there.)
+        VStack(spacing: 0) {
+          Color.black.opacity(0.45)
+            .onTapGesture { model.cancelDelete() }
+          Color.clear.frame(height: 196).allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
         DeleteRangeCard(model: model)
       }
 
@@ -3992,11 +4032,11 @@ private struct DeleteRangeCard: View {
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
           GridRow {
             Text("From").foregroundStyle(.secondary)
-            DatePicker("", selection: $from, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+            DatePicker("", selection: $from, in: pickable, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
           }
           GridRow {
             Text("To").foregroundStyle(.secondary)
-            DatePicker("", selection: $to, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
+            DatePicker("", selection: $to, in: pickable, displayedComponents: [.date, .hourAndMinute]).labelsHidden()
           }
         }
       }
@@ -4042,7 +4082,7 @@ private struct DeleteRangeCard: View {
     .background(RoundedRectangle(cornerRadius: 16).fill(Color(white: 0.13)))
     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.white.opacity(0.1)))
     .onAppear {
-      if let r = model.pendingDeleteRange {
+      if let r = model.pendingDeleteRange.map(withinRecordings) {
         from = r.lowerBound
         to = r.upperBound
       }
@@ -4055,6 +4095,37 @@ private struct DeleteRangeCard: View {
     .onChange(of: from) { _, _ in sync() }
     .onChange(of: to) { _, _ in sync() }
     .onChange(of: excluding) { _, e in if e == nil { model.pendingDeleteStretches = [] } }
+    // An end of the range was dragged on the timeline: these are its dates now (and no longer "the oldest").
+    .onChange(of: model.pendingDeleteRange) { _, dragged in
+      guard let dragged, excluding == nil, dragged != range else { return }
+      oldest = false
+      from = dragged.lowerBound
+      to = dragged.upperBound
+    }
+  }
+
+  /// From the first recording to the last: the dates that can be picked.
+  private var recorded: ClosedRange<Date> {
+    guard let first = model.frames.first?.time, let last = model.frames.last?.time else { return .distantPast...(.distantFuture) }
+    return Date(timeIntervalSince1970: first)...Date(timeIntervalSince1970: last)
+  }
+
+  /// What the date fields accept: the recordings, and a second either side (an empty range sits just
+  /// past an end, and mustn't be pulled back onto the frame there).
+  private var pickable: ClosedRange<Date> {
+    let all = recorded
+    return all.lowerBound.addingTimeInterval(-1)...all.upperBound.addingTimeInterval(1)
+  }
+
+  /// `r` cut to the recordings: a range doesn't start before the first or end after the last. One that's
+  /// wholly outside them becomes an empty one at that end (not the frame there).
+  private func withinRecordings(_ r: ClosedRange<Date>) -> ClosedRange<Date> {
+    let all = recorded
+    if r.lowerBound > all.upperBound || r.upperBound < all.lowerBound {
+      let edge = r.lowerBound > all.upperBound ? all.upperBound.addingTimeInterval(0.001) : all.lowerBound.addingTimeInterval(-0.001)
+      return edge...edge
+    }
+    return max(r.lowerBound, all.lowerBound)...min(r.upperBound, all.upperBound)
   }
 
   private func sync() {
@@ -4139,7 +4210,7 @@ private struct DeleteRangeCard: View {
     Button {
       oldest = false
       excluding = nil
-      if let r = range() {
+      if let r = range().map(withinRecordings) {
         from = r.lowerBound
         to = r.upperBound
       }
@@ -4654,30 +4725,9 @@ private struct DayTimeline: View {
         }
       }
       .overlay(alignment: .topLeading) {
-        // A clip range: its first and last frames above its two ends.
-        if model.clipRange != nil, model.clipEdges.count == 2 {
-          let ends = [x(model.clipEdges[0].time), x(model.clipEdges[1].time)]
-          let lefts = Self.edgeLabelPositions(ends, width: geo.size.width)
-          ZStack(alignment: .topLeading) {
-            ForEach(0..<2, id: \.self) { i in
-              let e = model.clipEdges[i]
-              let lx = lefts[i]
-              // The pointer stays over its end of the range, within the label's bottom edge.
-              let px = min(max(ends[i] - lx - TooltipPointer.size.width / 2, 8), ClipEdgeLabel.width - TooltipPointer.size.width - 8)
-              ClipEdgeLabel(time: e.time, image: e.image, isStart: i == 0)
-                .overlay(alignment: .bottomLeading) {
-                  TooltipPointer().offset(x: px, y: TooltipPointer.size.height)
-                }
-                .offset(x: lx, y: -ClipEdgeLabel.height - 14)
-                .allowsHitTesting(false)
-            }
-          }
-        }
-      }
-      .overlay(alignment: .topLeading) {
         // The label sits over the hovered point, or else over the playhead (following it while
         // scrubbing). Not while a clip range is up: its start and end frames are shown instead.
-        let hoverX = model.clipRange != nil ? nil : hoverX ?? model.currentTime.map { x($0.timeIntervalSince1970) }
+        let hoverX = model.clipRange != nil || model.pendingDeleteRange != nil ? nil : hoverX ?? model.currentTime.map { x($0.timeIntervalSince1970) }
         if let hx = hoverX, let gap = win.axis.breakAround(win.time(atX: hx)) {
           let idle = model.dayIdle.contains { $0.lowerBound <= gap.lowerBound + 1 && $0.upperBound >= gap.upperBound - 1 }
           let lx = min(max(hx - 80, 0), geo.size.width - 200)
@@ -4719,8 +4769,9 @@ private struct DayTimeline: View {
             return
           }
           // Shift-drag: the range dragged over. Shift-click: from the playhead to the click.
-          let end = time(v.location.x)
-          let start = abs(v.translation.width) < 3 ? (model.currentTime?.timeIntervalSince1970 ?? end) : time(v.startLocation.x)
+          // (Never past the first or the last recording.)
+          let end = model.withinRecordings(time(v.location.x))
+          let start = model.withinRecordings(abs(v.translation.width) < 3 ? (model.currentTime?.timeIntervalSince1970 ?? end) : time(v.startLocation.x))
           model.clipRange = start == end ? nil : min(start, end)...max(start, end)
         }
         .onEnded { v in
@@ -4756,6 +4807,69 @@ private struct DayTimeline: View {
     return "Bookmark, \(f.string(from: Date(timeIntervalSince1970: b.time)))\(what)"
   }
 
+}
+
+/// The start and end frames of the range about to be deleted, or else of a clip range, over its two
+/// ends on the timeline; drag one to move that end. Its own layer over the timeline bar (as wide, and
+/// bottom-aligned with it): the labels stand above the bar, where the bar itself isn't touched.
+private struct RangeEdgeHandles: View {
+  @ObservedObject var model: PlaybackModel
+  /// An end of a range being dragged by its label: the range's other end, and where this one started.
+  @State private var edgeDrag: (anchor: TimeInterval, x0: CGFloat)?
+  /// The labels, the gap to the bar, and the bar.
+  static let height = ClipEdgeLabel.height + 14 + 34
+
+  var body: some View {
+    GeometryReader { geo in
+      let win = TimelineWindow(model: model, width: geo.size.width)
+      if let r = model.pendingDeleteRange, model.deleteEdges.count == 2 {
+        edgeLabels(model.deleteEdges, bounds: r.lowerBound.timeIntervalSince1970...r.upperBound.timeIntervalSince1970, win: win, width: geo.size.width) {
+          model.pendingDeleteRange = Date(timeIntervalSince1970: $0.lowerBound)...Date(timeIntervalSince1970: $0.upperBound)
+        }
+      } else if let r = model.clipRange, model.pendingDeleteRange == nil, model.clipEdges.count == 2 {
+        edgeLabels(model.clipEdges, bounds: r, win: win, width: geo.size.width) { model.clipRange = $0 }
+      }
+    }
+    .frame(height: Self.height)
+  }
+
+  /// The start and end frames of a range, over its two ends. Dragging one moves that end of the range
+  /// (past the other end, they trade places).
+  private func edgeLabels(_ edges: [(time: TimeInterval, image: CGImage?)], bounds: ClosedRange<TimeInterval>, win: TimelineWindow,
+                          width: CGFloat, set: @escaping (ClosedRange<TimeInterval>) -> Void) -> some View {
+    let ends = [win.x(edges[0].time), win.x(edges[1].time)]
+    let lefts = DayTimeline.edgeLabelPositions(ends, width: width)
+    return ZStack(alignment: .topLeading) {
+      ForEach(0..<2, id: \.self) { i in
+        let e = edges[i]
+        let lx = lefts[i]
+        // The pointer stays over its end of the range, within the label's bottom edge.
+        let px = min(max(ends[i] - lx - TooltipPointer.size.width / 2, 8), ClipEdgeLabel.width - TooltipPointer.size.width - 8)
+        ClipEdgeLabel(time: e.time, image: e.image, isStart: i == 0)
+          .overlay(alignment: .bottomLeading) {
+            TooltipPointer().offset(x: px, y: TooltipPointer.size.height)
+          }
+          .contentShape(Rectangle())
+          .onHover { inside in
+            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+          }
+          .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { v in
+              // From where this end was when the drag began (where its label points, if it's off screen).
+              if edgeDrag == nil {
+                edgeDrag = (anchor: i == 0 ? bounds.upperBound : bounds.lowerBound, x0: min(max(ends[i], 0), width))
+              }
+              guard let drag = edgeDrag else { return }
+              // (Never past the first or the last recording.)
+              let t = model.withinRecordings(win.time(atX: min(max(drag.x0 + v.translation.width, 0), width)))
+              let anchor = model.withinRecordings(drag.anchor)
+              if t != anchor { set(min(t, anchor)...max(t, anchor)) }
+            }
+            .onEnded { _ in edgeDrag = nil })
+          .offset(x: lx)
+      }
+    }
+  }
 }
 
 /// Stable colors per app/site so the same thing looks the same every day.

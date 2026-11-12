@@ -321,7 +321,8 @@ struct AgentTaskCard: View {
   }
 
   private var subtitle: String {
-    var parts = [task.agent.name]
+    // When it was asked, then who answered and how.
+    var parts = [TimeFormat.minutes.string(from: task.asked), task.agent.name]
     let toolSteps = task.steps.filter { $0.kind == .tool }.count
     if toolSteps > 0 { parts.append(toolSteps == 1 ? "1 step" : "\(toolSteps) steps") }
     if task.started != nil { parts.append(Self.clock(task.elapsed)) }
@@ -940,9 +941,6 @@ struct ReportRow: View {
         .font(.system(size: 12)).foregroundStyle(Color.accentColor).frame(width: 18).padding(.top, 2)
       VStack(alignment: .leading, spacing: 2) {
         Text(task.prompt).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-        if let text = task.answer.map(AgentNotifications.summary), !text.isEmpty {
-          Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.8)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-        }
         Text("\(Self.time.string(from: task.asked)) · \(Self.place(url))").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
       }
       Spacer(minLength: 4)
