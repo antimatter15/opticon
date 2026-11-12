@@ -878,13 +878,16 @@ final class TextDatabase: @unchecked Sendable {
     for term in terms {
       let match = "\"\(term)\"*"  // (terms are letters and digits only)
       // The newest matches (a common prefix can match much of the history), oldest first.
-      let spans: [MatchInterval] = query("""
+      let found: [MatchInterval] = query("""
         SELECT start, end, segment_id, line_id FROM line_spans
         WHERE line_id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)
         ORDER BY start DESC LIMIT ?
         """, [match, Self.spanLimit]) { MatchInterval(start: double($0, 0), end: double($0, 1), segmentID: int64($0, 2), lineIDs: [int64($0, 3)]) }
         .reversed()
-      if spans.isEmpty { return [] }
+      if found.isEmpty { return [] }
+      // One stretch per time the word was on screen, however many lines had it: or each further word
+      // multiplies the pairs (a screenful of lines with every word made tens of gigabytes of them).
+      let spans = Self.coalesce(found)
       guard let current = result else {
         result = spans
         continue
@@ -899,7 +902,7 @@ final class TextDatabase: @unchecked Sendable {
           let b = spans[j]
           if b.end >= a.start - 0.001, b.segmentID == a.segmentID {
             out.append(MatchInterval(start: max(a.start, b.start), end: min(a.end, b.end), segmentID: a.segmentID,
-                                     lineIDs: Array(Set(a.lineIDs + b.lineIDs))))
+                                     lineIDs: Self.lines(a.lineIDs, b.lineIDs)))
           }
           j += 1
         }
@@ -908,6 +911,36 @@ final class TextDatabase: @unchecked Sendable {
       if result!.isEmpty { return [] }
     }
     return result ?? []
+  }
+
+  /// The most matching lines kept for a stretch (enough to show; the rest only cost memory).
+  private static let linesKept = 8
+
+  private static func lines(_ a: [Int64], _ b: [Int64]) -> [Int64] {
+    var out = a
+    for id in b where out.count < linesKept && !out.contains(id) { out.append(id) }
+    return out
+  }
+
+  /// Spans (sorted by start) with those of a segment that overlap merged into one: disjoint within a
+  /// segment, still sorted by start.
+  private static func coalesce(_ spans: [MatchInterval]) -> [MatchInterval] {
+    var out: [MatchInterval] = []
+    var last: [Int64: Int] = [:]  // segment → index in `out` of its latest stretch
+    for iv in spans {
+      if let i = last[iv.segmentID], iv.start <= out[i].end + 0.001 {
+        if iv.end > out[i].end {
+          out[i].end = iv.end
+          out[i].lineIDs = lines(iv.lineIDs, out[i].lineIDs)  // (the lines on screen latest, first)
+        } else {
+          out[i].lineIDs = lines(out[i].lineIDs, iv.lineIDs)
+        }
+      } else {
+        last[iv.segmentID] = out.count
+        out.append(iv)
+      }
+    }
+    return out
   }
 
   /// Merges intervals that are within `gap` of each other.

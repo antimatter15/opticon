@@ -3,6 +3,11 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.4.9 — 2026-11-11
+
+- Fixed: a search for several words that fill the screen together (a table, a log) could use tens of gigabytes
+  of memory and hang Opticon.
+
 ## 0.4.8 — 2026-11-11
 
 - **Monitors:** ask an agent to keep watching ("tell me when I've spent 5 minutes on x.com this hour"). It writes

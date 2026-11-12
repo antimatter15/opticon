@@ -877,6 +877,28 @@ final class IdleCompactionTests: XCTestCase {
     XCTAssertNotNil(last)
   }
 
+  /// A search for several words that fill the screen together (a table, a log) stays small: each word's
+  /// lines are one stretch of time, not a pair with every line of every other word.
+  func testManyWordsOnManyLinesStaySmall() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-words-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    for frame in 0..<3 {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: "2026-11-06/10-00-00.mp4", segmentStart: 1000, index: frame, time: 1000 + Double(frame) * 2,
+                                            context: AppContext(app: "Terminal", bundleID: "com.apple.Terminal", window: "log", url: nil)))
+      db.setText(frameID: id, boxes: (0..<150).map {
+        .init(text: "alpha beta gamma delta epsilon zeta row \($0)", rect: CGRect(x: 0.1, y: Double($0) / 160, width: 0.5, height: 0.005))
+      })
+    }
+    let began = Date()
+    let found = db.searchAll("alpha beta gamma delta epsilon zeta row")  // (150⁷ pairs, before)
+    XCTAssertLessThan(Date().timeIntervalSince(began), 2)
+    XCTAssertEqual(found.hits.count, 1)
+    XCTAssertTrue(found.hits.first?.snippet.contains("[alpha] [beta]") ?? false, found.hits.first?.snippet ?? "")
+    XCTAssertTrue(db.searchAll("alpha beta omega").hits.isEmpty)
+  }
+
   /// A page's address is found by any part of it, however it is typed: with "www." or another
   /// scheme the recorded one lacks, from the middle of a word, with a trailing slash.
   func testAddressesAreFoundByAnyPart() throws {
