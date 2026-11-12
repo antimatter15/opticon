@@ -3,6 +3,14 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.4.8 — 2026-11-11
+
+- **Monitors:** ask an agent to keep watching ("tell me when I've spent 5 minutes on x.com this hour"). It writes
+  a check that runs every minute and notifies you; pause, resume or guide them from the timeline's Monitors list.
+- **Reports:** an agent's answer, or a monitor's digest, can be a page with a PDF, kept on its day in Playback.
+- Settings › Agents › Sandbox: full, with internet, or none.
+- Long transcripts scroll quickly; a popped-out transcript shows its summary's thumbnails.
+
 ## 0.4.7 — 2026-11-11
 
 - **Live transcripts:** an open transcript shows what's being said as it's said, and keeps up as lines arrive.
