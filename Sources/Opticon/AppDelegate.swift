@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     playback.database = { [weak self] in self?.indexBox.indexer?.db }
     // Clicking "Claude Code answered" opens Playback, where the answer is.
     AgentRunner.shared.openPlayback = { [weak self] in self?.playback.show() }
+    AgentRunner.shared.openMonitor = { [weak self] task in self?.playback.show(monitor: task) }
     playback.deleteRange = { [weak self] range in await self?.deleteRecordings(range) }
     playback.excludeAndDelete = { [weak self] target, progress in await self?.excludeAndDelete(target, progress: progress) }
     playback.indexPausedReason = { [weak self] in
@@ -195,8 +196,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    // Launching the app again from Finder opens Settings (or setup, if it isn't finished).
-    if !flag { settings.onboardingComplete ? showSettings() : showOnboarding() }
+    // Launching the app again from Finder opens Settings (or setup, if it isn't finished). Clicking one
+    // of its notifications "reopens" it too: that goes where the notification points, not to Settings.
+    // (The click can be reported just before or just after this: wait a moment to see.)
+    guard !flag else { return true }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+      guard let self, !AgentNotifications.clickedJustNow else { return }
+      self.settings.onboardingComplete ? self.showSettings() : self.showOnboarding()
+    }
     return true
   }
 
@@ -353,6 +360,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     idx.holdRewrites = { playbackOpen.isOpen }
     indexBox.setPolicy(enabled: settings.ocrEnabled, onBattery: settings.batteryReading)
     indexBox.indexer = idx
+    // Monitors keep watching from launch (not only once Playback has been opened).
+    AgentRunner.shared.detect()
+    AgentRunner.shared.attach(idx.db)
     indexStatus.indexer = idx
     idx.start()
   }

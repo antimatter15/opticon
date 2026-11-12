@@ -133,7 +133,13 @@ private struct AgentTaskSlot: View {
   }
 
   var body: some View {
-    if task.monitor != nil {
+    if let url = task.report {
+      // A report a monitor posted, on its day (like a folded answer): click to open it, X to dismiss it.
+      if shown {
+        ReportRow(task: task, url: url, model: model, remove: remove)
+          .transition(.move(edge: .trailing).combined(with: .opacity))
+      }
+    } else if task.monitor != nil {
       // A monitor is listed here as it is in the Monitors list (on any day: it's still watching); a click opens its record.
       MonitorRow(task: task, runner: AgentRunner.shared) {
         withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
@@ -482,12 +488,22 @@ struct AgentAnswerView: View {
                      })
     case .moment:
       EmptyView()
-    case .notify(let title, let text):
+    case .notify(let title, let text, _):
       // What a monitor sent as a notification.
       HStack(alignment: .firstTextBaseline, spacing: 6) {
         Image(systemName: "bell.fill").font(.system(size: 11)).foregroundStyle(.yellow)
         Text([title, text].compactMap { $0 }.joined(separator: ": ")).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
       }
+    case .report(let title, let text, let url):
+      // A report a monitor posted: click to open it.
+      HStack(alignment: .firstTextBaseline, spacing: 6) {
+        Image(systemName: "doc.text.fill").font(.system(size: 11)).foregroundStyle(Color.accentColor)
+        Text([title, text].compactMap { $0 }.joined(separator: ": ")).font(.system(size: 13)).underline()
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .contentShape(Rectangle())
+      .onTapGesture { ReportRow.open(url, model: model) }
+      .help(url.absoluteString)
     }
   }
 
@@ -907,13 +923,69 @@ struct MonitorRow: View {
   }
 }
 
-/// A monitor's record, in a card over Playback (like a transcript): everything its agent did, from setting
-/// it up through each time its check reported and woke it, then what it last said, and the check script.
+/// A report a monitor posted, among the agent tasks in Playback on the day it was posted: its title, a line
+/// about it, and where it leads. A click opens it; the X dismisses it for good.
+struct ReportRow: View {
+  @ObservedObject var task: AgentTask
+  let url: URL
+  @ObservedObject var model: PlaybackModel
+  let remove: () -> Void
+  @State private var hovered = false
+
+  private static let time = TimeFormat.minutes
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: url.scheme == "opticon" ? "clock.arrow.circlepath" : url.isFileURL ? "doc.text.fill" : "safari.fill")
+        .font(.system(size: 12)).foregroundStyle(Color.accentColor).frame(width: 18).padding(.top, 2)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(task.prompt).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+        if let text = task.answer.map(AgentNotifications.summary), !text.isEmpty {
+          Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.8)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        }
+        Text("\(Self.time.string(from: task.asked)) · \(Self.place(url))").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+      }
+      Spacer(minLength: 4)
+      Button(action: remove) {
+        Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 20, height: 20)
+          .background(Circle().fill(Color.white.opacity(0.1))).contentShape(Circle())
+      }
+      .buttonStyle(.plain).foregroundStyle(.secondary).help("Dismiss this report")
+    }
+    .padding(10)
+    .frame(width: AgentTasksColumn.width, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
+    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(hovered ? 0.25 : 0.08)))
+    .contentShape(Rectangle())
+    .onHover { hovered = $0 }
+    .onTapGesture { Self.open(url, model: model) }
+    .help("Open \(url.isFileURL ? url.lastPathComponent : url.absoluteString)")
+  }
+
+  /// Where it leads, in a few words.
+  static func place(_ url: URL) -> String {
+    url.scheme == "opticon" ? "a moment in Playback" : url.isFileURL ? url.lastPathComponent : (url.host ?? url.absoluteString)
+  }
+
+  /// Opens what a report points at: a moment in Playback right here; a file or a web page in its app,
+  /// with Playback (which covers the screen) out of the way.
+  @MainActor
+  static func open(_ url: URL, model: PlaybackModel) {
+    if let link = OpticonLink.parse(url) {
+      model.show(moment: link.time, region: link.region)
+    } else {
+      model.dismiss?()
+      NSWorkspace.shared.open(url)
+    }
+  }
+}
+
+/// A monitor's record, in a card over Playback (like a transcript): what its agent last said first, then
+/// every event with its time: the request, what the agent did, and each run of the check.
 struct MonitorRecordCard: View {
   @ObservedObject var task: AgentTask
   @ObservedObject var model: PlaybackModel
   @ObservedObject private var runner = AgentRunner.shared
-  @State private var script: String?
   /// What the user is typing to its agent (to change what it watches for or how it behaves).
   @State private var guidance = ""
   @FocusState private var typing: Bool
@@ -957,29 +1029,22 @@ struct MonitorRecordCard: View {
       }
       .padding(.horizontal, 16).padding(.vertical, 12)
       Divider()
+      // What the agent last said, first (it stays put while the events under it scroll).
+      if let answer = task.answer, !answer.blocks.isEmpty {
+        AgentAnswerView(answer: answer, model: model, maxHeight: 170)
+          .padding(.horizontal, 16).padding(.vertical, 12)
+        Divider()
+      }
       ScrollView {
-        VStack(alignment: .leading, spacing: 5) {
-          Text(task.prompt).font(.system(size: 13)).foregroundStyle(.white.opacity(0.9)).padding(.bottom, 4)
-          // One record, in order: what the agent did and every run of the check, each with its time.
-          LazyVStack(alignment: .leading, spacing: 4) {
-            ForEach(entries) { entry in
-              switch entry {
-              case .step(let step): stepRow(step)
-              case .check(let check): checkRow(check)
-              case .quiet(let from, let to, let count): quietRow(from: from, to: to, count: count)
-              }
+        // One record, in order, each line with its time: the request, what the agent did, and every run of the check.
+        LazyVStack(alignment: .leading, spacing: 4) {
+          ForEach(entries) { entry in
+            switch entry {
+            case .prompt: promptRow
+            case .step(let step): stepRow(step)
+            case .check(let check): checkRow(check)
+            case .quiet(let from, let to, let count): quietRow(from: from, to: to, count: count)
             }
-          }
-          if let answer = task.answer, !answer.blocks.isEmpty {
-            Divider().padding(.vertical, 6)
-            Text("LATEST ANSWER").font(.system(size: 9, weight: .bold)).kerning(0.6).foregroundStyle(.secondary)
-            AgentAnswerView(answer: answer, model: model, maxHeight: 10_000)
-          }
-          if let script {
-            Divider().padding(.vertical, 6)
-            Text("CHECK SCRIPT (\(m?.script ?? ""))").font(.system(size: 9, weight: .bold)).kerning(0.6).foregroundStyle(.secondary)
-            Text(script).font(.system(size: 11, design: .monospaced)).foregroundStyle(.white.opacity(0.8))
-              .fixedSize(horizontal: false, vertical: true)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -998,14 +1063,10 @@ struct MonitorRecordCard: View {
     .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.12)))
     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.1)))
     .shadow(color: .black.opacity(0.4), radius: 20, y: 8)
-    // Read again after each check (and when the agent changes the script).
+    // Read again after each check.
     .task(id: "\(task.id)-\(task.monitor?.lastCheck ?? 0)-\(task.steps.count)") {
-      let folder = folder, name = task.monitor?.script
-      let (log, text) = await Task.detached(priority: .userInitiated) {
-        (MonitorLog.read(folder: folder), name.flatMap { try? String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) })
-      }.value
-      checks = log
-      script = text
+      let folder = folder
+      checks = await Task.detached(priority: .userInitiated) { MonitorLog.read(folder: folder) }.value
     }
   }
 
@@ -1043,12 +1104,15 @@ struct MonitorRecordCard: View {
   /// The record's lines: the agent's steps and the checks, by time. Steps from before times were kept
   /// come first, in their order. (A check's report is shown by the check; the step that repeats it isn't.)
   private enum Entry: Identifiable {
+    /// What the user asked for, when they asked: the first event.
+    case prompt
     case step(AgentTask.Step)
     case check(MonitorLog.Entry)
     /// A run of checks with nothing to report, as one line: the first's and last's times, and how many.
     case quiet(from: TimeInterval, to: TimeInterval, count: Int)
     var id: String {
       switch self {
+      case .prompt: return "prompt"
       case .step(let s): return "s\(s.id)"
       case .check(let c): return "c\(c.time)"
       case .quiet(let from, _, _): return "q\(from)"
@@ -1061,6 +1125,7 @@ struct MonitorRecordCard: View {
       guard s.time != nil else { return true }
       if s.text.hasPrefix("Monitor reported"), checks.contains(where: { $0.report != nil }) { return false }
       if s.text.hasPrefix("Check notified"), checks.contains(where: { $0.notified != nil }) { return false }
+      if s.text.hasPrefix("Check posted a report"), checks.contains(where: { $0.reports != nil }) { return false }
       return true
     }
     let untimed = steps.filter { $0.time == nil }.map(Entry.step)
@@ -1068,9 +1133,9 @@ struct MonitorRecordCard: View {
     // (A check sorts just before the steps it set off at the same moment.)
     timed += checks.map { ($0.time, -1, .check($0)) }
     // Checks with nothing to report, one after another, are one line.
-    var out = untimed
+    var out = [Entry.prompt] + untimed
     for (_, _, entry) in timed.sorted(by: { ($0.0, $0.1) < ($1.0, $1.1) }) {
-      if case .check(let c) = entry, c.report == nil, (c.notified ?? []).isEmpty, c.status == 0 {
+      if case .check(let c) = entry, c.report == nil, (c.notified ?? []).isEmpty, (c.reports ?? []).isEmpty, c.status == 0 {
         if case .quiet(let from, _, let count)? = out.last {
           out[out.count - 1] = .quiet(from: from, to: c.time, count: count + 1)
         } else {
@@ -1106,6 +1171,16 @@ struct MonitorRecordCard: View {
       .font(.system(size: 10).monospacedDigit()).foregroundStyle(.white.opacity(0.4)).frame(width: 118, alignment: .leading)
   }
 
+  /// The request that set the monitor up, and when it was made.
+  private var promptRow: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 7) {
+      stamp(task.asked)
+      Image(systemName: "person.fill").font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.6)).frame(width: 14)
+      Text(task.prompt).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.95))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
   /// One thing the agent did, and when.
   private func stepRow(_ step: AgentTask.Step) -> some View {
     let report = step.text.hasPrefix("Monitor reported")
@@ -1123,14 +1198,12 @@ struct MonitorRecordCard: View {
   private func checkRow(_ check: MonitorLog.Entry) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 7) {
       stamp(Date(timeIntervalSince1970: check.time))
-      let notified = check.notified ?? []
+      let notified = (check.notified ?? []).map { "Check notified you: " + $0 } + (check.reports ?? []).map { "Check posted a report: " + $0 }
       let quiet = check.report == nil && notified.isEmpty
       Image(systemName: quiet ? "checkmark.circle" : check.status != 0 ? "exclamationmark.triangle.fill" : "bell.fill")
         .font(.system(size: 10)).foregroundStyle(quiet ? Color.white.opacity(0.3) : check.status == 0 ? Color.yellow : Color.orange).frame(width: 14)
       // What it sent the user itself, and what it handed to the agent.
-      Text((notified.map { "Check notified you: " + $0 } + (check.report.map { ["Check reported: " + $0] } ?? [])).joined(separator: "\n").isEmpty
-           ? "Check: nothing to report"
-           : (notified.map { "Check notified you: " + $0 } + (check.report.map { ["Check reported: " + $0] } ?? [])).joined(separator: "\n"))
+      Text(quiet ? "Check: nothing to report" : (notified + (check.report.map { ["Check reported: " + $0] } ?? [])).joined(separator: "\n"))
         .font(.system(size: 12))
         .foregroundStyle(quiet ? Color.white.opacity(0.45) : check.status == 0 ? Color.yellow.opacity(0.95) : Color.orange)
         .fixedSize(horizontal: false, vertical: true)

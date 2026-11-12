@@ -203,8 +203,9 @@ enum AgentSkill {
                 prologue REAL,     -- asked while Playback showed the history before the recordings; else NULL
                 transcript REAL,   -- a Refine Transcript task: when its transcript starts; prompt is the
                                    -- transcript's title and answer its summary
-                monitor TEXT)      -- a monitor (a task that keeps watching for something): JSON with its check
+                monitor TEXT,      -- a monitor (a task that keeps watching for something): JSON with its check
                                    -- script, interval and state; NULL for ordinary tasks
+                report TEXT)       -- a report a monitor posted (prompt is its title): the URL it opens; else NULL
     ```
 
     Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering
@@ -664,6 +665,7 @@ struct AgentSkillsFooter: View {
     HStack(alignment: .top) {
       Text("Then ask things like “what was that error I saw this morning?” or “how much time did I spend in Figma this week?”")
         .font(.caption).foregroundStyle(.secondary)
+        .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
       Spacer()
       Button("Show Skill…") { preview() }.fixedSize()

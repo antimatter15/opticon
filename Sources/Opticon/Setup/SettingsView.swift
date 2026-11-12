@@ -273,6 +273,31 @@ struct SettingsView: View {
     } footer: {
       AgentSkillsFooter(storage: settings.storageFolder)
     }
+    Section {
+      Picker("Sandbox", selection: $settings.agentSandbox) {
+        ForEach(Settings.AgentSandbox.allCases) { Text($0.title).tag($0) }
+      }
+    } header: {
+      Text("Permissions")
+    } footer: {
+      // (As tall for each choice, so picking one doesn't move the page.)
+      Text(sandboxNote).font(.caption).foregroundStyle(settings.agentSandbox == .none ? Color.orange : Color.secondary)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  /// What the chosen sandbox level means for questions asked from Playback and for monitors' checks.
+  private var sandboxNote: String {
+    switch settings.agentSandbox {
+    case .full:
+      return "Agents asked from Playback, and the checks of their monitors, can read your recordings and write only in their own folder, with no internet. (Claude Code is limited to a list of tools and has no system sandbox of its own; Codex and monitors' checks run in one.)"
+    case .internet:
+      return "The same, and they can use the internet: look things up, fetch pages, call services. What's in your recordings could be sent out by an agent that's misled by something it reads."
+    case .none:
+      return "Agents and monitors' checks run with no limits: they can change or delete any of your files, run any command and use the internet, without asking. Only for agents and prompts you trust completely."
+    }
   }
 
   @ViewBuilder private var about: some View {

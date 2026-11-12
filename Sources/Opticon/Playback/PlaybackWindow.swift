@@ -1894,6 +1894,12 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
   private var pendingMoment: (time: TimeInterval, region: CGRect?)?
 
+  /// Opens Playback (if it isn't) on a monitor's record: one of its notifications was clicked.
+  func show(monitor task: AgentTask) {
+    if !isVisible { show() }
+    model?.monitorShown = task
+  }
+
   /// Opens Playback with the delete card up, set to the last 5 minutes of the frame shown, or
   /// (`oldest`) to the oldest recordings.
   func showForDeleting(oldest: Bool = false) {

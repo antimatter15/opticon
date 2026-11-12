@@ -358,6 +358,29 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(both.notifications.map(\.text), ["Back to work"])
     XCTAssertNil(both.notifications.first?.title)
     XCTAssertEqual(both.report, "a new site keeps showing up: example.org")
+    // A notification can say what a click opens; a report is something to open (a file the script wrote in its
+    // folder, a page, a moment), and nothing for the agent either.
+    let linked = try run("echo 'NOTIFY: Look | You were here a while | opticon://playback?t=1794440000'")
+    XCTAssertEqual(linked.notifications, [MonitorScript.Message(title: "Look", text: "You were here a while", url: URL(string: "opticon://playback?t=1794440000"))])
+    let report = try run("echo '<h1>Today</h1>' > today.html; echo 'REPORT: Daily report | 3 h in Xcode | today.html'; echo 'REPORT: {\"title\": \"Page\", \"url\": \"https://example.com/x\"}'")
+    XCTAssertEqual(report.reports.map(\.title), ["Daily report", "Page"])
+    XCTAssertEqual(report.reports.first?.text, "3 h in Xcode")
+    XCTAssertEqual(report.reports.first?.url, folder.appendingPathComponent("today.html"))
+    XCTAssertEqual(report.reports.last?.url, URL(string: "https://example.com/x"))
+    XCTAssertTrue(report.notifications.isEmpty)
+    XCTAssertNil(report.report)
+    XCTAssertTrue(try run("echo 'REPORT: No such file | missing.html'; echo 'REPORT: Bad | javascript:alert(1)'").reports.isEmpty, "nothing to open: not a report")
+    XCTAssertNil(MonitorScript.url("ssh://example.com", folder: folder))
+    // The agent's answer can carry them too.
+    XCTAssertEqual(AgentAnswer.parse(#"{"blocks":[{"type":"notify","text":"Hi","url":"https://example.com"},{"type":"report","title":"Week","url":"file:///tmp/week.html"}]}"#).blocks,
+                   [.notify(title: nil, text: "Hi", url: URL(string: "https://example.com")), .report(title: "Week", text: nil, url: URL(string: "file:///tmp/week.html")!)])
+    // A report is kept like a task (on its day, until dismissed), and comes back after a relaunch.
+    let posted = AgentTask(report: "Daily report", text: "3 h in Xcode", url: folder.appendingPathComponent("today.html"), agent: .claudeCode, time: Date(timeIntervalSince1970: 1_794_440_000))
+    let restored = try XCTUnwrap(AgentTask(restoring: posted.record))
+    XCTAssertEqual(restored.report, posted.report)
+    XCTAssertEqual(restored.prompt, "Daily report")
+    XCTAssertEqual(restored.answer?.blocks, [.text("3 h in Xcode")])
+    XCTAssertTrue(restored.collapsed && restored.state == .done)
     // Every check is kept for the monitor's record, quiet ones too.
     MonitorLog.append(.init(time: 100, status: 0, report: nil), folder: folder)
     MonitorLog.append(.init(time: 160, status: 0, report: "x.com: 6 minutes"), folder: folder)
@@ -382,7 +405,7 @@ final class CodexModelFallbackTests: XCTestCase {
     try #"""
       #!/bin/sh
       input=$(cat)
-      scratch=$(ls -dt "$PWD"/*/ | head -1)
+      scratch=$(ls -dt "$PWD"/*-*-*/ | head -1)
       case " $* " in
         *" resume thread-42 "*)
           echo "$input" > "$scratch/woken.txt"
@@ -450,5 +473,94 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(task.answer?.blocks, [.notify(title: "Enough", text: "Stop scrolling")])
     XCTAssertNil(task.monitor)
     XCTAssertFalse(FileManager.default.fileExists(atPath: task.folder.path), "nothing left to keep its folder for")
+  }
+
+  /// A task whose answer names a page it wrote becomes a report: clicking it opens the page, and its folder
+  /// stays until the task is dismissed.
+  func testATaskBecomesAReport() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-report-task-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("codex")
+    try #"""
+      #!/bin/sh
+      cat > /dev/null
+      scratch=$(ls -dt "$PWD"/*-*-*/ | head -1)
+      echo '<h1>This week</h1>' > "$scratch/report.html"
+      echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Mostly Xcode.\"},{\"type\":\"report\",\"title\":\"This week\",\"url\":\"report.html\"}]}"}}'
+      echo '{"type":"turn.completed"}'
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    let task = AgentTask(prompt: "write up my week as a page", agent: .codex, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    for _ in 0..<300 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    let page = task.folder.appendingPathComponent("report.html")
+    XCTAssertEqual(task.report?.standardizedFileURL, page.standardizedFileURL)
+    XCTAssertEqual(task.prompt, "This week", "the report's title")
+    XCTAssertTrue(task.collapsed)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: page.path), "the page is kept")
+    XCTAssertEqual(AgentTask(restoring: task.record)?.report?.standardizedFileURL, page.standardizedFileURL)
+    // Dismissed: the page goes with it.
+    task.removeFolder()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: page.path))
+  }
+
+  /// `opticon-pdf`: a check script, in its sandbox, asks Opticon for a PDF of the page it wrote, and gets it.
+  @MainActor
+  func testACheckScriptGetsAPDFFromOpticon() async throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-pdf-command-\(UUID())").resolvingSymlinksInPath()
+    let folder = AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: storage) }
+    let requests = PDFRequests()
+    requests.watch(storage: storage)
+    defer { requests.stop() }
+    XCTAssertTrue(FileManager.default.isExecutableFile(atPath: PDFRequests.command(storage: storage).path))
+    let script = folder.appendingPathComponent("check.sh")
+    try #"""
+      echo '<html><body><h1>Today</h1><a href="today.pdf">PDF</a><p>3 h in Xcode.</p></body></html>' > today.html
+      opticon-pdf today.html > /dev/null || exit 1
+      test -s today.pdf && echo 'REPORT: Today | today.html'
+      "$OPTICON_PDF" ../../outside.html 2>&1 | head -1
+      """#.write(to: script, atomically: true, encoding: .utf8)
+    // (The script waits for Opticon, which answers on the main thread: run it off it.)
+    let result = await Task.detached { MonitorScript.run(script: script, folder: folder, storage: storage, path: "/usr/bin:/bin") }.value
+    XCTAssertEqual(result.status, 0, result.errors + result.output)
+    XCTAssertEqual(result.reports.map(\.title), ["Today"], result.output)
+    let pdf = try Data(contentsOf: folder.appendingPathComponent("today.pdf"))
+    XCTAssertTrue(pdf.starts(with: Data("%PDF".utf8)), "a PDF")
+    XCTAssertGreaterThan(pdf.count, 1000)
+    XCTAssertTrue(result.output.contains("no such file"), "only pages that exist: \(result.output)")
+    // Nothing left behind but the page and its PDF.
+    let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+    XCTAssertEqual(left, ["check.sh", "today.html", "today.pdf"])
+  }
+
+  /// The sandbox level (Settings › Agents) sets how far agents and their monitors' checks reach.
+  func testSandboxLevels() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-sandbox-\(UUID())").resolvingSymlinksInPath()
+    let folder = storage.appendingPathComponent("Agents/task")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: storage) }
+    // Checks: no network unless allowed; outside their folder nothing is writable unless there's no sandbox.
+    XCTAssertTrue(MonitorScript.profile(folder: folder, storage: storage).contains("(deny network*)"))
+    XCTAssertFalse(MonitorScript.profile(folder: folder, storage: storage, internet: true).contains("(deny network*)"))
+    XCTAssertTrue(MonitorScript.profile(folder: folder, storage: storage, internet: true).contains("(deny file-write*)"))
+    let outside = storage.appendingPathComponent("outside.txt"), script = folder.appendingPathComponent("check.sh")
+    try "echo 1 > '\(outside.path)'".write(to: script, atomically: true, encoding: .utf8)
+    for level in [Settings.AgentSandbox.full, .internet] {
+      XCTAssertNotNil(MonitorScript.run(script: script, folder: folder, storage: storage, path: "/usr/bin:/bin", sandbox: level).report, "\(level)")
+      XCTAssertFalse(FileManager.default.fileExists(atPath: outside.path), "\(level)")
+    }
+    XCTAssertNil(MonitorScript.run(script: script, folder: folder, storage: storage, path: "/usr/bin:/bin", sandbox: .none).report)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path), "no sandbox: nothing is held back")
+    // Agents.
+    XCTAssertEqual(AgentTask.codexSandbox(.full, resuming: false), ["-s", "workspace-write"])
+    XCTAssertEqual(AgentTask.codexSandbox(.internet, resuming: false), ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true"])
+    XCTAssertEqual(AgentTask.codexSandbox(.none, resuming: true), ["-c", #"sandbox_mode="danger-full-access""#])
+    XCTAssertFalse(AgentTask.claudePermissions(.full).joined().contains("WebFetch"))
+    XCTAssertTrue(AgentTask.claudePermissions(.internet).joined().contains("WebFetch"))
+    XCTAssertEqual(AgentTask.claudePermissions(.none), ["--dangerously-skip-permissions"])
   }
 }

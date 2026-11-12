@@ -197,6 +197,27 @@ final class Settings: ObservableObject {
     }
   }
   /// (Shown as "Battery optimization".) New installs start battery optimized.
+  /// How far agents (Claude Code, Codex) and the check scripts of their monitors are kept in.
+  enum AgentSandbox: String, CaseIterable, Sendable, Identifiable {
+    /// No network; files only in their own folder (the recordings are read-only).
+    case full
+    /// The same, with the internet.
+    case internet
+    /// Nothing held back: any file, any command, the internet.
+    case none
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .full: return "Full sandbox"
+      case .internet: return "Sandbox with internet"
+      case .none: return "No sandbox (dangerous)"
+      }
+    }
+  }
+  @Published var agentSandbox: AgentSandbox {
+    didSet { defaults.set(agentSandbox.rawValue, forKey: "agentSandbox") }
+  }
+
   @Published var batteryReading: BatteryReading {
     didSet { defaults.set(batteryReading.rawValue, forKey: "batteryReading") }
   }
@@ -251,6 +272,7 @@ final class Settings: ObservableObject {
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true
     batteryReading = defaults.string(forKey: "batteryReading").flatMap(BatteryReading.init) ?? .wait
+    agentSandbox = defaults.string(forKey: "agentSandbox").flatMap(AgentSandbox.init) ?? .full
     useAccessibilityText = defaults.object(forKey: "useAccessibilityText") as? Bool ?? true
     bookmarkCopies = defaults.object(forKey: "bookmarkCopies") as? Bool ?? true
     playbackGestureEnabled = defaults.object(forKey: "playbackGestureEnabled") as? Bool ?? true

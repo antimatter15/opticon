@@ -192,8 +192,11 @@ final class AgentRunner: ObservableObject {
     saved.forEach(wire)
     tasks.insert(contentsOf: saved, at: 0)
     tasks.forEach(save)  // tasks from before (e.g. marked stopped by a quit) and any asked before attaching
-    // (Only the app itself tidies the real storage folder: never a test run.)
-    if Bundle.main.bundleURL.pathExtension == "app" { removeStrayFolders(storage: Settings.shared.storageFolder) }
+    // (Only the app itself tidies the real storage folder, and answers requests there: never a test run.)
+    if Bundle.main.bundleURL.pathExtension == "app" {
+      removeStrayFolders(storage: Settings.shared.storageFolder)
+      PDFRequests.shared.watch(storage: Settings.shared.storageFolder)
+    }
     startMonitoring()
   }
 
@@ -201,7 +204,8 @@ final class AgentRunner: ObservableObject {
   /// crash): at launch nothing is running, so only the monitors' folders have a reason to be there.
   func removeStrayFolders(storage: URL) {
     let agents = AgentPrompt.agentsFolder(storage: storage)
-    let kept = Set(monitors.map { $0.id.uuidString })
+    // (Monitors' scripts, and the pages of tasks that became reports.)
+    let kept = Set(tasks.filter { $0.monitor != nil || $0.report != nil }.map { $0.id.uuidString })
     let busy = Set(tasks.filter { !$0.state.isFinished }.map { $0.id.uuidString })
     for name in (try? FileManager.default.contentsOfDirectory(atPath: agents.path)) ?? []
     where UUID(uuidString: name) != nil && !kept.contains(name) && !busy.contains(name) {
@@ -236,8 +240,12 @@ final class AgentRunner: ObservableObject {
     // A monitor notifies only when its check has woken it, never from the answer that sets it up: if
     // what it watches for already holds, the first check reports it, and the whole path gets used.
     if task.isWake {
-      if case .notify(let title, let text)? = task.wakeAnswer?.blocks.first(where: { if case .notify = $0 { return true } else { return false } }) {
-        notifications.monitor(task, title: title, text: text)
+      for block in task.wakeAnswer?.blocks ?? [] {
+        switch block {
+        case .notify(let title, let text, let url): notifications.monitor(task, title: title, text: text, url: url)
+        case .report(let title, let text, let url): post(report: MonitorScript.Message(title: title, text: text ?? "", url: url), from: task, at: Date())
+        default: break
+        }
       }
     } else {
       notifications.finished(task)
@@ -255,8 +263,6 @@ final class AgentRunner: ObservableObject {
   /// More wakes than this in an hour pauses a monitor (a script that never goes quiet would run the
   /// agent, and its cost, without end).
   nonisolated static let maxWakesPerHour = 20
-  /// And more notifications than this in an hour, sent by the check itself, pause it too.
-  nonisolated static let maxNotificationsPerHour = 12
 
   private func startMonitoring() {
     guard monitorTimer == nil else { return }
@@ -272,6 +278,7 @@ final class AgentRunner: ObservableObject {
   func checkMonitors(now: Date = Date(), storage given: URL? = nil) {
     guard !quitting else { return }
     let storage = given ?? Settings.shared.storageFolder
+    let sandbox = Settings.shared.agentSandbox
     for task in monitors {
       guard let m = task.monitor, !m.paused, task.state.isFinished, !checking.contains(task.id),
         now.timeIntervalSince1970 - (m.lastCheck ?? 0) >= m.interval,
@@ -282,11 +289,12 @@ final class AgentRunner: ObservableObject {
       let folder = task.folder, script = folder.appendingPathComponent(m.script)
       checking.insert(task.id)
       DispatchQueue.global(qos: .utility).async {
-        let result = MonitorScript.run(script: script, folder: folder, storage: storage, path: path)
+        let result = MonitorScript.run(script: script, folder: folder, storage: storage, path: path, sandbox: sandbox)
         // Every check and what came of it is kept, for the monitor's record.
-        let notes = result.notifications
+        let notes = result.notifications, reports = result.reports
         MonitorLog.append(MonitorLog.Entry(time: now.timeIntervalSince1970, status: result.timedOut ? -2 : result.status,
-                                           report: result.report, notified: notes.isEmpty ? nil : notes.map(\.text)), folder: folder)
+                                           report: result.report, notified: notes.isEmpty ? nil : notes.map(\.text),
+                                           reports: reports.isEmpty ? nil : reports.map { $0.title ?? $0.url?.lastPathComponent ?? "Report" }), folder: folder)
         DispatchQueue.main.async {
           MainActor.assumeIsolated { [weak self] in
             guard let self else { return }
@@ -294,13 +302,11 @@ final class AgentRunner: ObservableObject {
             guard self.tasks.contains(where: { $0 === task }), task.state.isFinished, task.monitor?.paused == false else { return }
             task.checked(at: now)
             // What the check says to tell the user goes out as it is: no agent needed.
-            if !notes.isEmpty {
-              if task.notifiedRecently(since: now.addingTimeInterval(-3600)) + notes.count > Self.maxNotificationsPerHour {
-                task.pauseMonitor(because: "Paused: its check sent more than \(Self.maxNotificationsPerHour) notifications in an hour.")
-                return
-              }
-              for note in notes { self.notifications.monitor(task, title: note.title, text: note.text) }
-              task.notified(notes.map(\.text), at: now)
+            if !notes.isEmpty || !reports.isEmpty {
+              // (However many: how often to tell the user is the script's business.)
+              for note in notes { self.notifications.monitor(task, title: note.title, text: note.text, url: note.url) }
+              for report in reports { self.post(report: report, from: task, at: now) }
+              task.notified(notes.map(\.text), reports: reports.map { $0.title ?? $0.url?.lastPathComponent ?? "Report" }, at: now)
             }
             guard let report = result.report else { return }
             if task.wokeRecently(since: now.addingTimeInterval(-3600)) >= Self.maxWakesPerHour {
@@ -326,6 +332,22 @@ final class AgentRunner: ObservableObject {
     startNext()
     return true
   }
+
+  /// A report from a monitor: something to open (an HTML file it wrote, a web page, a moment in Playback).
+  /// It's listed among the tasks in Playback on its day, until dismissed; and announced by a notification
+  /// if Playback is closed right now (not later).
+  func post(report message: MonitorScript.Message, from monitor: AgentTask, at time: Date) {
+    guard let url = message.url else { return }
+    let title = message.title?.isEmpty == false ? message.title! : (monitor.monitor?.title ?? "Report")
+    let task = AgentTask(report: title, text: message.text, url: url, agent: monitor.agent, time: time)
+    wire(task)
+    tasks.append(task)
+    save(task)
+    notifications.report(task, from: monitor)
+  }
+
+  /// Opens a monitor's record in Playback (set by the app delegate): one of its notifications was clicked.
+  var openMonitor: ((AgentTask) -> Void)?
 
   func setPaused(_ paused: Bool, monitor task: AgentTask) {
     if paused { task.pauseMonitor(because: nil) } else { task.resumeMonitor() }
@@ -484,6 +506,58 @@ final class AgentTask: ObservableObject, Identifiable {
     equipped = true
   }
 
+  // MARK: Report
+
+  /// A report: what the task opens when clicked (a file, a web page, an opticon:// moment), with `prompt`
+  /// its title. Posted by a monitor, or what an ordinary task's answer turned into (it wrote a page in its
+  /// folder and named it in a report block: the folder then stays until the task is dismissed). Listed
+  /// among the tasks on its day.
+  private(set) var report: URL?
+
+  /// The answer named a report: the task becomes one. (A monitor's reports are tasks of their own.)
+  private func adoptReport() {
+    guard monitor == nil, !isWake, report == nil,
+      case .report(let title, _, let url)? = answer?.blocks.first(where: { if case .report = $0 { return true } else { return false } })
+    else { return }
+    report = url
+    collapsed = true
+    if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { prompt = title }
+  }
+
+  /// Whether its folder holds something to keep: a monitor's script, or the page a report opens.
+  private var keepsFolder: Bool {
+    if monitor != nil { return true }
+    guard let report, report.isFileURL else { return false }
+    return report.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
+  }
+
+  init(report title: String, text: String, url: URL, agent: AgentSkill.Agent, time: Date) {
+    id = UUID()
+    prompt = title
+    request = title
+    purpose = nil
+    transcript = nil
+    report = url
+    self.agent = agent
+    asked = time
+    prologue = nil
+    historyContext = nil
+    executable = URL(fileURLWithPath: "/usr/bin/true")
+    storage = URL(fileURLWithPath: "/tmp")
+    viewing = nil
+    path = ""
+    equipped = false
+    started = time
+    finished = time
+    state = .done
+    collapsed = true
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      answer = AgentAnswer(blocks: [.text(trimmed)])
+      rawAnswer = (try? JSONSerialization.data(withJSONObject: ["blocks": [["type": "text", "text": trimmed]]])).flatMap { String(data: $0, encoding: .utf8) }
+    }
+  }
+
   // MARK: Monitor
 
   /// A task that keeps watching: it left a check script in its folder (`monitor.json` names it), which
@@ -538,10 +612,11 @@ final class AgentTask: ObservableObject, Identifiable {
   func notifiedRecently(since: Date) -> Int { monitor?.notifyTimes?.filter { $0 >= since.timeIntervalSince1970 }.count ?? 0 }
 
   /// Its check sent these notifications itself.
-  func notified(_ texts: [String], at time: Date) {
-    monitor?.notified = (monitor?.notified ?? 0) + texts.count
-    monitor?.notifyTimes = ((monitor?.notifyTimes ?? []) + texts.map { _ in time.timeIntervalSince1970 }).suffix(60)
+  func notified(_ texts: [String], reports: [String] = [], at time: Date) {
+    monitor?.notified = (monitor?.notified ?? 0) + texts.count + reports.count
+    monitor?.notifyTimes = ((monitor?.notifyTimes ?? []) + (texts + reports).map { _ in time.timeIntervalSince1970 }).suffix(60)
     for text in texts { add(.info, "Check notified: " + String(text.prefix(300))) }
+    for title in reports { add(.info, "Check posted a report: " + String(title.prefix(300))) }
     onChange?()
   }
 
@@ -645,6 +720,7 @@ final class AgentTask: ObservableObject, Identifiable {
     id = UUID()
     self.prompt = title ?? prompt
     self.transcript = transcript
+    report = nil
     request = prompt
     self.purpose = purpose
     self.agent = agent
@@ -665,6 +741,7 @@ final class AgentTask: ObservableObject, Identifiable {
     request = prompt
     purpose = nil
     transcript = nil
+    report = nil
     self.agent = agent
     self.asked = asked
     prologue = nil
@@ -702,7 +779,8 @@ final class AgentTask: ObservableObject, Identifiable {
     return .init(id: id.uuidString, prompt: prompt, agent: agent.rawValue, asked: asked.timeIntervalSince1970,
                  started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
                  state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue, transcript: transcript,
-                 monitor: monitor.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) })
+                 monitor: monitor.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) },
+                 report: report?.absoluteString)
   }
 
   /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
@@ -724,6 +802,7 @@ final class AgentTask: ObservableObject, Identifiable {
     started = r.started.map(Date.init(timeIntervalSince1970:))
     collapsed = r.collapsed
     equipped = false
+    report = r.report.flatMap(URL.init(string:))
     monitor = r.monitor.flatMap { try? JSONDecoder().decode(Monitor.self, from: Data($0.utf8)) }
     sessionID = monitor?.session
     let list = r.steps.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Any]] } ?? []
@@ -802,12 +881,17 @@ final class AgentTask: ObservableObject, Identifiable {
     buffer = Data()
     stderrTail = Data()
     lastMessage = ""
-    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, history: historyContext, purpose: purpose)
+    let sandbox = Settings.shared.agentSandbox
+    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, history: historyContext, purpose: purpose, sandbox: sandbox)
     let p = Process()
     p.executableURL = executable
     p.currentDirectoryURL = agentsDir
     var env = ProcessInfo.processInfo.environment
-    env["PATH"] = path
+    // (With `opticon-pdf`, the command that has Opticon print a report's page to PDF.)
+    PDFRequests.install(storage: storage)
+    if Bundle.main.bundleURL.pathExtension == "app" { PDFRequests.shared.watch(storage: storage) }
+    env["PATH"] = PDFRequests.bin(storage: storage).path + ":" + path
+    env["OPTICON_PDF"] = PDFRequests.command(storage: storage).path
     env.removeValue(forKey: "CLAUDECODE")  // not a nested session
     p.environment = env
     let stdin: String
@@ -821,21 +905,17 @@ final class AgentTask: ObservableObject, Identifiable {
         "--settings", #"{"disableAllHooks": true}"#,
         "--append-system-prompt", instructions,
         "--add-dir", storage.path,  // the recordings and database, for the file tools
-        // Read-only work: the database, frames, and scratch files in its own folder.
-        "--allowedTools",
-        // (And, in its own folder, a monitor's check script: written, made runnable and tried out.)
-        "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Bash(bash:*),Bash(chmod:*),Bash(cat:*),Read,Glob,Grep,Write,Edit",
-      ]
+      ] + Self.claudePermissions(sandbox)
       stdin = wakeMessage ?? request
     case .codex:
       // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
       if let wakeMessage, let sessionID {
-        p.arguments = ["exec", "resume", sessionID, "--json", "--skip-git-repo-check", "-c", "notify=[]",
-                       "-c", #"sandbox_mode="workspace-write""#] + (model.map { ["-m", $0] } ?? []) + ["-"]
+        p.arguments = ["exec", "resume", sessionID, "--json", "--skip-git-repo-check", "-c", "notify=[]"]
+          + Self.codexSandbox(sandbox, resuming: true) + (model.map { ["-m", $0] } ?? []) + ["-"]
         stdin = wakeMessage
       } else {
-        p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", agentsDir.path,
-                       "-c", "notify=[]"] + (model.map { ["-m", $0] } ?? []) + ["-"]
+        p.arguments = ["exec", "--json", "--skip-git-repo-check", "-C", agentsDir.path, "-c", "notify=[]"]
+          + Self.codexSandbox(sandbox, resuming: false) + (model.map { ["-m", $0] } ?? []) + ["-"]
         stdin = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
       }
     }
@@ -893,6 +973,32 @@ final class AgentTask: ObservableObject, Identifiable {
     }
   }
 
+  /// Claude Code's permissions at each sandbox level (Settings › Agents). It has no system sandbox here:
+  /// the first two levels are a list of the tools it may use without asking (anything else is refused, as
+  /// nobody is there to ask), the third lets it use everything.
+  nonisolated static func claudePermissions(_ sandbox: Settings.AgentSandbox) -> [String] {
+    // Read-only work: the database, frames, and files in its own folder (a monitor's check script,
+    // a report's page: written, made runnable and tried out).
+    let tools = "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Bash(bash:*),Bash(chmod:*),Bash(cat:*),Bash(opticon-pdf:*),Read,Glob,Grep,Write,Edit"
+    switch sandbox {
+    case .full: return ["--allowedTools", tools]
+    case .internet: return ["--allowedTools", tools + ",WebFetch,WebSearch,Bash(curl:*)"]
+    case .none: return ["--dangerously-skip-permissions"]
+    }
+  }
+
+  /// Codex's sandbox at each level: its workspace (the Agents folder) writable and no network; the same
+  /// with the network; or no sandbox at all. (`exec resume` takes the mode as configuration only.)
+  nonisolated static func codexSandbox(_ sandbox: Settings.AgentSandbox, resuming: Bool) -> [String] {
+    switch sandbox {
+    case .full: return resuming ? ["-c", #"sandbox_mode="workspace-write""#] : ["-s", "workspace-write"]
+    case .internet:
+      return (resuming ? ["-c", #"sandbox_mode="workspace-write""#] : ["-s", "workspace-write"])
+        + ["-c", "sandbox_workspace_write.network_access=true"]
+    case .none: return resuming ? ["-c", #"sandbox_mode="danger-full-access""#] : ["-s", "danger-full-access"]
+    }
+  }
+
   /// Stops it (interrupt); a waiting task just won't start.
   /// `quitting`: Opticon is about to exit, so there's no later moment to insist in: terminate it now.
   func terminate(quitting: Bool = false) {
@@ -923,13 +1029,15 @@ final class AgentTask: ObservableObject, Identifiable {
     // A monitor: its folder (the check script and its state) stays, and so does the session to resume.
     if s == .done {
       adoptMonitor()
+      adoptReport()
     } else if isWake, case .failed(let why) = state {
       // A wake that failed: the monitor stays, but not for ever.
       monitor?.failures += 1
       if (monitor?.failures ?? 0) >= 3 { pauseMonitor(because: "Paused: \(agent.name) failed three times in a row (\(why.prefix(120))).") }
     }
     wakeMessage = nil
-    if monitor == nil, let workDir { try? FileManager.default.removeItem(at: workDir) }
+    // (A report's page stays too, until the task is dismissed.)
+    if !keepsFolder, let workDir { try? FileManager.default.removeItem(at: workDir) }
     onChange?()
     onFinish?()
   }
@@ -1031,7 +1139,8 @@ final class AgentTask: ObservableObject, Identifiable {
   private func complete(with text: String) {
     // Codex answered with a model Opticon picked: use it from now on.
     if agent == .codex, let model, !unavailableModels.isEmpty { CodexModels.saved = model }
-    let parsed = AgentAnswer.parse(text)
+    // (A report named by file name is a file in the task's folder.)
+    let parsed = AgentAnswer.parse(text, folder: folder)
     if wakeMessage != nil {
       // A woken monitor mostly has nothing to show: what it said before stays, unless it says something now.
       wakeAnswer = parsed
@@ -1123,7 +1232,9 @@ enum AgentPrompt {
     storage.appendingPathComponent("Agents", isDirectory: true)
   }
 
-  static func instructions(storage: URL, workDir: URL, viewing: Date?, history: String? = nil, purpose: String? = nil) -> String {
+  /// `sandbox`: how far the user lets agents and their monitors' checks reach (Settings › Agents).
+  static func instructions(storage: URL, workDir: URL, viewing: Date?, history: String? = nil, purpose: String? = nil,
+                           sandbox: Settings.AgentSandbox = .full) -> String {
     let now = Date()
     let local = DateFormatter()
     local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
@@ -1157,6 +1268,36 @@ enum AgentPrompt {
       this task's scratch folder `\(workDir.path)` (deleted afterwards, unless you set up a monitor in it).
       Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.
 
+      ## Reports: an answer as a page
+
+      When the answer is better read as a page than in the small panel (the user asks for a report, a write-up, a
+      dashboard or a page; or it's long, with tables or many images), write it as a self-contained HTML file in your
+      scratch folder (say `report.html`: inline CSS, light and dark friendly; images as files next to it in the folder,
+      referenced by relative path, or as data: URIs; links to moments as opticon:// links) and add a block
+      {"type": "report", "title": "A short title", "url": "report.html"} to your answer, after a text block that
+      sums it up in a sentence or two.
+
+      Every report also gets a PDF version, which you make and the page links to (near the top, e.g.
+      `<a href="report.pdf">PDF</a>`: the page's own name with `.pdf`, in the same folder). Make the page print well
+      (no fixed-height scrolling areas, sensible widths, colors that work on white), then run
+
+          opticon-pdf report.html
+
+      in the page's folder (the command is on your PATH, and on a check script's; also `$OPTICON_PDF`). It has
+      Opticon print the page to `report.pdf` (one tall page; give another name as a second argument), waits for it
+      and prints the PDF's path, or fails with a message. It works whatever your sandbox, and is the
+      simplest way; if you're able to make the PDF some other way that suits the report better (LaTeX, say), that's
+      fine too, as long as the page links to it. Run it after the page is final (run it again if you change the page), and check it succeeded before
+      you link to the PDF.
+
+      In a walkthrough or guide (how something was done, step by step), show each step's screenshot cropped to what
+      the step is about: the window, panel or control in question, not the whole screen. Leave out the menu bar, the
+      Dock, other tabs, other apps and anything else that isn't part of the step (and anything private that happens
+      to be on screen). The front window's bounds are in `frames.win_x/y/w/h`; crop tighter than that when only part
+      of the window matters, and keep enough around it to see where it is. Keep the crops of one sequence the same
+      size where you can, so the steps line up. The task is then shown as a report: clicking it opens the page, and the page and
+      your folder are kept until the user dismisses it.
+
       ## Monitors: watching for something from now on
 
       If the user asks to be told, reminded, warned or messaged whenever something happens from now on ("tell me
@@ -1164,14 +1305,26 @@ enum AgentPrompt {
 
       1. Write a check script, `check.sh` (bash) or `check.py` (python3), in your scratch folder. Opticon runs it every
          `interval` seconds for as long as the monitor exists, with that folder as its working directory. It gets
-         `$OPTICON_DB` (the database: `sqlite3 -readonly "$OPTICON_DB"`) and `$OPTICON_STORAGE`. It has no network, at
-         most 20 seconds, and can write only inside its own folder.
+         `$OPTICON_DB` (the database: `sqlite3 -readonly "$OPTICON_DB"`) and `$OPTICON_STORAGE`. It has at most 60
+         seconds, and \(sandbox == .full ? "runs in a sandbox: no network, and it can write only inside its own folder."
+                        : sandbox == .internet ? "runs in a sandbox: it can use the network, and can write only inside its own folder."
+                        : "runs without a sandbox (the user has allowed that): keep it to reading the database and writing in its own folder all the same.")
          - With nothing to report it must print nothing and exit 0. That's the usual case, every minute: keep it cheap
            (one or two queries over a recent stretch of time).
          - To tell the user something directly, it prints a line `NOTIFY: the message` (or `NOTIFY: Title | the
-           message`): Opticon sends that as a notification as it is, and you are NOT woken. Use this whenever the
+           message`, or `NOTIFY: Title | the message | URL`): Opticon sends that as a notification as it is, and you
+           are NOT woken. Clicking the notification opens the URL if there is one (an `opticon://playback?t=…` link
+           to the moment in question, as in the skill's "Linking to a moment"; a web page; a file), and otherwise
+           this monitor's record.
+         - For something to read or look at rather than a nudge, it posts a report: it writes a file in its folder
+           (a self-contained HTML page, say `report-2026-11-11.html`) and prints `REPORT: Title | report-2026-11-11.html`
+           (or `REPORT: Title | a line about it | URL`; the URL can also be a web page or an opticon:// link). A
+           report is announced by a notification, opens when clicked, and is listed in Playback on its day until
+           the user dismisses it. Use it for digests and summaries (a daily time report, a weekly review). As
+           with any report (see Reports above), the script makes its PDF version too (`opticon-pdf report-2026-11-11.html`,
+           before printing the REPORT line) and the page links to it. Use this whenever the
            script can judge the situation fully by itself (a limit passed, something appeared): most monitors need
-           nothing else, and it costs the user nothing. At most \(AgentRunner.maxNotificationsPerHour) an hour, or the monitor is paused.
+           nothing else, and it costs the user nothing.
          - Anything else it prints wakes you with that output: only for what needs your judgment (deciding whether
            something matters, wording a message from what's on screen) or for something unexpected. A short plain
            description of what it found (the numbers, the times).
@@ -1196,8 +1349,10 @@ enum AgentPrompt {
 
       Whenever the script prints something (or fails), you are resumed in this same conversation with its output. Decide
       then what to do. To send the user a notification, put {"type": "notify", "title": "Short title", "text": "The
-      message"} in your answer's blocks (a text block next to it replaces the task's shown answer). If it doesn't need
-      their attention, answer {"blocks": []}.
+      message"} in your answer's blocks (optionally with "url": what a click opens; without it a click opens this
+      monitor's record). To post a report you wrote in your folder (or a page, or a moment), put {"type": "report",
+      "title": "…", "text": "a line about it", "url": "file:///…/report.html"} there. A text block next to them
+      replaces the task's shown answer. If it doesn't need their attention, answer {"blocks": []}.
 
       Keep the monitor working: you are its maintainer. If the script failed (an error, a timeout, a query that no
       longer fits the data), find out why, fix the script, and run it once to check before you answer; don't notify
@@ -1265,8 +1420,11 @@ struct AgentAnswer: Equatable {
     case moment(time: TimeInterval, region: CGRect?, caption: String?)
     case bars(title: String?, unit: String?, data: [Datum])
     case pie(title: String?, unit: String?, data: [Datum])
-    /// A monitor's answer to being woken: send the user this notification.
-    case notify(title: String?, text: String)
+    /// A monitor's answer to being woken: send the user this notification. Clicking it opens `url` (a file,
+    /// a web page, an opticon:// moment), or with none, the monitor's record.
+    case notify(title: String?, text: String, url: URL? = nil)
+    /// A monitor's answer to being woken: post this report (something to open, listed in Playback on its day).
+    case report(title: String?, text: String?, url: URL)
   }
 
   var blocks: [Block]
@@ -1289,8 +1447,10 @@ struct AgentAnswer: Equatable {
         return "- " + when + (caption.map { ": " + $0 } ?? "")
       case .bars(let title, let unit, let data), .pie(let title, let unit, let data):
         return list(title, unit, data)
-      case .notify(let title, let text):
-        return "Notified: " + [title, text].compactMap { $0 }.joined(separator: ": ")
+      case .notify(let title, let text, let url):
+        return "Notified: " + [title, text].compactMap { $0 }.joined(separator: ": ") + (url.map { " (\($0.absoluteString))" } ?? "")
+      case .report(let title, let text, let url):
+        return "Report: " + [title, text].compactMap { $0 }.joined(separator: ": ") + " (\(url.absoluteString))"
       }
     }
     .joined(separator: "\n\n")
@@ -1298,13 +1458,13 @@ struct AgentAnswer: Equatable {
 
   /// Parses the agent's final message. Tolerates a code fence or text around the JSON; falls back to
   /// showing the message as text.
-  static func parse(_ raw: String) -> AgentAnswer {
+  static func parse(_ raw: String, folder: URL? = nil) -> AgentAnswer {
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
       let obj = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
     {
       let list = (obj["blocks"] as? [[String: Any]]) ?? (obj["text"] as? String).map { [["type": "text", "text": $0]] } ?? []
-      let blocks = list.compactMap(block)
+      let blocks = list.compactMap { block($0, folder: folder) }
       if !blocks.isEmpty { return AgentAnswer(blocks: blocks) }
       // (Nothing to say, said properly: a woken monitor with nothing to report.)
       if let empty = obj["blocks"] as? [Any], empty.isEmpty { return AgentAnswer(blocks: []) }
@@ -1312,7 +1472,7 @@ struct AgentAnswer: Equatable {
     return AgentAnswer(blocks: text.isEmpty ? [.text("_No answer._")] : [.text(text)])
   }
 
-  private static func block(_ b: [String: Any]) -> Block? {
+  private static func block(_ b: [String: Any], folder: URL?) -> Block? {
     let caption = (b["caption"] as? String) ?? (b["label"] as? String)
     switch (b["type"] as? String ?? "").lowercased() {
     case "text", "markdown":
@@ -1327,7 +1487,10 @@ struct AgentAnswer: Equatable {
       return .moment(time: t, region: usable ? r : nil, caption: caption)
     case "notify", "notification":
       guard let text = ((b["text"] as? String) ?? (b["body"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-      return .notify(title: b["title"] as? String, text: text)
+      return .notify(title: b["title"] as? String, text: text, url: (b["url"] as? String).flatMap { MonitorScript.url($0, folder: folder) })
+    case "report":
+      guard let url = ((b["url"] as? String) ?? (b["file"] as? String)).flatMap({ MonitorScript.url($0, folder: folder) }) else { return nil }
+      return .report(title: b["title"] as? String, text: (b["text"] as? String) ?? (b["body"] as? String), url: url)
     case "bar_chart", "bars", "bar":
       return .bars(title: b["title"] as? String, unit: b["unit"] as? String, data: data(b["bars"] ?? b["data"]))
     case "pie_chart", "pie":
@@ -1417,7 +1580,7 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     switch task.state {
     case .done:
       // (It set up a monitor: say so, not "answered".)
-      content.title = task.monitor != nil ? "Created Monitor" : "\(task.agent.name) answered"
+      content.title = task.monitor != nil ? "Created Monitor" : task.report != nil ? "Report ready" : "\(task.agent.name) answered"
       content.body = task.answer.map(Self.summary) ?? ""
     case .failed(let message):
       content.title = "\(task.agent.name) couldn't answer"
@@ -1427,8 +1590,17 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
     content.subtitle = task.monitor?.title ?? task.prompt
     content.sound = .default
+    // (A task that turned into a report: a click opens it.)
+    if let url = task.report { content.userInfo = ["url": url.absoluteString] }
     center.add(UNNotificationRequest(identifier: task.id.uuidString, content: content, trigger: nil))
   }
+
+  /// When a notification was last clicked. macOS also "reopens" the app then, as if its icon had been
+  /// clicked, which would bring up Settings: the app delegate checks this to leave that alone.
+  private static let clickLock = NSLock()
+  nonisolated(unsafe) private static var lastClick = Date.distantPast
+  static func noteClick() { clickLock.withLock { lastClick = Date() } }
+  static var clickedJustNow: Bool { clickLock.withLock { Date().timeIntervalSince(lastClick) < 3 } }
 
   /// What a monitor wants the user told while Playback is open: held until it closes (a banner over
   /// Playback is in the way), then sent.
@@ -1455,14 +1627,30 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
 
   /// A monitor decided the user should hear about something.
   @MainActor
-  func monitor(_ task: AgentTask, title: String?, text: String) {
-    guard let center else { return }
+  func monitor(_ task: AgentTask, title: String?, text: String, url: URL? = nil) {
+    guard center != nil else { return }
     let content = UNMutableNotificationContent()
     content.title = title?.isEmpty == false ? title! : (task.monitor?.title ?? task.prompt)
     content.body = text
     content.sound = .default
+    // A click opens what it points at, or with nothing given, the monitor's record.
+    content.userInfo = url.map { ["url": $0.absoluteString] } ?? ["monitor": task.id.uuidString]
     // (Each one its own: a later one doesn't replace an earlier one still on screen.)
     post(UNNotificationRequest(identifier: "\(task.id.uuidString)-\(Int(Date().timeIntervalSince1970))", content: content, trigger: nil))
+  }
+
+  /// A monitor posted a report: announced now if Playback is closed (it's listed in Playback either way,
+  /// so nothing is sent later). A click opens the report.
+  @MainActor
+  func report(_ report: AgentTask, from monitor: AgentTask) {
+    guard let center, !PlaybackOpenFlag.shared.isOpen, let url = report.report else { return }
+    let content = UNMutableNotificationContent()
+    content.title = report.prompt
+    content.body = report.answer.map(Self.summary) ?? (url.isFileURL ? url.lastPathComponent : url.host ?? url.absoluteString)
+    if let name = monitor.monitor?.title, name != report.prompt { content.subtitle = name }
+    content.sound = .default
+    content.userInfo = ["url": url.absoluteString]
+    center.add(UNNotificationRequest(identifier: report.id.uuidString, content: content, trigger: nil))
   }
 
   /// The answer's first text, as plain text.
@@ -1483,8 +1671,21 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
 
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                               withCompletionHandler completionHandler: @escaping () -> Void) {
+    Self.noteClick()
+    let info = response.notification.request.content.userInfo
+    let url = (info["url"] as? String).flatMap(URL.init(string:)), monitor = info["monitor"] as? String
     DispatchQueue.main.async {
-      MainActor.assumeIsolated { AgentRunner.shared.openPlayback?() }
+      MainActor.assumeIsolated {
+        let runner = AgentRunner.shared
+        if let url {
+          // Where the notification points: a report file, a web page, a moment in Playback (opticon://).
+          NSWorkspace.shared.open(url)
+        } else if let task = runner.tasks.first(where: { $0.id.uuidString == monitor && $0.monitor != nil }), let open = runner.openMonitor {
+          open(task)  // the monitor's record
+        } else {
+          runner.openPlayback?()
+        }
+      }
       completionHandler()
     }
   }
@@ -1559,8 +1760,9 @@ enum MonitorLog {
     var status: Int32
     /// What it reported (what its agent was woken with); nil: it ran quietly.
     var report: String?
-    /// Notifications the check sent by itself.
+    /// Notifications the check sent by itself, and reports it posted (their titles).
     var notified: [String]? = nil
+    var reports: [String]? = nil
     var id: TimeInterval { time }
   }
 
@@ -1596,9 +1798,9 @@ enum MonitorLog {
   }
 }
 
-/// Runs a monitor's check script: in its own folder, in a sandbox with no network and nothing writable but
-/// that folder (the script was written by an agent and runs unattended, every minute), for at most
-/// `timeout` seconds.
+/// Runs a monitor's check script: in its own folder, for at most `timeout` seconds, in a sandbox with no
+/// network and nothing writable but that folder (the script was written by an agent and runs unattended,
+/// every minute). Settings › Agents can let it use the network, or run it with no sandbox at all.
 enum MonitorScript {
   struct Result {
     var output: String
@@ -1606,28 +1808,36 @@ enum MonitorScript {
     var status: Int32
     var timedOut = false
 
-    /// Lines the script printed as `NOTIFY: message` (or `NOTIFY: Title | message`): notifications to send
-    /// the user as they are, without waking the agent.
-    var notifications: [(title: String?, text: String)] {
+    /// The monitor's folder (file names in `NOTIFY:` and `REPORT:` lines are looked up there).
+    var folder: URL? = nil
+
+    /// Lines the script printed as `NOTIFY: message`, `NOTIFY: Title | message` or `NOTIFY: Title | message |
+    /// URL` (or `NOTIFY: {"title": …, "text": …, "url": …}`): notifications to send the user as they are,
+    /// without waking the agent. A click opens the URL, or the monitor's record.
+    var notifications: [Message] { messages(Self.notifyPrefix, needsURL: false) }
+
+    /// Lines printed as `REPORT: Title | URL` or `REPORT: Title | text | URL` (or JSON, as above): reports,
+    /// each something to open (an HTML file the script wrote, a web page, an opticon:// moment).
+    var reports: [Message] { messages(Self.reportPrefix, needsURL: true) }
+
+    private func messages(_ prefix: String, needsURL: Bool) -> [Message] {
       output.split(separator: "\n").compactMap { line in
         let line = line.trimmingCharacters(in: .whitespaces)
-        guard line.hasPrefix(Self.notifyPrefix) else { return nil }
-        let rest = line.dropFirst(Self.notifyPrefix.count).trimmingCharacters(in: .whitespaces)
-        guard !rest.isEmpty else { return nil }
-        if let bar = rest.range(of: " | ") {
-          let title = rest[..<bar.lowerBound].trimmingCharacters(in: .whitespaces), text = rest[bar.upperBound...].trimmingCharacters(in: .whitespaces)
-          if !title.isEmpty, !text.isEmpty { return (title, text) }
-        }
-        return (nil, rest)
+        guard line.hasPrefix(prefix) else { return nil }
+        return Message(parsing: String(line.dropFirst(prefix.count)), folder: folder, needsURL: needsURL)
       }
     }
-    static let notifyPrefix = "NOTIFY:"
+    static let notifyPrefix = "NOTIFY:", reportPrefix = "REPORT:"
+    private static func isMessage(_ line: Substring) -> Bool {
+      let line = line.trimmingCharacters(in: .whitespaces)
+      return line.hasPrefix(notifyPrefix) || line.hasPrefix(reportPrefix)
+    }
 
     /// What to pass to the agent: what the script printed apart from its `NOTIFY:` lines, or what went
     /// wrong if it failed. nil: nothing for the agent (it ran quietly, or only notified).
     var report: String? {
       let out = output.split(separator: "\n", omittingEmptySubsequences: false)
-        .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix(Self.notifyPrefix) }
+        .filter { !Self.isMessage($0) }
         .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
       if timedOut { return "The check script didn't finish within its time limit and was stopped." + (out.isEmpty ? "" : "\n\n" + out) }
       if status != 0 {
@@ -1638,7 +1848,62 @@ enum MonitorScript {
     }
   }
 
-  static func profile(folder: URL, storage: URL) -> String {
+  /// A notification or a report from a check script (or from the agent's answer): what it says and what
+  /// a click opens.
+  struct Message: Equatable {
+    var title: String?
+    var text: String
+    var url: URL?
+
+    init(title: String?, text: String, url: URL?) {
+      self.title = title
+      self.text = text
+      self.url = url
+    }
+
+    /// From what follows `NOTIFY:` or `REPORT:`: parts separated by " | " (the last one a URL, if it is
+    /// one; a title first when there's more than the message), or a JSON object. nil if there's nothing
+    /// to say, or (`needsURL`) nothing to open.
+    init?(parsing raw: String, folder: URL?, needsURL: Bool) {
+      let rest = raw.trimmingCharacters(in: .whitespaces)
+      guard !rest.isEmpty else { return nil }
+      if rest.hasPrefix("{"), let o = try? JSONSerialization.jsonObject(with: Data(rest.utf8)) as? [String: Any] {
+        title = (o["title"] as? String)?.trimmingCharacters(in: .whitespaces)
+        text = ((o["text"] as? String) ?? (o["body"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        url = (o["url"] as? String).flatMap { MonitorScript.url($0, folder: folder) }
+      } else {
+        var parts = rest.components(separatedBy: " | ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        url = parts.last.flatMap { parts.count > 1 || needsURL ? MonitorScript.url($0, folder: folder) : nil }
+        if url != nil { parts.removeLast() }
+        if needsURL {
+          // A report is named first; anything after is what it says.
+          title = parts.first
+          text = parts.dropFirst().joined(separator: " | ")
+        } else {
+          title = parts.count > 1 ? parts.first : nil
+          text = (parts.count > 1 ? Array(parts.dropFirst()) : parts).joined(separator: " | ")
+        }
+      }
+      if title?.isEmpty == true { title = nil }
+      if needsURL ? url == nil : text.isEmpty { return nil }
+    }
+  }
+
+  /// A URL a monitor may point the user at: a web page, a file, a moment in Playback (opticon://); or the
+  /// name of a file in the monitor's own folder (a report it wrote). Anything else is refused.
+  static func url(_ string: String, folder: URL?) -> URL? {
+    let s = string.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let u = URL(string: s), let scheme = u.scheme?.lowercased() {
+      return ["http", "https", "file", "opticon"].contains(scheme) ? u : nil
+    }
+    if s.hasPrefix("/") { return FileManager.default.fileExists(atPath: s) ? URL(fileURLWithPath: s) : nil }
+    guard let folder, !s.isEmpty, !s.contains(".."), !s.contains("://") else { return nil }
+    let file = folder.appendingPathComponent(s)
+    return FileManager.default.fileExists(atPath: file.path) ? file : nil
+  }
+
+  /// The sandbox a check runs in. `internet`: the same, with the network.
+  static func profile(folder: URL, storage: URL, internet: Bool = false) -> String {
     func quoted(_ path: String) -> String { "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
     // (The sandbox goes by real paths: /private/var/…, not /var/….)
     func real(_ path: String) -> String {
@@ -1650,22 +1915,31 @@ enum MonitorScript {
     return """
       (version 1)
       (allow default)
-      (deny network*)
+      \(internet ? "; (the network is allowed)" : "(deny network*)")
       (deny file-write*)
       (allow file-write* (subpath \(quoted(folder.path))) (subpath \(quoted(real(folder.path)))))
       (allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+
       (allow file-write* (literal \(quoted(db + "-shm"))))
       """
   }
 
-  static func run(script: URL, folder: URL, storage: URL, path: String, timeout: TimeInterval = 20) -> Result {
+  static func run(script: URL, folder: URL, storage: URL, path: String, timeout: TimeInterval = 60,
+                  sandbox: Settings.AgentSandbox = .full) -> Result {
     let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
     let interpreter = script.pathExtension == "py" ? ["/usr/bin/env", "python3"] : ["/bin/bash"]
-    p.arguments = ["-p", profile(folder: folder, storage: storage)] + interpreter + [script.path]
+    if sandbox == .none {
+      p.executableURL = URL(fileURLWithPath: interpreter[0])
+      p.arguments = Array(interpreter.dropFirst()) + [script.path]
+    } else {
+      p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+      p.arguments = ["-p", profile(folder: folder, storage: storage, internet: sandbox == .internet)] + interpreter + [script.path]
+    }
     p.currentDirectoryURL = folder
-    var env = ["PATH": path, "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8", "TMPDIR": folder.path,
-               "OPTICON_STORAGE": storage.path, "OPTICON_DB": storage.appendingPathComponent("opticon.sqlite").path]
+    // (`opticon-pdf` is on its PATH, and by name in $OPTICON_PDF.)
+    var env = ["PATH": PDFRequests.bin(storage: storage).path + ":" + path, "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8", "TMPDIR": folder.path,
+               "OPTICON_STORAGE": storage.path, "OPTICON_DB": storage.appendingPathComponent("opticon.sqlite").path,
+               "OPTICON_PDF": PDFRequests.command(storage: storage).path]
     if let tz = ProcessInfo.processInfo.environment["TZ"] { env["TZ"] = tz }
     p.environment = env
     let out = Pipe(), err = Pipe()
@@ -1702,6 +1976,6 @@ enum MonitorScript {
       errData.append(err.fileHandleForReading.availableData)
     }
     func text(_ d: Data) -> String { String(String(decoding: d, as: UTF8.self).prefix(4000)) }
-    return lock.withLock { Result(output: text(outData), errors: text(errData), status: p.terminationStatus, timedOut: timedOut) }
+    return lock.withLock { Result(output: text(outData), errors: text(errData), status: p.terminationStatus, timedOut: timedOut, folder: folder) }
   }
 }

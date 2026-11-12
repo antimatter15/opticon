@@ -310,6 +310,8 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("agent_tasks", "prologue", "REAL") && addColumnIfMissing("agent_tasks", "transcript", "REAL")
       // A task that keeps watching for something (a monitor): its check script, how often it runs, and its state, as JSON.
       && addColumnIfMissing("agent_tasks", "monitor", "TEXT")
+      // A report a monitor posted (not a question): the URL it opens (a file, a web page, an opticon:// moment).
+      && addColumnIfMissing("agent_tasks", "report", "TEXT")
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
@@ -1539,14 +1541,16 @@ final class TextDatabase: @unchecked Sendable {
     var transcript: TimeInterval? = nil
     /// A monitor (a task that keeps watching for something): `AgentTask.Monitor` as JSON.
     var monitor: String? = nil
+    /// A report a monitor posted: the URL it opens.
+    var report: String? = nil
   }
 
   func saveAgentTask(_ r: AgentTaskRecord) {
     queue.sync {
       run("""
-        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor])
+        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor, r.report])
     }
   }
 
@@ -1557,7 +1561,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Every saved task, oldest first.
   func agentTasks() -> [AgentTaskRecord] {
     queue.sync {
-      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor FROM agent_tasks ORDER BY asked", []) {
+      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report FROM agent_tasks ORDER BY asked", []) {
         AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
                         asked: double($0, 3),
                         started: optionalDouble($0, 4),
@@ -1566,7 +1570,8 @@ final class TextDatabase: @unchecked Sendable {
                         collapsed: int64($0, 9) != 0,
                         prologue: optionalDouble($0, 10),
                         transcript: optionalDouble($0, 11),
-                        monitor: string($0, 12))
+                        monitor: string($0, 12),
+                        report: string($0, 13))
       }
     }
   }

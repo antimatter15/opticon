@@ -1,0 +1,186 @@
+import AppKit
+import CoreServices
+import WebKit
+
+/// Prints an HTML page to PDF with WebKit (`WKWebView.createPDF`): one tall page, laid out as a browser
+/// would at `width` points. For reports: agents and check scripts ask for it with the `opticon-pdf`
+/// command (`PDFRequests`), since a browser engine can't run inside their sandboxes.
+@MainActor
+final class ReportPDF: NSObject, WKNavigationDelegate {
+  static let width: CGFloat = 900
+  private static var working: [URL: ReportPDF] = [:]
+
+  /// Renders `page` to `pdf` (replacing it); `completion` gets whether it was written.
+  static func render(page: URL, to pdf: URL, completion: @escaping (Bool) -> Void) {
+    guard FileManager.default.fileExists(atPath: page.path), working[pdf] == nil else { completion(false); return }
+    working[pdf] = ReportPDF(page: page, pdf: pdf, completion: completion)
+  }
+
+  private let page: URL, pdf: URL
+  private let completion: (Bool) -> Void
+  private let web: WKWebView
+  private var done = false
+
+  private init(page: URL, pdf: URL, completion: @escaping (Bool) -> Void) {
+    self.page = page
+    self.pdf = pdf
+    self.completion = completion
+    web = WKWebView(frame: CGRect(x: 0, y: 0, width: Self.width, height: 1200))
+    super.init()
+    web.navigationDelegate = self
+    web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+    // (A page that never finishes loading doesn't keep this around for ever.)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.finish(false) }
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    // As tall as the whole page, so nothing is cut off.
+    webView.evaluateJavaScript("Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)") { [weak self] height, _ in
+      MainActor.assumeIsolated {
+        guard let self, !self.done else { return }
+        let h = max(400, min(CGFloat((height as? NSNumber)?.doubleValue ?? 1200), 100_000))
+        let config = WKPDFConfiguration()
+        config.rect = CGRect(x: 0, y: 0, width: Self.width, height: h)
+        self.web.frame = config.rect ?? self.web.frame
+        self.web.createPDF(configuration: config) { [weak self] result in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            if case .success(let data) = result, (try? data.write(to: self.pdf, options: .atomic)) != nil {
+              self.finish(true)
+            } else {
+              self.finish(false)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(false) }
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(false) }
+
+  private func finish(_ ok: Bool) {
+    guard !done else { return }
+    done = true
+    Self.working[pdf] = nil
+    completion(ok)
+  }
+}
+
+/// `opticon-pdf page.html [out.pdf]`: a command agents and their monitors' check scripts can run to have
+/// Opticon print a page to PDF. They're sandboxed (no browser engine starts in there), so the command
+/// only leaves a request file next to the page, in their own folder, and waits; Opticon, watching the
+/// Agents folder, renders the PDF and answers with a `.done` (or `.failed`) file.
+@MainActor
+final class PDFRequests {
+  static let shared = PDFRequests()
+
+  /// Where the command lives: `<storage>/Agents/bin/opticon-pdf` (on the PATH of agents and check scripts).
+  nonisolated static func bin(storage: URL) -> URL { AgentPrompt.agentsFolder(storage: storage).appendingPathComponent("bin", isDirectory: true) }
+  nonisolated static func command(storage: URL) -> URL { bin(storage: storage).appendingPathComponent("opticon-pdf") }
+
+  nonisolated static let script = #"""
+    #!/bin/sh
+    # opticon-pdf PAGE.html [OUT.pdf]
+    # Has Opticon print an HTML page to PDF (default: the page's name with .pdf). Prints the PDF's path.
+    # (A browser engine can't run in the sandbox this is called from: the request goes to Opticon as a file.)
+    [ $# -ge 1 ] || { echo "usage: opticon-pdf page.html [out.pdf]" >&2; exit 2; }
+    abs() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+    in=$(abs "$1")
+    [ -f "$in" ] || { echo "opticon-pdf: no such file: $1" >&2; exit 1; }
+    out=$(abs "${2:-${1%.*}.pdf}")
+    req="$in.$$.pdf-request"
+    rm -f "$out" "$req.done" "$req.failed"
+    printf '%s\n%s\n' "$in" "$out" > "$req" || { echo "opticon-pdf: can't write next to the page" >&2; exit 1; }
+    i=0
+    while [ $i -lt 200 ]; do
+      if [ -f "$req.done" ]; then rm -f "$req.done"; printf '%s\n' "$out"; exit 0; fi
+      if [ -f "$req.failed" ]; then cat "$req.failed" >&2; rm -f "$req.failed"; exit 1; fi
+      sleep 0.2
+      i=$((i + 1))
+    done
+    rm -f "$req"
+    echo "opticon-pdf: Opticon didn't answer (is it running?)" >&2
+    exit 1
+
+    """#
+
+  /// Puts the command in place (again if it's missing or out of date).
+  nonisolated static func install(storage: URL) {
+    let file = command(storage: storage)
+    if (try? String(contentsOf: file, encoding: .utf8)) == script { return }
+    try? FileManager.default.createDirectory(at: bin(storage: storage), withIntermediateDirectories: true)
+    try? script.write(to: file, atomically: true, encoding: .utf8)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+  }
+
+  private var stream: FSEventStreamRef?
+  private var agents: URL?
+  private var handling: Set<String> = []
+
+  /// Watches `<storage>/Agents` for requests (and answers any already waiting).
+  func watch(storage: URL) {
+    let folder = AgentPrompt.agentsFolder(storage: storage)
+    Self.install(storage: storage)
+    guard agents != folder else { return }
+    stop()
+    agents = folder
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+    let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+      guard let info else { return }
+      let me = Unmanaged<PDFRequests>.fromOpaque(info).takeUnretainedValue()
+      DispatchQueue.main.async { MainActor.assumeIsolated { me.scan() } }
+    }
+    guard let s = FSEventStreamCreate(nil, callback, &context, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.1,
+                                      FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer))
+    else { return }
+    FSEventStreamSetDispatchQueue(s, DispatchQueue.main)
+    FSEventStreamStart(s)
+    stream = s
+    scan()
+  }
+
+  func stop() {
+    if let s = stream {
+      FSEventStreamStop(s)
+      FSEventStreamInvalidate(s)
+      FSEventStreamRelease(s)
+    }
+    stream = nil
+    agents = nil
+  }
+
+  /// Answers the requests waiting in the task folders.
+  func scan() {
+    guard let agents, let walker = FileManager.default.enumerator(at: agents, includingPropertiesForKeys: nil, options: [.skipsPackageDescendants]) else { return }
+    for case let file as URL in walker where file.pathExtension == "pdf-request" { handle(file) }
+  }
+
+  private func handle(_ request: URL) {
+    guard let agents, !handling.contains(request.path), let text = try? String(contentsOf: request, encoding: .utf8) else { return }
+    let lines = text.split(separator: "\n").map(String.init)
+    func answer(_ failure: String?) {
+      try? FileManager.default.removeItem(at: request)
+      let name = request.path + (failure == nil ? ".done" : ".failed")
+      try? (failure ?? "ok").appending("\n").write(toFile: name, atomically: true, encoding: .utf8)
+      handling.remove(request.path)
+    }
+    // Only a page in a task's folder, to a PDF in the same folder: nothing else is anyone's to ask for.
+    func inside(_ path: String) -> Bool {
+      // (By real path: of the folder, since the PDF isn't there yet.)
+      func real(_ p: String) -> String? { realpath(p, nil).map { defer { free($0) }; return String(cString: $0) } }
+      let file = URL(fileURLWithPath: path)
+      guard let root = real(agents.path), let parent = real(file.deletingLastPathComponent().path) else { return false }
+      let p = parent + "/" + file.lastPathComponent
+      return p.hasPrefix(root + "/") && !p.dropFirst(root.count + 1).hasPrefix("bin/") && parent != root
+    }
+    guard lines.count >= 2, inside(lines[0]), inside(lines[1]) else { return answer("opticon-pdf: the page and the PDF must be in your own folder") }
+    let page = URL(fileURLWithPath: lines[0]), pdf = URL(fileURLWithPath: lines[1])
+    guard ["html", "htm"].contains(page.pathExtension.lowercased()), pdf.pathExtension.lowercased() == "pdf" else {
+      return answer("opticon-pdf: expected an .html page and a .pdf to write")
+    }
+    handling.insert(request.path)
+    ReportPDF.render(page: page, to: pdf) { ok in answer(ok ? nil : "opticon-pdf: the page couldn't be printed") }
+  }
+}
