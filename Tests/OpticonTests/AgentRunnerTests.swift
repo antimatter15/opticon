@@ -323,4 +323,132 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(second.state, .done)
     XCTAssertFalse(second.steps.contains { $0.text.contains("isn't available") })
   }
+
+  /// A monitor's check script runs in its folder, in a sandbox: quiet means nothing to report; output or a
+  /// failure is a report; it can write in its own folder but nowhere else, and has no network.
+  func testMonitorScriptsRunSandboxed() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-monitor-\(UUID())").resolvingSymlinksInPath()
+    let folder = storage.appendingPathComponent("Agents/task")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: storage) }
+    func run(_ body: String, timeout: TimeInterval = 20) throws -> MonitorScript.Result {
+      let script = folder.appendingPathComponent("check.sh")
+      try body.write(to: script, atomically: true, encoding: .utf8)
+      return MonitorScript.run(script: script, folder: folder, storage: storage, path: "/usr/bin:/bin", timeout: timeout)
+    }
+    XCTAssertNil(try run("exit 0").report, "quiet: nothing to report")
+    XCTAssertEqual(try run("echo 'x.com: 3 minutes this hour'").report, "x.com: 3 minutes this hour")
+    let failed = try run("echo oops >&2; exit 3")
+    XCTAssertEqual(failed.status, 3)
+    XCTAssertTrue(failed.report?.contains("exit status 3") == true && failed.report?.contains("oops") == true, "\(failed)")
+    // Its own folder is writable (state between runs); the rest of the storage folder and the home folder aren't.
+    XCTAssertNil(try run("echo 1 > state.txt && test -n \"$OPTICON_DB\"").report)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("state.txt").path))
+    let outside = storage.appendingPathComponent("outside.txt")
+    XCTAssertNotNil(try run("echo 1 > '\(outside.path)'").report, "writing outside its folder fails")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: outside.path))
+    // No network.
+    XCTAssertNotNil(try run("/usr/bin/curl -s -m 3 https://example.com > /dev/null").report)
+    // A NOTIFY line is a notification for the user, sent as it is: nothing for the agent, unless it prints more.
+    let direct = try run("echo 'NOTIFY: Stop scrolling | 6 minutes on x.com this hour'")
+    XCTAssertEqual(direct.notifications.map(\.title), ["Stop scrolling"])
+    XCTAssertEqual(direct.notifications.map(\.text), ["6 minutes on x.com this hour"])
+    XCTAssertNil(direct.report, "only a notification: the agent isn't woken")
+    let both = try run("echo 'NOTIFY: Back to work'; echo 'a new site keeps showing up: example.org'")
+    XCTAssertEqual(both.notifications.map(\.text), ["Back to work"])
+    XCTAssertNil(both.notifications.first?.title)
+    XCTAssertEqual(both.report, "a new site keeps showing up: example.org")
+    // Every check is kept for the monitor's record, quiet ones too.
+    MonitorLog.append(.init(time: 100, status: 0, report: nil), folder: folder)
+    MonitorLog.append(.init(time: 160, status: 0, report: "x.com: 6 minutes"), folder: folder)
+    MonitorLog.append(.init(time: 220, status: 3, report: "The check script failed (exit status 3)."), folder: folder)
+    XCTAssertEqual(MonitorLog.read(folder: folder).map(\.report), [nil, "x.com: 6 minutes", "The check script failed (exit status 3)."])
+    XCTAssertEqual(MonitorLog.read(folder: folder).map(\.time), [100, 160, 220])
+    // A script that hangs is stopped.
+    let slow = try run("sleep 30", timeout: 1)
+    XCTAssertTrue(slow.timedOut)
+    XCTAssertNotNil(slow.report)
+  }
+
+  /// A task that leaves a check script becomes a monitor: its folder and session stay, a report resumes
+  /// the session with it, the agent's notify block comes back, and deleting monitor.json ends it.
+  func testATaskBecomesAMonitorAndIsWoken() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-monitor-task-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    // A fake `codex`: the first run sets up the monitor in its scratch folder (the newest one in Agents/);
+    // resumed, it asks for a notification the first time and stops watching the second.
+    let fake = dir.appendingPathComponent("codex")
+    try #"""
+      #!/bin/sh
+      input=$(cat)
+      scratch=$(ls -dt "$PWD"/*/ | head -1)
+      case " $* " in
+        *" resume thread-42 "*)
+          echo "$input" > "$scratch/woken.txt"
+          if [ -f "$scratch/second" ]; then
+            rm "$scratch/monitor.json"
+            echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[]}"}}'
+          else
+            touch "$scratch/second"
+            echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"notify\",\"title\":\"Enough\",\"text\":\"Stop scrolling\"}]}"}}'
+          fi
+          echo '{"type":"turn.completed"}' ;;
+        *)
+          echo '{"type":"thread.started","thread_id":"thread-42"}'
+          printf 'test -f fire && cat fire\nexit 0\n' > "$scratch/check.sh"
+          echo '{"title":"x.com limit","script":"check.sh","interval":5}' > "$scratch/monitor.json"
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Watching\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+      esac
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    func settle(_ task: AgentTask) async throws {
+      for _ in 0..<300 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+    let task = AgentTask(prompt: "tell me when I'm on x.com too long", agent: .codex, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    try await settle(task)
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    let monitor = try XCTUnwrap(task.monitor)
+    XCTAssertEqual(monitor.title, "x.com limit")
+    XCTAssertEqual(monitor.session, "thread-42")
+    XCTAssertEqual(monitor.interval, AgentTask.Monitor.minimumInterval, "never more often than once a minute")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: task.folder.appendingPathComponent("check.sh").path), "its folder stays")
+    // Saved and restored, it's still a monitor.
+    let restored = try XCTUnwrap(AgentTask(restoring: task.record))
+    XCTAssertEqual(restored.monitor, monitor)
+
+    // The check is quiet, then reports.
+    let script = task.folder.appendingPathComponent(monitor.script)
+    XCTAssertNil(MonitorScript.run(script: script, folder: task.folder, storage: dir, path: "/usr/bin:/bin").report)
+    try "3 minutes on x.com in the last hour".write(to: task.folder.appendingPathComponent("fire"), atomically: true, encoding: .utf8)
+    let report = try XCTUnwrap(MonitorScript.run(script: script, folder: task.folder, storage: dir, path: "/usr/bin:/bin").report)
+    task.wake(with: report, at: Date())
+    XCTAssertEqual(task.state, .queued)
+    task.start()
+    try await settle(task)
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    XCTAssertTrue(task.isWake)
+    XCTAssertEqual(task.wakeAnswer?.blocks, [.notify(title: "Enough", text: "Stop scrolling")])
+    XCTAssertEqual(task.monitor?.wakes, 1)
+    let woken = try String(contentsOf: task.folder.appendingPathComponent("woken.txt"), encoding: .utf8)
+    XCTAssertTrue(woken.contains("3 minutes on x.com in the last hour"), "the report is what the session is resumed with")
+    XCTAssertTrue(task.steps.contains { $0.text.hasPrefix("Monitor reported: 3 minutes") })
+
+    // The user's guidance resumes the session too (here the fake agent answers with nothing and stops
+    // watching: the earlier answer stays, the monitor ends).
+    task.instruct("make the limit 10 minutes", at: Date())
+    XCTAssertEqual(task.state, .queued)
+    task.start()
+    try await settle(task)
+    let guided = try? String(contentsOf: task.folder.appendingPathComponent("woken.txt"), encoding: .utf8)
+    XCTAssertNil(guided, "(its folder went with the monitor)")
+    XCTAssertTrue(task.steps.contains { $0.text == "You: make the limit 10 minutes" })
+    XCTAssertEqual(task.monitor?.wakes ?? 1, 1, "guidance isn't a wake by the check")
+    XCTAssertEqual(task.wakeAnswer?.blocks, [])
+    XCTAssertEqual(task.answer?.blocks, [.notify(title: "Enough", text: "Stop scrolling")])
+    XCTAssertNil(task.monitor)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: task.folder.path), "nothing left to keep its folder for")
+  }
 }

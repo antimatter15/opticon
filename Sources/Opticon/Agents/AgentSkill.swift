@@ -201,8 +201,10 @@ enum AgentSkill {
                 steps TEXT,        -- JSON [{"kind":"tool"|"thinking"|"info","text":"…"}]: what the agent did
                 collapsed INTEGER,
                 prologue REAL,     -- asked while Playback showed the history before the recordings; else NULL
-                transcript REAL)   -- a Refine Transcript task: when its transcript starts; prompt is the
+                transcript REAL,   -- a Refine Transcript task: when its transcript starts; prompt is the
                                    -- transcript's title and answer its summary
+                monitor TEXT)      -- a monitor (a task that keeps watching for something): JSON with its check
+                                   -- script, interval and state; NULL for ordinary tasks
     ```
 
     Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering

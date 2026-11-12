@@ -192,6 +192,21 @@ final class AgentRunner: ObservableObject {
     saved.forEach(wire)
     tasks.insert(contentsOf: saved, at: 0)
     tasks.forEach(save)  // tasks from before (e.g. marked stopped by a quit) and any asked before attaching
+    // (Only the app itself tidies the real storage folder: never a test run.)
+    if Bundle.main.bundleURL.pathExtension == "app" { removeStrayFolders(storage: Settings.shared.storageFolder) }
+    startMonitoring()
+  }
+
+  /// Task folders nothing owns any more (a monitor removed after a relaunch, a task cut short by a
+  /// crash): at launch nothing is running, so only the monitors' folders have a reason to be there.
+  func removeStrayFolders(storage: URL) {
+    let agents = AgentPrompt.agentsFolder(storage: storage)
+    let kept = Set(monitors.map { $0.id.uuidString })
+    let busy = Set(tasks.filter { !$0.state.isFinished }.map { $0.id.uuidString })
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: agents.path)) ?? []
+    where UUID(uuidString: name) != nil && !kept.contains(name) && !busy.contains(name) {
+      try? FileManager.default.removeItem(at: agents.appendingPathComponent(name))
+    }
   }
 
   /// Tests: forget the tasks shown and save to `db` instead (never the real database).
@@ -205,8 +220,120 @@ final class AgentRunner: ObservableObject {
   private func save(_ task: AgentTask) { database?.saveAgentTask(task.record) }
 
   private func wire(_ task: AgentTask) {
-    task.onChange = { [weak self, weak task] in if let task { self?.save(task) } }
+    task.onChange = { [weak self, weak task] in
+      if let task { self?.save(task) }
+      self?.objectWillChange.send()  // (a task may have become a monitor, or stopped being one)
+    }
+    task.onFinish = { [weak self, weak task] in
+      if let task { self?.ended(task) }
+      self?.startNext()
+    }
   }
+
+  /// A task's run ended: the usual "answered" notification, or for a monitor that was woken, the
+  /// notification it asked for (if any: mostly it has nothing to tell the user).
+  private func ended(_ task: AgentTask) {
+    // A monitor notifies only when its check has woken it, never from the answer that sets it up: if
+    // what it watches for already holds, the first check reports it, and the whole path gets used.
+    if task.isWake {
+      if case .notify(let title, let text)? = task.wakeAnswer?.blocks.first(where: { if case .notify = $0 { return true } else { return false } }) {
+        notifications.monitor(task, title: title, text: text)
+      }
+    } else {
+      notifications.finished(task)
+    }
+  }
+
+  // MARK: Monitors
+
+  /// Tasks that keep watching for something: each has a check script (written by the agent) that runs
+  /// every minute or so. When it prints something or fails, the task's session is resumed with that,
+  /// and the agent decides what to do (notify the user, or nothing).
+  var monitors: [AgentTask] { tasks.filter { $0.monitor != nil } }
+  private var monitorTimer: Timer?
+  private var checking: Set<UUID> = []
+  /// More wakes than this in an hour pauses a monitor (a script that never goes quiet would run the
+  /// agent, and its cost, without end).
+  nonisolated static let maxWakesPerHour = 20
+  /// And more notifications than this in an hour, sent by the check itself, pause it too.
+  nonisolated static let maxNotificationsPerHour = 12
+
+  private func startMonitoring() {
+    guard monitorTimer == nil else { return }
+    let t = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkMonitors() }
+    }
+    t.tolerance = 5
+    RunLoop.main.add(t, forMode: .common)
+    monitorTimer = t
+  }
+
+  /// Runs the check of every monitor that's due (off the main thread), and wakes the ones that report.
+  func checkMonitors(now: Date = Date(), storage given: URL? = nil) {
+    guard !quitting else { return }
+    let storage = given ?? Settings.shared.storageFolder
+    for task in monitors {
+      guard let m = task.monitor, !m.paused, task.state.isFinished, !checking.contains(task.id),
+        now.timeIntervalSince1970 - (m.lastCheck ?? 0) >= m.interval,
+        let exe = available[task.agent] ?? task.knownExecutable
+      else { continue }
+      let path = shellPath ?? Self.loginShellPath()
+      task.equip(executable: exe, storage: storage, path: path)
+      let folder = task.folder, script = folder.appendingPathComponent(m.script)
+      checking.insert(task.id)
+      DispatchQueue.global(qos: .utility).async {
+        let result = MonitorScript.run(script: script, folder: folder, storage: storage, path: path)
+        // Every check and what came of it is kept, for the monitor's record.
+        let notes = result.notifications
+        MonitorLog.append(MonitorLog.Entry(time: now.timeIntervalSince1970, status: result.timedOut ? -2 : result.status,
+                                           report: result.report, notified: notes.isEmpty ? nil : notes.map(\.text)), folder: folder)
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated { [weak self] in
+            guard let self else { return }
+            self.checking.remove(task.id)
+            guard self.tasks.contains(where: { $0 === task }), task.state.isFinished, task.monitor?.paused == false else { return }
+            task.checked(at: now)
+            // What the check says to tell the user goes out as it is: no agent needed.
+            if !notes.isEmpty {
+              if task.notifiedRecently(since: now.addingTimeInterval(-3600)) + notes.count > Self.maxNotificationsPerHour {
+                task.pauseMonitor(because: "Paused: its check sent more than \(Self.maxNotificationsPerHour) notifications in an hour.")
+                return
+              }
+              for note in notes { self.notifications.monitor(task, title: note.title, text: note.text) }
+              task.notified(notes.map(\.text), at: now)
+            }
+            guard let report = result.report else { return }
+            if task.wokeRecently(since: now.addingTimeInterval(-3600)) >= Self.maxWakesPerHour {
+              task.pauseMonitor(because: "Paused: it woke \(task.agent.name) \(Self.maxWakesPerHour) times in an hour.")
+              return
+            }
+            task.wake(with: report, at: now)
+            self.startNext()
+          }
+        }
+      }
+    }
+  }
+
+  /// The user's guidance for a monitor (typed under its record): its agent is resumed with it, to change
+  /// the check or how it behaves. False if its agent isn't available.
+  @discardableResult
+  func instruct(_ task: AgentTask, _ guidance: String, storage given: URL? = nil) -> Bool {
+    let text = guidance.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, task.monitor != nil, task.state.isFinished, let exe = available[task.agent] ?? task.knownExecutable else { return false }
+    task.equip(executable: exe, storage: given ?? Settings.shared.storageFolder, path: shellPath ?? Self.loginShellPath())
+    task.instruct(text, at: Date())
+    startNext()
+    return true
+  }
+
+  func setPaused(_ paused: Bool, monitor task: AgentTask) {
+    if paused { task.pauseMonitor(because: nil) } else { task.resumeMonitor() }
+    objectWillChange.send()
+  }
+
+  /// Playback closed: notifications held while it was open are sent.
+  func playbackClosed() { notifications.playbackClosed() }
 
   /// Opens Playback (set by the app delegate); a notification about a finished task was clicked.
   var openPlayback: (() -> Void)?
@@ -229,10 +356,6 @@ final class AgentRunner: ObservableObject {
                          transcript: transcript)
     task.resultFile = resultFile
     task.onResult = onResult
-    task.onFinish = { [weak self, weak task] in
-      if let task { self?.notifications.finished(task) }
-      self?.startNext()
-    }
     notifications.requestPermission()
     wire(task)
     tasks.append(task)
@@ -265,6 +388,9 @@ final class AgentRunner: ObservableObject {
   func remove(_ task: AgentTask) {
     task.onChange = nil  // stopping it shouldn't save it again
     task.terminate()
+    // (A monitor's script and state live on in its folder until now. One restored after a relaunch is
+    // told where that is first.)
+    task.removeFolder(storage: Settings.shared.storageFolder)
     tasks.removeAll { $0 === task }
     database?.deleteAgentTask(id: task.id.uuidString)
     startNext()
@@ -278,9 +404,11 @@ final class AgentRunner: ObservableObject {
     guard !quitting, !tasks.contains(where: { $0.state == .running }),
       let next = tasks.first(where: { $0.state == .queued })
     else { return }
-    // Earlier answers fold away so the new one has room.
-    withAnimation(AgentTaskCard.spring) {
-      for t in tasks where t !== next && t.state.isFinished { t.collapsed = true }
+    // Earlier answers fold away so the new one has room (not for a monitor waking in the background).
+    if !next.isWake {
+      withAnimation(AgentTaskCard.spring) {
+        for t in tasks where t !== next && t.state.isFinished { t.collapsed = true }
+      }
     }
     next.start()
   }
@@ -303,6 +431,8 @@ final class AgentTask: ObservableObject, Identifiable {
     let id = UUID()
     let kind: Kind
     let text: String
+    /// When it happened (nil for steps saved before times were kept).
+    var time: Date? = nil
   }
 
   let id: UUID
@@ -339,10 +469,167 @@ final class AgentTask: ObservableObject, Identifiable {
   /// Something worth saving changed (started, finished, collapsed).
   var onChange: (() -> Void)?
 
-  private let executable: URL
-  private let storage: URL
+  private var executable: URL
+  private var storage: URL
   private let viewing: Date?
-  private let path: String
+  private var path: String
+  /// A task restored after a relaunch has no agent to run with until it's given one again (a monitor
+  /// that needs waking).
+  private var equipped = true
+  var knownExecutable: URL? { equipped ? executable : nil }
+  func equip(executable: URL, storage: URL, path: String) {
+    self.executable = executable
+    self.storage = storage
+    self.path = path
+    equipped = true
+  }
+
+  // MARK: Monitor
+
+  /// A task that keeps watching: it left a check script in its folder (`monitor.json` names it), which
+  /// Opticon runs every `interval` seconds. When the script prints something or fails, this task's
+  /// session is resumed with that output (`wake`).
+  struct Monitor: Codable, Equatable {
+    var title: String
+    /// The script's file name, in the task's folder.
+    var script: String
+    var interval: TimeInterval
+    var paused = false
+    /// Why it's paused, when Opticon paused it (woke too often, kept failing).
+    var problem: String?
+    /// The agent's session (Claude Code) or thread (Codex), resumed on each wake.
+    var session: String?
+    var lastCheck: TimeInterval?
+    /// When it woke the agent, lately (for the hourly limit), and how often in all.
+    var wakeTimes: [TimeInterval] = []
+    var wakes = 0
+    var lastReport: String?
+    /// Notifications its check sent by itself (no agent), lately and in all.
+    var notifyTimes: [TimeInterval]? = nil
+    var notified: Int? = nil
+    /// Wakes that failed in a row (the agent couldn't run or errored).
+    var failures = 0
+
+    static let minimumInterval: TimeInterval = 60
+  }
+  @Published private(set) var monitor: Monitor?
+  /// The agent's session or thread ID, noted from its output.
+  private var sessionID: String?
+  /// What its check script reported, for the run that's waiting or under way: the message it's resumed with.
+  private var wakeMessage: String?
+  /// The run under way (or the last one) was a wake by its monitor, and what the agent answered to it.
+  private(set) var isWake = false
+  private(set) var wakeAnswer: AgentAnswer?
+
+  /// Its own folder in `<storage>/Agents`: scratch space while it runs, and a monitor's home after.
+  var folder: URL { AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(id.uuidString, isDirectory: true) }
+
+  /// `storage`: where the recordings are, for a task restored after a relaunch (it doesn't know yet).
+  func removeFolder(storage given: URL? = nil) {
+    guard equipped || given != nil else { return }
+    let agents = AgentPrompt.agentsFolder(storage: equipped ? storage : given!)
+    try? FileManager.default.removeItem(at: agents.appendingPathComponent(id.uuidString, isDirectory: true))
+  }
+
+  func checked(at time: Date) { monitor?.lastCheck = time.timeIntervalSince1970 }
+
+  func wokeRecently(since: Date) -> Int { monitor?.wakeTimes.filter { $0 >= since.timeIntervalSince1970 }.count ?? 0 }
+
+  func notifiedRecently(since: Date) -> Int { monitor?.notifyTimes?.filter { $0 >= since.timeIntervalSince1970 }.count ?? 0 }
+
+  /// Its check sent these notifications itself.
+  func notified(_ texts: [String], at time: Date) {
+    monitor?.notified = (monitor?.notified ?? 0) + texts.count
+    monitor?.notifyTimes = ((monitor?.notifyTimes ?? []) + texts.map { _ in time.timeIntervalSince1970 }).suffix(60)
+    for text in texts { add(.info, "Check notified: " + String(text.prefix(300))) }
+    onChange?()
+  }
+
+  /// The user's guidance: the session is resumed with it, like a wake, to change the check or its behavior.
+  func instruct(_ guidance: String, at time: Date) {
+    guard monitor != nil, state.isFinished else { return }
+    wakeMessage = """
+      [Opticon monitor] The user has sent you guidance about this monitor:
+
+      \(guidance)
+
+      Change the check script, `monitor.json` and anything else it needs accordingly, as the monitor instructions say. Run \
+      the script once to check it, and undo anything that test run recorded. Answer in the JSON format with a text block \
+      saying briefly what you changed and how the monitor behaves now. No notify block.
+      """
+    isWake = true
+    wakeAnswer = nil
+    add(.text, "You: " + guidance)
+    state = .queued
+    onChange?()
+  }
+
+  func pauseMonitor(because problem: String?) {
+    monitor?.paused = true
+    monitor?.problem = problem
+    if let problem { add(.info, problem) }
+    onChange?()
+  }
+
+  func resumeMonitor() {
+    monitor?.paused = false
+    monitor?.problem = nil
+    monitor?.failures = 0
+    monitor?.wakeTimes = []
+    onChange?()
+  }
+
+  /// Its check reported something: the task goes back in the queue, to be resumed with it.
+  func wake(with report: String, at time: Date) {
+    guard monitor != nil, state.isFinished else { return }
+    let stamp = DateFormatter()
+    stamp.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
+    wakeMessage = """
+      [Opticon monitor] Your check script reported this at \(stamp.string(from: time)) (local time; Unix \(Int(time.timeIntervalSince1970))):
+
+      \(report)
+
+      Decide what, if anything, to do about it, as the monitor instructions say. If this is a failure of the script, or a \
+      report that shouldn't have woken you, fix the script first (and run it once to check). Answer in the JSON format: \
+      include a {"type": "notify", "title": "…", "text": "…"} block to send the user a notification, or answer \
+      {"blocks": []} if nothing needs their attention. Keep it quick: this is wake \(wokeRecently(since: time.addingTimeInterval(-3600)) + 1) \
+      of the last hour, and at \(AgentRunner.maxWakesPerHour) in an hour the monitor is paused.
+      """
+    isWake = true
+    wakeAnswer = nil
+    monitor?.wakes += 1
+    monitor?.wakeTimes = ((monitor?.wakeTimes ?? []) + [time.timeIntervalSince1970]).suffix(60)
+    monitor?.lastReport = String(report.prefix(600))
+    add(.info, "Monitor reported: " + String(report.prefix(300)))
+    state = .queued
+    onChange?()
+  }
+
+  /// After a run that ended well: a `monitor.json` in the folder makes (or keeps) this a monitor; a
+  /// woken monitor that removed it, or wrote {"stop": true}, is done watching.
+  private func adoptMonitor() {
+    let file = folder.appendingPathComponent("monitor.json")
+    let declared = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    guard let declared, declared["stop"] as? Bool != true, let script = declared["script"] as? String,
+      !script.contains("/"), FileManager.default.fileExists(atPath: folder.appendingPathComponent(script).path)
+    else {
+      if monitor != nil {
+        monitor = nil
+        add(.info, "Stopped watching")
+      }
+      return
+    }
+    var m = monitor ?? Monitor(title: prompt, script: script, interval: Monitor.minimumInterval)
+    m.script = script
+    if let title = (declared["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { m.title = String(title.prefix(80)) }
+    let interval = (declared["interval"] as? NSNumber)?.doubleValue ?? m.interval
+    m.interval = max(Monitor.minimumInterval, min(interval, 86_400))
+    m.session = sessionID ?? m.session
+    m.failures = 0
+    if monitor == nil { add(.info, "Watching: checks every \(Int(m.interval / 60)) min") }
+    monitor = m
+  }
+
   private var process: Process?
   private var buffer = Data()
   private var stderrTail = Data()
@@ -406,11 +693,16 @@ final class AgentTask: ObservableObject, Identifiable {
     case .failed(let m): (stateName, saved) = ("failed", m)
     case .cancelled: (stateName, saved) = ("cancelled", nil)
     }
-    let stepList = steps.map { ["kind": $0.kind.rawValue, "text": $0.text] }
+    let stepList: [[String: Any]] = steps.map { s in
+      var d: [String: Any] = ["kind": s.kind.rawValue, "text": s.text]
+      if let t = s.time { d["time"] = t.timeIntervalSince1970 }
+      return d
+    }
     let stepJSON = (try? JSONSerialization.data(withJSONObject: stepList)).flatMap { String(data: $0, encoding: .utf8) }
     return .init(id: id.uuidString, prompt: prompt, agent: agent.rawValue, asked: asked.timeIntervalSince1970,
                  started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
-                 state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue, transcript: transcript)
+                 state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue, transcript: transcript,
+                 monitor: monitor.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) })
   }
 
   /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
@@ -431,10 +723,14 @@ final class AgentTask: ObservableObject, Identifiable {
     path = ""
     started = r.started.map(Date.init(timeIntervalSince1970:))
     collapsed = r.collapsed
-    let list = r.steps.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: String]] } ?? []
+    equipped = false
+    monitor = r.monitor.flatMap { try? JSONDecoder().decode(Monitor.self, from: Data($0.utf8)) }
+    sessionID = monitor?.session
+    let list = r.steps.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Any]] } ?? []
     steps = list.compactMap { d in
-      guard let text = d["text"] else { return nil }
-      return Step(kind: Step.Kind(rawValue: d["kind"] ?? "") ?? .info, text: text)
+      guard let text = d["text"] as? String else { return nil }
+      return Step(kind: Step.Kind(rawValue: d["kind"] as? String ?? "") ?? .info, text: text,
+                  time: (d["time"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) })
     }
     finished = r.finished.map(Date.init(timeIntervalSince1970:))
     switch r.state {
@@ -480,11 +776,11 @@ final class AgentTask: ObservableObject, Identifiable {
   func start() {
     guard state == .queued else { return }
     started = Date()
+    finished = nil
     state = .running
     // Agents work in the storage folder's Agents/ (the only place Codex's sandbox lets them write);
-    // each task gets its own scratch folder there, removed when it ends.
-    let agentsDir = AgentPrompt.agentsFolder(storage: storage)
-    let dir = agentsDir.appendingPathComponent(id.uuidString, isDirectory: true)
+    // each task gets its own scratch folder there, removed when it ends (unless it leaves a monitor).
+    let dir = folder
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     workDir = dir
     launch(model: agent == .codex ? CodexModels.saved : nil)
@@ -517,7 +813,8 @@ final class AgentTask: ObservableObject, Identifiable {
     let stdin: String
     switch agent {
     case .claudeCode:
-      p.arguments = [
+      // (A woken monitor picks its session up where it left off.)
+      p.arguments = (wakeMessage != nil ? sessionID.map { ["--resume", $0] } ?? [] : []) + [
         "-p", "--output-format", "stream-json", "--verbose",
         // The user's hooks are for their terminal sessions (some talk to the terminal app, which makes
         // macOS ask whether Opticon may control it); none of them apply here.
@@ -526,14 +823,21 @@ final class AgentTask: ObservableObject, Identifiable {
         "--add-dir", storage.path,  // the recordings and database, for the file tools
         // Read-only work: the database, frames, and scratch files in its own folder.
         "--allowedTools",
-        "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Read,Glob,Grep",
+        // (And, in its own folder, a monitor's check script: written, made runnable and tried out.)
+        "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Bash(bash:*),Bash(chmod:*),Bash(cat:*),Read,Glob,Grep,Write,Edit",
       ]
-      stdin = request
+      stdin = wakeMessage ?? request
     case .codex:
       // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
-      p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", agentsDir.path,
-                     "-c", "notify=[]"] + (model.map { ["-m", $0] } ?? []) + ["-"]
-      stdin = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
+      if let wakeMessage, let sessionID {
+        p.arguments = ["exec", "resume", sessionID, "--json", "--skip-git-repo-check", "-c", "notify=[]",
+                       "-c", #"sandbox_mode="workspace-write""#] + (model.map { ["-m", $0] } ?? []) + ["-"]
+        stdin = wakeMessage
+      } else {
+        p.arguments = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", agentsDir.path,
+                       "-c", "notify=[]"] + (model.map { ["-m", $0] } ?? []) + ["-"]
+        stdin = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
+      }
     }
     let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
     p.standardInput = inPipe
@@ -616,7 +920,16 @@ final class AgentTask: ObservableObject, Identifiable {
       onResult(s == .done ? file.flatMap { try? Data(contentsOf: $0) } : nil)
       self.onResult = nil
     }
-    if let workDir { try? FileManager.default.removeItem(at: workDir) }
+    // A monitor: its folder (the check script and its state) stays, and so does the session to resume.
+    if s == .done {
+      adoptMonitor()
+    } else if isWake, case .failed(let why) = state {
+      // A wake that failed: the monitor stays, but not for ever.
+      monitor?.failures += 1
+      if (monitor?.failures ?? 0) >= 3 { pauseMonitor(because: "Paused: \(agent.name) failed three times in a row (\(why.prefix(120))).") }
+    }
+    wakeMessage = nil
+    if monitor == nil, let workDir { try? FileManager.default.removeItem(at: workDir) }
     onChange?()
     onFinish?()
   }
@@ -630,7 +943,7 @@ final class AgentTask: ObservableObject, Identifiable {
   private func add(_ kind: Step.Kind, _ text: String) {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty else { return }
-    steps.append(Step(kind: kind, text: t))
+    steps.append(Step(kind: kind, text: t, time: Date()))
   }
 
   // MARK: Output
@@ -653,6 +966,7 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   private func handleClaude(_ e: [String: Any]) {
+    if let session = e["session_id"] as? String, !session.isEmpty { sessionID = session }
     switch e["type"] as? String {
     case "assistant":
       let content = (e["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
@@ -688,6 +1002,7 @@ final class AgentTask: ObservableObject, Identifiable {
   }
 
   private func handleCodex(_ e: [String: Any]) {
+    if e["type"] as? String == "thread.started", let thread = e["thread_id"] as? String, !thread.isEmpty { sessionID = thread }
     let item = e["item"] as? [String: Any] ?? [:]
     switch (e["type"] as? String, item["type"] as? String) {
     case ("item.started", "command_execution"):
@@ -716,8 +1031,18 @@ final class AgentTask: ObservableObject, Identifiable {
   private func complete(with text: String) {
     // Codex answered with a model Opticon picked: use it from now on.
     if agent == .codex, let model, !unavailableModels.isEmpty { CodexModels.saved = model }
-    rawAnswer = text
-    answer = AgentAnswer.parse(text)
+    let parsed = AgentAnswer.parse(text)
+    if wakeMessage != nil {
+      // A woken monitor mostly has nothing to show: what it said before stays, unless it says something now.
+      wakeAnswer = parsed
+      if !parsed.blocks.isEmpty {
+        rawAnswer = text
+        answer = parsed
+      }
+    } else {
+      rawAnswer = text
+      answer = parsed
+    }
     finish(.done)
   }
 
@@ -829,8 +1154,58 @@ enum AgentPrompt {
       Your working directory is `\(workDir.deletingLastPathComponent().path)`, inside the Opticon storage folder
       (`\(storage.path)`, the recordings and database). Treat the rest of the storage folder as read-only: never create,
       change or delete anything outside your working directory. Put extracted frames and other temporary files in
-      this task's scratch folder `\(workDir.path)` (deleted afterwards).
+      this task's scratch folder `\(workDir.path)` (deleted afterwards, unless you set up a monitor in it).
       Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.
+
+      ## Monitors: watching for something from now on
+
+      If the user asks to be told, reminded, warned or messaged whenever something happens from now on ("tell me
+      when…", "whenever I've spent more than…", "keep an eye on…"), set up a monitor instead of answering once:
+
+      1. Write a check script, `check.sh` (bash) or `check.py` (python3), in your scratch folder. Opticon runs it every
+         `interval` seconds for as long as the monitor exists, with that folder as its working directory. It gets
+         `$OPTICON_DB` (the database: `sqlite3 -readonly "$OPTICON_DB"`) and `$OPTICON_STORAGE`. It has no network, at
+         most 20 seconds, and can write only inside its own folder.
+         - With nothing to report it must print nothing and exit 0. That's the usual case, every minute: keep it cheap
+           (one or two queries over a recent stretch of time).
+         - To tell the user something directly, it prints a line `NOTIFY: the message` (or `NOTIFY: Title | the
+           message`): Opticon sends that as a notification as it is, and you are NOT woken. Use this whenever the
+           script can judge the situation fully by itself (a limit passed, something appeared): most monitors need
+           nothing else, and it costs the user nothing. At most \(AgentRunner.maxNotificationsPerHour) an hour, or the monitor is paused.
+         - Anything else it prints wakes you with that output: only for what needs your judgment (deciding whether
+           something matters, wording a message from what's on screen) or for something unexpected. A short plain
+           description of what it found (the numbers, the times).
+         - It mustn't report the same thing again and again: keep state in a file in the folder (say, when it last
+           reported) and stay quiet until there's something new (for an hourly limit, at most once an hour). Every
+           report wakes you, which costs the user time and money, and there's a hard stop: a monitor that wakes you
+           \(AgentRunner.maxWakesPerHour) times within an hour is paused until the user resumes it. A well-behaved
+           script reports a handful of times a day at most.
+      2. Write `monitor.json` in the same folder: {"title": "A few words naming it", "script": "check.sh", "interval": 60}
+         (`interval` in seconds, at least 60).
+      3. Run the script once to make sure it works: it should print nothing unless the condition already holds.
+         If your test run made it report or notify, undo what that run recorded (delete or reset its state file),
+         so the script's first scheduled run does it again for real: a NOTIFY line from your own test run is not
+         sent to anyone.
+      4. Answer with a text block saying what you'll watch for, how often, and what happens when it triggers.
+         Never put a notify block in this first answer, even if the condition already holds: notifications are
+         only sent by the script's NOTIFY lines and from the answers you give when the script has woken you. (If
+         it does hold already, say so in the text, and that the notification will follow within about a minute.)
+
+      The user can also send you guidance about the monitor later (to change what it watches for, its limits or its
+      wording): you're resumed with it, and change the script to match.
+
+      Whenever the script prints something (or fails), you are resumed in this same conversation with its output. Decide
+      then what to do. To send the user a notification, put {"type": "notify", "title": "Short title", "text": "The
+      message"} in your answer's blocks (a text block next to it replaces the task's shown answer). If it doesn't need
+      their attention, answer {"blocks": []}.
+
+      Keep the monitor working: you are its maintainer. If the script failed (an error, a timeout, a query that no
+      longer fits the data), find out why, fix the script, and run it once to check before you answer; don't notify
+      the user about a failure you've fixed. If it reported something that wasn't worth waking you for, or reported
+      the same thing twice, change the script so it won't again. If what it watches for has changed shape (the site
+      moved, the app was renamed), adapt it. Only if you can't make it work, tell the user with a notify block what's
+      wrong. To stop watching for good, delete `monitor.json`. For time spent on a site or in an app, count frames by their gaps (the skill's "Time per app"
+      recipes), not rows.
 
       ## Output format
 
@@ -890,6 +1265,8 @@ struct AgentAnswer: Equatable {
     case moment(time: TimeInterval, region: CGRect?, caption: String?)
     case bars(title: String?, unit: String?, data: [Datum])
     case pie(title: String?, unit: String?, data: [Datum])
+    /// A monitor's answer to being woken: send the user this notification.
+    case notify(title: String?, text: String)
   }
 
   var blocks: [Block]
@@ -912,6 +1289,8 @@ struct AgentAnswer: Equatable {
         return "- " + when + (caption.map { ": " + $0 } ?? "")
       case .bars(let title, let unit, let data), .pie(let title, let unit, let data):
         return list(title, unit, data)
+      case .notify(let title, let text):
+        return "Notified: " + [title, text].compactMap { $0 }.joined(separator: ": ")
       }
     }
     .joined(separator: "\n\n")
@@ -927,6 +1306,8 @@ struct AgentAnswer: Equatable {
       let list = (obj["blocks"] as? [[String: Any]]) ?? (obj["text"] as? String).map { [["type": "text", "text": $0]] } ?? []
       let blocks = list.compactMap(block)
       if !blocks.isEmpty { return AgentAnswer(blocks: blocks) }
+      // (Nothing to say, said properly: a woken monitor with nothing to report.)
+      if let empty = obj["blocks"] as? [Any], empty.isEmpty { return AgentAnswer(blocks: []) }
     }
     return AgentAnswer(blocks: text.isEmpty ? [.text("_No answer._")] : [.text(text)])
   }
@@ -944,6 +1325,9 @@ struct AgentAnswer: Equatable {
         .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
       let usable = !r.isNull && r.width > 0.002 && r.height > 0.002
       return .moment(time: t, region: usable ? r : nil, caption: caption)
+    case "notify", "notification":
+      guard let text = ((b["text"] as? String) ?? (b["body"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+      return .notify(title: b["title"] as? String, text: text)
     case "bar_chart", "bars", "bar":
       return .bars(title: b["title"] as? String, unit: b["unit"] as? String, data: data(b["bars"] ?? b["data"]))
     case "pie_chart", "pie":
@@ -1026,11 +1410,14 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
 
   @MainActor
   func finished(_ task: AgentTask) {
-    guard let center else { return }
+    // Only when it ends with Playback closed: with Playback open the answer is right there, and there's
+    // no need to say so afterwards.
+    guard let center, !PlaybackOpenFlag.shared.isOpen else { return }
     let content = UNMutableNotificationContent()
     switch task.state {
     case .done:
-      content.title = "\(task.agent.name) answered"
+      // (It set up a monitor: say so, not "answered".)
+      content.title = task.monitor != nil ? "Created Monitor" : "\(task.agent.name) answered"
       content.body = task.answer.map(Self.summary) ?? ""
     case .failed(let message):
       content.title = "\(task.agent.name) couldn't answer"
@@ -1038,9 +1425,44 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     default:
       return
     }
-    content.subtitle = task.prompt
+    content.subtitle = task.monitor?.title ?? task.prompt
     content.sound = .default
     center.add(UNNotificationRequest(identifier: task.id.uuidString, content: content, trigger: nil))
+  }
+
+  /// What a monitor wants the user told while Playback is open: held until it closes (a banner over
+  /// Playback is in the way), then sent.
+  private var held: [UNNotificationRequest] = []
+
+  @MainActor
+  private func post(_ request: UNNotificationRequest) {
+    if PlaybackOpenFlag.shared.isOpen {
+      // (A later one for the same task replaces an earlier one, as it would on screen.)
+      held.removeAll { $0.identifier == request.identifier }
+      held.append(request)
+    } else {
+      center?.add(request)
+    }
+  }
+
+  /// Playback closed: what was held goes out now.
+  @MainActor
+  func playbackClosed() {
+    let waiting = held
+    held = []
+    for request in waiting { center?.add(request) }
+  }
+
+  /// A monitor decided the user should hear about something.
+  @MainActor
+  func monitor(_ task: AgentTask, title: String?, text: String) {
+    guard let center else { return }
+    let content = UNMutableNotificationContent()
+    content.title = title?.isEmpty == false ? title! : (task.monitor?.title ?? task.prompt)
+    content.body = text
+    content.sound = .default
+    // (Each one its own: a later one doesn't replace an earlier one still on screen.)
+    post(UNNotificationRequest(identifier: "\(task.id.uuidString)-\(Int(Date().timeIntervalSince1970))", content: content, trigger: nil))
   }
 
   /// The answer's first text, as plain text.
@@ -1123,5 +1545,163 @@ enum CodexModels {
       .filter { ($0["visibility"] as? String) != "hide" }
       .sorted { (($0["priority"] as? NSNumber)?.intValue ?? .max) < (($1["priority"] as? NSNumber)?.intValue ?? .max) }
       .compactMap { $0["slug"] as? String }
+  }
+}
+
+// MARK: - Monitor scripts
+
+/// Every run of a monitor's check and what came of it, one JSON object a line in `checks.log` in its
+/// folder: shown in the monitor's record. The oldest lines go once the file gets large.
+enum MonitorLog {
+  struct Entry: Codable, Equatable, Identifiable {
+    var time: TimeInterval
+    /// The script's exit status (-2: it was stopped at the time limit).
+    var status: Int32
+    /// What it reported (what its agent was woken with); nil: it ran quietly.
+    var report: String?
+    /// Notifications the check sent by itself.
+    var notified: [String]? = nil
+    var id: TimeInterval { time }
+  }
+
+  static let fileName = "checks.log"
+  static let maxBytes = 400_000
+
+  static func append(_ entry: Entry, folder: URL) {
+    guard var line = try? JSONEncoder().encode(entry) else { return }
+    line.append(0x0A)
+    let file = folder.appendingPathComponent(fileName)
+    if let handle = try? FileHandle(forWritingTo: file) {
+      defer { try? handle.close() }
+      let size = (try? handle.seekToEnd()) ?? 0
+      try? handle.write(contentsOf: line)
+      if size > UInt64(maxBytes) { trim(file) }
+    } else {
+      try? line.write(to: file)
+    }
+  }
+
+  /// Drops the older half (whole lines).
+  private static func trim(_ file: URL) {
+    guard let data = try? Data(contentsOf: file) else { return }
+    let half = data.count / 2
+    guard let cut = data[half...].firstIndex(of: 0x0A) else { return }
+    try? data[(cut + 1)...].write(to: file, options: .atomic)
+  }
+
+  static func read(folder: URL) -> [Entry] {
+    guard let data = try? Data(contentsOf: folder.appendingPathComponent(fileName)) else { return [] }
+    let decoder = JSONDecoder()
+    return data.split(separator: 0x0A).compactMap { try? decoder.decode(Entry.self, from: $0) }
+  }
+}
+
+/// Runs a monitor's check script: in its own folder, in a sandbox with no network and nothing writable but
+/// that folder (the script was written by an agent and runs unattended, every minute), for at most
+/// `timeout` seconds.
+enum MonitorScript {
+  struct Result {
+    var output: String
+    var errors: String
+    var status: Int32
+    var timedOut = false
+
+    /// Lines the script printed as `NOTIFY: message` (or `NOTIFY: Title | message`): notifications to send
+    /// the user as they are, without waking the agent.
+    var notifications: [(title: String?, text: String)] {
+      output.split(separator: "\n").compactMap { line in
+        let line = line.trimmingCharacters(in: .whitespaces)
+        guard line.hasPrefix(Self.notifyPrefix) else { return nil }
+        let rest = line.dropFirst(Self.notifyPrefix.count).trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty else { return nil }
+        if let bar = rest.range(of: " | ") {
+          let title = rest[..<bar.lowerBound].trimmingCharacters(in: .whitespaces), text = rest[bar.upperBound...].trimmingCharacters(in: .whitespaces)
+          if !title.isEmpty, !text.isEmpty { return (title, text) }
+        }
+        return (nil, rest)
+      }
+    }
+    static let notifyPrefix = "NOTIFY:"
+
+    /// What to pass to the agent: what the script printed apart from its `NOTIFY:` lines, or what went
+    /// wrong if it failed. nil: nothing for the agent (it ran quietly, or only notified).
+    var report: String? {
+      let out = output.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix(Self.notifyPrefix) }
+        .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+      if timedOut { return "The check script didn't finish within its time limit and was stopped." + (out.isEmpty ? "" : "\n\n" + out) }
+      if status != 0 {
+        let err = errors.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "The check script failed (exit status \(status))." + (out.isEmpty ? "" : "\n\n" + out) + (err.isEmpty ? "" : "\n\nstderr:\n" + err)
+      }
+      return out.isEmpty ? nil : out
+    }
+  }
+
+  static func profile(folder: URL, storage: URL) -> String {
+    func quoted(_ path: String) -> String { "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+    // (The sandbox goes by real paths: /private/var/…, not /var/….)
+    func real(_ path: String) -> String {
+      guard let r = realpath(path, nil) else { return path }
+      defer { free(r) }
+      return String(cString: r)
+    }
+    let db = real(storage.path) + "/opticon.sqlite"
+    return """
+      (version 1)
+      (allow default)
+      (deny network*)
+      (deny file-write*)
+      (allow file-write* (subpath \(quoted(folder.path))) (subpath \(quoted(real(folder.path)))))
+      (allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+      (allow file-write* (literal \(quoted(db + "-shm"))))
+      """
+  }
+
+  static func run(script: URL, folder: URL, storage: URL, path: String, timeout: TimeInterval = 20) -> Result {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+    let interpreter = script.pathExtension == "py" ? ["/usr/bin/env", "python3"] : ["/bin/bash"]
+    p.arguments = ["-p", profile(folder: folder, storage: storage)] + interpreter + [script.path]
+    p.currentDirectoryURL = folder
+    var env = ["PATH": path, "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8", "TMPDIR": folder.path,
+               "OPTICON_STORAGE": storage.path, "OPTICON_DB": storage.appendingPathComponent("opticon.sqlite").path]
+    if let tz = ProcessInfo.processInfo.environment["TZ"] { env["TZ"] = tz }
+    p.environment = env
+    let out = Pipe(), err = Pipe()
+    p.standardOutput = out
+    p.standardError = err
+    p.standardInput = FileHandle.nullDevice
+    // (Read as it comes, so a chatty script can't fill the pipe and hang.)
+    let lock = NSLock()
+    var outData = Data(), errData = Data()
+    out.fileHandleForReading.readabilityHandler = { h in
+      let d = h.availableData
+      lock.withLock { if outData.count < 16_000 { outData.append(d) } }
+    }
+    err.fileHandleForReading.readabilityHandler = { h in
+      let d = h.availableData
+      lock.withLock { if errData.count < 16_000 { errData.append(d) } }
+    }
+    do { try p.run() } catch {
+      return Result(output: "", errors: "Couldn't run the script: \(error.localizedDescription)", status: -1)
+    }
+    let deadline = Date().addingTimeInterval(timeout)
+    while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    let timedOut = p.isRunning
+    if timedOut {
+      p.terminate()
+      Thread.sleep(forTimeInterval: 0.3)
+      if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+    }
+    p.waitUntilExit()
+    out.fileHandleForReading.readabilityHandler = nil
+    err.fileHandleForReading.readabilityHandler = nil
+    lock.withLock {
+      outData.append(out.fileHandleForReading.availableData)
+      errData.append(err.fileHandleForReading.availableData)
+    }
+    func text(_ d: Data) -> String { String(String(decoding: d, as: UTF8.self).prefix(4000)) }
+    return lock.withLock { Result(output: text(outData), errors: text(errData), status: p.terminationStatus, timedOut: timedOut) }
   }
 }

@@ -133,7 +133,16 @@ private struct AgentTaskSlot: View {
   }
 
   var body: some View {
-    if shown {
+    if task.monitor != nil {
+      // A monitor is listed here as it is in the Monitors list (on any day: it's still watching); a click opens its record.
+      MonitorRow(task: task, runner: AgentRunner.shared) {
+        withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
+      }
+      .frame(width: AgentTasksColumn.width)
+      .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
+      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
+      .transition(.move(edge: .trailing).combined(with: .opacity))
+    } else if shown {
       AgentTaskCard(task: task, model: model, remove: remove)
         .transition(.move(edge: .trailing).combined(with: .opacity))
     }
@@ -299,7 +308,7 @@ struct AgentTaskCard: View {
     case .queued: Image(systemName: "clock").foregroundStyle(.secondary)
     case .running: ProgressView().controlSize(.small).scaleEffect(0.8)
     // (A finished transcript is marked as speech, not as an answer.)
-    case .done: Image(systemName: task.transcript != nil ? "waveform" : "sparkles").foregroundStyle(Color.accentColor)
+    case .done: Image(systemName: task.monitor != nil ? "eye.fill" : task.transcript != nil ? "waveform" : "sparkles").foregroundStyle(Color.accentColor)
     case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
     case .cancelled: Image(systemName: "stop.circle").foregroundStyle(.secondary)
     }
@@ -473,6 +482,12 @@ struct AgentAnswerView: View {
                      })
     case .moment:
       EmptyView()
+    case .notify(let title, let text):
+      // What a monitor sent as a notification.
+      HStack(alignment: .firstTextBaseline, spacing: 6) {
+        Image(systemName: "bell.fill").font(.system(size: 11)).foregroundStyle(.yellow)
+        Text([title, text].compactMap { $0 }.joined(separator: ": ")).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+      }
     }
   }
 
@@ -753,5 +768,372 @@ enum ChartColors {
     if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
     guard hex.count == 6, let v = UInt32(hex, radix: 16) else { return nil }
     return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
+  }
+}
+
+// MARK: - Monitors
+
+/// "2 Monitors", at the far right of Playback's time row: the agent tasks that keep watching for
+/// something (`AgentTask.Monitor`). A click lists them, to pause, resume or remove them; clicking one
+/// opens its record (what it has reported and what its agent did).
+struct MonitorsButton: View {
+  @ObservedObject var model: PlaybackModel
+  @ObservedObject private var runner = AgentRunner.shared
+  @State private var open = false
+
+  var body: some View {
+    let monitors = runner.monitors
+    let watching = monitors.filter { $0.monitor?.paused == false }.count
+    Button { open.toggle() } label: {
+      HStack(spacing: 4) {
+        Image(systemName: watching > 0 ? "eye.fill" : "eye").font(.system(size: 10, weight: .semibold))
+        Text("\(monitors.count) Monitor\(monitors.count == 1 ? "" : "s")").font(.system(size: 12).monospacedDigit())
+      }
+      .foregroundStyle(watching > 0 ? Color.white.opacity(0.85) : Color.secondary)
+      .padding(.horizontal, 7).frame(height: 20)
+      .background(Capsule().fill(Color.white.opacity(open ? 0.16 : 0.08)))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .help(monitors.isEmpty ? "Nothing is being watched for. Ask an agent to tell you whenever something happens."
+          : watching == monitors.count ? "Tasks watching for something in the background" : "\(watching) of \(monitors.count) watching; the rest are paused")
+    .popover(isPresented: $open, arrowEdge: .top) {
+      // (Dark like the rest of Playback, whatever the Mac's appearance: the text is light.)
+      MonitorList(runner: runner) { task in
+        open = false
+        withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
+      }
+      .environment(\.colorScheme, .dark)
+      .presentationBackground(Color(white: 0.13))
+    }
+  }
+}
+
+private struct MonitorList: View {
+  @ObservedObject var runner: AgentRunner
+  let show: (AgentTask) -> Void
+
+  var body: some View {
+    let monitors = runner.monitors
+    VStack(alignment: .leading, spacing: 10) {
+      Text("Monitors").font(.headline)
+      if monitors.isEmpty {
+        Text("Nothing is being watched for. Ask an agent to tell you whenever something happens, for example:\n“Message me to stop doomscrolling whenever I've spent more than 2 minutes in an hour on x.com.”")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      } else {
+        Text("Each runs a small check every minute or so. When the check finds something, its agent is woken to decide whether to notify you.")
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(monitors) { task in
+              MonitorRow(task: task, runner: runner) { show(task) }
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+            }
+          }
+        }
+        .frame(maxHeight: 420)
+      }
+    }
+    .padding(14)
+    .frame(width: 400, alignment: .leading)
+  }
+}
+
+/// A monitor, as it's listed (in the Monitors list, and among the agent tasks by the search bar): what
+/// it watches for, how it's doing, and buttons to pause or resume and to remove it. A click anywhere
+/// else on it opens its record.
+struct MonitorRow: View {
+  @ObservedObject var task: AgentTask
+  let runner: AgentRunner
+  let open: () -> Void
+  @State private var hovered = false
+
+  var body: some View {
+    let m = task.monitor
+    let paused = m?.paused ?? true
+    let busy = task.state == .running || task.state == .queued
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: paused ? "eye.slash" : "eye.fill").font(.system(size: 12))
+        .foregroundStyle(busy ? Color.accentColor : paused ? Color.gray : Color.green)
+        .frame(width: 18).padding(.top, 2)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(m?.title ?? task.prompt).font(.system(size: 13, weight: .semibold)).lineLimit(2)
+        Text(Self.status(task)).font(.system(size: 11)).foregroundStyle(m?.problem == nil ? Color.secondary : Color.orange)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 4)
+      Self.button(paused ? "play.fill" : "pause.fill", paused ? "Resume watching" : "Pause (the check stops running)") {
+        runner.setPaused(!paused, monitor: task)
+      }
+      Self.button("trash", "Remove this monitor") { runner.remove(task) }
+    }
+    .padding(10)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hovered ? 0.06 : 0)))
+    .contentShape(Rectangle())
+    .onHover { hovered = $0 }
+    .onTapGesture(perform: open)
+    .help("Show what it has reported and done")
+  }
+
+  static func button(_ symbol: String, _ help: String, _ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 22, height: 22)
+        .background(Circle().fill(Color.white.opacity(0.1))).contentShape(Circle())
+    }
+    .buttonStyle(.plain).foregroundStyle(.secondary).help(help)
+  }
+
+  static func status(_ task: AgentTask) -> String {
+    guard let m = task.monitor else { return "" }
+    if task.state == .running { return "\(task.agent.name) is looking at what it reported…" }
+    if task.state == .queued { return "Waiting to wake \(task.agent.name)" }
+    if m.paused { return m.problem ?? "Paused" }
+    var parts = ["Checks every \(every(m.interval))"]
+    if let last = m.lastCheck { parts.append("checked \(ago(Date().timeIntervalSince1970 - last))") }
+    let notified = m.notified ?? 0
+    if notified > 0 { parts.append("notified you \(notified) time\(notified == 1 ? "" : "s")") }
+    if m.wakes > 0 { parts.append("woke \(task.agent.name) \(m.wakes) time\(m.wakes == 1 ? "" : "s")") }
+    if notified == 0 && m.wakes == 0 { parts.append("nothing to report yet") }
+    return parts.joined(separator: " · ")
+  }
+
+  private static func every(_ seconds: TimeInterval) -> String {
+    let minutes = Int((seconds / 60).rounded())
+    return minutes <= 1 ? "minute" : minutes < 120 ? "\(minutes) minutes" : "\(minutes / 60) hours"
+  }
+
+  private static func ago(_ seconds: TimeInterval) -> String {
+    seconds < 90 ? "just now" : seconds < 5400 ? "\(Int(seconds / 60)) min ago" : "\(Int(seconds / 3600)) h ago"
+  }
+}
+
+/// A monitor's record, in a card over Playback (like a transcript): everything its agent did, from setting
+/// it up through each time its check reported and woke it, then what it last said, and the check script.
+struct MonitorRecordCard: View {
+  @ObservedObject var task: AgentTask
+  @ObservedObject var model: PlaybackModel
+  @ObservedObject private var runner = AgentRunner.shared
+  @State private var script: String?
+  /// What the user is typing to its agent (to change what it watches for or how it behaves).
+  @State private var guidance = ""
+  @FocusState private var typing: Bool
+  /// Every check that has run, oldest first.
+  @State private var checks: [MonitorLog.Entry] = []
+
+  private static let checkTime: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "MMM d, h:mm:ss a"
+    return f
+  }()
+
+  /// Its folder, in the storage folder Playback has open (a task restored after a relaunch doesn't know its own yet).
+  private var folder: URL {
+    AgentPrompt.agentsFolder(storage: model.folder).appendingPathComponent(task.id.uuidString, isDirectory: true)
+  }
+
+  var body: some View {
+    let m = task.monitor
+    let paused = m?.paused ?? true
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .top, spacing: 10) {
+        Image(systemName: paused ? "eye.slash" : "eye.fill").foregroundStyle(paused ? Color.gray : Color.green).padding(.top, 2)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(m?.title ?? task.prompt).font(.headline).lineLimit(2)
+          Text(m == nil ? "No longer watching" : MonitorRow.status(task)).font(.callout)
+            .foregroundStyle(m?.problem == nil ? Color.secondary : Color.orange)
+        }
+        Spacer()
+        if m != nil {
+          MonitorRow.button(paused ? "play.fill" : "pause.fill", paused ? "Resume watching" : "Pause (the check stops running)") {
+            runner.setPaused(!paused, monitor: task)
+          }
+          MonitorRow.button("trash", "Remove this monitor") {
+            model.monitorShown = nil
+            runner.remove(task)
+          }
+        }
+        Button { model.monitorShown = nil } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)) }
+          .buttonStyle(.plain).help("Close (Esc)").padding(.top, 4)
+      }
+      .padding(.horizontal, 16).padding(.vertical, 12)
+      Divider()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 5) {
+          Text(task.prompt).font(.system(size: 13)).foregroundStyle(.white.opacity(0.9)).padding(.bottom, 4)
+          // One record, in order: what the agent did and every run of the check, each with its time.
+          LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(entries) { entry in
+              switch entry {
+              case .step(let step): stepRow(step)
+              case .check(let check): checkRow(check)
+              case .quiet(let from, let to, let count): quietRow(from: from, to: to, count: count)
+              }
+            }
+          }
+          if let answer = task.answer, !answer.blocks.isEmpty {
+            Divider().padding(.vertical, 6)
+            Text("LATEST ANSWER").font(.system(size: 9, weight: .bold)).kerning(0.6).foregroundStyle(.secondary)
+            AgentAnswerView(answer: answer, model: model, maxHeight: 10_000)
+          }
+          if let script {
+            Divider().padding(.vertical, 6)
+            Text("CHECK SCRIPT (\(m?.script ?? ""))").font(.system(size: 9, weight: .bold)).kerning(0.6).foregroundStyle(.secondary)
+            Text(script).font(.system(size: 11, design: .monospaced)).foregroundStyle(.white.opacity(0.8))
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        .padding(.horizontal, 16).padding(.vertical, 12)
+      }
+      .defaultScrollAnchor(.bottom)
+      if m != nil {
+        Divider()
+        guidanceField
+      }
+    }
+    .frame(width: 640)
+    .frame(maxHeight: 520)
+    .fixedSize(horizontal: false, vertical: true)
+    .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.12)))
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.1)))
+    .shadow(color: .black.opacity(0.4), radius: 20, y: 8)
+    // Read again after each check (and when the agent changes the script).
+    .task(id: "\(task.id)-\(task.monitor?.lastCheck ?? 0)-\(task.steps.count)") {
+      let folder = folder, name = task.monitor?.script
+      let (log, text) = await Task.detached(priority: .userInitiated) {
+        (MonitorLog.read(folder: folder), name.flatMap { try? String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) })
+      }.value
+      checks = log
+      script = text
+    }
+  }
+
+  /// Guidance for the monitor's agent: what to watch for instead, a different limit, different wording. The
+  /// session is resumed with it and the agent changes the script.
+  private var guidanceField: some View {
+    let busy = task.state == .running || task.state == .queued
+    let unavailable = runner.available[task.agent] == nil
+    return HStack(spacing: 8) {
+      Image(systemName: "sparkles").font(.system(size: 12)).foregroundStyle(.secondary)
+      TextField(busy ? "\(task.agent.name) is working on it…" : unavailable ? "\(task.agent.name) isn't available"
+                : "Tell \(task.agent.name) what to change (the limit, the wording, what to watch for)…", text: $guidance)
+        .textFieldStyle(.plain).font(.system(size: 13))
+        .focused($typing)
+        .disabled(busy || unavailable)
+        .onSubmit(send)
+      if busy {
+        ProgressView().controlSize(.small)
+      } else {
+        Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)) }
+          .buttonStyle(.plain)
+          .foregroundStyle(guidance.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary : Color.accentColor)
+          .disabled(guidance.trimmingCharacters(in: .whitespaces).isEmpty || unavailable)
+          .help("Send to \(task.agent.name)")
+      }
+    }
+    .padding(.horizontal, 16).padding(.vertical, 10)
+  }
+
+  private func send() {
+    guard runner.instruct(task, guidance, storage: model.folder) else { return }
+    guidance = ""
+  }
+
+  /// The record's lines: the agent's steps and the checks, by time. Steps from before times were kept
+  /// come first, in their order. (A check's report is shown by the check; the step that repeats it isn't.)
+  private enum Entry: Identifiable {
+    case step(AgentTask.Step)
+    case check(MonitorLog.Entry)
+    /// A run of checks with nothing to report, as one line: the first's and last's times, and how many.
+    case quiet(from: TimeInterval, to: TimeInterval, count: Int)
+    var id: String {
+      switch self {
+      case .step(let s): return "s\(s.id)"
+      case .check(let c): return "c\(c.time)"
+      case .quiet(let from, _, _): return "q\(from)"
+      }
+    }
+  }
+
+  private var entries: [Entry] {
+    let steps = task.steps.filter { s in
+      guard s.time != nil else { return true }
+      if s.text.hasPrefix("Monitor reported"), checks.contains(where: { $0.report != nil }) { return false }
+      if s.text.hasPrefix("Check notified"), checks.contains(where: { $0.notified != nil }) { return false }
+      return true
+    }
+    let untimed = steps.filter { $0.time == nil }.map(Entry.step)
+    var timed: [(TimeInterval, Int, Entry)] = steps.enumerated().compactMap { i, s in s.time.map { ($0.timeIntervalSince1970, i, .step(s)) } }
+    // (A check sorts just before the steps it set off at the same moment.)
+    timed += checks.map { ($0.time, -1, .check($0)) }
+    // Checks with nothing to report, one after another, are one line.
+    var out = untimed
+    for (_, _, entry) in timed.sorted(by: { ($0.0, $0.1) < ($1.0, $1.1) }) {
+      if case .check(let c) = entry, c.report == nil, (c.notified ?? []).isEmpty, c.status == 0 {
+        if case .quiet(let from, _, let count)? = out.last {
+          out[out.count - 1] = .quiet(from: from, to: c.time, count: count + 1)
+        } else {
+          out.append(.quiet(from: c.time, to: c.time, count: 1))
+        }
+      } else {
+        out.append(entry)
+      }
+    }
+    return out
+  }
+
+  private static let clock: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "h:mm a"
+    return f
+  }()
+
+  /// "Nothing to report" for a run of quiet checks: from when to when, and how many there were.
+  private func quietRow(from: TimeInterval, to: TimeInterval, count: Int) -> some View {
+    let a = Date(timeIntervalSince1970: from), b = Date(timeIntervalSince1970: to)
+    return HStack(alignment: .firstTextBaseline, spacing: 7) {
+      stamp(a)
+      Image(systemName: "checkmark.circle").font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.3)).frame(width: 14)
+      Text(count == 1 ? "Check: nothing to report"
+           : "\(count) checks until \(Calendar.current.isDate(a, inSameDayAs: b) ? Self.clock.string(from: b) : Self.checkTime.string(from: b)): nothing to report")
+        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.45))
+    }
+  }
+
+  private func stamp(_ time: Date?) -> some View {
+    Text(time.map(Self.checkTime.string(from:)) ?? "")
+      .font(.system(size: 10).monospacedDigit()).foregroundStyle(.white.opacity(0.4)).frame(width: 118, alignment: .leading)
+  }
+
+  /// One thing the agent did, and when.
+  private func stepRow(_ step: AgentTask.Step) -> some View {
+    let report = step.text.hasPrefix("Monitor reported")
+    return HStack(alignment: .firstTextBaseline, spacing: 7) {
+      stamp(step.time)
+      Image(systemName: report ? "bell.fill" : step.kind == .tool ? "terminal" : step.kind == .thinking ? "brain" : step.kind == .text ? "text.bubble" : "info.circle")
+        .font(.system(size: 10)).foregroundStyle(report ? Color.yellow : Color.white.opacity(0.4)).frame(width: 14)
+      Text(step.text).font(.system(size: 12, design: step.kind == .tool ? .monospaced : .default))
+        .foregroundStyle(report ? Color.yellow.opacity(0.95) : step.kind == .thinking ? Color.white.opacity(0.5) : Color.white.opacity(0.8))
+        .lineLimit(step.kind == .tool ? 8 : nil).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  /// One run of the check script: quiet, or what it reported (which woke the agent), or how it failed.
+  private func checkRow(_ check: MonitorLog.Entry) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 7) {
+      stamp(Date(timeIntervalSince1970: check.time))
+      let notified = check.notified ?? []
+      let quiet = check.report == nil && notified.isEmpty
+      Image(systemName: quiet ? "checkmark.circle" : check.status != 0 ? "exclamationmark.triangle.fill" : "bell.fill")
+        .font(.system(size: 10)).foregroundStyle(quiet ? Color.white.opacity(0.3) : check.status == 0 ? Color.yellow : Color.orange).frame(width: 14)
+      // What it sent the user itself, and what it handed to the agent.
+      Text((notified.map { "Check notified you: " + $0 } + (check.report.map { ["Check reported: " + $0] } ?? [])).joined(separator: "\n").isEmpty
+           ? "Check: nothing to report"
+           : (notified.map { "Check notified you: " + $0 } + (check.report.map { ["Check reported: " + $0] } ?? [])).joined(separator: "\n"))
+        .font(.system(size: 12))
+        .foregroundStyle(quiet ? Color.white.opacity(0.45) : check.status == 0 ? Color.yellow.opacity(0.95) : Color.orange)
+        .fixedSize(horizontal: false, vertical: true)
+    }
   }
 }

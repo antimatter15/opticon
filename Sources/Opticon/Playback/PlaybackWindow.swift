@@ -306,6 +306,9 @@ final class PlaybackModel: ObservableObject {
   /// Colors for the day's lines: by name where they have one (given or suggested), else by voice.
   @Published private(set) var speakerColors = SpeakerColors()
 
+  /// A monitor whose record is open (what it has reported and what its agent did), like a transcript.
+  @Published var monitorShown: AgentTask?
+
   /// The transcript card is open around this moment (a caption was clicked).
   @Published var transcriptTime: TimeInterval? {
     didSet {
@@ -1344,6 +1347,8 @@ final class PlaybackModel: ObservableObject {
       cancelDelete()
     } else if transcriptTime != nil {
       transcriptTime = nil
+    } else if monitorShown != nil {
+      monitorShown = nil
     } else if bookmarks != nil {
       if fromSearchField, !query.isEmpty { query = "" } else { toggleBookmarks() }
     } else if exportingClip {
@@ -2361,6 +2366,14 @@ struct PlaybackView: View {
           .transition(.opacity)
           .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.transcriptTime = nil } }
         TranscriptCard(model: model, lines: model.transcriptLines, focus: t)
+          .transition(.opacity.combined(with: .scale(scale: 0.98)))
+      }
+
+      if let task = model.monitorShown {
+        Color.black.opacity(0.35).ignoresSafeArea()
+          .transition(.opacity)
+          .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.monitorShown = nil } }
+        MonitorRecordCard(task: task, model: model)
           .transition(.opacity.combined(with: .scale(scale: 0.98)))
       }
     }
@@ -4159,6 +4172,8 @@ private struct PlaybackHUD: View {
       } else {
         Text(relative(t)).font(.system(size: 12)).foregroundStyle(.secondary)
       }
+      // Tasks that keep watching for something, at the far right.
+      MonitorsButton(model: model)
     }
   }
 

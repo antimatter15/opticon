@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         self.controller.playbackActive = true
         return
       }
+      // Agents' notifications held while Playback was open go out now.
+      AgentRunner.shared.playbackClosed()
       // Recording resumes a moment after Playback closes, not at once: the screen is still settling
       // (windows that reacted to Playback coming and going are animating back), and a frame taken
       // then would show them half way.
