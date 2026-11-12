@@ -273,6 +273,14 @@ final class RenderTests: XCTestCase {
     try await Task.sleep(nanoseconds: 300_000_000)
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback.png"))
+    // With a search under way: the searched words are offered too.
+    model.cancelDelete()
+    model.query = "budget"
+    model.deleting = true
+    try await Task.sleep(nanoseconds: 300_000_000)
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-delete-search.png"))
+    model.query = ""
     // "Or everything from <app>": its frames are marked on the timeline.
     model.cancelDelete()
     model.deletingFrontmost = true

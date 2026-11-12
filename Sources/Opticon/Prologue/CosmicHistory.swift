@@ -315,10 +315,16 @@ enum CosmicHistory {
     [Y("~1760 to 1840", 1760, "Industrial Revolution, Britain first: coal, steam and factories tap ~300 million years of stored sunlight"),
      Y("1776", 1776, "Watt steam engines enter commercial use; American independence; Adam Smith's Wealth of Nations"),
      Y("1789", 1789, "French Revolution: the Declaration of the Rights of Man"),
+     Y("1824", 1824, "Carnot's Reflections on the Motive Power of Fire: no heat engine can beat a limit set only by its hot and cold temperatures. Thermodynamics begins"),
      Y("1844", 1844, "Morse's telegraph line: information outruns people for the first time"),
+     Y("1850 to 1865", 1850, "The laws of thermodynamics (Clausius, Kelvin): energy is never made or lost, and heat won't flow from cold to hot by itself. Clausius names the measure of that one-way street entropy"),
      Y("1859", 1859, "First commercial oil well (Pennsylvania)"),
+     Y("1859", 1859.9, "Darwin's On the Origin of Species: every living thing descends from earlier ones, shaped by natural selection. Order with no designer"),
+     Y("1863", 1863, "Darwin among the Machines: from a New Zealand sheep station, Samuel Butler writes that machines are evolving too, far faster than we are, and may one day not need us"),
      Y("1865", 1865, "Maxwell's equations unify electricity, magnetism and light"),
-     Y("1876 to 1882", 1876, "Telephone, practical light bulb, first central power station")],
+     Y("1867", 1867, "Maxwell's demon: Maxwell imagines a tiny being that sorts fast molecules from slow by opening a door, making order for free. Why it can't takes a century to settle"),
+     Y("1876 to 1882", 1876, "Telephone, practical light bulb, first central power station"),
+     Y("1877", 1877, "Boltzmann: entropy counts the ways atoms can be arranged. Disorder wins because there are so many more ways to be disordered")],
     // Flight, war and the atom
     [Y("1903", 1903, "The Wright brothers fly: 12 seconds, 37 meters"),
      Y("1905 and 1915", 1905, "Einstein's relativity: space and time are one fabric, and mass bends it"),
@@ -329,12 +335,16 @@ enum CosmicHistory {
      Y("1928", 1928, "Penicillin: Fleming notices a mold killing bacteria. Antibiotics follow"),
      Y("1929", 1929, "Hubble shows the universe is expanding"),
      Y("1939 to 1945", 1939, "World War II, ~70 to 85 million dead", effect: .flash),
+     Y("1944", 1944, "Schrödinger's What Is Life?: everything runs down into disorder, yet living things stay ordered, by taking in order (food, sunlight) and shedding disorder as heat and waste. He calls it feeding on \"negative entropy\", later shortened to negentropy"),
      Y("1945", 1945, "Nuclear weapons: the Trinity test, then Hiroshima and Nagasaki", effect: .flash),
      Y("1947", 1947, "The transistor: a switch with no moving parts, the building block of every chip"),
+     Y("1948", 1948, "Shannon's information theory: the bit, and a measure of information with the same formula as entropy"),
      Y("1956", 1956, "Clair Patterson measures the age of the Earth: 4.55 billion years"),
      Y("1957", 1957, "Sputnik: the first artificial satellite")],
     // The computer age
     [Y("1960s", 1960, "The Green Revolution: new crops and fertilizer multiply harvests"),
+     Y("1961", 1961, "Landauer: erasing a bit of information must give off heat. That is what stops Maxwell's demon: to keep sorting, it has to forget"),
+     Y("1963", 1963, "MIT's Project MAC: many people share one computer at once. Its programmers call the programs that work tirelessly in the background daemons, after Maxwell's demon"),
      Y("1965", 1965, "The afterglow of the Big Bang is found: the cosmic microwave background"),
      Y("1969", 1969, "Apollo 11 Moon landing; ARPANET, the internet's precursor"),
      Y("1970s", 1973, "The Standard Model of particle physics: every known particle and three of the four forces"),
@@ -353,6 +363,16 @@ enum CosmicHistory {
     (1340, 450e6), (1400, 375e6), (1500, 460e6), (1600, 550e6), (1700, 610e6), (1800, 980e6), (1850, 1.26e9),
     (1900, 1.65e9), (1927, 2.0e9), (1950, 2.5e9), (1960, 3.0e9), (1974, 4.0e9), (1987, 5.0e9), (1999, 6.0e9),
     (2011, 7.0e9), (2022, 8.0e9),
+  ]
+
+  /// The most transistors on one chip, as it climbed (Moore's law): the year, the count and the chip.
+  static let chips: [(year: Double, transistors: Double, chip: String)] = [
+    (1961, 4, "Fairchild's first integrated circuits"), (1965, 64, "Moore's 1965 chart"),
+    (1971, 2_300, "Intel 4004"), (1974, 4_500, "Intel 8080"), (1978, 29_000, "Intel 8086"),
+    (1982, 134_000, "Intel 80286"), (1985, 275_000, "Intel 80386"), (1989, 1.18e6, "Intel 80486"),
+    (1993, 3.1e6, "Intel Pentium"), (1997, 7.5e6, "Pentium II"), (2000, 42e6, "Pentium 4"),
+    (2006, 291e6, "Core 2 Duo"), (2008, 731e6, "Core i7"), (2012, 5e9, "Xeon Phi"),
+    (2017, 19.2e9, "AMD Epyc"), (2022, 114e9, "Apple M1 Ultra"), (2023, 134e9, "Apple M2 Ultra"),
   ]
 
   /// Atmospheric CO₂ (ppm) and global mean surface temperature (°C) by years ago, rough: CO₂ broadly

@@ -291,10 +291,16 @@ enum Diorama {
       [.map(.dot("manchester", "Manchester"))],
       [.map(.dot("glasgow", "Watt, Glasgow")), .map(.dot("philadelphia", "Philadelphia"))],
       [.map(.dot("paris", "Paris"))],
+      [.map(.dot("paris", "Carnot, Paris"))],
       [.map(.route(["washington", "baltimore"], .yellow)), .map(.dot("washington", "Washington"))],
+      [.map(.dot("berlin", "Clausius, Berlin")), .map(.dot("glasgow", "Kelvin, Glasgow"))],
       [.map(.dot("titusville", "Titusville"))],
+      [.map(.dot("downe", "Darwin, Down House"))],
+      [.map(.dot("christchurch", "Butler, Canterbury, New Zealand"))],
       [.map(.dot("london", "Maxwell, London"))],
+      [.map(.dot("glenlair", "Maxwell, Glenlair"))],
       [.map(.dot("boston", "Bell, Boston")), .map(.dot("menloPark", "Edison, Menlo Park"))],
+      [.map(.dot("graz", "Boltzmann, Graz"))],
     ],
     // Flight, war and the atom.
     23: [
@@ -307,14 +313,18 @@ enum Diorama {
       [.map(.dot("london", "Fleming, London"))],
       [.map(.dot("mountWilson", "Hubble, Mount Wilson"))],
       [.map(.dot("normandy", "Normandy")), .map(.dot("stalingrad", "Stalingrad")), .map(.dot("pearlHarbor", "Pearl Harbor"))],
+      [.map(.dot("dublin", "Schrödinger, Dublin"))],
       [.map(.dot("trinity", "Trinity")), .map(.dot("hiroshima", "Hiroshima"))],
       [.map(.dot("murrayHill", "Bell Labs"))],
+      [.map(.dot("murrayHill", "Shannon, Bell Labs"))],
       [.map(.dot("pasadena", "Patterson, Caltech"))],
       [.map(.dot("baikonur", "Baikonur"))],
     ],
     // The computer age.
     24: [
       [.map(.dot("sonora", "Sonora")), .map(.dot("punjab", "Punjab"))],
+      [.map(.dot("yorktown", "Landauer, IBM Research"))],
+      [.map(.dot("mit", "Project MAC, MIT"))],
       [.map(.dot("holmdel", "Holmdel horn antenna"))],
       [.map(.dot("capeCanaveral", "Cape Canaveral")), .map(.route(["ucla", "sri"], .cyan))],
       [.map(.dot("cern", "CERN"))],
@@ -327,6 +337,9 @@ enum Diorama {
 
   /// Places on the world map, as (longitude, latitude).
   static let places: [String: (Double, Double)] = [
+    "berlin": (13.4, 52.52), "glenlair": (-3.95, 55.0), "graz": (15.44, 47.07), "dublin": (-6.26, 53.35),
+    "downe": (0.05, 51.33), "christchurch": (172.64, -43.53),
+    "yorktown": (-73.8, 41.27), "mit": (-71.09, 42.36),
     "redmond": (-122.1, 47.7), "roslin": (-3.2, 55.9),
     "eastAfrica": (36, 0), "southAfrica": (25, -30), "morocco": (-7, 32), "levant": (35, 32), "france": (2, 46),
     "europe": (12, 50), "georgia": (44, 42), "china": (110, 33), "java": (110, -7), "flores": (121, -8),

@@ -292,11 +292,11 @@ struct SettingsView: View {
   private var sandboxNote: String {
     switch settings.agentSandbox {
     case .full:
-      return "Agents asked from Playback, and the checks of their monitors, can read your recordings and write only in their own folder, with no internet. (Claude Code is limited to a list of tools and has no system sandbox of its own; Codex and monitors' checks run in one.)"
+      return "Agents asked from Playback, and the checks of their daemons, can read your recordings and write only in their own folder, with no internet. (Claude Code is limited to a list of tools and has no system sandbox of its own; Codex and monitors' checks run in one.)"
     case .internet:
       return "The same, and they can use the internet: look things up, fetch pages, call services. What's in your recordings could be sent out by an agent that's misled by something it reads."
     case .none:
-      return "Agents and monitors' checks run with no limits: they can change or delete any of your files, run any command and use the internet, without asking. Only for agents and prompts you trust completely."
+      return "Agents and daemons' checks run with no limits: they can change or delete any of your files, run any command and use the internet, without asking. Only for agents and prompts you trust completely."
     }
   }
 

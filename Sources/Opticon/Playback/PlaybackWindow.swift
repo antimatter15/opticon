@@ -4026,7 +4026,9 @@ private struct DeleteRangeCard: View {
         Image(systemName: "trash").foregroundStyle(.red)
         Text("Delete recordings").font(.title3.weight(.semibold))
       }
-      Text(excluding != nil
+      Text(excluding?.excludes == false
+           ? "Removes the video, screen text and app history for every moment these words were on screen. This can't be undone."
+           : excluding != nil
            ? "Removes the video, screen text and app history for every moment it was in front, and never records it again. This can't be undone."
            : "Removes the video, screen text and app history for this time range. This can't be undone.")
         .font(.callout).foregroundStyle(.secondary)
@@ -4055,20 +4057,33 @@ private struct DeleteRangeCard: View {
             Text(Self.label(target)).lineLimit(1).truncationMode(.middle)
           }
           .controlSize(.small)
-          .help(Self.isSite(target) ? "Delete everything recorded from \(Self.label(target)), and stop recording it"
-                                    : "Delete everything recorded from \(Self.label(target)), and stop recording it")
+          .help("Delete everything recorded from \(Self.label(target)), and stop recording it")
+        }
+        // Every frame with the words being searched for on screen.
+        if let searched {
+          Button { pick(searched) } label: {
+            Text(Self.label(searched)).lineLimit(1).truncationMode(.middle)
+          }
+          .controlSize(.small)
+          .help("Delete every frame with \(Self.label(searched)) on screen")
         }
       }
       .disabled(running)
 
       if let excluding {
         VStack(alignment: .leading, spacing: 8) {
-          Text(excludedTimes == nil ? "Counting frames of \(Self.label(excluding))…"
+          Text(!excluding.excludes
+               ? (excludedTimes == nil ? "Counting frames with \(Self.label(excluding)) on screen…"
+                  : count == 0 ? "No frames have \(Self.label(excluding)) on screen."
+                  : "Removes all \(count) frames with \(Self.label(excluding)) on screen, freeing about \(formatBytes(bytes)).")
+               : excludedTimes == nil ? "Counting frames of \(Self.label(excluding))…"
                : count == 0 ? "No frames of \(Self.label(excluding)) are recorded. It will be excluded from now on."
                : "Removes all \(count) frames of \(Self.label(excluding)), freeing about \(formatBytes(bytes)), and adds it to the excluded \(Self.isSite(excluding) ? "websites" : "apps").")
             .font(.callout).monospacedDigit()
             .fixedSize(horizontal: false, vertical: true)
-          Text(Self.isSite(excluding)
+          Text(!excluding.excludes
+               ? "Found the way a search finds it, in text read off the screen: frames not read yet aren't included, and what was said aloud isn't either. It can still be recorded again."
+               : Self.isSite(excluding)
                ? "Only frames where it was the page in front are removed. It may still be visible in frames where another window was in front of it."
                : "Only frames where it was the app in front are removed. It may still be visible in frames where another app was in front of it.")
             .font(.caption).foregroundStyle(.secondary)
@@ -4124,15 +4139,15 @@ private struct DeleteRangeCard: View {
           .disabled(running)
         if let excluding {
           if confirming {
-            Button(count == 0 ? "Exclude" : "Exclude & Delete \(count) frames", role: .destructive) {
+            Button(!excluding.excludes ? "Delete \(count) frames" : count == 0 ? "Exclude" : "Exclude & Delete \(count) frames", role: .destructive) {
               Task { await model.excludeAndDelete(excluding) }
             }
             .buttonStyle(.borderedProminent).tint(.red)
             .disabled(running)
           } else {
-            Button("Exclude & Delete…") { confirming = true }
+            Button(excluding.excludes ? "Exclude & Delete…" : "Delete…") { confirming = true }
               .buttonStyle(.borderedProminent).tint(.red)
-              .disabled(excludedTimes == nil)
+              .disabled(excludedTimes == nil || (!excluding.excludes && count == 0))
           }
         } else if confirming {
           Button("Delete \(count) frames", role: .destructive) {
@@ -4215,6 +4230,13 @@ private struct DeleteRangeCard: View {
   /// The app or website of the frame on screen, if it's known.
   private var target: ExclusionTarget? { ExclusionTarget(model.context) }
 
+  /// The words being searched for (in the recordings, not the history or the bookmarks), if any.
+  private var searched: ExclusionTarget? {
+    let q = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard model.prologue == nil, model.bookmarks == nil, TextDatabase.isSearchable(q) else { return nil }
+    return .text(q)
+  }
+
   private static func isSite(_ t: ExclusionTarget) -> Bool {
     if case .site = t { return true }
     return false
@@ -4224,6 +4246,7 @@ private struct DeleteRangeCard: View {
   private static func label(_ t: ExclusionTarget) -> String {
     switch t {
     case .site(let site): return site
+    case .text(let words): return "“\(words)”"
     case .app(let id, let name):
       return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.lastPathComponent
         ?? (name ?? id) + ".app"

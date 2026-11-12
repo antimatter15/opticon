@@ -20,6 +20,9 @@ enum Artifact {
   case ledger(String, [(String, String)])
   case translate(String, String, String)
   case contact(String, String, [(String, String)], photo: String)
+  /// A friend request popping up, on a social site of the 2000s: who it's from, a line about them,
+  /// a few facts, their picture. It's accepted as the event goes on.
+  case friendRequest(String, String, [(String, String)], photo: String)
   case findMy(String, String, String)
   case update(String, String, [String])
   case trash(String, [String])
@@ -28,7 +31,8 @@ enum Artifact {
   case activity
   /// Stocks: a price chart (ticker, name, (year, price) points, note).
   case stocks(String, String, [(Double, Double)], String)
-  /// A news app's front page: masthead, then (date, headline) items.
+  /// A news app's front page: masthead, then (date, headline) items. An item with no date is a
+  /// paragraph of the article above it, set as body text.
   case news(String, [(String, String)])
   case textEdit(String, String)
   case music(String, String, photo: String)
@@ -49,6 +53,11 @@ enum Artifact {
   case mail(String, String, String)
   /// A code editor (dark, monospace, syntax-highlighted): file name, language, the code.
   case code(String, String, String)
+  /// A schematic editor with the circuit of the first telephone call: battery, liquid transmitter, the
+  /// wire to the next room, the receiver.
+  case telephoneSchematic
+  /// A CAD program with a model of the 1903 Wright Flyer open, turning slowly.
+  case flyerCAD
   /// A LaTeX editor: file, author line, source lines, how they typeset (with _{…} and ^{…}), a caption.
   case latex(String, String, [String], [String], String)
 
@@ -65,6 +74,7 @@ enum Artifact {
     case .ledger: return "numbers"
     case .translate: return "translate"
     case .contact: return "contacts"
+    case .friendRequest: return "friendrequest"
     case .findMy: return "findmy"
     case .update: return "update"
     case .trash: return "trash"
@@ -82,6 +92,8 @@ enum Artifact {
     case .mail: return "mail"
     case .latex: return "latex"
     case .code: return "code"
+    case .flyerCAD: return "cad"
+    case .telephoneSchematic: return "schematic"
     case .xtinction: return "xtinction"
     case .xtinctionDM: return "xtinction-dm"
     case .rover: return "rover"
@@ -100,6 +112,7 @@ enum Artifact {
     case .ledger(let t, _): return "\(t).numbers"
     case .translate: return "Translate"
     case .contact: return "Contacts"
+    case .friendRequest: return "Friend Request"
     case .findMy: return "Find My"
     case .update: return "Software Update"
     case .trash: return "Trash"
@@ -117,6 +130,8 @@ enum Artifact {
     case .mail: return "Mail"
     case .latex(let file, _, _, _, _): return "TeX — \(file)"
     case .code(let file, _, _): return "\(file) — Code"
+    case .flyerCAD: return "Flyer I.asm — Wright Cycle Works"
+    case .telephoneSchematic: return "telephone.sch — Schematic Editor"
     case .xtinction: return "Xtinction — the everything app"
     case .xtinctionDM: return "Asteroid (@10km_rock) — Xtinction"
     case .rover: return "Rover"
@@ -135,6 +150,7 @@ enum Artifact {
     case .ledger: return CGSize(width: 480, height: 330)
     case .translate: return CGSize(width: 580, height: 280)
     case .contact: return CGSize(width: 440, height: 420)
+    case .friendRequest: return CGSize(width: 430, height: 290)
     case .findMy: return CGSize(width: 580, height: 380)
     case .update: return CGSize(width: 520, height: 340)
     case .trash: return CGSize(width: 520, height: 360)
@@ -154,6 +170,8 @@ enum Artifact {
     case .mail: return CGSize(width: 620, height: 380)
     case .latex: return CGSize(width: 680, height: 400)
     case .code: return CGSize(width: 900, height: 640)  // big: it takes over the desk while it's open
+    case .flyerCAD: return CGSize(width: 700, height: 470)
+    case .telephoneSchematic: return CGSize(width: 660, height: 440)
     }
   }
 }
@@ -241,8 +259,8 @@ enum Artifacts {
       16: .xtinction(XtinctionApp.iceAge),
       19: .photo("chauvet", title: "Chauvet Cave paintings (replica)", date: "~36,000 years old", place: "Ardèche, France"),
       21: .weather("Bering land bridge", from: 0, to: -20, cold: true, "Last Glacial Maximum: sea level 120 m lower"),
-      20: .contact("Dog", "Canis familiaris · formerly a wolf", [("moved in", "~30,000 to 15,000 years ago"),
-                  ("oldest grave", "Bonn-Oberkassel, ~14,000 years ago, buried with two people"), ("good boy", "yes")], photo: "c-dog"),
+      20: .friendRequest("Dog", "Canis familiaris · formerly a wolf", [("Lives near", "your fire, since ~30,000 to 15,000 years ago"),
+                  ("Interests", "leftovers, the hunt, you"), ("Oldest grave", "Bonn-Oberkassel, ~14,000 years ago, buried with two people")], photo: "c-dog"),
       24: .preview("Lascaux, the Hall of the Bulls.pdf", photo: "lascaux"),
       25: .maps("Siberia", "the Americas", "Walking", "across Beringia"),
     ],
@@ -319,17 +337,33 @@ enum Artifacts {
     ],
     22: [
       0: .activity,
-      4: .stocks("OIL", "Crude oil · Pennsylvania", [(1859, 20), (1860, 9.59), (1861, 0.49), (1862, 1.05), (1863, 3.15), (1864, 8.06), (1865, 6.59)], "Drake's well, Titusville, 27 August 1859: boom, glut, bust (and boom)"),
+      6: .stocks("OIL", "Crude oil · Pennsylvania", [(1859, 20), (1860, 9.59), (1861, 0.49), (1862, 1.05), (1863, 3.15), (1864, 8.06), (1865, 6.59)], "Drake's well, Titusville, 27 August 1859: boom, glut, bust (and boom)"),
       1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
       2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
-      3: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
-      5: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
+      4: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
+      9: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
         "\\nabla \\cdot \\mathbf{E} = \\rho / \\varepsilon_0",
         "\\nabla \\cdot \\mathbf{B} = 0",
         "\\nabla \\times \\mathbf{E} = -\\partial_t \\mathbf{B}",
         "\\nabla \\times \\mathbf{B} = \\mu_0 \\mathbf{J} + \\mu_0 \\varepsilon_0 \\partial_t \\mathbf{E}",
       ], ["∇ · E = ρ / ε_{0}", "∇ · B = 0", "∇ × E = −∂B / ∂t", "∇ × B = μ_{0}J + μ_{0}ε_{0} ∂E / ∂t"], "Light is a wave of electric and magnetic fields."),
-      6: .messages("Mr. Watson", [(true, "Mr. Watson—come here—I want to see you.")], "Friday 10 March 1876"),
+      11: .telephoneSchematic,
+      3: .latex("carnot.tex", "Sadi Carnot, 1824", [
+        "\\eta_{max} = 1 - \\frac{T_c}{T_h}",
+      ], ["η_{max} = 1 − T_{c} / T_{h}"], "The most work any engine can get from heat, whatever it's made of."),
+      5: .latex("entropy.tex", "Rudolf Clausius, 1850–1865", [
+        "\\Delta U = Q - W",
+        "dS = \\frac{\\delta Q}{T}",
+        "\\Delta S \\ge 0",
+      ], ["ΔU = Q − W", "dS = δQ / T", "ΔS ≥ 0"], "The energy of the universe is constant; its entropy tends to a maximum."),
+      10: .mail("James Clerk Maxwell", "A being who can see the molecules", "Dear Tait,\n\nSuppose a vessel of air divided in two by a partition with a small hole, and a being whose faculties are so sharpened that he can follow every molecule in its course. He opens the hole only for the swifter molecules going one way and the slower going the other.\n\nHe will thus, without expenditure of work, make one side hot and the other cold, in contradiction to the second law."),
+      12: .latex("boltzmann.tex", "Ludwig Boltzmann, 1877", [
+        "S = k \\log W",
+      ], ["S = k log W"], "Entropy counts the arrangements. It is carved on his gravestone in Vienna."),
+      7: .book("On the Origin of Species (1859)", "XIV. Recapitulation and Conclusion", "There is grandeur in this view of life, with its several powers, having been originally breathed into a few forms or into one; and that, whilst this planet has gone cycling on according to the fixed law of gravity, from so simple a beginning endless forms most beautiful and most wonderful have been, and are being, evolved."),
+      8: .news("The Press", [("Christchurch, 13 June 1863 · a letter signed Cellarius (Samuel Butler)", "Darwin among the Machines"),
+                             ("", "Day by day, however, the machines are gaining ground upon us; day by day we are becoming more subservient to them; more men are daily bound down as slaves to tend them, more men are daily devoting the energies of their whole lives to the development of mechanical life."),
+                             ("", "Every machine of every sort should be destroyed by the well-wisher of his species. Let there be no exceptions made, no quarter shown; let us at once go back to the primeval condition of the race. If it be urged that this is impossible under the present condition of human affairs, this at once proves that the mischief is already done, that our servitude has commenced in good earnest, that we have raised a race of beings whom it is beyond our power to destroy, and that we are not only enslaved but are absolutely acquiescent in our bondage.")]),
     ],
     23: [
       2: .calculator("N₂ + 3H₂", "2NH₃", "bread from air: about half the nitrogen in your body was fixed this way"),
@@ -339,27 +373,32 @@ enum Artifacts {
       8: .news("The Times", [("1 September 1939", "Germany invades Poland"), ("7 December 1941", "Japan attacks Pearl Harbor"),
                              ("6 June 1944", "D-Day: Allied landings in Normandy"),
                              ("2 September 1945", "The war ends. About 70 to 85 million dead, most of them civilians")]),
-      0: .photo("wright", title: "The first flight", date: "17 December 1903, 10:35 am", place: "Kitty Hawk, North Carolina"),
+      0: .flyerCAD,
       1: .latex("relativity.tex", "Albert Einstein, 1905 & 1915", [
         "E = mc^2",
         "G_{\\mu\\nu} + \\Lambda g_{\\mu\\nu} = \\frac{8\\pi G}{c^4} T_{\\mu\\nu}",
       ], ["E = mc^{2}", "G_{μν} + Λg_{μν} = (8πG / c^{4}) T_{μν}"], "Mass is energy; mass and energy curve spacetime."),
       7: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
-      9: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
-      11: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
-      12: .voiceMemo("Sputnik 1"),
+      10: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
+      13: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
+      14: .voiceMemo("Sputnik 1"),
+      9: .book("What Is Life? · Erwin Schrödinger, 1944", "6. Order, Disorder and Entropy", "A living organism continually increases its entropy … and thus tends to approach the dangerous state of maximum entropy, which is death. It can only keep aloof from it, i.e. alive, by continually drawing from its environment negative entropy.\n\nWhat an organism feeds upon is negative entropy. Or, to put it less paradoxically, the essential thing in metabolism is that the organism succeeds in freeing itself from all the entropy it cannot help producing while alive."),
+      12: .latex("information.tex", "Claude Shannon, 1948", [
+        "H = -\\sum_i p_i \\log_2 p_i",
+      ], ["H = −Σ p_{i} log_{2} p_{i}"], "Boltzmann's formula again, now measuring messages. The unit is the bit."),
     ],
     24: [
-      1: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
-      2: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
-      3: .latex("standard-model.tex", "Glashow, Weinberg, Salam, Gell-Mann, … 1960s–70s", [
+      3: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
+      4: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
+      5: .latex("standard-model.tex", "Glashow, Weinberg, Salam, Gell-Mann, … 1960s–70s", [
         "\\mathcal{L} = -\\tfrac14 F_{\\mu\\nu}F^{\\mu\\nu}",
         "+ i\\bar\\psi \\gamma^\\mu D_\\mu \\psi + h.c.",
         "+ \\bar\\psi_i y_{ij} \\psi_j \\phi + h.c.",
         "+ |D_\\mu \\phi|^2 - V(\\phi)",
       ], ["ℒ = −¼ F_{μν}F^{μν}", "+ iψ̄ γ^{μ}D_{μ}ψ + h.c.", "+ ψ̄_{i}y_{ij}ψ_{j}ϕ + h.c.", "+ |D_{μ}ϕ|^{2} − V(ϕ)"], "Forces, matter, and the Higgs, in four lines."),
-      5: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
-      6: .rover,
+      7: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
+      8: .rover,
+      2: .mail("Fernando Corbató", "Why we call them daemons", "Our use of the word daemon was inspired by the Maxwell's daemon of physics and thermodynamics. (My background is physics.)\n\nMaxwell's daemon was an imaginary agent which helped sort molecules of different speeds and worked tirelessly in the background. We fancifully began to use the word daemon to describe background processes which worked tirelessly to perform system chores.\n\n(Project MAC, MIT, 1963, as he recalled it later.)"),
     ],
   ]
 
@@ -448,15 +487,16 @@ enum Artifacts {
          27: ("Hardware", "gearshape.fill", "Newcomen's engine burns coal to pump water out of coal mines."),
          10: ("Compass", "location.north.fill", "Now pointing north."),
          13: ("Health", "cross.case.fill", "Black Death: 30–50% of Europe has died.")],
-    22: [6: ("Home", "lightbulb.fill", "Living room light turned on. (Edison's bulb, 1879; Pearl Street Station, 1882)")],
+    22: [11: ("Home", "lightbulb.fill", "Living room light turned on. (Edison's bulb, 1879; Pearl Street Station, 1882)")],
     23: [5: ("Population", "person.3.fill", "2 billion people. The first billion took 300,000 years; this one, 123."),
          4: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
          6: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
-         10: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions.")],
-    24: [7: ("Photos", "photo.on.rectangle", "Duplicate found: 1 sheep."),
+         11: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions.")],
+    24: [9: ("Photos", "photo.on.rectangle", "Duplicate found: 1 sheep."),
          0: ("Health", "leaf.fill", "Wheat harvests in Mexico and India have more than doubled."),
-         2: ("Wi-Fi", "wifi", "Networks: UCLA, SRI, UCSB, Utah. First message sent: \"LO\". It crashed before \"LOGIN\"."),
-         4: ("Health", "checkmark.seal.fill", "Smallpox eradicated.")],
+         4: ("Wi-Fi", "wifi", "Networks: UCLA, SRI, UCSB, Utah. First message sent: \"LO\". It crashed before \"LOGIN\"."),
+         6: ("Health", "checkmark.seal.fill", "Smallpox eradicated."),
+         1: ("Hardware", "thermometer.medium", "Erasing one bit gives off at least kT ln 2 of heat. The demon has to forget, so it can't win.")],
   ]
 }
 
@@ -518,6 +558,7 @@ struct ArtifactView: View {
     case let .ledger(title, rows): LedgerApp(title: title, rows: rows, t: t)
     case let .translate(source, language, result): TranslateApp(source: source, language: language, result: result, t: t)
     case let .contact(name, subtitle, fields, photo): ContactApp(name: name, subtitle: subtitle, fields: fields, photo: photo, t: t)
+    case let .friendRequest(name, subtitle, fields, photo): FriendRequest(name: name, subtitle: subtitle, fields: fields, photo: photo, t: t)
     case let .findMy(name, place, seen): FindMyApp(name: name, place: place, seen: seen, t: t)
     case let .update(name, version, notes): UpdateApp(name: name, version: version, notes: notes, t: t)
     case let .trash(message, items): TrashApp(message: message, items: items, t: t)
@@ -538,6 +579,8 @@ struct ArtifactView: View {
     case let .mail(from, subject, body): MailApp(from: from, subject: subject, text: body, t: t)
     case let .latex(file, author, source, typeset, caption): LatexApp(file: file, author: author, source: source, typeset: typeset, caption: caption, t: t)
     case let .code(file, language, code): CodeApp(file: file, language: language, code: code, t: t)
+    case .flyerCAD: FlyerCAD(t: t)
+    case .telephoneSchematic: TelephoneSchematic(t: t)
     }
   }
 }
@@ -1419,6 +1462,431 @@ private struct ContactApp: View {
   }
 }
 
+/// A friend request, the way a social site of the 2000s showed one: a blue bar across the top, a square
+/// picture, a blue name, Confirm and Not Now. It's confirmed partway through the event.
+private struct FriendRequest: View {
+  let name, subtitle: String
+  let fields: [(String, String)]
+  let photo: String
+  let t: Double
+  private static let blue = Color(red: 0.23, green: 0.35, blue: 0.6)
+
+  var body: some View {
+    let accepted = t > 0.55
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Text("packbook").font(.system(size: 17, weight: .heavy)).foregroundStyle(.white)
+        Spacer()
+        Image(systemName: "person.2.fill").font(.system(size: 13)).foregroundStyle(.white.opacity(accepted ? 0.6 : 1))
+          .overlay(alignment: .topTrailing) {
+            if !accepted {
+              Text("1").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 14, height: 14).background(Circle().fill(.red)).offset(x: 8, y: -7)
+            }
+          }
+          .padding(.trailing, 8)
+      }
+      .padding(.horizontal, 14).frame(height: 36)
+      .background(Self.blue)
+      VStack(alignment: .leading, spacing: 10) {
+        Text(accepted ? "You are now friends" : "Friend request").font(.system(size: 12, weight: .bold)).foregroundStyle(Color(white: 0.35))
+        HStack(alignment: .top, spacing: 12) {
+          PhotoImage(key: photo).frame(width: 84, height: 84).clipped()
+            .overlay(Rectangle().stroke(Color.black.opacity(0.15)))
+            .scaleEffect(0.9 + 0.1 * smooth(t, 0, 0.15))
+          VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.system(size: 17, weight: .bold)).foregroundStyle(Self.blue)
+            Text(subtitle).font(.system(size: 11)).foregroundStyle(Color(white: 0.4))
+            if accepted {
+              Label("Friends", systemImage: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color(white: 0.3))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 3).fill(Color(white: 0.9)))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(white: 0.75)))
+                .padding(.top, 4)
+            } else {
+              HStack(spacing: 6) {
+                Text("Confirm").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                  .padding(.horizontal, 12).padding(.vertical, 5)
+                  .background(RoundedRectangle(cornerRadius: 3).fill(Self.blue.opacity(t > 0.45 ? 0.7 : 1)))
+                Text("Not Now").font(.system(size: 12, weight: .bold)).foregroundStyle(Color(white: 0.25))
+                  .padding(.horizontal, 12).padding(.vertical, 5)
+                  .background(RoundedRectangle(cornerRadius: 3).fill(Color(white: 0.9)))
+                  .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color(white: 0.75)))
+              }
+              .padding(.top, 4)
+            }
+          }
+        }
+        Rectangle().fill(Color.black.opacity(0.1)).frame(height: 1)
+        VStack(alignment: .leading, spacing: 5) {
+          ForEach(Array(fields.enumerated()), id: \.offset) { k, f in
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+              Text(f.0 + ":").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(white: 0.4)).frame(width: 82, alignment: .trailing)
+              Text(f.1).font(.system(size: 11)).foregroundStyle(.black).fixedSize(horizontal: false, vertical: true)
+            }
+            .opacity(smooth(t, 0.15 + 0.1 * Double(k), 0.25 + 0.1 * Double(k)))
+          }
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(14)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(Color.white)
+    }
+    .background(Color.white)
+  }
+}
+
+/// A solid-modeling program of the kind engineers use (a ribbon of tools, a feature tree down the left, a
+/// pale graded viewport with a view triad) with the 1903 Wright Flyer as an assembly, turning slowly:
+/// two wings and their struts, the elevator out in front, twin rudders behind, two pusher propellers.
+private struct FlyerCAD: View {
+  let t: Double
+
+  /// A flat piece (filled, outlined) or a rod, in meters: x along the span, y forward, z up.
+  private struct Part {
+    var points: [(Double, Double, Double)]
+    var fill: Color?
+    var width: CGFloat = 1
+  }
+
+  private static let fabric = Color(red: 0.93, green: 0.9, blue: 0.8)
+  private static let wood = Color(red: 0.55, green: 0.42, blue: 0.28)
+
+  private static let parts: [Part] = {
+    var p: [Part] = []
+    func panel(_ x0: Double, _ x1: Double, _ y0: Double, _ y1: Double, _ z: Double) {
+      p.append(Part(points: [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)], fill: fabric))
+    }
+    func rod(_ a: (Double, Double, Double), _ b: (Double, Double, Double), _ w: CGFloat = 1) { p.append(Part(points: [a, b], fill: nil, width: w)) }
+    // The wings: 12.29 m across, about 2 m deep, 1.9 m apart, in bays so they sort from back to front.
+    for bay in 0..<8 {
+      let x0 = -6.15 + Double(bay) * 12.3 / 8, x1 = x0 + 12.3 / 8
+      panel(x0, x1, -1, 1, 0)
+      panel(x0, x1, -1, 1, 1.9)
+    }
+    // Struts between them, front and rear.
+    for k in 0...8 {
+      let x = -6 + Double(k) * 1.5
+      rod((x, 0.85, 0), (x, 0.85, 1.9))
+      rod((x, -0.85, 0), (x, -0.85, 1.9))
+    }
+    // The elevator, out in front on its booms; the skids run back under the wings.
+    panel(-2.4, 2.4, 2.7, 3.4, 0.45)
+    panel(-2.4, 2.4, 2.7, 3.4, 1.05)
+    for x in [-0.75, 0.75] {
+      rod((x, 3.05, 0.45), (x, 3.05, 1.05))
+      rod((x, 1, 1.9), (x, 3.05, 1.05))
+      rod((x, 3.05, 0.45), (x, 2.2, -0.55), 1.5)
+      rod((x, 2.2, -0.55), (x, -1.2, -0.55), 1.5)
+      rod((x, 0.85, 0), (x, 0.85, -0.55))
+      rod((x, -0.85, 0), (x, -0.85, -0.55))
+    }
+    // Twin rudders behind.
+    for x in [-0.3, 0.3] {
+      p.append(Part(points: [(x, -3.0, 0.2), (x, -3.6, 0.2), (x, -3.6, 1.9), (x, -3.0, 1.9)], fill: fabric))
+    }
+    rod((0, -1, 0), (0, -3.3, 0.2))
+    rod((0, -1, 1.9), (0, -3.3, 1.9))
+    // The engine (12 hp) beside where the pilot lies, on the lower wing.
+    p.append(Part(points: [(0.25, -0.35, 0.02), (0.85, -0.35, 0.02), (0.85, 0.4, 0.02), (0.25, 0.4, 0.02)], fill: Color(white: 0.45)))
+    p.append(Part(points: [(0.25, -0.35, 0.45), (0.85, -0.35, 0.45), (0.85, 0.4, 0.45), (0.25, 0.4, 0.45)], fill: Color(white: 0.55)))
+    p.append(Part(points: [(0.25, -0.35, 0.02), (0.85, -0.35, 0.02), (0.85, -0.35, 0.45), (0.25, -0.35, 0.45)], fill: Color(white: 0.5)))
+    p.append(Part(points: [(0.85, -0.35, 0.02), (0.85, 0.4, 0.02), (0.85, 0.4, 0.45), (0.85, -0.35, 0.45)], fill: Color(white: 0.4)))
+    // The chains out to the propeller shafts.
+    for x in [-1.6, 1.6] { rod((0.55, -0.2, 0.3), (x, -1.25, 0.95)) }
+    return p
+  }()
+
+  var body: some View {
+    VStack(spacing: 0) {
+      ribbon
+      HStack(spacing: 0) {
+        tree
+        viewport
+      }
+      HStack(spacing: 14) {
+        Text("Fully Defined")
+        Text("Editing Assembly")
+        Spacer()
+        Text("Span 12.29 m · Mass 274 kg · 12 hp")
+        Text("MKS")
+      }
+      .font(.system(size: 10)).foregroundStyle(Color(white: 0.3))
+      .padding(.horizontal, 10).frame(height: 20)
+      .background(Color(white: 0.86))
+    }
+    .background(Color(white: 0.92))
+  }
+
+  private var ribbon: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 14) {
+        ForEach([("cube", "Insert\nComponents"), ("link", "Mate"), ("square.grid.3x3", "Linear\nPattern"), ("arrow.up.and.down.and.arrow.left.and.right", "Move\nComponent"),
+                 ("scissors", "Section\nView"), ("ruler", "Measure"), ("scalemass", "Mass\nProperties"), ("wind", "Flow\nSimulation")], id: \.1) { symbol, label in
+          VStack(spacing: 2) {
+            Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(Color(red: 0.75, green: 0.2, blue: 0.15)).frame(height: 18)
+            Text(label).font(.system(size: 8.5)).multilineTextAlignment(.center).foregroundStyle(Color(white: 0.2)).lineSpacing(-1)
+          }
+          .frame(width: 58)
+        }
+        Spacer()
+      }
+      .padding(.horizontal, 8).frame(height: 50)
+      HStack(spacing: 0) {
+        ForEach(["Assembly", "Layout", "Sketch", "Evaluate", "Simulation"], id: \.self) { tab in
+          Text(tab).font(.system(size: 10, weight: tab == "Assembly" ? .semibold : .regular)).foregroundStyle(Color(white: 0.15))
+            .padding(.horizontal, 10).frame(height: 18)
+            .background(tab == "Assembly" ? Color(white: 0.97) : Color.clear)
+        }
+        Spacer()
+      }
+      .background(Color(white: 0.8))
+    }
+    .background(Color(white: 0.9))
+  }
+
+  private var tree: some View {
+    let rows: [(String, String, Int)] = [
+      ("cube.fill", "Flyer I  (Default)", 0), ("clock", "History", 1), ("ruler", "Sensors", 1), ("a.square", "Annotations", 1),
+      ("square", "Front Plane", 1), ("square", "Top Plane", 1), ("square", "Right Plane", 1), ("scope", "Origin", 1),
+      ("rectangle.fill", "Wing, upper <spruce, muslin>", 1), ("rectangle.fill", "Wing, lower", 1), ("line.3.horizontal", "Strut ×18", 1),
+      ("rectangle.fill", "Elevator (canard)", 1), ("rectangle.portrait.fill", "Rudder ×2", 1), ("fanblades.fill", "Propeller ×2", 1),
+      ("engine.combustion.fill", "Engine, 4 cyl, 12 hp", 1), ("figure.pool.swim", "Pilot (prone)", 1), ("link", "Mates", 1),
+    ]
+    return VStack(alignment: .leading, spacing: 3) {
+      ForEach(Array(rows.enumerated()), id: \.offset) { k, row in
+        HStack(spacing: 5) {
+          Image(systemName: row.0).font(.system(size: 9)).foregroundStyle(k == 0 ? Color(red: 0.75, green: 0.2, blue: 0.15) : Color(red: 0.2, green: 0.4, blue: 0.7)).frame(width: 13)
+          Text(row.1).font(.system(size: 10, weight: k == 0 ? .semibold : .regular)).foregroundStyle(Color(white: 0.12)).lineLimit(1)
+        }
+        .padding(.leading, CGFloat(row.2) * 10)
+        .opacity(smooth(t, 0.02 * Double(k), 0.02 * Double(k) + 0.1))
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(8)
+    .frame(width: 176, alignment: .leading)
+    .frame(maxHeight: .infinity)
+    .background(Color(white: 0.97))
+    .overlay(alignment: .trailing) { Rectangle().fill(Color(white: 0.75)).frame(width: 1) }
+  }
+
+  private var viewport: some View {
+    Canvas { ctx, size in
+      // Turning slowly about the vertical, seen from a little above.
+      let yaw = 0.55 + 0.9 * t, pitch = 0.42
+      let scale = min(size.width / 14, size.height / 8.4)
+      let center = CGPoint(x: size.width / 2, y: size.height * 0.6)
+      func turned(_ q: (Double, Double, Double)) -> (x: Double, depth: Double, up: Double) {
+        let x = q.0 * cos(yaw) - q.1 * sin(yaw), y = q.0 * sin(yaw) + q.1 * cos(yaw)
+        // (Seen from above: what's farther is higher on the screen, and what's higher is nearer.)
+        return (x, y * cos(pitch) - q.2 * sin(pitch), q.2 * cos(pitch) + y * sin(pitch))
+      }
+      func point(_ q: (Double, Double, Double)) -> CGPoint {
+        let v = turned(q)
+        return CGPoint(x: center.x + CGFloat(v.x) * scale, y: center.y - CGFloat(v.up) * scale)
+      }
+      // The propellers turn (two blades each, 2.6 m).
+      var parts = Self.parts
+      for x in [-1.6, 1.6] {
+        let a = t * 40 * (x < 0 ? 1 : -1)
+        parts.append(Part(points: [(x + 1.3 * cos(a), -1.3, 0.95 + 1.3 * sin(a)), (x - 1.3 * cos(a), -1.3, 0.95 - 1.3 * sin(a))], fill: nil, width: 3))
+      }
+      // Farthest first.
+      let sorted = parts.map { part -> (Part, Double) in
+        (part, part.points.map { turned($0).depth }.reduce(0, +) / Double(part.points.count))
+      }.sorted { $0.1 > $1.1 }
+      let edge = Color(white: 0.18)
+      for (part, _) in sorted {
+        var path = Path()
+        path.addLines(part.points.map(point))
+        if let fill = part.fill {
+          path.closeSubpath()
+          ctx.fill(path, with: .color(fill.opacity(0.92)))
+          ctx.stroke(path, with: .color(edge.opacity(0.7)), lineWidth: 0.7)
+        } else {
+          ctx.stroke(path, with: .color(part.width > 2 ? Self.wood : edge), style: StrokeStyle(lineWidth: part.width, lineCap: .round))
+        }
+      }
+      // The span, dimensioned along the upper wing's leading edge: a line just off it, ticked at the tips.
+      let a = point((-6.15, 1.5, 1.9)), b = point((6.15, 1.5, 1.9))
+      var dim = Path()
+      dim.move(to: a); dim.addLine(to: b)
+      for (tip, edge) in [(a, point((-6.15, 1.05, 1.9))), (b, point((6.15, 1.05, 1.9)))] { dim.move(to: tip); dim.addLine(to: edge) }
+      ctx.stroke(dim, with: .color(Color(red: 0.2, green: 0.35, blue: 0.7)), lineWidth: 0.8)
+      let mid = point((0, 1.5, 1.9))
+      let label = ctx.resolve(Text("12.29 m").font(.system(size: 10).monospacedDigit()).foregroundColor(Color(red: 0.15, green: 0.3, blue: 0.65)))
+      let box = label.measure(in: size)
+      ctx.fill(Path(roundedRect: CGRect(x: mid.x - box.width / 2 - 3, y: mid.y - box.height / 2 - 1, width: box.width + 6, height: box.height + 2), cornerRadius: 2),
+               with: .color(Color(red: 0.94, green: 0.96, blue: 1)))
+      ctx.draw(label, at: mid)
+      // The view triad, bottom left.
+      let o = CGPoint(x: 30, y: size.height - 30)
+      for (axis, color, name) in [((1.0, 0.0, 0.0), Color.red, "X"), ((0.0, 1.0, 0.0), Color.green, "Y"), ((0.0, 0.0, 1.0), Color.blue, "Z")] {
+        let v = turned(axis)
+        let tip = CGPoint(x: o.x + CGFloat(v.x) * 20, y: o.y - CGFloat(v.up) * 20)
+        var p = Path()
+        p.move(to: o); p.addLine(to: tip)
+        ctx.stroke(p, with: .color(color), lineWidth: 1.5)
+        ctx.draw(Text(name).font(.system(size: 8, weight: .bold)).foregroundColor(color), at: CGPoint(x: tip.x + (tip.x - o.x) * 0.3, y: tip.y + (tip.y - o.y) * 0.3))
+      }
+      ctx.draw(Text("Kitty Hawk, 17 December 1903 · first flight: 12 s, 37 m").font(.system(size: 10)).foregroundColor(Color(white: 0.3)),
+               at: CGPoint(x: size.width - 10, y: size.height - 12), anchor: .trailing)
+    }
+    .background(LinearGradient(colors: [Color(red: 0.86, green: 0.9, blue: 0.96), Color(red: 0.97, green: 0.98, blue: 1)], startPoint: .top, endPoint: .bottom))
+  }
+}
+
+/// A schematic editor of the open-source kind (tool strips along the top and down both sides, a dotted
+/// grid, green wires, dark red symbols, teal references, a title block) with the circuit Bell spoke into
+/// on 10 March 1876: a battery, the liquid transmitter (a needle on a diaphragm dipping into acid water,
+/// so a voice varies the resistance), the wire to the next room, and the receiver. The words travel down
+/// the wire as the event goes on.
+private struct TelephoneSchematic: View {
+  let t: Double
+  private static let wire = Color(red: 0, green: 0.52, blue: 0)
+  private static let symbol = Color(red: 0.52, green: 0, blue: 0)
+  private static let body = Color(red: 1, green: 1, blue: 0.76)
+  private static let ref = Color(red: 0, green: 0.42, blue: 0.42)
+  private static let note = Color(red: 0, green: 0, blue: 0.62)
+
+  var body: some View {
+    VStack(spacing: 0) {
+      strip(["doc", "folder", "square.and.arrow.down", "printer", "arrow.uturn.backward", "arrow.uturn.forward", "magnifyingglass",
+             "plus.magnifyingglass", "minus.magnifyingglass", "arrow.up.left.and.arrow.down.right", "checklist", "list.number", "cpu"], vertical: false)
+      HStack(spacing: 0) {
+        strip(["square.grid.3x3", "ruler", "cursorarrow.rays", "eye"], vertical: true)
+        sheet
+        strip(["cursorarrow", "triangle", "bolt", "line.diagonal", "arrow.right.to.line", "tag", "circle.fill", "xmark", "textformat"], vertical: true)
+      }
+      HStack(spacing: 14) {
+        Text("Z 1.40")
+        Text("X 127.00  Y 88.90")
+        Text("grid 1.27")
+        Spacer()
+        Text("mm")
+        Text("ERC: 0 errors, 0 warnings")
+      }
+      .font(.system(size: 10).monospacedDigit()).foregroundStyle(Color(white: 0.3))
+      .padding(.horizontal, 10).frame(height: 20)
+      .background(Color(white: 0.88))
+    }
+    .background(Color(white: 0.93))
+  }
+
+  private func strip(_ symbols: [String], vertical: Bool) -> some View {
+    let icons = ForEach(symbols, id: \.self) { name in
+      Image(systemName: name).font(.system(size: 11)).foregroundStyle(Color(white: 0.3)).frame(width: 22, height: 22)
+    }
+    return Group {
+      if vertical {
+        VStack(spacing: 2) { icons; Spacer(minLength: 0) }.padding(.vertical, 6).frame(width: 30).frame(maxHeight: .infinity)
+      } else {
+        HStack(spacing: 2) { icons; Spacer(minLength: 0) }.padding(.horizontal, 6).frame(height: 30).frame(maxWidth: .infinity)
+      }
+    }
+    .background(Color(white: 0.9))
+  }
+
+  private var sheet: some View {
+    Canvas { ctx, size in
+      // The grid, and the sheet's border.
+      for gx in stride(from: 10.0, to: size.width, by: 12.7) {
+        for gy in stride(from: 10.0, to: size.height, by: 12.7) {
+          ctx.fill(Path(CGRect(x: gx, y: gy, width: 1, height: 1)), with: .color(Color(white: 0.72)))
+        }
+      }
+      ctx.stroke(Path(CGRect(x: 6, y: 6, width: size.width - 12, height: size.height - 12)), with: .color(Self.symbol.opacity(0.7)), lineWidth: 1)
+
+      let left = size.width * 0.14, right = size.width * 0.86, top = size.height * 0.36, bottom = size.height * 0.68
+      let midY = (top + bottom) / 2
+      func line(_ pts: [CGPoint], _ color: Color, _ width: CGFloat = 1.6) {
+        var p = Path()
+        p.addLines(pts)
+        ctx.stroke(p, with: .color(color), lineWidth: width)
+      }
+      func text(_ s: String, _ at: CGPoint, _ color: Color, size: CGFloat = 10, anchor: UnitPoint = .leading, italic: Bool = false) {
+        var t = Text(s).font(.system(size: size, design: .monospaced)).foregroundColor(color)
+        if italic { t = t.italic() }
+        ctx.draw(t, at: at, anchor: anchor)
+      }
+      let mkX0 = left + (right - left) * 0.16, mkX1 = mkX0 + 54   // the transmitter, on the top wire
+      // Wires.
+      line([CGPoint(x: left, y: midY - 16), CGPoint(x: left, y: top), CGPoint(x: mkX0, y: top)], Self.wire)
+      line([CGPoint(x: mkX1, y: top), CGPoint(x: right, y: top), CGPoint(x: right, y: midY - 26)], Self.wire)
+      line([CGPoint(x: right, y: midY + 26), CGPoint(x: right, y: bottom), CGPoint(x: left, y: bottom), CGPoint(x: left, y: midY + 16)], Self.wire)
+
+      // BT1: the battery (two cells).
+      for (k, dy) in [-12.0, -4, 4, 12].enumerated() {
+        let half: CGFloat = k % 2 == 0 ? 13 : 7
+        line([CGPoint(x: left - half, y: midY + dy), CGPoint(x: left + half, y: midY + dy)], Self.symbol, k % 2 == 0 ? 1.4 : 3)
+      }
+      line([CGPoint(x: left, y: midY - 16), CGPoint(x: left, y: midY - 12)], Self.symbol)
+      line([CGPoint(x: left, y: midY + 12), CGPoint(x: left, y: midY + 16)], Self.symbol)
+      text("+", CGPoint(x: left + 16, y: midY - 15), Self.symbol)
+      text("BT1", CGPoint(x: left - 20, y: midY - 6), Self.ref, anchor: .trailing)
+      text("Battery", CGPoint(x: left - 20, y: midY + 7), Self.ref, anchor: .trailing)
+
+      // MK1: the liquid transmitter, a resistance the voice varies.
+      let mk = CGRect(x: mkX0, y: top - 9, width: mkX1 - mkX0, height: 18)
+      ctx.fill(Path(mk), with: .color(Self.body))
+      ctx.stroke(Path(mk), with: .color(Self.symbol), lineWidth: 1.4)
+      line([CGPoint(x: mk.minX + 6, y: mk.maxY + 12), CGPoint(x: mk.maxX - 8, y: mk.minY - 12)], Self.symbol, 1.2)
+      line([CGPoint(x: mk.maxX - 16, y: mk.minY - 11), CGPoint(x: mk.maxX - 8, y: mk.minY - 12), CGPoint(x: mk.maxX - 10, y: mk.minY - 4)], Self.symbol, 1.2)
+      text("MK1", CGPoint(x: mk.minX, y: mk.minY - 34), Self.ref)
+      text("Liquid transmitter", CGPoint(x: mk.minX, y: mk.minY - 22), Self.ref)
+      text("needle on a diaphragm, in acid water", CGPoint(x: mk.minX - 4, y: mk.maxY + 22), Self.ref, size: 8.5)
+
+      // LS1: the receiver, an electromagnet with a reed over it.
+      var coil = Path()
+      for k in 0..<4 {
+        coil.addArc(center: CGPoint(x: right, y: midY - 19.5 + CGFloat(k) * 13), radius: 6.5, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+      }
+      ctx.stroke(coil, with: .color(Self.symbol), lineWidth: 1.4)
+      line([CGPoint(x: right - 6, y: midY - 26), CGPoint(x: right - 6, y: midY + 26)], Self.symbol, 1)
+      text("LS1", CGPoint(x: right + 16, y: midY - 12), Self.ref)
+      text("Receiver", CGPoint(x: right + 16, y: midY), Self.ref)
+      text("magnet + reed", CGPoint(x: right + 16, y: midY + 12), Self.ref, size: 8.5)
+
+      // The wall between the two rooms.
+      let wall = (mkX1 + right) / 2 + 20
+      var dashed = Path()
+      dashed.move(to: CGPoint(x: wall, y: top - 46)); dashed.addLine(to: CGPoint(x: wall, y: bottom + 22))
+      ctx.stroke(dashed, with: .color(Self.note.opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+      text("Bell's laboratory", CGPoint(x: wall - 8, y: bottom + 16), Self.note, size: 9, anchor: .trailing)
+      text("Mr. Watson's room", CGPoint(x: wall + 8, y: bottom + 16), Self.note, size: 9)
+
+      // What was said, and its trip down the wire.
+      text("“Mr. Watson—come here—I want to see you.”", CGPoint(x: left - 26, y: top - 62), Self.note, size: 11, italic: true)
+      let sent = smooth(t, 0.15, 0.7)
+      if sent > 0, sent < 1 {
+        let x0 = mkX1 + (right - mkX1 - 30) * sent
+        var wave = Path()
+        for k in 0...30 {
+          let pt = CGPoint(x: x0 + CGFloat(k), y: top - sin(Double(k) / 30 * 4 * .pi) * 6 * sin(Double(k) / 30 * .pi))
+          if k == 0 { wave.move(to: pt) } else { wave.addLine(to: pt) }
+        }
+        ctx.stroke(wave, with: .color(.orange), lineWidth: 2)
+      }
+      if sent >= 1 {
+        text("heard, every word: he came", CGPoint(x: right + 16, y: midY + 30), Self.note, size: 9, italic: true)
+      }
+
+      // The title block.
+      let block = CGRect(x: size.width - 6 - 214, y: size.height - 6 - 50, width: 214, height: 50)
+      ctx.fill(Path(block), with: .color(Color(white: 0.98)))
+      ctx.stroke(Path(block), with: .color(Self.symbol.opacity(0.7)), lineWidth: 1)
+      line([CGPoint(x: block.minX, y: block.minY + 17), CGPoint(x: block.maxX, y: block.minY + 17)], Self.symbol.opacity(0.7), 0.7)
+      line([CGPoint(x: block.minX, y: block.minY + 34), CGPoint(x: block.maxX, y: block.minY + 34)], Self.symbol.opacity(0.7), 0.7)
+      text("Title: The first telephone call", CGPoint(x: block.minX + 6, y: block.minY + 9), Self.symbol, size: 9)
+      text("A. G. Bell · 5 Exeter Place, Boston", CGPoint(x: block.minX + 6, y: block.minY + 26), Self.symbol, size: 8.5)
+      text("Date: 1876-03-10   Rev: 1   Sheet 1/1", CGPoint(x: block.minX + 6, y: block.minY + 42), Self.symbol, size: 8.5)
+    }
+    .background(Color(red: 0.96, green: 0.96, blue: 0.94))
+  }
+}
+
 private struct FindMyApp: View {
   let name, place, seen: String
   let t: Double
@@ -1648,13 +2116,19 @@ private struct NewsApp: View {
       Rectangle().fill(Color.black).frame(height: 2).padding(.horizontal, 16)
       ForEach(Array(items.enumerated()), id: \.offset) { k, item in
         let shown = smooth(t, 0.08 + 0.7 * Double(k) / Double(max(1, items.count)), 0.16 + 0.7 * Double(k) / Double(max(1, items.count)))
+        let paragraph = item.0.isEmpty
         VStack(alignment: .leading, spacing: 3) {
-          Text(item.0.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.4))
-          Text(item.1).font(.custom("Times New Roman", size: k == items.count - 1 ? 20 : 17).bold()).foregroundStyle(.black)
-            .fixedSize(horizontal: false, vertical: true)
+          if paragraph {
+            Text(item.1).font(.custom("Times New Roman", size: 14)).lineSpacing(2).foregroundStyle(.black)
+              .fixedSize(horizontal: false, vertical: true)
+          } else {
+            Text(item.0.uppercased()).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.4))
+            Text(item.1).font(.custom("Times New Roman", size: k == items.count - 1 ? 20 : 17).bold()).foregroundStyle(.black)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
-        .padding(.horizontal, 18).padding(.vertical, 9)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1).padding(.horizontal, 16) }
+        .padding(.horizontal, 18).padding(.vertical, paragraph ? 6 : 9)
+        .overlay(alignment: .bottom) { if !paragraph { Rectangle().fill(Color.black.opacity(0.12)).frame(height: 1).padding(.horizontal, 16) } }
         .opacity(shown).offset(y: 8 * (1 - shown))
       }
       Spacer(minLength: 0)
@@ -2148,16 +2622,24 @@ private struct CallApp: View {
 private struct MailApp: View {
   let from, subject, text: String
   let t: Double
+  /// The year on the messages, and what else is in the inbox, by who the letter is from.
+  private var inbox: (year: String, others: [(String, String)]) {
+    switch from {
+    case "James Clerk Maxwell": return ("1867", [("William Thomson", "I shall call him a demon"), ("P. G. Tait", "Re: Re: quaternions")])
+    case "Fernando Corbató": return ("1963", [("Operations", "The 7094 is down for maintenance at 2 am"), ("ARPA", "Re: Project MAC funding")])
+    default: return ("1956", [("Caltech", "Lab budget"), ("Ethyl Corp.", "Re: your lead claims")])
+    }
+  }
   var body: some View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array([(from, subject, true), ("Caltech", "Lab budget", false), ("Ethyl Corp.", "Re: your lead claims", false)].enumerated()), id: \.offset) { k, m in
+        ForEach(Array(([(from, subject, true)] + inbox.others.map { ($0.0, $0.1, false) }).enumerated()), id: \.offset) { k, m in
           VStack(alignment: .leading, spacing: 2) {
             HStack {
               if m.2 && t < 0.2 { Circle().fill(.blue).frame(width: 7, height: 7) }
               Text(m.0).font(.system(size: 12, weight: .semibold))
               Spacer()
-              Text("1956").font(.system(size: 10)).foregroundStyle(.secondary)
+              Text(inbox.year).font(.system(size: 10)).foregroundStyle(.secondary)
             }
             Text(m.1).font(.system(size: 11)).foregroundStyle(.secondary)
           }

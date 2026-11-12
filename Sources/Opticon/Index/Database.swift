@@ -1384,6 +1384,19 @@ final class TextDatabase: @unchecked Sendable {
   /// When every frame with an app or website in front was captured, oldest first.
   func frameTimes(showing target: ExclusionTarget) -> [TimeInterval] {
     if let reader { return reader.frameTimes(showing: target) }
+    if case .text(let raw) = target {
+      // Every frame captured while all the words were on screen (as a search finds them).
+      let terms = Self.queryTerms(raw)
+      guard !terms.isEmpty else { return [] }
+      return queue.sync {
+        var times = Set<TimeInterval>()
+        for iv in textIntervals(terms) {
+          for t in query("SELECT time FROM frames WHERE segment_id=? AND time BETWEEN ? AND ?",
+                         [iv.segmentID, iv.start - 0.001, iv.end + 0.001], { double($0, 0) }) { times.insert(t) }
+        }
+        return times.sorted()
+      }
+    }
     return queue.sync {
       let contexts: [Int64] = query("SELECT id, app, bundle_id, url FROM contexts", []) { st -> Int64? in
         let c = AppContext(app: string(st, 1), bundleID: string(st, 2), window: nil, url: string(st, 3))

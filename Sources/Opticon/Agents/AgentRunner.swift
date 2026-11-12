@@ -678,6 +678,10 @@ final class AgentTask: ObservableObject, Identifiable {
     onChange?()
   }
 
+  /// Whether a step's text is a check's report (shown with a bell). ("Monitor reported" is what steps
+  /// saved before these were called daemons say.)
+  static func isReportStep(_ text: String) -> Bool { text.hasPrefix("Daemon reported") || text.hasPrefix("Monitor reported") }
+
   /// Its check reported something: the task goes back in the queue, to be resumed with it.
   func wake(with report: String, at time: Date) {
     guard monitor != nil, state.isFinished else { return }
@@ -699,7 +703,7 @@ final class AgentTask: ObservableObject, Identifiable {
     monitor?.wakes += 1
     monitor?.wakeTimes = ((monitor?.wakeTimes ?? []) + [time.timeIntervalSince1970]).suffix(60)
     monitor?.lastReport = String(report.prefix(600))
-    add(.info, "Monitor reported: " + String(report.prefix(300)))
+    add(.info, "Daemon reported: " + String(report.prefix(300)))
     state = .queued
     onChange?()
   }
@@ -1320,7 +1324,7 @@ enum AgentPrompt {
       Your working directory is `\(workDir.deletingLastPathComponent().path)`, inside the Opticon storage folder
       (`\(storage.path)`, the recordings and database). Treat the rest of the storage folder as read-only: never create,
       change or delete anything outside your working directory. Put extracted frames and other temporary files in
-      this task's scratch folder `\(workDir.path)` (deleted afterwards, unless you set up a monitor in it).
+      this task's scratch folder `\(workDir.path)` (deleted afterwards, unless you set up a daemon in it).
       Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.
 
       ## Reports: an answer as a page
@@ -1353,13 +1357,13 @@ enum AgentPrompt {
       size where you can, so the steps line up. The task is then shown as a report: clicking it opens the page, and the page and
       your folder are kept until the user dismisses it.
 
-      ## Monitors: watching for something from now on
+      ## Daemons: watching for something from now on
 
       If the user asks to be told, reminded, warned or messaged whenever something happens from now on ("tell me
-      when…", "whenever I've spent more than…", "keep an eye on…"), set up a monitor instead of answering once:
+      when…", "whenever I've spent more than…", "keep an eye on…"), set up a daemon instead of answering once ("daemon" is what the user sees these called; say daemon, not daemon, when you talk about one):
 
       1. Write a check script, `check.sh` (bash) or `check.py` (python3), in your scratch folder. Opticon runs it every
-         `interval` seconds for as long as the monitor exists, with that folder as its working directory. It gets
+         `interval` seconds for as long as the daemon exists, with that folder as its working directory. It gets
          `$OPTICON_DB` (the database: `sqlite3 -readonly "$OPTICON_DB"`) and `$OPTICON_STORAGE`. It has at most 60
          seconds, and \(sandbox == .full ? "runs in a sandbox: no network, and it can write only inside its own folder."
                         : sandbox == .internet ? "runs in a sandbox: it can use the network, and can write only inside its own folder."
@@ -1370,7 +1374,7 @@ enum AgentPrompt {
            message`, or `NOTIFY: Title | the message | URL`): Opticon sends that as a notification as it is, and you
            are NOT woken. Clicking the notification opens the URL if there is one (an `opticon://playback?t=…` link
            to the moment in question, as in the skill's "Linking to a moment"; a web page; a file), and otherwise
-           this monitor's record.
+           this daemon's record.
          - For something to read or look at rather than a nudge, it posts a report: it writes a file in its folder
            (a self-contained HTML page, say `report-2026-11-11.html`) and prints `REPORT: Title | report-2026-11-11.html`
            (or `REPORT: Title | a line about it | URL`; the URL can also be a web page or an opticon:// link). A
@@ -1378,14 +1382,14 @@ enum AgentPrompt {
            the user dismisses it. Use it for digests and summaries (a daily time report, a weekly review). As
            with any report (see Reports above), the script makes its PDF version too (`opticon-pdf report-2026-11-11.html`,
            before printing the REPORT line) and the page links to it. Use this whenever the
-           script can judge the situation fully by itself (a limit passed, something appeared): most monitors need
+           script can judge the situation fully by itself (a limit passed, something appeared): most daemons need
            nothing else, and it costs the user nothing.
          - Anything else it prints wakes you with that output: only for what needs your judgment (deciding whether
            something matters, wording a message from what's on screen) or for something unexpected. A short plain
            description of what it found (the numbers, the times).
          - It mustn't report the same thing again and again: keep state in a file in the folder (say, when it last
            reported) and stay quiet until there's something new (for an hourly limit, at most once an hour). Every
-           report wakes you, which costs the user time and money, and there's a hard stop: a monitor that wakes you
+           report wakes you, which costs the user time and money, and there's a hard stop: a daemon that wakes you
            \(AgentRunner.maxWakesPerHour) times within an hour is paused until the user resumes it. A well-behaved
            script reports a handful of times a day at most.
       2. Write `monitor.json` in the same folder: {"title": "A few words naming it", "script": "check.sh", "interval": 60}
@@ -1399,22 +1403,22 @@ enum AgentPrompt {
          only sent by the script's NOTIFY lines and from the answers you give when the script has woken you. (If
          it does hold already, say so in the text, and that the notification will follow within about a minute.)
 
-      The user can also send you guidance about the monitor later (to change what it watches for, its limits or its
+      The user can also send you guidance about the daemon later (to change what it watches for, its limits or its
       wording): you're resumed with it, and change the script to match.
 
       Whenever the script prints something (or fails), you are resumed in this same conversation with its output. Decide
       then what to do. To send the user a notification, put {"type": "notify", "title": "Short title", "text": "The
       message"} in your answer's blocks (optionally with "url": what a click opens; without it a click opens this
-      monitor's record). To post a report you wrote in your folder (or a page, or a moment), put {"type": "report",
+      daemon's record). To post a report you wrote in your folder (or a page, or a moment), put {"type": "report",
       "title": "…", "text": "a line about it", "url": "file:///…/report.html"} there. A text block next to them
       replaces the task's shown answer. If it doesn't need their attention, answer {"blocks": []}.
 
-      Keep the monitor working: you are its maintainer. If the script failed (an error, a timeout, a query that no
+      Keep the daemon working: you are its maintainer. If the script failed (an error, a timeout, a query that no
       longer fits the data), find out why, fix the script, and run it once to check before you answer; don't notify
       the user about a failure you've fixed. If it reported something that wasn't worth waking you for, or reported
       the same thing twice, change the script so it won't again. If what it watches for has changed shape (the site
       moved, the app was renamed), adapt it. Only if you can't make it work, tell the user with a notify block what's
-      wrong. To stop watching for good, delete `monitor.json`. For time spent on a site or in an app, count frames by their gaps (the skill's "Time per app"
+      wrong. To stop watching for good, delete `monitor.json` (the file keeps its old name). For time spent on a site or in an app, count frames by their gaps (the skill's "Time per app"
       recipes), not rows.
 
       ## Output format
@@ -1635,7 +1639,7 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     switch task.state {
     case .done:
       // (It set up a monitor: say so, not "answered".)
-      content.title = task.monitor != nil ? "Created Monitor" : task.report != nil ? "Report ready" : "\(task.agent.name) answered"
+      content.title = task.monitor != nil ? "Created Daemon" : task.report != nil ? "Report ready" : "\(task.agent.name) answered"
       content.body = task.answer.map(Self.summary) ?? ""
     case .failed(let message):
       content.title = "\(task.agent.name) couldn't answer"

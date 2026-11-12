@@ -472,7 +472,7 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(task.monitor?.wakes, 1)
     let woken = try String(contentsOf: task.folder.appendingPathComponent("woken.txt"), encoding: .utf8)
     XCTAssertTrue(woken.contains("3 minutes on x.com in the last hour"), "the report is what the session is resumed with")
-    XCTAssertTrue(task.steps.contains { $0.text.hasPrefix("Monitor reported: 3 minutes") })
+    XCTAssertTrue(task.steps.contains { $0.text.hasPrefix("Daemon reported: 3 minutes") })
 
     // The user's guidance resumes the session too (here the fake agent answers with nothing and stops
     // watching: the earlier answer stays, the monitor ends).

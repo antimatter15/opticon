@@ -113,8 +113,8 @@ struct ClaudeDesktopConnectorRow: View {
     HStack(spacing: 10) {
       Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 20, height: 20)
       VStack(alignment: .leading, spacing: 2) {
-        Text("MCP Connector for Claude Desktop Chat")
-        if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+        Text("Claude Desktop")
+        Text(subtitle).font(.caption).foregroundStyle(.secondary)
       }
       Spacer()
       if needsRestart && ClaudeDesktopConnector.isClaudeRunning {
@@ -144,10 +144,11 @@ struct ClaudeDesktopConnectorRow: View {
   }
 
   /// Only when there's something to say about its state.
-  private var subtitle: String? {
+  /// What it is, unless there's something to say about its state.
+  private var subtitle: String {
     if !ClaudeDesktopConnector.isDesktopInstalled && status == .notInstalled { return "Not found on this Mac" }
     if needsRestart { return "Restart Claude to \(status == .installed ? "use" : "finish removing") it" }
-    return nil
+    return "MCP Connector for Claude Desktop Chat"
   }
 
   private func act(_ f: () throws -> Void) {

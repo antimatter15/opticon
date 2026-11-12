@@ -131,13 +131,13 @@ enum CosmicPrologue {
         Numerals with zero, printing, gunpowder and the compass spread; plagues and the Mongols swept across Eurasia. Then ships joined the world's four zones into one, with devastating consequences, and science began.
         """),
       c(22, "The industrial revolution", Color(red: 0.88, green: 0.58, blue: 0.35), .events([Color(red: 0.16, green: 0.1, blue: 0.06), Color(red: 0.42, green: 0.3, blue: 0.2)]), symbol: "gearshape.2.fill", charts: true, """
-        Coal and steam unlocked hundreds of millions of years of stored sunlight. Factories, railways and revolutions remade the world; the telegraph let news outrun the fastest horse, and Maxwell showed that light is electricity and magnetism.
+        Coal and steam unlocked hundreds of millions of years of stored sunlight. Factories, railways and revolutions remade the world; the telegraph let news outrun the fastest horse, and Maxwell showed that light is electricity and magnetism. Out of the steam engine came thermodynamics: energy is never lost, and entropy only grows. Darwin showed how life builds order anyway, and Samuel Butler wondered whether machines would do the same.
         """),
       c(23, "Flight, war and the atom", Color(red: 0.45, green: 0.6, blue: 0.95), .events([Color(red: 0.03, green: 0.05, blue: 0.15), Color(red: 0.12, green: 0.15, blue: 0.35)]), symbol: "airplane", charts: true, """
-        We learned to fly, to make fertilizer out of air and to cure infections with mold, and found that the universe is expanding. Two world wars and a pandemic killed on a scale never seen before; then we split the atom, dated the Earth and put a satellite in orbit.
+        We learned to fly, to make fertilizer out of air and to cure infections with mold, and found that the universe is expanding. Two world wars and a pandemic killed on a scale never seen before; then we split the atom, dated the Earth and put a satellite in orbit. Schrödinger asked how life keeps its order, and Shannon measured information in bits.
         """),
-      c(24, "The computer age", Color(red: 0.7, green: 0.5, blue: 1), .events([Color(red: 0.08, green: 0.04, blue: 0.16), Color(red: 0.25, green: 0.15, blue: 0.4)]), symbol: "cpu", charts: true, """
-        Transistors shrank onto chips of silicon, doubling and doubling again. Crops fed billions more, we walked on the Moon and heard the echo of the Big Bang, eradicated smallpox, wired up the planet and, finally, built the web.
+      c(24, computerAge, Color(red: 0.7, green: 0.5, blue: 1), .events([Color(red: 0.08, green: 0.04, blue: 0.16), Color(red: 0.25, green: 0.15, blue: 0.4)]), symbol: "cpu", charts: true, """
+        Transistors shrank onto chips of silicon, doubling and doubling again. Computers learned to be shared, with daemons (named for Maxwell's demon) working in the background. Crops fed billions more, we walked on the Moon and heard the echo of the Big Bang, eradicated smallpox, wired up the planet and, finally, built the web.
         """),
       Chapter(title: "Not recorded", color: .clear, scene: .gap, fixedLength: 3),
       Chapter(title: "Opticon is set up", color: .accentColor, scene: .today, fixedLength: 5),
@@ -259,6 +259,13 @@ enum CosmicPrologue {
     if years < 1e6 { return "\(group(round2(years))) years" }
     if years < 1e9 { let m = round2(years / 1e6); return "\(m == m.rounded() ? group(m) : String(format: "%.1f", m)) million years" }
     return String(format: "%.1f billion years", years / 1e9)
+  }
+
+  static let computerAge = "The computer age"
+  /// "2,300", "1.2 million", "134 billion".
+  static func count(_ x: Double) -> String {
+    func short(_ v: Double, _ unit: String) -> String { (v >= 100 ? String(format: "%.0f", v) : String(format: "%.1f", v).replacingOccurrences(of: ".0", with: "")) + " " + unit }
+    return x >= 1e9 ? short(x / 1e9, "billion") : x >= 1e6 ? short(x / 1e6, "million") : group(x)
   }
 
   static func group(_ x: Double) -> String { grouped.string(from: NSNumber(value: x)) ?? "\(Int(x))" }
@@ -484,7 +491,7 @@ private enum WinContent {
   case gadget(Int, Int, Double)
 }
 
-enum ChartKind { case population, mammals, elements, climate }
+enum ChartKind { case population, mammals, elements, climate, compute }
 
 private extension Win {
   var onTop: Bool { paper || topmost }
@@ -559,9 +566,9 @@ private struct Stage {
   var monitor: CGRect { CGRect(x: column, y: 50, width: Self.notesWidth, height: 104) }
   static let chartHeight: CGFloat = 128
   /// The notepad: down the right side, under the monitor (leaving room for `charts` charts below).
-  func notes(charts: Int) -> CGRect {
+  func notes(charts: Int, tracker: Bool = false) -> CGRect {
     let top = monitor.maxY + 10
-    let bottom = area.maxY - CGFloat(charts) * (Self.chartHeight + 10)
+    let bottom = area.maxY - CGFloat(charts) * (Self.chartHeight + 10) - (tracker ? Self.trackerHeight + 10 : 0)
     return CGRect(x: column, y: top, width: Self.notesWidth, height: max(160, bottom - top))
   }
   /// The diorama (left), its map (top right of the scene) and gadget (below the map).
@@ -577,6 +584,9 @@ private struct Stage {
   }
   var population: CGRect { CGRect(x: column, y: area.maxY - 2 * Self.chartHeight - 10, width: Self.notesWidth, height: Self.chartHeight) }
   var mammals: CGRect { CGRect(x: column, y: area.maxY - Self.chartHeight, width: Self.notesWidth, height: Self.chartHeight) }
+  static let trackerHeight: CGFloat = 92
+  /// The compute tracker (the computer age): a strip just above the world population.
+  var compute: CGRect { CGRect(x: column, y: population.minY - 10 - Self.trackerHeight, width: Self.notesWidth, height: Self.trackerHeight) }
   func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height) }
   var center: CGPoint { p(0.5, 0.5) }
 }
@@ -594,7 +604,9 @@ private enum Scenes {
     // population too in the human era.
     let elements = i >= 1 && i < 10
     let mammals = i >= 15 && i <= CosmicPrologue.lastHistoryChapter
-    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (elements || mammals ? 1 : 0))
+    // Compute, in the computer age: how many transistors fit on one chip.
+    let compute = chapter.title == CosmicPrologue.computerAge
+    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (elements || mammals ? 1 : 0), tracker: compute)
     // As tall as what's written, no taller (easing to the new height as the next event comes in).
     let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
     let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
@@ -608,6 +620,10 @@ private enum Scenes {
     if chapter.charts {
       f.windows.append(Win(id: "population", title: "World Population", center: CGPoint(x: s.population.midX, y: s.population.midY),
                            size: s.population.size, content: .chart(.population, ago), topmost: true))
+    }
+    if compute {
+      f.windows.append(Win(id: "compute", title: "Moore Progress", center: CGPoint(x: s.compute.midX, y: s.compute.midY),
+                           size: s.compute.size, content: .chart(.compute, ago), topmost: true))
     }
     if mammals {
       f.windows.append(Win(id: "mammals", title: "Mammals by Weight", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
@@ -1841,6 +1857,8 @@ private struct WindowContentView: View {
       UniverseContents(seconds: seconds)
     case .chart(.climate, let ago):
       ClimateContent(ago: ago)
+    case .chart(.compute, let ago):
+      ComputeTracker(year: 2026 - ago)
     case .event(let symbol, let label, let accent):
       HStack(spacing: 10) {
         Image(systemName: symbol).font(.system(size: 24)).foregroundStyle(accent).frame(width: 34)
@@ -1996,6 +2014,53 @@ private struct MonitorContent: View {
           if started { path.addLine(to: pt) } else { path.move(to: pt); started = true }
         }
         ctx.stroke(path, with: .color(Desk.green), lineWidth: 1.5)
+      }
+      .background(Desk.well)
+      .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+    .padding(10)
+  }
+}
+
+/// Compute: the most transistors on one chip so far (Moore's law), and the climb from 1960 up to the
+/// year shown, on a plain scale.
+private struct ComputeTracker: View {
+  let year: Double
+
+  var body: some View {
+    let chips = CosmicHistory.chips
+    let now = chips.last { $0.year <= year }
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(now.map { CosmicPrologue.count($0.transistors) } ?? "1")
+          .font(.system(size: 20, weight: .bold).monospacedDigit()).foregroundStyle(Desk.cyan)
+          .lineLimit(1).minimumScaleFactor(0.7)
+        Text((now?.transistors ?? 1) == 1 ? "transistor per part" : "transistors on one chip").font(.system(size: 10)).foregroundStyle(Desk.text(0.6))
+        Text(now?.chip ?? "Single transistors, wired by hand").font(.system(size: 10, weight: .medium)).foregroundStyle(Desk.text(0.85))
+          .lineLimit(1).minimumScaleFactor(0.8)
+      }
+      .frame(width: 138, alignment: .leading)
+      Canvas { ctx, size in
+        // Transistors on a plain (not log) scale that never changes, up to today's most, against
+        // 1958…2026: flat along the bottom for decades, then straight up. The whole curve faintly, and
+        // brightly up to the year shown.
+        let top = chips.map(\.transistors).max() ?? 1
+        let x: (Double) -> CGFloat = { CGFloat(($0 - 1958) / (2026 - 1958)) * size.width }
+        let y: (Double) -> CGFloat = { size.height - 3 - CGFloat(min(1, $0 / top)) * (size.height - 8) }
+        for g in [0.25, 0.5, 0.75] {
+          ctx.fill(Path(CGRect(x: 0, y: y(top * g), width: size.width, height: 0.5)), with: .color(Desk.text(0.12)))
+        }
+        var all = Path(), sofar = Path()
+        all.move(to: CGPoint(x: 0, y: y(0)))
+        sofar.move(to: CGPoint(x: 0, y: y(0)))
+        for c in chips {
+          let pt = CGPoint(x: x(c.year), y: y(c.transistors))
+          all.addLine(to: pt)
+          if c.year <= year { sofar.addLine(to: pt) }
+        }
+        ctx.stroke(all, with: .color(Desk.text(0.2)), lineWidth: 1)
+        ctx.stroke(sofar, with: .color(Desk.cyan), lineWidth: 1.5)
+        if let now { ctx.fill(Path(ellipseIn: CGRect(x: x(now.year) - 3, y: y(now.transistors) - 3, width: 6, height: 6)), with: .color(Desk.cyan)) }
       }
       .background(Desk.well)
       .clipShape(RoundedRectangle(cornerRadius: 4))

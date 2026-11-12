@@ -327,10 +327,19 @@ enum RecordingEditor {
   }
 }
 
-/// An app or a website to stop recording, picked from a frame it's on.
+/// What "delete everything of…" removes: an app or a website picked from a frame it's on (which is also
+/// excluded from then on), or every frame with the searched words on screen (which only deletes).
 enum ExclusionTarget: Sendable, Equatable {
   case app(bundleID: String, name: String?)
   case site(String)
+  /// Frames whose screen text has every word of this search.
+  case text(String)
+
+  /// Whether it's also added to what's never recorded.
+  var excludes: Bool {
+    if case .text = self { return false }
+    return true
+  }
 
   /// What the frame with this context is of: the site for a page in a browser, otherwise the app.
   /// nil when neither is known, or it's Opticon itself (never recorded anyway).
@@ -353,6 +362,8 @@ enum ExclusionTarget: Sendable, Equatable {
       return ExcludedSites.matches(c.url, sites: [site])
     case .app(let id, _):
       return Settings.isExcluded(c.bundleID, in: [id])
+    case .text:
+      return false  // (not a matter of what's in front: found through the text index)
     }
   }
 }

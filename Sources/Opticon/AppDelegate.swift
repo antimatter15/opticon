@@ -408,6 +408,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       if !Settings.isExcluded(id, in: settings.excludedApps) { settings.excludedApps.append(id) }
     case .site(let site):
       if !ExcludedSites.matches(site, sites: settings.excludedSites) { settings.excludedSites.append(site) }
+    case .text:
+      break  // (words on screen: only deleted, nothing to exclude)
     }
     await controller.recorder.finishSegment()
     controller.recorder.sink.forgetNewestFrame()

@@ -646,6 +646,23 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(segs[0].frameTimes, [0, 6, 8, 10, 12, 18].map { t0 + $0 })
     // Nothing to remove: nothing is touched.
     XCTAssertEqual(try RecordingEditor.deleteFrames(at: [], folder: folder, db: db).result.framesDeleted, 0)
+
+    // Words on screen: the frames a search for them finds (every word at once), whatever was in front.
+    let c = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(500), count: 4, contexts: [notes, news, notes, news])
+    let ids = Array(db.pendingFrames(limit: 100).map(\.id).sorted().suffix(4))  // (the four just added)
+    let box = { (t: String, y: Double) in TextDatabase.TextBox(text: t, rect: CGRect(x: 0.1, y: y, width: 0.4, height: 0.03)) }
+    for (id, lines) in zip(ids.sorted(), [["quarterly budget"], ["budget", "secret plan"], ["nothing here"], ["the secret", "a budget"]]) {
+      db.setText(frameID: id, boxes: lines.enumerated().map { box($0.element, 0.1 + 0.1 * Double($0.offset)) })
+    }
+    XCTAssertFalse(ExclusionTarget.text("budget").excludes)
+    XCTAssertEqual(db.frameTimes(showing: .text("budget")), [500, 502, 506].map { t0 + $0 })
+    XCTAssertEqual(db.frameTimes(showing: .text("secret budget")), [502, 506].map { t0 + $0 })
+    XCTAssertTrue(db.frameTimes(showing: .text("zzz")).isEmpty)
+    _ = try RecordingEditor.deleteFrames(at: Set(db.frameTimes(showing: .text("secret budget"))), folder: folder, db: db)
+    let left = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder, db: db).first { $0.url.lastPathComponent == c.lastPathComponent })
+    XCTAssertEqual(left.frameTimes, [500, 504].map { t0 + $0 })
+    XCTAssertTrue(db.search("secret").isEmpty)
+    XCTAssertEqual(db.search("budget").count, 1)
   }
 
   func testDeleteRangeTrimsAndRemovesSegments() async throws {

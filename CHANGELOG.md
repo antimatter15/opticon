@@ -3,6 +3,18 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## Unreleased
+
+- **Daemons:** what monitors are now called, after Maxwell's demon (the being that watches every molecule,
+  and the reason background programs have been called daemons since MIT's Project MAC).
+- The history tells that story: Carnot and the laws of thermodynamics, Darwin, Samuel Butler's "Darwin among
+  the Machines", Maxwell's demon, Boltzmann,
+  Schrödinger's negative entropy, Shannon's bit, Landauer's limit and Project MAC's daemons.
+- In the history: a Moore Progress chart in the computer age, the Wright Flyer as a model in a CAD program, the
+  first telephone call as a circuit schematic, and a friend request from Dog.
+- **Delete frames containing a word:** with a search under way, the delete card offers the searched words.
+- Settings lists the Claude Desktop connector as "Claude Desktop".
+
 ## 0.5.0 — 2026-11-12
 
 - **Search:** results from recent recordings appear at once, then the whole history. A long query is

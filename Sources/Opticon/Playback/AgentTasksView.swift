@@ -790,7 +790,7 @@ enum ChartColors {
 
 // MARK: - Monitors
 
-/// "2 Monitors", at the far right of Playback's time row: the agent tasks that keep watching for
+/// "2 Daemons" (what the UI calls monitors, after Maxwell's demon), at the far right of Playback's time row: the agent tasks that keep watching for
 /// something (`AgentTask.Monitor`). A click lists them, to pause, resume or remove them; clicking one
 /// opens its record (what it has reported and what its agent did).
 struct MonitorsButton: View {
@@ -804,7 +804,7 @@ struct MonitorsButton: View {
     Button { open.toggle() } label: {
       HStack(spacing: 4) {
         Image(systemName: watching > 0 ? "eye.fill" : "eye").font(.system(size: 10, weight: .semibold))
-        Text("\(monitors.count) Monitor\(monitors.count == 1 ? "" : "s")").font(.system(size: 12).monospacedDigit())
+        Text("\(monitors.count) Daemon\(monitors.count == 1 ? "" : "s")").font(.system(size: 12).monospacedDigit())
       }
       .foregroundStyle(watching > 0 ? Color.white.opacity(0.85) : Color.secondary)
       .padding(.horizontal, 7).frame(height: 20)
@@ -812,8 +812,8 @@ struct MonitorsButton: View {
       .contentShape(Capsule())
     }
     .buttonStyle(.plain)
-    .help(monitors.isEmpty ? "Nothing is being watched for. Ask an agent to tell you whenever something happens."
-          : watching == monitors.count ? "Tasks watching for something in the background" : "\(watching) of \(monitors.count) watching; the rest are paused")
+    .help(monitors.isEmpty ? "Daemons are agent tasks that keep watching for something. None yet: ask an agent to tell you whenever something happens."
+          : watching == monitors.count ? "Daemons: agent tasks watching for something in the background" : "\(watching) of \(monitors.count) watching; the rest are paused")
     .popover(isPresented: $open, arrowEdge: .top) {
       // (Dark like the rest of Playback, whatever the Mac's appearance: the text is light.)
       MonitorList(runner: runner) { task in
@@ -833,7 +833,7 @@ private struct MonitorList: View {
   var body: some View {
     let monitors = runner.monitors
     VStack(alignment: .leading, spacing: 10) {
-      Text("Monitors").font(.headline)
+      Text("Daemons").font(.headline)
       if monitors.isEmpty {
         Text("Nothing is being watched for. Ask an agent to tell you whenever something happens, for example:\n“Message me to stop doomscrolling whenever I've spent more than 2 minutes in an hour on x.com.”")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -882,7 +882,7 @@ struct MonitorRow: View {
       Self.button(paused ? "play.fill" : "pause.fill", paused ? "Resume watching" : "Pause (the check stops running)") {
         runner.setPaused(!paused, monitor: task)
       }
-      Self.button("trash", "Remove this monitor") { runner.remove(task) }
+      Self.button("trash", "Remove this daemon") { runner.remove(task) }
     }
     .padding(10)
     .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hovered ? 0.06 : 0)))
@@ -1017,7 +1017,7 @@ struct MonitorRecordCard: View {
           MonitorRow.button(paused ? "play.fill" : "pause.fill", paused ? "Resume watching" : "Pause (the check stops running)") {
             runner.setPaused(!paused, monitor: task)
           }
-          MonitorRow.button("trash", "Remove this monitor") {
+          MonitorRow.button("trash", "Remove this daemon") {
             model.monitorShown = nil
             runner.remove(task)
           }
@@ -1121,7 +1121,7 @@ struct MonitorRecordCard: View {
   private var entries: [Entry] {
     let steps = task.steps.filter { s in
       guard s.time != nil else { return true }
-      if s.text.hasPrefix("Monitor reported"), checks.contains(where: { $0.report != nil }) { return false }
+      if AgentTask.isReportStep(s.text), checks.contains(where: { $0.report != nil }) { return false }
       if s.text.hasPrefix("Check notified"), checks.contains(where: { $0.notified != nil }) { return false }
       if s.text.hasPrefix("Check posted a report"), checks.contains(where: { $0.reports != nil }) { return false }
       return true
@@ -1181,7 +1181,7 @@ struct MonitorRecordCard: View {
 
   /// One thing the agent did, and when.
   private func stepRow(_ step: AgentTask.Step) -> some View {
-    let report = step.text.hasPrefix("Monitor reported")
+    let report = AgentTask.isReportStep(step.text)
     return HStack(alignment: .firstTextBaseline, spacing: 7) {
       stamp(step.time)
       Image(systemName: report ? "bell.fill" : step.kind == .tool ? "terminal" : step.kind == .thinking ? "brain" : step.kind == .text ? "text.bubble" : "info.circle")
