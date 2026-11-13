@@ -4,7 +4,7 @@ import SwiftUI
 /// booted (the Big Bang), one window in the middle of the screen walks through setting the universe
 /// up, a page per event. Looking for a previous universe to copy from, the four forces, how much
 /// space to have (inflation), migrating matter and antimatter, agreeing to the Standard Model,
-/// picking elements, the first picture (the microwave background), Dark Mode (the Dark Ages), and so
+/// the first picture (the microwave background), Dark Mode (the Dark Ages), and so
 /// on to choosing a star and its brightness. It closes when there's an Earth to put a desktop on.
 enum SetupAssistant {
   /// The chapters (indices into `CosmicPrologue.chapters`) it runs through.
@@ -13,7 +13,7 @@ enum SetupAssistant {
   static let blue = Color(red: 0.04, green: 0.48, blue: 1)
 
   enum Kind {
-    case quick, forces, display, antimatter, terms, elements, picture, look, transparency
+    case quick, forces, display, antimatter, terms, picture, look, transparency
     case location, merge, update, storage, star, family, finishing
   }
 
@@ -53,9 +53,6 @@ enum SetupAssistant {
     Page(kind: .terms, chapter: 1, event: 3, symbol: "doc.plaintext.fill", title: "Terms and Conditions",
          body: "Please read the Standard Model carefully. By continuing, your universe agrees to be bound by it.",
          back: "Disagree", next: "Agree", extra: Terms.searchText),
-    Page(kind: .elements, chapter: 2, event: 0, symbol: "square.grid.3x3.fill", title: "Select Your Elements",
-         body: "The universe is hot enough to fuse nuclei for about 17 minutes. Choose from what's available.",
-         extra: Elements.rows.map { "\($0.name): \($0.note)" }),
     Page(kind: .picture, chapter: 3, event: 0, symbol: "camera.fill", title: "Take a Picture for Your Universe",
          body: "The first atoms have formed, the fog of loose electrons has cleared, and light can travel at last. Hold still.",
          link: "This picture can't be retaken", extra: Picture.details.map { "\($0.0): \($0.1)" }),
@@ -183,7 +180,6 @@ struct SetupAssistantView: View {
     case .display: DisplayOptions(t: t)
     case .antimatter: Antimatter(t: t)
     case .terms: Terms(t: t)
-    case .elements: Elements(t: t)
     case .picture: Picture(t: t)
     case .look: Look(t: t)
     case .transparency: Transparency(t: t)
@@ -478,46 +474,6 @@ private struct Terms: View {
         Capsule().fill(Desk.text(0.3)).frame(width: 5, height: Self.box * Self.box / Self.height)
           .offset(x: -3, y: 3 + (Self.box - 6 - Self.box * Self.box / Self.height) * CGFloat(smooth(t, 0.08, 0.8)))
       }
-    }
-  }
-}
-
-/// A list to pick from (as the list of countries is): hydrogen, helium and a trace of lithium can be
-/// had; the rest need stars.
-private struct Elements: View {
-  let t: Double
-  static let rows: [(name: String, note: String, at: Double?)] = [
-    ("Hydrogen", "75% by mass", 0.12), ("Helium", "25%", 0.3), ("Lithium", "a trace", 0.46),
-    ("Beryllium", "falls apart; try again inside a star", nil), ("Carbon", "requires a star", nil), ("Oxygen", "requires a star", nil),
-    ("Iron", "requires an exploding star", nil), ("Gold", "requires two neutron stars to collide", nil),
-  ]
-  var body: some View {
-    let fill = smooth(t, 0.1, 0.82)
-    VStack(spacing: 10) {
-      SetupBox {
-        VStack(spacing: 0) {
-          ForEach(Self.rows.indices, id: \.self) { k in
-            let row = Self.rows[k]
-            let on = row.at.map { t >= $0 } ?? false
-            HStack(spacing: 7) {
-              Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(SetupAssistant.blue).opacity(on ? 1 : 0)
-              Text(row.name).font(.system(size: 12))
-              Spacer()
-              Text(row.note).font(.system(size: 11)).foregroundStyle(Desk.text(0.55))
-            }
-            .padding(.horizontal, 9).frame(height: 19)
-            .opacity(row.at == nil ? 0.45 : 1)
-          }
-        }
-        .frame(width: 400)
-        .padding(.vertical, 3)
-      }
-      VStack(spacing: 5) {
-        SetupBar(value: fill, tint: .orange)
-        Text(fill < 1 ? "Installing… about \(max(1, Int((17 * (1 - fill)).rounded(.up)))) minutes remaining" : "Installed. The universe is now too cool to make any more.")
-          .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Desk.text(0.65))
-      }
-      .frame(width: 400)
     }
   }
 }

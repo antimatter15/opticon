@@ -15,7 +15,7 @@ views = {
     "CosmicParodyApps2.swift": [["CopperReview"], ["FireQuestion"], ["TempleGantt"], ["CavePaint"], ["WhatsNew"]],
     "CosmicParodyApps3.swift": [["SheetApp"], ["WorkAnniversary"], ["AirQuality"], ["StepCounter"], ["FlightTracker"], ["RelativeMatch"], ["LaunchSlide"],
                                 ["FarmingPaywall"], ["OracleConsole"], ["ClosedPlace"], ["PlaguePopup", "PlagueMini"]],
-    "CosmicArtifacts.swift": [["MegafaunaTerminal"], ["FarmGame"]],
+    "CosmicArtifacts.swift": [["MegafaunaTerminal"], ["FarmGame"], ["FindMyApp"]],
 }
 skip = {"Impact", "Comic Sans MS", "Times New Roman"}
 

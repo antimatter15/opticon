@@ -443,6 +443,25 @@ final class RenderTests: XCTestCase {
     }
   }
 
+  /// Every window of the history on its own, at its own size: build/shots/art/<chapter>-<event>.png.
+  /// OPTICON_ART_T sets how far through its event (0…1, default 0.9); OPTICON_ART_ONLY="18:12,19:3" picks some.
+  @MainActor
+  func testRenderArtifacts() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots/art")
+    let t = ProcessInfo.processInfo.environment["OPTICON_ART_T"].flatMap(Double.init) ?? 0.9
+    let only = ProcessInfo.processInfo.environment["OPTICON_ART_ONLY"].map { Set($0.split(separator: ",").map(String.init)) }
+    for (chapter, events) in Artifacts.table.sorted(by: { $0.key < $1.key }) {
+      for (k, artifact) in events.sorted(by: { $0.key < $1.key }) {
+        if let only, !only.contains("\(chapter):\(k)") { continue }
+        try snapshot(ArtifactView(artifact: artifact, t: t).frame(width: artifact.size.width, height: artifact.size.height),
+                     size: NSSize(width: artifact.size.width, height: artifact.size.height),
+                     to: out.appendingPathComponent(String(format: "%02d-%02d.png", chapter, k)), light: false)
+      }
+    }
+  }
+
   /// The history of everything before the first recording: the middle of each chapter, the gap,
   /// and the welcome card, to build/shots/prologue-*.png.
   @MainActor

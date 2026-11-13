@@ -152,6 +152,12 @@ struct WorkAnniversary: View {
 /// The Great Oxidation as an air-quality alert: oxygen climbs from nothing into the red.
 struct AirQuality: View {
   let t: Double
+  /// The other readings: the gas, its level, which way it's heading, and what that means.
+  static let gases: [(String, String, String, String)] = [
+    ("METHANE", "Falling", "arrow.down.right", "Oxygen destroys it. It was keeping Earth warm"),
+    ("OZONE", "New", "arrow.up.right", "A sunscreen layer starts to form"),
+    ("FORECAST", "Ice", "snowflake", "Less methane: a global freeze follows"),
+  ]
   var body: some View {
     let f = smooth(t, 0.1, 0.85)
     let level: (String, Color) = f < 0.25 ? ("Good", .green) : f < 0.5 ? ("Moderate", .yellow) : f < 0.75 ? ("Unhealthy", .orange) : ("Hazardous", Color(red: 0.6, green: 0.1, blue: 0.35))
@@ -171,6 +177,21 @@ struct AirQuality: View {
       .frame(height: 12)
       Text("Primary pollutant: O₂, a waste gas from cyanobacteria. It is corrosive and poisons most existing life. Sensitive groups (all anaerobes) should move to mud, deep water, or somebody's gut.")
         .font(.system(size: 11)).foregroundStyle(.white.opacity(0.85)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 7) {
+        ForEach(Array(Self.gases.enumerated()), id: \.offset) { k, gas in
+          VStack(alignment: .leading, spacing: 2) {
+            Text(gas.0).font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 3) {
+              Text(gas.1).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+              Image(systemName: gas.2).font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.8))
+            }
+            Text(gas.3).font(.system(size: 8.5)).foregroundStyle(.white.opacity(0.8)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+          }
+          .padding(8).frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+          .background(RoundedRectangle(cornerRadius: 9).fill(.white.opacity(0.14)))
+          .opacity(smooth(t, 0.3 + 0.1 * Double(k), 0.4 + 0.1 * Double(k)))
+        }
+      }
       Spacer(minLength: 0)
       HStack(spacing: 6) {
         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
@@ -1162,8 +1183,13 @@ struct DexTransfer: View {
      [("dex-trilobite", "Trilobites", "all, for good"), ("dex-coral", "Horn Corals", "all"), ("dex-blastoid", "Blastoids", "all"), ("dex-synapsid", "Synapsids", "most"),
       ("dex-griffinfly", "Giant Insects", "all")]),
   ]
+  /// Who takes the places each extinction frees up.
+  static let vacancies: [[String]] = [
+    ["Fish with jaws: the seas are yours", "Reefs: rebuilding, new management", "Plants: try the land"],
+    ["Archosaurs: dinosaurs start here", "A few small synapsids: become mammals", "Recovery time: about 10 million years"],
+  ]
   static var images: [String] { ["dex-professor", "cambrian-go"] + events.flatMap { $0.going.map(\.0) } }
-  static var searchText: [String] { events.flatMap { [$0.share, $0.line, $0.cause] + $0.going.flatMap { [$0.1, $0.2] } } + ["Professor Extinction", "Transfer", "0 Candy"] }
+  static var searchText: [String] { events.flatMap { [$0.share, $0.line, $0.cause] + $0.going.flatMap { [$0.1, $0.2] } } + ["Professor Extinction", "Transfer", "0 Candy", "Now hiring"] + vacancies.flatMap { $0 } }
   private static let teal = Color(red: 0.1, green: 0.62, blue: 0.62), navy = Color(red: 0.08, green: 0.2, blue: 0.35)
 
   var body: some View {
@@ -1203,9 +1229,31 @@ struct DexTransfer: View {
           .padding(.vertical, 5).padding(.horizontal, 2).frame(maxWidth: .infinity).background(RoundedRectangle(cornerRadius: 9).fill(.white))
           .overlay(alignment: .topTrailing) { Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(Self.teal).background(Circle().fill(.white)).padding(3) }
           .scaleEffect(1 - 0.5 * out).opacity(1 - out).offset(y: -30 * out)
+          .background {
+            VStack(spacing: 2) {
+              Image(systemName: "plus").font(.system(size: 13, weight: .heavy))
+              Text("VACANT").font(.system(size: 7.5, weight: .heavy, design: .rounded))
+            }
+            .foregroundStyle(.white.opacity(0.75)).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 9).stroke(.white.opacity(0.6), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])))
+            .opacity(out)
+          }
         }
       }
       .padding(.horizontal, 12)
+      // Who moves into the room that's been made.
+      let after = Self.vacancies[min(stage, 1)], shown = smooth(t, 0.82, 0.9)
+      VStack(alignment: .leading, spacing: 4) {
+        Text("NOW HIRING").font(.system(size: 8.5, weight: .heavy, design: .rounded)).foregroundStyle(Self.teal)
+        ForEach(after, id: \.self) { line in
+          HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "sparkles").font(.system(size: 8)).foregroundStyle(Color.orange)
+            Text(line).font(.system(size: 10, weight: .medium, design: .rounded)).foregroundStyle(Self.navy).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+      .padding(9).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 11).fill(.white))
+      .padding(.horizontal, 12).opacity(shown).offset(y: 8 * (1 - shown))
       Spacer(minLength: 0)
       Text("You will receive:  🍬 0 Candy.   This cannot be undone.").font(.system(size: 9.5, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.9))
       Text(gone >= 1 ? "TRANSFERRED" : "TRANSFER").font(.system(size: 13, weight: .heavy, design: .rounded)).foregroundStyle(.white).frame(width: 180, height: 34)

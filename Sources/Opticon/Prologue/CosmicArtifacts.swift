@@ -232,7 +232,7 @@ enum Artifact {
     case .safari: return "Safari"
     case .weather: return "Weather"
     // (A journey on foot is an activity in a fitness tracker, not directions.)
-    case let .maps(_, _, mode, _): return mode == "Walking" ? "Strive — Activity" : "Maps"
+    case let .maps(_, _, mode, _): return mode == "Walking" ? "Strawva — Activity" : "Maps"
     case .ledger(let t, _): return "\(t).numbers"
     case .translate: return "Translate"
     case .contact: return "Contacts"
@@ -323,7 +323,7 @@ enum Artifact {
     case .photo, .preview: return CGSize(width: 600, height: 440)
     case .finder: return CGSize(width: 620, height: 380)
     case .book: return CGSize(width: 440, height: 520)
-    case .messages: return CGSize(width: 400, height: 460)
+    case .messages: return CGSize(width: 400, height: 410)
     case .safari: return CGSize(width: 620, height: 440)
     case .weather: return Artifact.weatherSize
     case .maps: return CGSize(width: 600, height: 420)
@@ -331,11 +331,11 @@ enum Artifact {
     case .translate: return CGSize(width: 580, height: 280)
     case .contact: return CGSize(width: 440, height: 420)
     case .friendRequest: return CGSize(width: 430, height: 290)
-    case .findMy: return CGSize(width: 580, height: 380)
+    case .findMy: return CGSize(width: 640, height: 420)
     case .update: return CGSize(width: 520, height: 340)
     case .trash: return CGSize(width: 520, height: 360)
     case .calculator: return CGSize(width: 260, height: 400)
-    case .activity: return CGSize(width: 540, height: 330)
+    case .activity: return CGSize(width: 540, height: 280)
     case .stocks: return CGSize(width: 480, height: 340)
     case .news: return CGSize(width: 500, height: 420)
     case .textEdit: return CGSize(width: 540, height: 360)
@@ -345,14 +345,14 @@ enum Artifact {
     case .xtinction: return CGSize(width: 640, height: 720)  // the whole height of the scene (scaled to fit)
     case .xtinctionDM: return CGSize(width: 400, height: 430)
     case .rover: return CGSize(width: 430, height: 270)
-    case .reminders: return CGSize(width: 360, height: 360)
+    case .reminders: return CGSize(width: 360, height: 270)
     case .call: return CGSize(width: 600, height: 420)
     case .mail: return CGSize(width: 620, height: 380)
-    case .latex: return CGSize(width: 680, height: 400)
+    case .latex, .entropyDoc: return CGSize(width: 680, height: 290)  // one size: Boltzmann's document turns into Shannon's in place
     case .code: return CGSize(width: 900, height: 640)  // big: it takes over the desk while it's open
     case .flyerCAD: return CGSize(width: 700, height: 470)
     case .telephoneSchematic: return CGSize(width: 660, height: 440)
-    case .declarationDoc: return CGSize(width: 680, height: 440)
+    case .declarationDoc: return CGSize(width: 680, height: 360)
     case .revolutionGit, .primateGit: return CGSize(width: 700, height: 446)
     case .statusPage: return CGSize(width: 600, height: 520)
     case .poll: return CGSize(width: 460, height: 370)
@@ -381,13 +381,13 @@ enum Artifact {
     case .cavePaint: return CGSize(width: 640, height: 440)
     case .whatsNew: return CGSize(width: 520, height: 400)
     case .flatPack: return CGSize(width: 660, height: 472)
-    case .workAnniversary: return CGSize(width: 460, height: 500)
+    case .workAnniversary: return CGSize(width: 460, height: 470)
     case .airQuality: return Artifact.weatherSize   // a weather card like the others
-    case .stepCounter: return CGSize(width: 340, height: 420)
+    case .stepCounter: return CGSize(width: 340, height: 350)
     case .flightTracker: return CGSize(width: 640, height: 380)
-    case .relativeMatch: return CGSize(width: 520, height: 360)
-    case .launchSlide: return CGSize(width: 740, height: 400)
-    case .farmingPaywall: return CGSize(width: 380, height: 440)
+    case .relativeMatch: return CGSize(width: 520, height: 300)
+    case .launchSlide: return CGSize(width: 900, height: 500)
+    case .farmingPaywall: return CGSize(width: 380, height: 340)
     case .glyphKeyboard: return CGSize(width: 360, height: 440)
     case .oracleConsole: return CGSize(width: 720, height: 360)
     case .closedPlace: return CGSize(width: 420, height: 470)
@@ -399,13 +399,12 @@ enum Artifact {
     case .landPayment: return CGSize(width: 370, height: 480)
     case .dexTransfer: return CGSize(width: 350, height: 470)
     case .plagueMini: return CGSize(width: 290, height: 78)
-    case .cad: return CGSize(width: 680, height: 440)
+    case .cad: return CGSize(width: 900, height: 580)
     case .captcha: return CGSize(width: 360, height: 500)
     case .moonClaim: return CGSize(width: 560, height: 452)
     case .gatekeeper: return CGSize(width: 300, height: 352)
     case .coalAir: return CGSize(width: 560, height: 330)
     case .bridgeStatus: return CGSize(width: 600, height: 400)
-    case .entropyDoc: return CGSize(width: 680, height: 400)
     case .farmGame: return CGSize(width: 600, height: 430)
     }
   }
@@ -439,7 +438,7 @@ extension Artifact {
     case .primateGit(let stage): return PrimateGit.searchText(stage)
     case let .maps(from, to, mode, _):
       guard mode == "Walking", let a = MapsApp.activity(from, to) else { return [] }
-      return ["Strive", a.athlete, a.title, a.award, "Distance \(a.distance)", "Pace \(a.pace)"]
+      return ["Strawva", a.athlete, a.title, a.award, "Distance \(a.distance)", "Pace \(a.pace)"]
     case .revolutionGit: return RevolutionGit.searchText
     case .revolutionShows: return RevolutionShows.searchText
     case .toolCatalog: return ToolCatalog.searchText
@@ -448,6 +447,8 @@ extension Artifact {
     case .landPayment: return LandPayment.searchText
     case .dexTransfer: return DexTransfer.searchText
     // Windows whose wording is in their views: gathered by scripts/gen-prologue-search.py.
+    case .findMy: return ParodySearch.text["FindMyApp"] ?? []
+    case .weather(let place, _, _, _, _): return (WeatherApp.details[place] ?? []).flatMap { [$0.0, $0.2, $0.3] }
     case .sealSign: return ParodySearch.text["SealSignDoc"] ?? []
     case .homeListing: return ParodySearch.text["HomeListing"] ?? []
     case .originSearch: return ParodySearch.text["OriginSearch"] ?? []
@@ -566,7 +567,7 @@ enum Artifacts {
       5: .reminders("Crops, elsewhere", ["Rice (Yangtze)", "Maize (Mexico)", "Bananas (New Guinea)", "Millet (northern China)"]),
       9: .farmingPaywall,
       11: .ledger("Uruk accounts", [("Barley", "30 gur"), ("Sheep", "54"), ("Beer rations", "120 jars"), ("Workers", "18"), ("Dates", "5 gur")]),
-      12: .findMy("Ötzi", "Ötztal Alps, Italy–Austria border", "Last seen ~3300 BCE · found 19 September 1991"),
+      12: .findMy("Ötzi", "Tisenjoch, Ötztal Alps · 3,210 m", "Last seen ~3300 BCE · found 19 September 1991"),
     ],
     19: [
       3: .flatPack,
@@ -1064,14 +1065,19 @@ private struct MessagesApp: View {
               .scaleEffect(shown ? 1 : 0.9, anchor: line.mine ? .trailing : .leading)
               if !line.mine { Spacer(minLength: 50) }
             }
+            if shown, line.mine, k == lines.lastIndex(where: { $0.mine }) {
+              Text(k == lines.count - 1 ? "Delivered" : "Read").font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, -6).padding(.trailing, 4)
+            }
           }
         }
         Spacer()
         HStack {
-          Text(app == "Messages" ? "iMessage" : app).font(.system(size: 12)).foregroundStyle(.secondary)
+          Text(app == "Messages" ? "Message" : app).font(.system(size: 12)).foregroundStyle(.secondary)
           Spacer()
+          Image(systemName: "arrow.up.circle.fill").font(.system(size: 16)).foregroundStyle(Desk.text(0.3))
         }
-        .padding(.horizontal, 12).padding(.vertical, 7)
+        .padding(.leading, 12).padding(.trailing, 5).padding(.vertical, 5)
         .background(Capsule().stroke(Desk.text(0.2)))
       }
       .padding(12)
@@ -1113,14 +1119,52 @@ private struct WeatherApp: View {
   let cold: Bool
   let note: String
   let t: Double
+  /// The conditions under each place's temperature: what it measures, a symbol, the reading, a line about it.
+  static let details: [String: [(String, String, String, String)]] = [
+    "Earth": [("Ice cover", "snowflake", "Pole to equator", "The oceans freeze over, perhaps entirely"),
+              ("Albedo", "sun.max", "Very high", "White ice sends the sunlight back, so it gets colder"),
+              ("CO₂", "smoke.fill", "Building up", "Volcanoes keep going; no rain to wash it out"),
+              ("Thaw", "thermometer.sun", "In ~60 Myr", "Once enough CO₂ collects. Then it happens again")],
+    "Arctic Ocean": [("Sea surface", "water.waves", "Bath-warm", "Subtropical water at the pole"),
+                     ("Ice caps", "snowflake.slash", "None", "No permanent ice anywhere on Earth"),
+                     ("Carbon", "smoke.fill", "Thousands of Gt", "Released within a few thousand years"),
+                     ("On shore", "leaf.fill", "Palms", "And relatives of crocodiles")],
+    "Antarctica": [("CO₂", "arrow.down.right", "Falling", "Below what the ice needs to grow"),
+                   ("Ice sheet", "snowflake", "Continent-wide", "Forests here until now"),
+                   ("Ocean", "arrow.triangle.2.circlepath", "Circling", "A cold current now rings the continent"),
+                   ("Sea level", "water.waves.and.arrow.down", "Dropping", "Tens of metres, into the ice")],
+    "Northern Hemisphere": [("Ice sheets", "snowflake", "Advancing", "Across Canada and Scandinavia"),
+                            ("Cycle", "arrow.triangle.2.circlepath", "41,000 yr", "Set by the tilt of Earth's axis"),
+                            ("Sea level", "water.waves.and.arrow.down", "Up to −120 m", "At the coldest; land bridges open"),
+                            ("Africa", "sun.dust.fill", "Drying", "Forest gives way to savanna")],
+    "Fertile Crescent": [("Ice age", "checkmark.circle", "Over", "Ended about 11,700 years ago"),
+                         ("Sea level", "water.waves.and.arrow.up", "+120 m", "Since the coldest; coasts redrawn"),
+                         ("Seasons", "calendar", "Reliable", "For the first time in 100,000 years"),
+                         ("Wild wheat", "leaf.fill", "Ripe", "A good time to stay in one place")],
+  ]
   var body: some View {
     let temp = Int((Double(from) + Double(to - from) * smooth(t, 0.1, 0.8)).rounded())
     VStack(spacing: 6) {
       Text(place).font(.system(size: 22, weight: .medium))
       Text("\(temp)°").font(.system(size: 72, weight: .thin)).monospacedDigit()
-      Label(cold ? "Snow" : "Hot and humid", systemImage: cold ? "snowflake" : "sun.max.fill").font(.system(size: 14, weight: .medium))
+      Label(cold ? "Snow" : to >= 22 ? "Hot and humid" : "Clear and mild", systemImage: cold ? "snowflake" : "sun.max.fill").font(.system(size: 14, weight: .medium))
       Text(note).font(.system(size: 12)).multilineTextAlignment(.center).opacity(0.85).padding(.horizontal, 20)
       Spacer(minLength: 8)
+      if let tiles = Self.details[place] {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+          ForEach(Array(tiles.enumerated()), id: \.offset) { k, tile in
+            VStack(alignment: .leading, spacing: 2) {
+              Label(tile.0.uppercased(), systemImage: tile.1).font(.system(size: 8.5, weight: .semibold)).opacity(0.7)
+              Text(tile.2).font(.system(size: 17, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
+              Text(tile.3).font(.system(size: 9.5)).opacity(0.85).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(9).frame(maxWidth: .infinity, minHeight: 68, maxHeight: 68, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.15)))
+            .opacity(smooth(t, 0.2 + 0.1 * Double(k), 0.3 + 0.1 * Double(k)))
+          }
+        }
+        .padding(.horizontal, 16)
+      }
       HStack(spacing: 14) {
         ForEach(0..<5, id: \.self) { k in
           VStack(spacing: 6) {
@@ -1130,12 +1174,12 @@ private struct WeatherApp: View {
           }
         }
       }
-      .padding(12)
+      .padding(.vertical, 10).frame(maxWidth: .infinity)
       .background(RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.15)))
-      .padding(.bottom, 16)
+      .padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 16)
     }
     .foregroundStyle(.white)
-    .padding(.top, 24)
+    .padding(.top, 18)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(LinearGradient(colors: cold ? [Color(red: 0.45, green: 0.6, blue: 0.85), Color(red: 0.75, green: 0.85, blue: 0.95)]
                                              : [Color(red: 0.95, green: 0.5, blue: 0.25), Color(red: 0.98, green: 0.75, blue: 0.4)],
@@ -1386,7 +1430,7 @@ struct XtinctionApp: View {
 
   private var sidebar: some View {
     VStack(spacing: 22) {
-      Text("𝕏").font(.system(size: 24, weight: .black))
+      Image(systemName: "xmark").font(.system(size: 19, weight: .black))
       ForEach(Array(["house.fill", "magnifyingglass", "bell", "envelope", "person"].enumerated()), id: \.offset) { k, icon in
         Image(systemName: icon).font(.system(size: 17))
           .foregroundStyle(k == 0 ? Color.blue : .white)
@@ -2960,49 +3004,130 @@ private struct MegafaunaTerminal: View {
   }
 }
 
-private struct FindMyApp: View {
+struct FindMyApp: View {
   let name, place, seen: String
   let t: Double
+  static let images = ["otzi-map"]
+  /// What he was carrying, and where each thing stands.
+  private static let items: [(symbol: String, name: String, status: String)] = [
+    ("hammer.fill", "Copper axe", "With Ötzi"),
+    ("figure.archery", "Yew longbow", "Unfinished"),
+    ("arrow.up.right", "Quiver", "14 arrows · 2 finished"),
+    ("suit.diamond.fill", "Flint dagger", "With Ötzi"),
+    ("flame.fill", "Ember carrier", "Out of charge"),
+    ("hat.cap.fill", "Bearskin cap", "With Ötzi"),
+  ]
   var body: some View {
+    let found = smooth(t, 0.5, 0.6)
     HStack(spacing: 0) {
-      Sidebar {
-        Text("People").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 0) {
+          ForEach(["People", "Devices", "Items"], id: \.self) { tab in
+            Text(tab).font(.system(size: 10.5, weight: .medium)).foregroundStyle(Desk.text(tab == "People" ? 1 : 0.6))
+              .frame(maxWidth: .infinity).padding(.vertical, 4)
+              .background(RoundedRectangle(cornerRadius: 5).fill(Desk.text(tab == "People" ? 0.18 : 0)))
+          }
+        }
+        .padding(2).background(RoundedRectangle(cornerRadius: 7).fill(Desk.text(0.07))).padding(.bottom, 4)
         HStack(spacing: 8) {
-          Circle().fill(Color.orange).frame(width: 28, height: 28).overlay(Text(String(name.prefix(1))).foregroundStyle(Desk.text).bold())
+          avatar(30, found: found)
           VStack(alignment: .leading, spacing: 1) {
-            Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Desk.text)
-            Text("~5,300 years ago").font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Desk.text)
+            Text(found > 0.5 ? "Found, 5,300 years on" : "No location found").font(.system(size: 10)).foregroundStyle(found > 0.5 ? Color.green : Desk.text(0.55)).lineLimit(1)
           }
+          Spacer(minLength: 0)
         }
-        .padding(6).background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.12)))
-      }
-      ZStack {
-        Canvas { ctx, size in
-          ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.86, green: 0.88, blue: 0.84)))
-          for k in 0..<6 {
-            var ridge = Path(); let y = size.height * (0.2 + 0.13 * CGFloat(k))
-            ridge.move(to: CGPoint(x: 0, y: y))
-            for s in 0...10 { ridge.addLine(to: CGPoint(x: size.width * CGFloat(s) / 10, y: y + CGFloat(sin(Double(s + k) * 1.3)) * 12)) }
-            ctx.stroke(ridge, with: .color(Color(white: 0.7)), lineWidth: 1)
+        .padding(7).background(RoundedRectangle(cornerRadius: 7).fill(Color.blue.opacity(0.55)))
+        Text("WITH \(name.uppercased())").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Desk.text(0.45)).padding(.top, 8).padding(.leading, 4)
+        ForEach(Array(Self.items.enumerated()), id: \.offset) { _, item in
+          HStack(spacing: 8) {
+            Image(systemName: item.symbol).font(.system(size: 11)).foregroundStyle(Desk.text(0.85))
+              .frame(width: 24, height: 24).background(Circle().fill(Desk.text(0.12)))
+            VStack(alignment: .leading, spacing: 0) {
+              Text(item.name).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Desk.text)
+              Text(item.status).font(.system(size: 9.5)).foregroundStyle(Desk.text(0.5))
+            }
+            Spacer(minLength: 0)
           }
+          .padding(.horizontal, 5).padding(.vertical, 2)
         }
-        let pulse = (t * 4).truncatingRemainder(dividingBy: 1)
-        Circle().stroke(Color.orange.opacity(1 - pulse), lineWidth: 2).frame(width: 30 + 80 * pulse, height: 30 + 80 * pulse)
-        Circle().fill(Color.orange).frame(width: 30, height: 30).overlay(Text(String(name.prefix(1))).foregroundStyle(Desk.text).bold())
-          .overlay(Circle().stroke(.white, lineWidth: 3))
-        VStack(alignment: .leading, spacing: 3) {
-          Text(name).font(.system(size: 15, weight: .semibold))
-          Text(place).font(.system(size: 11))
-          Text(seen).font(.system(size: 11)).foregroundStyle(.secondary)
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Desk.gray(0.15)))
-        .foregroundStyle(Desk.text)
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .padding(12)
-        .opacity(smooth(t, 0.25, 0.4))
+        Spacer(minLength: 0)
       }
+      .padding(10).frame(width: 192).frame(maxHeight: .infinity).background(Desk.gray(0.16))
+      GeometryReader { geo in
+        let size = geo.size, pin = CGPoint(x: size.width * 0.5, y: size.height * 0.56)
+        let pulse = (t * 5).truncatingRemainder(dividingBy: 1)
+        ZStack(alignment: .topLeading) {
+          Group {
+            if let img = ProloguePhotos.image("otzi-map") { Image(nsImage: img).resizable().aspectRatio(contentMode: .fill) }
+            else { Color(red: 0.86, green: 0.88, blue: 0.84) }
+          }
+          .frame(width: size.width, height: size.height).clipped()
+          // The border follows the watershed; he lay just on the southern side of it.
+          Path { p in
+            let ys: [CGFloat] = [0.40, 0.44, 0.40, 0.47, 0.52, 0.50, 0.53, 0.50, 0.52, 0.47, 0.50]
+            for (k, y) in ys.enumerated() {
+              let point = CGPoint(x: size.width * CGFloat(k) / CGFloat(ys.count - 1), y: size.height * y)
+              if k == 0 { p.move(to: point) } else { p.addLine(to: point) }
+            }
+          }
+          .stroke(Color(red: 0.55, green: 0.3, blue: 0.6).opacity(0.75), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round, dash: [7, 4, 2, 4]))
+          label("AUSTRIA", spaced: true).position(x: size.width * 0.8, y: size.height * 0.16)
+          label("ITALY", spaced: true).position(x: size.width * 0.82, y: size.height * 0.64)
+          label("▲ Fineilspitze 3,514 m").position(x: size.width * 0.2, y: size.height * 0.33)
+          label("Tisenjoch 3,210 m").position(x: size.width * 0.66, y: size.height * 0.47)
+          Circle().fill(Color.green.opacity(0.22 * found)).frame(width: 74, height: 74).position(pin)
+          Circle().stroke(Color.green.opacity((1 - pulse) * found), lineWidth: 2).frame(width: 34 + 70 * pulse, height: 34 + 70 * pulse).position(pin)
+          VStack(spacing: -3) {
+            avatar(34, found: found).overlay(Circle().stroke(.white, lineWidth: 3)).shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+            Image(systemName: "arrowtriangle.down.fill").font(.system(size: 10)).foregroundStyle(.white)
+          }
+          .position(x: pin.x, y: pin.y - 22)
+          VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+              Text(name).font(.system(size: 16, weight: .bold))
+              Spacer()
+              Label(found > 0.5 ? "Found" : "Lost Mode", systemImage: found > 0.5 ? "checkmark.circle.fill" : "lock.fill")
+                .font(.system(size: 10, weight: .semibold)).foregroundStyle(found > 0.5 ? Color.green : Color.red)
+            }
+            Text(place).font(.system(size: 11))
+            Text(found > 0.5 ? "Found 19 September 1991 by two hikers, 92 m inside Italy" : "Last seen ~3300 BCE · No signal for 5,291 years")
+              .font(.system(size: 10.5)).foregroundStyle(Desk.text(0.6)).lineLimit(1)
+            HStack(spacing: 6) {
+              action("speaker.wave.2.fill", "Play Sound")
+              action("arrow.triangle.turn.up.right.diamond.fill", "Directions")
+              action(found > 0.5 ? "bell.badge.fill" : "bell.fill", found > 0.5 ? "Notified" : "Notify When Found", on: true)
+            }
+          }
+          .foregroundStyle(Desk.text)
+          .padding(11).frame(width: min(360, size.width - 24))
+          .background(RoundedRectangle(cornerRadius: 12).fill(Desk.gray(0.15).opacity(0.96)).shadow(color: .black.opacity(0.3), radius: 8, y: 3))
+          .position(x: 12 + min(360, size.width - 24) / 2, y: size.height - 62)
+          .opacity(smooth(t, 0.08, 0.18))
+        }
+      }
+      .clipped()
     }
+  }
+
+  private func avatar(_ side: CGFloat, found: Double) -> some View {
+    Circle().fill(LinearGradient(colors: [Color(red: 0.75, green: 0.5, blue: 0.3), Color(red: 0.5, green: 0.3, blue: 0.18)], startPoint: .top, endPoint: .bottom))
+      .frame(width: side, height: side)
+      .overlay(Text(String(name.prefix(1))).font(.system(size: side * 0.48, weight: .bold)).foregroundStyle(.white))
+      .saturation(0.25 + 0.75 * found)
+  }
+
+  private func label(_ text: String, spaced: Bool = false) -> some View {
+    Text(text).font(.system(size: spaced ? 11 : 9.5, weight: .semibold)).tracking(spaced ? 4 : 0)
+      .foregroundStyle(Color(red: 0.3, green: 0.3, blue: 0.36).opacity(spaced ? 0.6 : 0.9))
+      .shadow(color: .white, radius: 1.5).fixedSize()
+  }
+
+  private func action(_ symbol: String, _ text: String, on: Bool = false) -> some View {
+    Label(text, systemImage: symbol).font(.system(size: 10, weight: .medium)).lineLimit(1).fixedSize()
+      .foregroundStyle(on ? Color.white : Desk.text(0.9))
+      .padding(.horizontal, 8).padding(.vertical, 5)
+      .background(Capsule().fill(on ? Color.blue : Desk.text(0.12)))
   }
 }
 
@@ -3425,7 +3550,14 @@ private struct RemindersApp: View {
   let t: Double
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(list).font(.system(size: 24, weight: .bold)).foregroundStyle(.orange)
+      let count = items.indices.filter { t > 0.15 + 0.17 * Double($0) }.count
+      HStack(alignment: .firstTextBaseline) {
+        Text(list).font(.system(size: 22, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+        Spacer()
+        Text("\(items.count - count)").font(.system(size: 22, weight: .bold)).monospacedDigit()
+      }
+      .foregroundStyle(.orange)
+      Text("\(count) Completed").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, -8)
       ForEach(Array(items.enumerated()), id: \.offset) { k, item in
         let done = t > 0.15 + 0.17 * Double(k)
         HStack(spacing: 10) {

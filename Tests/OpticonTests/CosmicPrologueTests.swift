@@ -159,6 +159,7 @@ final class CosmicPrologueTests: XCTestCase {
         case .toolCatalog: for key in ToolCatalog.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .creatureDex: for key in CreatureDex.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .newtonLecture: for key in NewtonLecture.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
+        case .findMy: for key in FindMyApp.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .dexTransfer: for key in DexTransfer.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .call(_, let people, _):
           for (key, _) in people where key != "camera-off" { XCTAssertNotNil(ProloguePhotos.image(key), key) }
