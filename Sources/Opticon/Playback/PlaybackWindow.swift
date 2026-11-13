@@ -3046,7 +3046,66 @@ private struct ToolbarCloseButton: View {
   }
 }
 
+/// How wide the date row's left and right ends are.
+struct EndWidthsKey: PreferenceKey {
+  static let defaultValue: [CGFloat] = [0, 0]
+  static func reduce(value: inout [CGFloat], nextValue: () -> [CGFloat]) {
+    let n = nextValue()
+    value = [max(value[0], n[0]), max(value[1], n[1])]
+  }
+}
+
+/// For `blurredUnderEnds`: opaque over the two ends of a strip (or, `ends` false, over the middle), fading
+/// between over `fade` points.
+private struct EndsMask: View {
+  let left: CGFloat
+  let right: CGFloat
+  let ends: Bool
+  static let fade: CGFloat = 16
+
+  var body: some View {
+    GeometryReader { geo in
+      let w = max(1, geo.size.width)
+      let a = min(left, w / 2) / w, b = min(left + Self.fade, w / 2) / w
+      let c = max(w - right - Self.fade, w / 2) / w, d = max(w - right, w / 2) / w
+      let on = ends ? Color.black : Color.clear, off = ends ? Color.clear : Color.black
+      LinearGradient(stops: [
+        .init(color: left > 0 ? on : off, location: 0), .init(color: left > 0 ? on : off, location: a), .init(color: off, location: b),
+        .init(color: off, location: c), .init(color: right > 0 ? on : off, location: d), .init(color: right > 0 ? on : off, location: 1),
+      ], startPoint: .leading, endPoint: .trailing)
+    }
+  }
+}
+
 extension View {
+  /// The timeline's labels where the date row's two ends lie over them: blurred for `left` points from the
+  /// left edge and `right` from the right (the row's 16 of padding and a little more included), so they
+  /// don't read through the row's text.
+  func blurredUnderEnds(left: CGFloat, right: CGFloat) -> some View {
+    let l = left > 0 ? left + 28 : 0, r = right > 0 ? right + 28 : 0
+    return ZStack {
+      mask(EndsMask(left: l, right: r, ends: false))
+      blur(radius: 3).mask(EndsMask(left: l, right: r, ends: true).padding(.vertical, -8))
+    }
+  }
+
+  /// Marks one end of the date row: how wide it is goes up to `labelsBehind`.
+  func reportingEndWidth(left: Bool) -> some View {
+    background(GeometryReader { g in Color.clear.preference(key: EndWidthsKey.self, value: left ? [g.size.width, 0] : [0, g.size.width]) })
+  }
+
+  /// The timeline's labels, `top` points down, behind everything else in the HUD (the date row and the
+  /// tooltip lie over them) and blurred under the date row's two ends.
+  func labelsBehind<Labels: View>(top: CGFloat, @ViewBuilder _ labels: @escaping () -> Labels) -> some View {
+    backgroundPreferenceValue(EndWidthsKey.self) { widths in
+      VStack(spacing: 0) {
+        labels().frame(height: 12).blurredUnderEnds(left: widths[0], right: widths[1]).padding(.top, top)
+        Spacer(minLength: 0)
+      }
+      .allowsHitTesting(false)
+    }
+  }
+
   /// Reports the view's height, when it appears and whenever it changes.
   func measuringHeight(_ report: @escaping (CGFloat) -> Void) -> some View {
     background(GeometryReader { g in
@@ -4334,8 +4393,9 @@ private struct PlaybackHUD: View {
     return f
   }()
 
-  /// Height of the strip above the timeline where the tooltip and the date/time row sit.
-  static let labelLane: CGFloat = 36
+  /// From the top padding down to the time labels. The date/time row and the tooltip share the strip above
+  /// the bar with the time labels, which are blurred where they pass under the row's two ends.
+  static let labelLane: CGFloat = 14
 
   /// The calendar under the date is open (it draws over the timeline, so the row is raised then).
   @State private var showCalendar: Bool
@@ -4354,12 +4414,11 @@ private struct PlaybackHUD: View {
         timeRow(t)
           .frame(height: 24)
           .padding(.horizontal, 16)
-          .offset(y: -6)  // level with the tooltip
+          .offset(y: -2.5)  // level with the tooltip
           .zIndex(showCalendar ? 1 : 0)
       }
       VStack(spacing: 2) {
-        TimeLabels(model: model)
-          .frame(height: 12)
+        Color.clear.frame(height: 12)  // (the time labels: drawn behind, below)
         DayTimeline(model: model)
           .frame(height: 34)
       }
@@ -4367,30 +4426,37 @@ private struct PlaybackHUD: View {
     }
     .padding(.top, 12)
     .frame(maxWidth: .infinity)
+    .labelsBehind(top: 12 + Self.labelLane) { TimeLabels(model: model) }
     .background(.ultraThinMaterial)
     .help("Drag to scrub · ⇧-drag for a clip · Pinch to zoom")
   }
 
   private func timeRow(_ t: Date) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(Self.timeFormat.string(from: t)).font(.system(size: 13, weight: .semibold).monospacedDigit())
-      DateWithCalendar(model: model, date: t, label: Self.dayFormat.string(from: t), showCalendar: $showCalendar)
-      if let there = TimeFormat.elsewhere(t, zone: model.context?.timeZone) {
-        Text("(\(there))").font(.system(size: 12)).foregroundStyle(.secondary)
-          .help("The time where this was recorded")
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(Self.timeFormat.string(from: t)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+        DateWithCalendar(model: model, date: t, label: Self.dayFormat.string(from: t), showCalendar: $showCalendar)
+        if let there = TimeFormat.elsewhere(t, zone: model.context?.timeZone) {
+          Text("(\(there))").font(.system(size: 12)).foregroundStyle(.secondary)
+            .help("The time where this was recorded")
+        }
+        if let note = idleNote(t) {
+          Label(note, systemImage: "moon.zzz").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
       }
-      if let note = idleNote(t) {
-        Label(note, systemImage: "moon.zzz").font(.system(size: 11)).foregroundStyle(.secondary)
-      }
+      .reportingEndWidth(left: true)
       Spacer()
-      // While frames are still being indexed, their progress takes the place of "x minutes ago".
-      if model.indexPending > 0 {
-        IndexingIndicator(model: model)
-      } else {
-        Text(relative(t)).font(.system(size: 12)).foregroundStyle(.secondary)
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        // While frames are still being indexed, their progress takes the place of "x minutes ago".
+        if model.indexPending > 0 {
+          IndexingIndicator(model: model)
+        } else {
+          Text(relative(t)).font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        // Tasks that keep watching for something, at the far right.
+        MonitorsButton(model: model)
       }
-      // Tasks that keep watching for something, at the far right.
-      MonitorsButton(model: model)
+      .reportingEndWidth(left: false)
     }
   }
 
@@ -4695,7 +4761,8 @@ private struct DayTimeline: View {
       }
       ZStack(alignment: .leading) {
         if lumps.isEmpty {
-          Rectangle().fill(Color.white.opacity(0.08))
+          // (Nothing behind the bar: it sits on the HUD's own material. Clear, so the whole strip still takes the pointer.)
+          Color.clear
         } else {
           Canvas { ctx, size in ctx.fill(lumpPath(size), with: .color(Color.white.opacity(0.08))) }
             .allowsHitTesting(false)
@@ -4755,29 +4822,7 @@ private struct DayTimeline: View {
           }
         }
 
-        // The rest of today hasn't happened yet.
-        let now = Date().timeIntervalSince1970
-        if now < range.upperBound {
-          let fs = max(range.lowerBound, now)
-          // Hatched gray: "not yet".
-          Canvas { ctx, size in
-            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.gray.opacity(0.22)))
-            var x: CGFloat = -size.height
-            while x < size.width {
-              var p = Path()
-              p.move(to: CGPoint(x: x, y: size.height))
-              p.addLine(to: CGPoint(x: x + size.height, y: 0))
-              ctx.stroke(p, with: .color(Color.white.opacity(0.07)), lineWidth: 1)
-              x += 7
-            }
-          }
-          .frame(width: max(0, geo.size.width - x(fs)))
-          .offset(x: x(fs))
-          .allowsHitTesting(false)
-          Rectangle().fill(Color.white.opacity(0.5)).frame(width: 1)
-            .offset(x: x(fs))
-            .allowsHitTesting(false)
-        }
+        // (The rest of today, which hasn't happened yet, is left empty: that's how the end reads.)
 
         // A tick at each time label, taller on the hour; a full-height line at midnight.
         ForEach(win.marks(), id: \.self) { m in
@@ -5039,7 +5084,7 @@ private struct IdleHoverLabel: View {
 }
 
 /// The little triangle under a timeline tooltip, pointing at the spot it describes.
-private struct TooltipPointer: View {
+struct TooltipPointer: View {
   static let size = CGSize(width: 12, height: 6)
   static let color = Color(white: 0.12)
 
@@ -5124,7 +5169,8 @@ private struct TimeLabels: View {
       ForEach(items(win)) { item in
         Text(item.text)
           .font(.system(size: 10, weight: item.strong ? .medium : .regular).monospacedDigit())
-          .foregroundStyle(item.strong ? .secondary : .tertiary)
+          // (Bright enough to read over whatever the material has behind it.)
+          .foregroundStyle(item.strong ? .primary : .secondary)
           .fixedSize()
           .position(x: item.x, y: 6)
           // Fade out toward the ends instead of piling up there.

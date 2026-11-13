@@ -2733,18 +2733,17 @@ struct PrologueTimeline: View {
       timeRow(p)
         .frame(height: 24)
         .padding(.horizontal, 16)
-        .offset(y: -6)
+        .offset(y: -2.5)  // level with the tooltip
       VStack(spacing: 2) {
-        GeometryReader { geo in labels(p, width: geo.size.width) }
-          .frame(height: 12)
-          .clipped()
+        Color.clear.frame(height: 12)  // (the chapters' labels: drawn behind, below)
         GeometryReader { geo in bar(p, size: geo.size) }
           .frame(height: 34)
       }
-      .padding(.top, 36)
+      .padding(.top, 14)  // (PlaybackHUD.labelLane)
     }
     .padding(.top, 12)
     .frame(maxWidth: .infinity)
+    .labelsBehind(top: 12 + 14) { GeometryReader { geo in labels(p, width: geo.size.width) }.clipped() }
     .background(.ultraThinMaterial)
   }
 
@@ -2754,18 +2753,24 @@ struct PrologueTimeline: View {
 
   private func timeRow(_ p: Double) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      // In the first billion years every date reads "13,787,000,000 BC": lead with the time since the
-      // Big Bang instead, which is what changes.
-      if CosmicPrologue.time(at: p) < 1e9 * CosmicPrologue.yr, CosmicPrologue.locate(p).index < CosmicPrologue.chapters.count - 1 {
-        Text(CosmicPrologue.elapsedText(at: p)).font(.system(size: 13, weight: .semibold).monospacedDigit())
-        Text(CosmicPrologue.agoText(CosmicPrologue.yearsAgo(at: p))).font(.system(size: 13)).foregroundStyle(.secondary)
-      } else {
-        Text(CosmicPrologue.yearText(at: p, epochDate: epochDate)).font(.system(size: 13, weight: .semibold).monospacedDigit())
-        Text(CosmicPrologue.elapsedText(at: p)).font(.system(size: 13)).foregroundStyle(.secondary)
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        // In the first billion years every date reads "13,787,000,000 BC": lead with the time since the
+        // Big Bang instead, which is what changes.
+        if CosmicPrologue.time(at: p) < 1e9 * CosmicPrologue.yr, CosmicPrologue.locate(p).index < CosmicPrologue.chapters.count - 1 {
+          Text(CosmicPrologue.elapsedText(at: p)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+          Text(CosmicPrologue.agoText(CosmicPrologue.yearsAgo(at: p))).font(.system(size: 13)).foregroundStyle(.secondary)
+        } else {
+          Text(CosmicPrologue.yearText(at: p, epochDate: epochDate)).font(.system(size: 13, weight: .semibold).monospacedDigit())
+          Text(CosmicPrologue.elapsedText(at: p)).font(.system(size: 13)).foregroundStyle(.secondary)
+        }
       }
+      .fixedSize()
+      .reportingEndWidth(left: true)
       Spacer()
       Text(model.frames.isEmpty ? "Esc to close" : "Scroll forward for your recordings")
         .font(.system(size: 12)).foregroundStyle(.secondary)
+        .fixedSize()
+        .reportingEndWidth(left: false)
     }
   }
 
@@ -2790,7 +2795,7 @@ struct PrologueTimeline: View {
         if shown.contains(i) {
           Text(text)
             .font(.system(size: 10, weight: i == chapters.count - 1 ? .medium : .regular).monospacedDigit())
-            .foregroundStyle(i == chapters.count - 1 ? .secondary : .tertiary)
+            .foregroundStyle(i == chapters.count - 1 ? .primary : .secondary)
             .fixedSize()
             .position(x: lx, y: 6)
         }
@@ -2806,7 +2811,6 @@ struct PrologueTimeline: View {
     let (hi, _) = CosmicPrologue.locate(min(hovered, CosmicPrologue.end - 0.001))
     let hx = hoverX ?? w / 2
     return ZStack(alignment: .topLeading) {
-      Rectangle().fill(Color.white.opacity(0.08))
       Canvas { ctx, sz in
         for (i, c) in CosmicPrologue.chapters.enumerated() where !c.isGap {
           let x0 = x(CosmicPrologue.starts[i], p, w), x1 = x(CosmicPrologue.starts[i] + c.length, p, w)
@@ -2847,11 +2851,19 @@ struct PrologueTimeline: View {
       Capsule().fill(Color.white).frame(width: 3, height: 30).shadow(radius: 2)
         .offset(x: w / 2 - 1.5, y: 2)
         .allowsHitTesting(false)
-      tooltip(hovered >= CosmicPrologue.end ? nil : hi)
-        .fixedSize()
-        .offset(x: min(max(hx - 110, 0), w - 260), y: -31)
+      // The tooltip: centered over the hovered point (or the playhead), kept on screen, its pointer touching the bar.
+      let index = hovered >= CosmicPrologue.end ? nil : hi
+      let tipW = ceil((tooltipTitle(index) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width) + 33
+      let tipX = max(0, min(hx - tipW / 2, w - tipW))
+      tooltip(index)
+        .frame(width: tipW)
+        .overlay(alignment: .bottomLeading) {
+          TooltipPointer().offset(x: max(5, min(hx - tipX - TooltipPointer.size.width / 2, tipW - 17)), y: TooltipPointer.size.height)
+        }
+        .offset(x: tipX, y: -31)
         .allowsHitTesting(false)
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .contentShape(Rectangle())
     .onContinuousHover { phase in
       switch phase {
@@ -2883,16 +2895,21 @@ struct PrologueTimeline: View {
       })
   }
 
+  private func tooltipTitle(_ index: Int?) -> String {
+    index.map { CosmicPrologue.chapters[$0].title } ?? (model.frames.isEmpty ? "Nothing recorded yet" : "Your recordings")
+  }
+
   @ViewBuilder
   private func tooltip(_ index: Int?) -> some View {
-    let title = index.map { CosmicPrologue.chapters[$0].title } ?? (model.frames.isEmpty ? "Nothing recorded yet" : "Your recordings")
+    let title = tooltipTitle(index)
     let color = index.map { CosmicPrologue.chapters[$0].color } ?? Color.white.opacity(0.6)
     HStack(spacing: 6) {
       RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 9, height: 9)
-      Text(title).font(.system(size: 12, weight: .semibold))
+      Text(title).font(.system(size: 12, weight: .semibold)).fixedSize()
     }
     .padding(.horizontal, 9).padding(.vertical, 5)
-    .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+    .frame(maxWidth: .infinity)
+    .background(RoundedRectangle(cornerRadius: 7).fill(TooltipPointer.color))
   }
 }
 
