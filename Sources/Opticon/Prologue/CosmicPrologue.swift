@@ -624,7 +624,7 @@ private enum Scenes {
     // Before there's an Earth, where the story is told by dialogs: what would slide in as a notification
     // comes up as one of those instead, in the middle of the scene. (Later chapters keep their
     // notifications.)
-    if i < CosmicPrologue.firstEarthChapter, let n = f.note {
+    if i < CosmicPrologue.firstEarthChapter, !SetupAssistant.chapters.contains(i), let n = f.note {
       let d = EarlyDialog(note: n.title, symbol: n.symbol, tint: NoteBanner.colors(n.title)[0], text: n.body)
       f.windows.append(Win(id: "note-\(n.title)", title: d.app, center: s.popup, size: d.size, content: .dialog(d, 1),
                            opacity: n.shown, scale: 0.94 + 0.06 * n.shown, topmost: true))
@@ -633,13 +633,11 @@ private enum Scenes {
     // Not during the Big Bang itself (just the dot in the dark), nor on the welcome card.
     guard i > 0, !chapter.events.isEmpty else { return f }
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
-    // The elements until the Earth and Moon; mammal biomass from the age of mammals on; world
-    // population too in the human era.
-    let elements = i >= 1 && i < 10
+    // Mammal biomass from the age of mammals on; world population too in the human era.
     let mammals = i >= 15 && i <= CosmicPrologue.lastHistoryChapter
     // Compute, in the computer age: how many transistors fit on one chip.
     let compute = chapter.title == CosmicPrologue.computerAge
-    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (elements || mammals ? 1 : 0), tracker: compute)
+    var r = s.notes(charts: (chapter.charts ? 1 : 0) + (mammals ? 1 : 0), tracker: compute)
     // As tall as what's written, no taller (easing to the new height as the next event comes in).
     let fit = { (e: Int) in min(r.height, NotesContent.height(chapter: i, current: e, width: r.width) + 22) }
     let h = k == 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12)
@@ -669,11 +667,6 @@ private enum Scenes {
       f.windows.append(Win(id: "mammals", title: "Mammals by Weight", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
                            size: s.mammals.size, content: .chart(.mammals, ago), topmost: true))
     }
-    if elements {
-      // What the universe is made of: all its energy, and its ordinary matter by element.
-      f.windows.append(Win(id: "elements", title: "What the Universe Is Made Of", center: CGPoint(x: s.mammals.midX, y: s.mammals.midY),
-                           size: s.mammals.size, content: .chart(.elements, CosmicPrologue.time(at: p)), topmost: true))
-    }
     return f
   }
 
@@ -694,12 +687,24 @@ private enum Scenes {
     f.app = "Setup Assistant"
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
     let size = SetupAssistant.size
-    let scale = min(1, (s.area.width - 20) / size.width, s.area.height / size.height)
+    // In the middle of the screen (not of the space left of the notepad), as small as it must be to
+    // stay clear of the notepad on one side and the timeline below.
+    let c = CGPoint(x: s.size.width / 2, y: s.size.height / 2)
+    let scale = min(1, 2 * (s.area.maxX - 8 - c.x) / size.width, 2 * min(c.y - s.area.minY, s.area.maxY - c.y) / size.height)
     let first = i == SetupAssistant.chapters.lowerBound, last = i == SetupAssistant.chapters.upperBound
     let open = (first ? smooth(u, 0, 0.04) : 1) * (last ? 1 - smooth(u, 0.975, 1) : 1)
-    let c = CGPoint(x: s.area.midX, y: s.area.midY)
     f.windows.append(Win(id: "setup", title: "Setup Assistant", center: c, size: size, content: .setup(i, k, lu),
                          opacity: open, scale: scale * (0.96 + 0.04 * open), topmost: true, bare: true))
+    // The photo JWST shares (a deep field: thousands of galaxies, the earliest among them) becomes the
+    // picture behind everything once it has arrived, and stays until the Setup Assistant is done.
+    if i > 6 || (i == 6 && k >= 1) {
+      f.wallpaper = "wall-jwst"
+      f.gradientAlpha = i == 6 ? smooth(lu, 0.3, 0.55) : 1
+    }
+    // (Anything else that comes up in these chapters is a notification, sliding in at the top right.)
+    if let n = Artifacts.notifications[i]?[k] {
+      f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.08, 0.2) * (1 - smooth(lu, 0.85, 0.97)))
+    }
     let (page, t) = SetupAssistant.at(i, k, lu)
     let at = SetupAssistant.cursor(page, t)
     f.cursor = CGPoint(x: c.x + (at.x - size.width / 2) * scale, y: c.y + (at.y - size.height / 2) * scale)
@@ -913,15 +918,24 @@ private enum Scenes {
       // (Stalest first, and never down to fewer than two, so the desktop doesn't empty out.)
       let now = ordinal(c, e)
       // (Documents stay open, like on a real desk, so the next one can open on top of them.)
+      // An app that's coming back soon (the primates' tree, the tool catalogue: used every few events)
+      // stays open in between, rather than closing and opening again.
+      // (Only one whose two uses are close together: something last used ages ago doesn't come back early.)
+      let returning = Set(uses.filter { u in
+        guard u.chapter > c || (u.chapter == c && u.event > e), let n = lastUse[u.artifact.app] else { return false }
+        return ordinal(u.chapter, u.event) - ordinal(done[n].chapter, done[n].event) <= 8
+      }.map(\.artifact.app))
       let stale = lastUse.filter { app, n in
         let document = app.hasPrefix("books-") || app.hasPrefix("textedit-")
-        return now - ordinal(done[n].chapter, done[n].event) > (document ? 5 : app.hasPrefix("weather") ? 4 : 2)
+        // (The land bridge's status stays up until the walk across it, three events on.)
+        return !returning.contains(app) && now - ordinal(done[n].chapter, done[n].event) > (document ? 5 : app.hasPrefix("weather") || app == "bridge" ? 4 : 2)
       }
         .sorted { $0.value < $1.value }.map(\.key)
       for app in stale where lastUse.count > 2 { lastUse[app] = nil }
-      var recent = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
-      recent = Array(recent.prefix(3)).sorted { firstUse[$0]! < firstUse[$1]! }
-      return recent
+      let byRecency = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
+      // The three most recently used, and any that are coming back.
+      let recent = Array(byRecency.prefix(3)) + byRecency.dropFirst(3).filter(returning.contains)
+      return recent.sorted { firstUse[$0]! < firstUse[$1]! }
     }
     // Each app's place: picked when it first opens in the section and kept from then on, so
     // nothing rearranges when something new comes in. It goes where it covers least of what's on
@@ -1019,21 +1033,24 @@ private enum Scenes {
     }
     var onTop: [Win] = []
     for app in before.filter({ !after.contains($0) }) + after {
-      let opacity: Double = !before.contains(app) ? glide : !after.contains(app) ? 1 - glide : 1
+      // (A window opens quickly, so that it's plainly in front of what it lands on and not showing through.)
+      let opacity: Double = !before.contains(app) ? smooth(lu, 0, 0.06) : !after.contains(app) ? 1 - glide : 1
       let size = (uses.last { $0.artifact.app == app && happened($0) } ?? uses.first { $0.artifact.app == app })?.artifact.size ?? .zero
       let r = spot(app, size)
       let mine = uses.filter { $0.artifact.app == app && happened($0) }
       guard let latest = mine.last else { continue }
       let current = latest.chapter == i && latest.event == k
       let previous = mine.dropLast().last
+      // (It changes over from what it showed before only if it was still open: a window opening afresh
+      // doesn't fade through something from ages ago.)
       put("app-\(app)", latest.artifact.title, latest.artifact.size,
-          .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil), in: r, opacity: opacity, current: current)
+          .artifact(latest.artifact, current ? lu : 1, current && before.contains(app) ? previous?.artifact : nil), in: r, opacity: opacity, current: current)
       if let p = previousUse, p.artifact.app == app { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
     }
     // The early Earth's weather, just below the globe: from when the Earth and Moon's window has
     // shrunk into place, through all of Microbial Earth.
     if early && (i == 11 || k >= 2) {
-      let size = CGSize(width: 260, height: 400)
+      let size = Artifact.weatherSize   // (the same shape as the later Weather windows)
       let top = s.map.maxY + 14
       let fit = min(s.map.width / size.width, (s.area.maxY - top) / size.height, 1)
       let event = i == 11 ? k : k - 5  // −3 magma, −2 steam, −1 rain
@@ -1055,10 +1072,15 @@ private enum Scenes {
         guard let latest = mine.last else { continue }
         let r = CGRect(x: wr.minX + CGFloat(slot) * (w + gap), y: wr.maxY - h, width: w, height: h)
         let current = latest.chapter == i && latest.event == k
-        let previous = mine.dropLast().last
+        // A journey's map closes a few events after it (all of history is one desk now, and the next
+        // journey may be ages away); the next one opens it again.
+        let linger = 3
+        let age = ordinal(i, k) - ordinal(latest.chapter, latest.event)
+        guard age <= linger else { continue }
+        let previous = mine.dropLast().last.flatMap { ordinal(latest.chapter, latest.event) - ordinal($0.chapter, $0.event) <= linger ? $0 : nil }
         let opening = current && previous == nil
         put("maps-\(slot)", latest.artifact.title, size, .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil),
-            in: r, opacity: opening ? glide : 1, current: current)
+            in: r, opacity: opening ? glide : age == linger ? 1 - glide : 1, current: current)
         if let p = previousUse, mine.contains(where: { $0.chapter == p.chapter && $0.event == p.event }) { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
       }
     }

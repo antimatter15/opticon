@@ -180,7 +180,8 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertTrue(CosmicPrologue.search("zzqxnotathing").isEmpty)
     // What's written in the windows drawn by hand, and in the Setup Assistant and start-up screen.
     for q in ["Ugarit", "Gigantopithecus", "smallpox", "Themistocles", "Xiongnu", "Biblia Latina", "Tennis Court Oath",
-              "Privacy & Heresy", "Quickly Set Up Universe", "137.035", "Gaia-Enceladus", "Giant Impact Mutual", "unidentified developer", "Entropy Star", "Good dog"] {
+              "Privacy & Heresy", "Ea-nasir Fine Copper", "closed 400,000 years ago", "Dependency error", "tallow lamp", "trilobyte", "Flagellants in YOUR area",
+              "Permanently closed", "thinnest skull", "McMastodon-Carve", "Professor Extinction", "Thanks for sailing", "Father Geng", "Quickly Set Up Universe", "137.035", "Gaia-Enceladus", "Giant Impact Mutual", "unidentified developer", "Entropy Star", "Good dog"] {
       XCTAssertFalse(CosmicPrologue.search(q).isEmpty, q)
     }
   }

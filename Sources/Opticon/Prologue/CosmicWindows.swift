@@ -86,12 +86,12 @@ struct BronzeStatus: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(l == .down ? Self.red : l == .degraded ? Self.amber : Self.green)
             }
-            .padding(.horizontal, 10).frame(height: 31)
+            .padding(.horizontal, 10).frame(height: 30)
             .overlay(alignment: .bottom) { if k < Self.services.count - 1 { Rectangle().fill(Color(white: 0.88)).frame(height: 1) } }
           }
         }
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(white: 0.82)))
-        if g > 2.35 {
+        if stage == 2 {   // (its place is there from the start of the stage, so nothing moves when it appears)
           HStack {
             Text("Iron smelting (new)").font(.system(size: 12, weight: .medium))
             Text("Ore is common. No tin required").font(.system(size: 10)).foregroundStyle(Color(white: 0.4))
@@ -103,7 +103,7 @@ struct BronzeStatus: View {
         // The latest three updates.
         let all = Self.early + Self.updates.map { ($0.label, $0.text, 1 + $0.at) } + Self.late
         VStack(alignment: .leading, spacing: 4) {
-          ForEach(Array(all.filter { g >= $0.2 }.suffix(g > 2.35 ? 2 : 3).enumerated()), id: \.element.1) { _, u in   // (two, once the new row has taken a line)
+          ForEach(Array(all.filter { g >= $0.2 }.suffix(stage == 2 ? 2 : 3).enumerated()), id: \.element.1) { _, u in   // (two in the last stage, where the new row takes a line)
             (Text(u.0 + " — ").bold() + Text(u.1)).font(.system(size: 11))
               .fixedSize(horizontal: false, vertical: true)
               .opacity(smooth(g, u.2, u.2 + 0.08))

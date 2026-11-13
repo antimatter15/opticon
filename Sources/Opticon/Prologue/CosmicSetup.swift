@@ -13,8 +13,8 @@ enum SetupAssistant {
   static let blue = Color(red: 0.04, green: 0.48, blue: 1)
 
   enum Kind {
-    case quick, forces, display, antimatter, terms, elements, picture, look, analytics, transparency, airdrop
-    case location, merge, update, storage, star, timeZone, family, brightness, finishing
+    case quick, forces, display, antimatter, terms, elements, picture, look, transparency
+    case location, merge, update, storage, star, family, finishing
   }
 
   struct Page {
@@ -60,16 +60,10 @@ enum SetupAssistant {
          body: "The first atoms have formed, the fog of loose electrons has cleared, and light can travel at last. Hold still.",
          link: "This picture can't be retaken", extra: Picture.details.map { "\($0.0): \($0.1)" }),
     Page(kind: .look, chapter: 4, event: 0, symbol: "circle.lefthalf.filled", title: "Choose Your Look",
-         body: "Select an appearance for your universe.", extra: Look.options.flatMap { [$0.name, $0.note] } + [Look.caption]),
-    Page(kind: .analytics, chapter: 5, event: 0, symbol: "chart.bar.xaxis", title: "Universe Analytics",
-         body: "The first stars are on. Help improve later stars by sharing what's left behind when one quits unexpectedly.",
-         next: "Share", extra: Analytics.report.map { "\($0.0) \($0.1)" } + [Analytics.share]),
+         body: "Select an appearance for your universe.", extra: Look.strings),
     Page(kind: .transparency, chapter: 6, event: 0, symbol: "eye.fill", title: "Transparency",
          body: "Starlight is stripping the electrons back off the hydrogen between the galaxies. Space is turning clear, this time for good.",
          extra: [Transparency.toggle]),
-    Page(kind: .airdrop, chapter: 6, event: 1, symbol: "dot.radiowaves.left.and.right", title: "“JWST” Would Like to Share a Photo",
-         body: "It was sent 13.5 billion years ago and has only just arrived.", back: "Decline", next: "Accept",
-         extra: AirDropPhoto.details.map { "\($0.0): \($0.1)" }),
     Page(kind: .location, chapter: 7, event: 0, symbol: "location.fill", title: "Enable Location Services",
          body: "Allow your universe to work out where you are. A street address will be available in about 13 billion years.",
          link: "About Location Services & Privacy…", extra: Location.strings),
@@ -83,33 +77,33 @@ enum SetupAssistant {
     Page(kind: .star, chapter: 9, event: 0, symbol: "sun.max.fill", tint: .orange, title: "Select Your Star",
          body: "A cloud of gas and dust left by nine billion years of earlier stars is ready to collapse.",
          extra: Stars.rows.map { "\($0.name): \($0.life)" } + [Stars.caption]),
-    Page(kind: .timeZone, chapter: 9, event: 1, symbol: "clock.fill", title: "Set the Date and Time",
-         body: "The first solid grains have formed. Every clock in this Solar System counts from here.", extra: TimeZero.strings),
     Page(kind: .family, chapter: 9, event: 2, symbol: "person.2.fill", title: "Set Up Family Sharing",
          body: "Jupiter joined first, within a few million years, and is the organizer. It divides the family in two.",
          extra: Family.planets.map(\.name) + Family.strings),
-    Page(kind: .brightness, chapter: 9, event: 3, symbol: "sun.min.fill", tint: .orange, title: "Brightness",
-         body: "The Sun is now fusing hydrogen steadily.", extra: [Brightness.caption]),
-    Page(kind: .finishing, chapter: 9, event: 3, from: 0.6, symbol: "globe.americas.fill", title: "Setting Up Your Planet…",
+    Page(kind: .finishing, chapter: 9, event: 3, from: 0.35, symbol: "globe.americas.fill", title: "Setting Up Your Planet…",
          body: "This may take a hundred million years. Don't turn off your star.", back: "", next: ""),
   ]
 
-  /// The page up at `lu` of the way through an event, and how far through its own time it is.
+  /// How many events come before (chapter, event) in the chapters it runs through.
+  private static func ordinal(_ chapter: Int, _ event: Int) -> Int {
+    chapters.filter { $0 < chapter }.reduce(0) { $0 + CosmicPrologue.chapters[$1].events.count } + event
+  }
+  /// Where each page starts, counted in events from the start of the first chapter.
+  private static let starts: [Double] = pages.map { Double(ordinal($0.chapter, $0.event)) + $0.from }
+
+  /// The page up at `lu` of the way through an event, and how far through its own time it is. A page
+  /// stays up until the next one starts, through any events that have no page of their own.
   static func at(_ chapter: Int, _ event: Int, _ lu: Double) -> (index: Int, t: Double) {
-    let mine = pages.indices.filter { pages[$0].chapter == chapter && pages[$0].event == event }
-    guard let index = mine.last(where: { pages[$0].from <= lu }) ?? mine.first else {
-      // (An event without a page of its own keeps the one before it up.)
-      let before = pages.indices.last { (pages[$0].chapter, pages[$0].event) < (chapter, event) } ?? 0
-      return (before, 0.5)
-    }
-    let from = pages[index].from
-    let to = mine.first { $0 > index }.map { pages[$0].from } ?? 1
-    return (index, min(1, max(0, (lu - from) / (to - from))))
+    let x = Double(ordinal(chapter, event)) + lu
+    let index = starts.lastIndex { $0 <= x } ?? 0
+    let end = index + 1 < starts.count ? starts[index + 1] : Double(ordinal(chapters.upperBound + 1, 0))
+    return (index, min(1, max(0, (x - starts[index]) / (end - starts[index]))))
   }
 
-  /// Everything written on an event's pages.
+  /// Everything written on the pages that are up during an event.
   static func searchText(_ chapter: Int, _ event: Int) -> [String] {
-    pages.filter { $0.chapter == chapter && $0.event == event }.flatMap(\.searchText)
+    let range = at(chapter, event, 0).index...at(chapter, event, 0.999).index
+    return range.flatMap { pages[$0].searchText }
   }
 
   /// When the button that leaves a page is held down.
@@ -192,17 +186,13 @@ struct SetupAssistantView: View {
     case .elements: Elements(t: t)
     case .picture: Picture(t: t)
     case .look: Look(t: t)
-    case .analytics: Analytics(t: t)
     case .transparency: Transparency(t: t)
-    case .airdrop: AirDropPhoto(t: t)
     case .location: Location(t: t)
     case .merge: Merge(t: t)
     case .update: Update(t: t)
     case .storage: Storage(t: t)
     case .star: Stars(t: t)
-    case .timeZone: TimeZero(t: t)
     case .family: Family(t: t)
-    case .brightness: Brightness(t: t)
     case .finishing: Finishing(t: t)
     }
   }
@@ -569,16 +559,23 @@ private struct Picture: View {
   }
 }
 
-/// Light, Dark or Auto. Light isn't available: there are no stars.
+/// Light, Dark or Auto, over two events. In the Dark Ages Light isn't available (there are no
+/// stars) and Dark is picked; when the first stars come on, Light is.
 private struct Look: View {
   let t: Double
-  static let options: [(name: String, note: String)] = [
-    ("Light", "Unavailable: no light sources found"), ("Dark", "Nothing shines for the next 100 million years"),
-    ("Auto", "Switches to Light when there are stars"),
+  static let options: [(name: String, note: String, lit: String)] = [
+    ("Light", "Unavailable: no light sources found", "Now available: the first stars are on"),
+    ("Dark", "Nothing shines for the next 100 million years", "Still most of the universe"),
+    ("Auto", "Switches to Light when there are stars", "Switches back to Dark when the last star goes out"),
   ]
   static let caption = "Dark matter (five times the ordinary kind) keeps running in the background, pulling the gas into clumps."
+  static let stars = "The first stars are pure hydrogen and helium, tens to hundreds of times the Sun's mass, and gone in a few million years. Their explosions make the first heavy elements."
+  static let strings = options.flatMap { [$0.name, $0.note, $0.lit] } + [caption, stars]
+  /// When the stars come on (the second event starts halfway).
+  static let dawn = 0.56
   var body: some View {
-    let chosen = t < 0.18 ? -1 : 1
+    let lit = t >= Self.dawn
+    let chosen = t < 0.08 ? -1 : lit ? 0 : 1
     VStack(spacing: 12) {
       HStack(alignment: .top, spacing: 16) {
         ForEach(0..<3, id: \.self) { k in
@@ -593,60 +590,18 @@ private struct Look: View {
                 // A little window on each.
                 RoundedRectangle(cornerRadius: 4).fill(Color(white: k == 0 ? 1 : k == 1 ? 0.22 : 0.5))
                   .frame(width: 84, height: 50).shadow(color: .black.opacity(0.3), radius: 3, y: 1)
-                if k == 0 { Image(systemName: "nosign").font(.system(size: 30)).foregroundStyle(Color(white: 0.45)) }
+                if k == 0, !lit { Image(systemName: "nosign").font(.system(size: 30)).foregroundStyle(Color(white: 0.45)) }
               }
               .frame(width: 150, height: 92)
-              .opacity(k == 0 ? 0.6 : 1)
+              .opacity(k == 0 && !lit ? 0.6 : 1)
             }
             Text(Self.options[k].name).font(.system(size: 12, weight: k == chosen ? .semibold : .regular))
-            Text(Self.options[k].note).font(.system(size: 10)).foregroundStyle(Desk.text(0.55)).multilineTextAlignment(.center)
+            Text(lit ? Self.options[k].lit : Self.options[k].note).font(.system(size: 10)).foregroundStyle(Desk.text(0.55)).multilineTextAlignment(.center)
               .fixedSize(horizontal: false, vertical: true).frame(width: 150)
           }
         }
       }
-      setupCaption(Self.caption).opacity(smooth(t, 0.3, 0.45))
-    }
-  }
-}
-
-/// The crash report of the first star to go.
-private struct Analytics: View {
-  let t: Double
-  static let report: [(String, String)] = [
-    ("Process:", "Star (Population III) [1]"),
-    ("Made of:", "hydrogen and helium, nothing else"),
-    ("Mass:", "a few hundred Suns"),
-    ("Uptime:", "3,000,000 years"),
-    ("Exception:", "OUT_OF_FUEL (core collapse)"),
-    ("Termination:", "supernova"),
-    ("Recovered:", "carbon, oxygen, silicon, iron"),
-  ]
-  static let share = "Share crash data with future stars (they will be made of it)"
-  var body: some View {
-    VStack(spacing: 10) {
-      SetupBox {
-        VStack(alignment: .leading, spacing: 3) {
-          ForEach(Self.report.indices, id: \.self) { k in
-            HStack(spacing: 0) {
-              Text(Self.report[k].0).frame(width: 96, alignment: .leading).foregroundStyle(Desk.text(0.55))
-              Text(Self.report[k].1)
-            }
-            .font(.system(size: 11, design: .monospaced))
-            .opacity(t >= 0.4 + 0.05 * Double(k) ? 1 : 0)
-          }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .frame(width: 420, alignment: .leading)
-      }
-      HStack(spacing: 7) {
-        RoundedRectangle(cornerRadius: 3.5).fill(SetupAssistant.blue).frame(width: 14, height: 14)
-          .overlay(Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white))
-        Text(Self.share).font(.system(size: 12))
-      }
-      .opacity(smooth(t, 0.7, 0.78))
-    }
-    .overlay(alignment: .top) {
-      Text("Waiting for a star to quit…").font(.system(size: 12)).foregroundStyle(Desk.text(0.5)).opacity(t < 0.4 ? 1 : 0).padding(.top, 50)
+      setupCaption(lit ? Self.stars : Self.caption).opacity(smooth(t, 0.16, 0.24) * (lit ? smooth(t, Self.dawn, Self.dawn + 0.06) : 1 - smooth(t, Self.dawn - 0.05, Self.dawn)))
     }
   }
 }
@@ -656,7 +611,8 @@ private struct Transparency: View {
   let t: Double
   static let toggle = "Reduce transparency"
   var body: some View {
-    let off = smooth(t, 0.12, 0.2), fill = smooth(t, 0.2, 0.85)
+    // (Over two events: the fog is gone by the end of the first.)
+    let off = smooth(t, 0.06, 0.1), fill = smooth(t, 0.1, 0.5)
     VStack(spacing: 14) {
       HStack {
         Text(Self.toggle).font(.system(size: 13))
@@ -676,44 +632,7 @@ private struct Transparency: View {
           .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Desk.text(0.65))
       }
       .frame(width: 400)
-      .opacity(smooth(t, 0.16, 0.24))
-    }
-  }
-}
-
-/// A photo from JWST: a faint red smudge, one of the earliest galaxies seen.
-private struct AirDropPhoto: View {
-  let t: Double
-  static let details: [(String, String)] = [
-    ("From", "JWST, a telescope 1.5 million km from Earth"),
-    ("In transit", "13.5 billion years"),
-    ("Subject", "a galaxy, about 290 million years after the start: among the earliest ever seen"),
-    ("Colour", "sent as ultraviolet, stretched to infrared on the way"),
-  ]
-  var body: some View {
-    HStack(spacing: 20) {
-      Canvas { ctx, size in
-        for k in 0..<26 {
-          let c = CGPoint(x: size.width * SetupAssistant.noise(k, 1), y: size.height * SetupAssistant.noise(k, 2))
-          let r = 0.5 + 1.6 * SetupAssistant.noise(k, 3)
-          ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.white.opacity(0.2 + 0.5 * SetupAssistant.noise(k, 4))))
-        }
-        let c = CGPoint(x: size.width * 0.5, y: size.height * 0.52)
-        ctx.fill(Path(ellipseIn: CGRect(x: c.x - 15, y: c.y - 11, width: 30, height: 22)),
-                 with: .radialGradient(Gradient(colors: [Color(red: 1, green: 0.5, blue: 0.35), Color(red: 0.85, green: 0.15, blue: 0.1).opacity(0.7), .clear]), center: c, startRadius: 0, endRadius: 15))
-      }
-      .frame(width: 170, height: 124)
-      .background(Color.black)
-      .clipShape(RoundedRectangle(cornerRadius: 7))
-      .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Desk.text(0.2)))
-      VStack(alignment: .leading, spacing: 6) {
-        ForEach(Self.details.indices, id: \.self) { k in
-          (Text(Self.details[k].0 + ": ").font(.system(size: 11.5, weight: .semibold)) + Text(Self.details[k].1).font(.system(size: 11.5)).foregroundColor(Desk.text(0.75)))
-            .fixedSize(horizontal: false, vertical: true)
-            .opacity(smooth(t, 0.1 + 0.1 * Double(k), 0.18 + 0.1 * Double(k)))
-        }
-      }
-      .frame(width: 310, alignment: .leading)
+      .opacity(smooth(t, 0.08, 0.12))
     }
   }
 }
@@ -938,30 +857,6 @@ private struct Stars: View {
   }
 }
 
-/// The clock is set to zero at the first solid grains.
-private struct TimeZero: View {
-  let t: Double
-  static let strings = ["00:00:00", "4,568,000,000 years ago", "Time Zone", "Solar System Standard Time",
-                        "Some of those grains are still out there, and will be delivered later inside meteorites."]
-  var body: some View {
-    VStack(spacing: 9) {
-      Text(Self.strings[0]).font(.system(size: 40, weight: .light).monospacedDigit())
-      Text(Self.strings[1]).font(.system(size: 13, weight: .medium)).foregroundStyle(Desk.text(0.7))
-      HStack {
-        Text(Self.strings[2]).font(.system(size: 12.5))
-        Spacer()
-        Text(Self.strings[3]).font(.system(size: 12.5)).foregroundStyle(Desk.text(0.6))
-        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(Desk.text(0.5))
-      }
-      .padding(.horizontal, 12).frame(width: 380, height: 34)
-      .background(RoundedRectangle(cornerRadius: 8).fill(Desk.gray(0.05)))
-      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Desk.text(0.14)))
-      .opacity(smooth(t, 0.15, 0.25))
-      setupCaption(Self.strings[4]).opacity(smooth(t, 0.35, 0.47))
-    }
-  }
-}
-
 /// Family Sharing: Jupiter is the organizer, and splits the family into rock and metal, gas and ice.
 private struct Family: View {
   let t: Double
@@ -999,33 +894,6 @@ private struct Family: View {
       .font(.system(size: 11, weight: .medium)).foregroundStyle(Desk.text(0.65))
       .opacity(smooth(t, 0.22, 0.32))
       setupCaption(Self.strings[4]).opacity(smooth(t, 0.5, 0.62))
-    }
-  }
-}
-
-/// The Sun's brightness: 70% of today's, turned up slowly from here on.
-private struct Brightness: View {
-  let t: Double
-  static let caption = "70% of what it will be. Auto-brightness turns it up slowly for the next ten billion years."
-  var body: some View {
-    let v = 0.7 * smooth(t, 0.08, 0.45)
-    VStack(spacing: 12) {
-      HStack(spacing: 10) {
-        Image(systemName: "sun.min.fill").font(.system(size: 14)).foregroundStyle(Desk.text(0.55))
-        GeometryReader { g in
-          ZStack(alignment: .leading) {
-            Capsule().fill(Desk.text(0.14)).frame(height: 5)
-            Capsule().fill(Color.orange).frame(width: g.size.width * v, height: 5)
-            Circle().fill(.white).frame(width: 18, height: 18).shadow(color: .black.opacity(0.3), radius: 1.5, y: 1)
-              .offset(x: (g.size.width - 18) * v)
-          }
-          .frame(maxHeight: .infinity)
-        }
-        .frame(width: 340, height: 20)
-        Image(systemName: "sun.max.fill").font(.system(size: 19)).foregroundStyle(Desk.text(0.55))
-      }
-      Text("\(Int((v * 100).rounded()))%").font(.system(size: 22, weight: .semibold).monospacedDigit())
-      setupCaption(Self.caption).opacity(smooth(t, 0.4, 0.55))
     }
   }
 }

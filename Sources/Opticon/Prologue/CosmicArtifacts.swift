@@ -325,7 +325,7 @@ enum Artifact {
     case .book: return CGSize(width: 440, height: 520)
     case .messages: return CGSize(width: 400, height: 460)
     case .safari: return CGSize(width: 620, height: 440)
-    case .weather: return CGSize(width: 360, height: 440)
+    case .weather: return Artifact.weatherSize
     case .maps: return CGSize(width: 600, height: 420)
     case .ledger: return CGSize(width: 580, height: 330)
     case .translate: return CGSize(width: 580, height: 280)
@@ -354,7 +354,7 @@ enum Artifact {
     case .telephoneSchematic: return CGSize(width: 660, height: 440)
     case .declarationDoc: return CGSize(width: 680, height: 440)
     case .revolutionGit, .primateGit: return CGSize(width: 700, height: 446)
-    case .statusPage: return CGSize(width: 600, height: 500)
+    case .statusPage: return CGSize(width: 600, height: 520)
     case .poll: return CGSize(width: 460, height: 370)
     case .thinkersChat: return CGSize(width: 420, height: 500)
     case .pinboard: return CGSize(width: 620, height: 500)
@@ -382,7 +382,7 @@ enum Artifact {
     case .whatsNew: return CGSize(width: 520, height: 400)
     case .flatPack: return CGSize(width: 660, height: 472)
     case .workAnniversary: return CGSize(width: 460, height: 500)
-    case .airQuality: return CGSize(width: 400, height: 400)
+    case .airQuality: return Artifact.weatherSize   // a weather card like the others
     case .stepCounter: return CGSize(width: 340, height: 420)
     case .flightTracker: return CGSize(width: 640, height: 380)
     case .relativeMatch: return CGSize(width: 520, height: 360)
@@ -414,6 +414,8 @@ enum Artifact {
 extension Artifact {
   /// The app of the one window that stays open from one chapter into the next (see `Scenes.addArtifact`).
   static let carriedApp = "latex-carried"
+  /// Every weather card is this shape (the early Earth's too, scaled down to fit under the globe).
+  static let weatherSize = CGSize(width: 360, height: 440)
 
   /// What's written in this window beyond the strings it's made from (see `Artifacts.windowText`), for search.
   var searchText: [String] {
@@ -445,6 +447,34 @@ extension Artifact {
     case .newtonLecture: return NewtonLecture.searchText
     case .landPayment: return LandPayment.searchText
     case .dexTransfer: return DexTransfer.searchText
+    // Windows whose wording is in their views: gathered by scripts/gen-prologue-search.py.
+    case .sealSign: return ParodySearch.text["SealSignDoc"] ?? []
+    case .homeListing: return ParodySearch.text["HomeListing"] ?? []
+    case .originSearch: return ParodySearch.text["OriginSearch"] ?? []
+    case .classified: return ParodySearch.text["Classified"] ?? []
+    case .marketTerminal: return ParodySearch.text["MarketTerminal"] ?? []
+    case .datingCard: return ParodySearch.text["DatingCard"] ?? []
+    case .pullRequest: return ParodySearch.text["PullRequest"] ?? []
+    case .tripReceipt: return ParodySearch.text["TripReceipt"] ?? []
+    case .caravanOrder: return ParodySearch.text["CaravanOrder"] ?? []
+    case .copperReview: return ParodySearch.text["CopperReview"] ?? []
+    case .fireQuestion: return ParodySearch.text["FireQuestion"] ?? []
+    case .templeGantt: return ParodySearch.text["TempleGantt"] ?? []
+    case .cavePaint: return ParodySearch.text["CavePaint"] ?? []
+    case .whatsNew: return ParodySearch.text["WhatsNew"] ?? []
+    case .ledger: return ParodySearch.text["SheetApp"] ?? []
+    case .workAnniversary: return ParodySearch.text["WorkAnniversary"] ?? []
+    case .airQuality: return ParodySearch.text["AirQuality"] ?? []
+    case .stepCounter: return ParodySearch.text["StepCounter"] ?? []
+    case .flightTracker: return ParodySearch.text["FlightTracker"] ?? []
+    case .relativeMatch: return ParodySearch.text["RelativeMatch"] ?? []
+    case .launchSlide: return ParodySearch.text["LaunchSlide"] ?? []
+    case .farmingPaywall: return ParodySearch.text["FarmingPaywall"] ?? []
+    case .oracleConsole: return ParodySearch.text["OracleConsole"] ?? []
+    case .closedPlace: return ParodySearch.text["ClosedPlace"] ?? []
+    case .plaguePopup: return ParodySearch.text["PlaguePopup"] ?? []
+    case .megafaunaTerminal: return ParodySearch.text["MegafaunaTerminal"] ?? []
+    case .farmGame: return ParodySearch.text["FarmGame"] ?? []
     default: return Artifacts.windowText[app] ?? []
     }
   }
@@ -469,7 +499,6 @@ enum Artifacts {
     ],
     11: [
       0: .gatekeeper,
-      1: .originSearch,
       7: .workAnniversary,
       13: .airQuality,
     ],
@@ -517,7 +546,6 @@ enum Artifacts {
       0: .launchSlide,
       1: .toolCatalog(5),
       6: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
-      7: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
       8: .toolCatalog(6),
       10: .call("Eurasia, ~50,000 years ago", [("camera-off", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
       11: .toolCatalog(7),
@@ -574,7 +602,6 @@ enum Artifacts {
         """),
       11: .copperReview,
       12: .oracleConsole,
-      13: .maps("New Guinea", "Samoa", "Outrigger canoe", "~3,000 km"),
       14: .statusPage(0),
       15: .statusPage(1),
     ],
@@ -591,9 +618,7 @@ enum Artifacts {
     ],
     21: [
       3: .notebook,
-      6: .maps("Tahiti", "Hawaii", "Voyaging canoe", "~4,000 km by the stars"),
       14: .printQueue,
-      15: .maps("Palos, Spain", "the Bahamas", "Sailing", "70 days"),
       18: .pullRequest,
       19: .tripReceipt,
       20: .heliocentric,
@@ -621,10 +646,6 @@ enum Artifacts {
     23: [
       2: .calculator("N₂ + 3H₂", "2NH₃", "Haber-Bosch Calculator"),
       0: .flyerCAD,
-      1: .latex("relativity.tex", "Albert Einstein, 1905 & 1915", [
-        "E = mc^2",
-        "G_{\\mu\\nu} + \\Lambda g_{\\mu\\nu} = \\frac{8\\pi G}{c^4} T_{\\mu\\nu}",
-      ], ["E = mc^{2}", "G_{μν} + Λg_{μν} = (8πG / c^{4}) T_{μν}"], "Mass is energy; mass and energy curve spacetime."),
       7: .photo("hubble", title: "Nearly every dot is a galaxy", date: "Hubble Ultra Deep Field · light up to 13 billion years old", place: "Hubble Space Telescope"),
       10: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
       14: .voiceMemo("Sputnik 1"),
@@ -654,6 +675,7 @@ enum Artifacts {
   /// Desktop notifications, for the few events that are best told as one: (app, symbol, message). Sparingly:
   /// one that only restates its event isn't worth the interruption.
   static let notifications: [Int: [Int: (String, String, String)]] = [
+    6: [1: ("AirDrop", "dot.radiowaves.left.and.right", "“JWST” would like to share a photo of a galaxy. It was sent 13.5 billion years ago and has only just arrived.")],
     10: [1: ("Collision Alert", "exclamationmark.triangle.fill", "Mars-sized object Theia on course for impact.")],
     11: [4: ("Meteor Shower", "sparkles", "Heavy bombardment expected for the next few hundred million years."),
          5: ("Family Sharing", "person.2.fill", "Bacteria and Archaea now have separate accounts."),
