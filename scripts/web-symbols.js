@@ -1,6 +1,6 @@
 // Run in the page (scripts/web-symbols.sh does, with build/webshot): draws the whole web history, every event at
 // a spread of moments and at a desktop's and a phone's size, the landing page all the way down, and the search
-// bar, selection, range and agent-task states, and returns every symbol file asked for ("sym/name@weight.png").
+// bar, selection, range and agent-task states, and returns every symbol file asked for ("sym/name@weight.svg").
 (function () {
   const used = new Set(), asset = P.asset;
   P.asset = (path) => { if (/^sym\//.test(path)) used.add(path); return asset(path); };

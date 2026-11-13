@@ -12,6 +12,7 @@
     'js/artifacts-a.js', // CosmicArtifacts.swift: PhotosApp … RoverView
     'js/artifacts-b.js', // CosmicArtifacts.swift: LedgerApp … WalletApp
     'js/artifacts-c.js', // CosmicArtifacts.swift: FarmGame … EarthBirthView
+    'js/artifacts-d.js', // windows written here first: Cinématok, the Mother of all Demos
     'js/parody-1.js',    // CosmicParodyApps.swift, CosmicParodyApps2.swift
     'js/parody-3.js',    // CosmicParodyApps3.swift
     'js/parody-4.js',    // CosmicParodyApps4.swift

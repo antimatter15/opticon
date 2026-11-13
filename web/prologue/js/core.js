@@ -249,7 +249,7 @@
   const ageYears = (CP.ageYears = 13.787e9);
   const ageSeconds = (CP.ageSeconds = ageYears * yr);
   const unit = (CP.unit = 2.2);
-  CP.pace = { 0: 0.8, 4: 0.7, 6: 0.75, 7: 0.75, 13: 0.85, 17: 0.75, 20: 0.85, 21: 0.8, 22: 2.0, 23: 1.5, 24: 2.2 };
+  CP.pace = { 0: 0.8, 4: 0.7, 6: 0.75, 7: 0.75, 13: 0.85, 17: 0.75, 20: 0.85, 23: 2.0, 24: 1.5, 25: 2.2 };
   /// The chapters, as exported from the app: {title, color [r,g,b,a], scene {case, args}, article,
   /// events [{when, text, ago, after (null or seconds), weight (paced), effect {case, args}, t}], symbol,
   /// charts, fixedLength, isGap, isEarth, length, start}.

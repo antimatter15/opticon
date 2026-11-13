@@ -18,7 +18,7 @@
 //   P.SceneFrame()           {black: 1, plasma: 0, cmb: 0, stars: 0, today: 0, windows: [], bang: null, bios: null,
 //                            fog: 0, photons: null, bubbles: [] of [point, radius], bubbleFog: 0,
 //                            rings: [] of [point, radius, alpha], flash: 0, menu: 1, app: 'Universe', cursor: null,
-//                            waitCursor: false, note: null, gradient: null (array of colours), gradientAlpha: 1,
+//                            cursorPicture: null (a cut-out drawn for the cursor), waitCursor: false, note: null, gradient: null (array of colours), gradientAlpha: 1,
 //                            wallpaper: null, wallpaperBefore: null, wallpaperMix: 1, front: Set of window ids,
 //                            emblem: null, frost: 0, redFlash: 0, impact: null}
 //   a window's content       {case: 'particle', args: ['q', colour]}: WinContent's case name and its values in order.
@@ -114,7 +114,7 @@
   const Note = (P.Note = (n) => Object.assign({ title: '', body: '', symbol: '', shown: 0 }, n));
   const SceneFrame = (P.SceneFrame = () => ({
     black: 1, plasma: 0, cmb: 0, stars: 0, today: 0, windows: [], bang: null, bios: null, fog: 0, photons: null, bubbles: [], bubbleFog: 0,
-    rings: [], flash: 0, menu: 1, app: 'Universe', cursor: null, waitCursor: false, note: null, gradient: null, gradientAlpha: 1,
+    rings: [], flash: 0, menu: 1, app: 'Universe', cursor: null, cursorPicture: null, waitCursor: false, note: null, gradient: null, gradientAlpha: 1,
     wallpaper: null, wallpaperBefore: null, wallpaperMix: 1, front: new Set(), emblem: null, frost: 0, redFlash: 0, impact: null,
     shade: null,  // a notice that takes over the whole display: {shown: 0…1, title, message, button}
     wifi: null,   // the menu bar's Wi-Fi menu: {open: 0…1, hover: 0…1 (the pointer is on the list)}
@@ -131,6 +131,7 @@
     geologic: (i) => (P.Diorama && P.Diorama.geologic ? P.Diorama.geologic(i) : i <= 15),
     gadget: (i) => { const g = P.Diorama && P.Diorama.gadget ? P.Diorama.gadget(i) : null; return g === undefined ? null : g; },
   };
+  const confirmButton = pt(-0.16, 0.036);  // FriendRequest's Confirm, from the window's middle, as shares of its size
   const sunRadio = pt(-0.196, -0.068), clickAt = 0.5;                                          // HeliocentricSettings
   const swipe = (t) => 0.28 * smooth(t, 0.36, 0.5) + 0.72 * smooth(t, 0.5, 0.6);                 // DatingCard.swipe
   const plagueTitles = ['INFECTED: Messina', 'You are a WINNER!!', 'INFECTED: Florence', 'Hot singles?', 'Humours Alert', 'INFECTED: Paris',
@@ -361,7 +362,7 @@
   Scenes.wallpapers = {
     11: 'wall-microbial', 12: 'wall-cells', 13: 'wall-paleozoic', 14: 'wall-mesozoic', 15: 'wall-mammals',
     16: 'wall-hominins', 17: 'wall-sapiens', 18: 'wall-farming', 19: 'wall-bronze', 20: 'wall-antiquity',
-    21: 'wall-middle', 22: 'wall-industrial', 23: 'wall-city', 24: 'wall-wafer',
+    21: 'wall-middle', 22: 'creation-adam', 23: 'wall-industrial', 24: 'wall-city', 25: 'wall-wafer',
   };
   Scenes.hasClimate = (i) => false;
   const deskFrom = 12, deskTo = () => CP().lastHistoryChapter;
@@ -376,7 +377,7 @@
     return [i];
   };
   Scenes.carriesOn = (i) => i > 0 && Scenes.section(i).includes(i - 1) && !CP().chapters[i - 1].isEarth;
-  Scenes.carriedFrom = 22;
+  Scenes.carriedFrom = 23;
   /// Where the carried window (Boltzmann's TeX document) was in its own chapter.
   Scenes.carriedPlace = (s) => layout(Scenes.section(Scenes.carriedFrom), s).places.latex || null;
 
@@ -615,6 +616,13 @@
         const click = (lu - clickAt) / 0.08;
         if (click > 0 && click < 1) f.rings.push([radio, 5 + 20 * click, 1 - click]);
       }
+      // A friend request: the cursor goes to Confirm and presses it (the button dims at 0.45 and the two are friends at 0.55).
+      if (current && a.case === 'friendRequest' && cursorTo) {
+        const button = pt(center.x + size[0] * scale * confirmButton.x, center.y + size[1] * scale * confirmButton.y);
+        cursorTo = mixP(cursorTo, button, smooth(lu, 0.26, 0.42));
+        const click = (lu - 0.45) / 0.08;
+        if (click > 0 && click < 1) f.rings.push([button, 5 + 20 * click, 1 - click]);
+      }
       if (current && a.case === 'datingCard' && cursorTo) {
         const rest = cursorTo;
         const hold = pt(center.x + Math.min(size[0] * 0.44, 460 * swipe(lu) * 0.6) * scale, center.y - size[1] * scale * 0.05);
@@ -719,6 +727,25 @@
         content: C('artifact', dm, lu, null), opacity: open, scale: scale * (0.94 + 0.06 * open) }));
       const onDM = pt(best.minX + w * 0.8, best.minY + h * 0.92);
       cursorTo = cursorTo ? mixP(onDM, cursorTo, smooth(lu, 0.44, 0.5)) : onDM;
+    }
+    // 1968, the Mother of all Demos: Engelbart's face is a small picture in the editor's corner (drawn there), and the
+    // cursor is his: it goes to what he points at in the editor, and clicks it.
+    // (Likewise ~1600: the cursor is Shakespeare's, teaching the spelling checker his new words.)
+    if (here && (here.case === 'nlsDemo' || here.case === 'spellcheck')) {
+      const N = here.case === 'nlsDemo' ? P.x.NLS : P.x.Spellcheck;
+      if (N && N.pointer) {
+        const r = spot(here.app, here.size);
+        const scale = Math.min(r.width / here.size[0], r.height / here.size[1], 1);
+        // (A point in the editor's content, which starts under its title bar.)
+        const onDesk = (q) => pt(r.midX + (q.x - here.size[0] / 2) * scale, r.midY + (q.y + 22 - here.size[1] / 2) * scale);
+        cursorTo = onDesk(N.pointer(lu));
+        // (In 1968 the pointer is moved with the first mouse, a block of redwood: the cursor is drawn as one.)
+        if (here.case === 'nlsDemo') f.cursorPicture = 'first-mouse';
+        for (const c of N.clicks) {
+          const click = (lu - c.t) / 0.08;
+          if (click > 0 && click < 1) f.rings.push([onDesk(c.at), 5 + 20 * click, 1 - click]);
+        }
+      }
     }
     if (here && modal.has(here.app)) {
       const a = here;
@@ -1036,12 +1063,17 @@
       P.T(shade.title, { size: 40 * scale, weight: 'regular', color: P.white(1, 0.95), nowrap: true, style: { top: 0 } }),
       div({ height: 8 * scale, flex: 'none' }),
       P.T(shade.message, { size: 21 * scale, color: P.white(1, 0.95), align: 'center', style: { top: 0, maxWidth: 300 * scale, textAlign: 'center' } }),
-      shade.button ? div({ position: 'absolute', left: '50%', bottom: H * 0.09, transform: 'translateX(-50%)', height: 44 * scale, padding: `0 ${26 * scale}px`, borderRadius: 22 * scale,
+      shade.button ? div({ marginTop: 30 * scale, flex: 'none', height: 44 * scale, padding: `0 ${26 * scale}px`, borderRadius: 22 * scale,
         background: 'rgba(120, 170, 255, 0.24)', display: 'flex', alignItems: 'center' },
         P.T(shade.button, { size: 17 * scale, color: P.white(1, 0.95), nowrap: true, style: { top: 0 } })) : null);
   };
 
-  const FakeCursor = (wait, c) => {
+  const FakeCursor = (wait, c, picture) => {
+    // (A picture for a cursor, a cut-out in img/<name>.png: the point is just off its top left corner, so what it's on isn't covered.)
+    if (picture) {
+      return div({ position: 'absolute', left: c.x + 1, top: c.y - 2, width: 44, height: 44 * (254 / 345), backgroundImage: `url("${P.asset('img/' + picture + '.png')}")`,
+        backgroundSize: '100% 100%', filter: 'drop-shadow(0 0 1px rgba(0,0,0,0.6)) drop-shadow(0 2px 4px rgba(0,0,0,0.55))' });
+    }
     if (wait) {
       return div({ position: 'absolute', left: c.x + 8 - 11, top: c.y + 10 - 11, width: 22, height: 22, borderRadius: '50%',
         background: `conic-gradient(from 90deg, ${['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'red'].map((n) => P.sys(n)).join(', ')})`,
@@ -1312,7 +1344,7 @@
     if (frame.note && frame.note.shown > 0) kids.push(NoteBanner(frame.note, stage));
     if (frame.menu * opacity > 0) tail.push(FakeMenuBar(frame.app, clock, W, sun, frame.menu * opacity));
     if (frame.wifi && frame.wifi.open > 0 && frame.menu * opacity > 0) { const n = WifiMenu.view(frame.wifi, clock, W); n.style.opacity = frame.wifi.open * opacity; tail.push(n); }
-    if (frame.cursor) kids.push(FakeCursor(frame.waitCursor, frame.cursor));
+    if (frame.cursor) kids.push(FakeCursor(frame.waitCursor, frame.cursor, frame.cursorPicture));
     if (opacity < 1) {
       for (const k of kids) if (k) k.style.opacity = (k.style.opacity === '' ? 1 : parseFloat(k.style.opacity)) * opacity;
     }

@@ -24,10 +24,10 @@ final class CosmicPrologueTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(t, last, "at \(p): \(CosmicPrologue.yearText(at: p, epochDate: Date()))")
       last = t
     }
-    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[22], epochDate: Date()), "1760")
+    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[23], epochDate: Date()), "1760")
     XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[CosmicPrologue.chapters.count - 3], epochDate: Date()), "1960")
     XCTAssertEqual(CosmicPrologue.mark(0), "Big Bang")
-    XCTAssertEqual(CosmicPrologue.mark(22), "1760")
+    XCTAssertEqual(CosmicPrologue.mark(23), "1760")
     // The first recording's date, at the last stop.
     let day = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12))!
     XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.epoch, epochDate: day), "March 9, 2026")
@@ -98,7 +98,7 @@ final class CosmicPrologueTests: XCTestCase {
   /// A selection in the history copies like one in a recording: the scene is drawn, and its text reads.
   @MainActor
   func testHistoryRendersAndItsTextReads() async throws {
-    let p = CosmicPrologue.position(chapter: 22, event: 3, lu: 0.9)
+    let p = CosmicPrologue.position(chapter: 23, event: 3, lu: 0.9)
     let image = await ClipExporter.historyImage(at: p, size: CGSize(width: 1440, height: 900), scale: 2)
     let img = try XCTUnwrap(image)
     XCTAssertEqual(img.width, 2880)
@@ -113,7 +113,7 @@ final class CosmicPrologueTests: XCTestCase {
   @MainActor
   func testPlaybackShowsTheHistorysPage() async throws {
     let model = PlaybackModel()
-    let p = CosmicPrologue.position(chapter: 22, event: 3, lu: 0.9)
+    let p = CosmicPrologue.position(chapter: 23, event: 3, lu: 0.9)
     model.setPrologue(p)
     let size = NSSize(width: 1440, height: 900)
     let host = NSHostingView(rootView: PlaybackView(model: model, close: {}))
@@ -147,7 +147,7 @@ final class CosmicPrologueTests: XCTestCase {
   @MainActor
   func testSymbolsAreDrawn() async throws {
     let page = PrologueWebPage(offscreenSize: CGSize(width: 1440, height: 900))
-    _ = await page.call("settle", [CosmicPrologue.position(chapter: 22, event: 3, lu: 0.9)])
+    _ = await page.call("settle", [CosmicPrologue.position(chapter: 23, event: 3, lu: 0.9)])
     let found = try await page.view.callAsyncJavaScript("""
       const out = [];
       for (const n of document.querySelectorAll('.sym')) {

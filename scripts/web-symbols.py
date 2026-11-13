@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lists the symbol files the web history actually uses, in web/prologue/sym-used.txt (one "name@weight.png" a line).
+"""Lists the symbol files the web history actually uses, in web/prologue/sym-used.txt (one "name@weight.svg" a line; ".png" for the few kept as pictures).
 scripts/web-deploy.sh publishes only those, not everything the app's symbol export made (web/prologue/sym: 355
 symbols in 9 weights each).
 
@@ -13,6 +13,7 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 site = os.path.join(root, 'web/prologue')
 weights = ['ultraLight', 'thin', 'light', 'regular', 'medium', 'semibold', 'bold', 'heavy', 'black']
 have = set(os.listdir(os.path.join(site, 'sym')))
+files = {os.path.splitext(n)[0]: n for n in have}  # name@weight: its file (.svg, or .png)
 
 env = dict(os.environ, WEBSHOT_EVAL=open(os.path.join(root, 'scripts/web-symbols.js')).read())
 shot = os.path.join(root, 'build/web-symbols.png')
@@ -27,9 +28,10 @@ for name in sorted(os.listdir(os.path.join(site, 'js'))):
     for m in re.finditer(r"""\bSym\(\s*'([a-z0-9.]+)'\s*(?:,\s*\{([^{}]*)\})?""", text):
         symbol, options = m.group(1), m.group(2) or ''
         w = re.search(r"\bweight:\s*([^,}]+)", options)
-        if not w: written.add(f'{symbol}@regular.png')
-        elif re.fullmatch(r"'(\w+)'", w.group(1).strip()): written.add(f"{symbol}@{w.group(1).strip()[1:-1]}.png")
-        else: written.update(f'{symbol}@{x}.png' for x in weights)
+        if not w: stems = [f'{symbol}@regular']
+        elif re.fullmatch(r"'(\w+)'", w.group(1).strip()): stems = [f"{symbol}@{w.group(1).strip()[1:-1]}"]
+        else: stems = [f'{symbol}@{x}' for x in weights]
+        written.update(files.get(x, x + '.svg') for x in stems)
 
 used = sorted((drawn | written) & have)
 missing = sorted((drawn | written) - have)

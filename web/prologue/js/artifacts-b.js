@@ -606,9 +606,11 @@
   };
 
   P.artifacts.wallet = (a, t) => {
+    // As the window opens the cards come up from its bottom edge, one after another: the front one first, then the stack.
+    const rise = (k) => { const x = smooth(t, 0.03 + 0.045 * k, 0.2 + 0.045 * k); return 1 - (1 - x) * (1 - x); };
     const photo = P.Img('lydian', { style: { width: 58, height: 58, borderRadius: '50%', position: 'relative', flex: 'none' } });
     photo.appendChild(strokeOverlay('rgba(0,0,0,0.3)', 1, '50%'));
-    const front = div({ position: 'relative', alignSelf: 'stretch', transform: `scale(${0.96 + 0.04 * smooth(t, 0, 0.2)})`, transformOrigin: '50% 0', display: 'flex', flexDirection: 'column', flex: 'none' },
+    const front = div({ position: 'relative', alignSelf: 'stretch', transform: `translateY(${440 * (1 - rise(0))}px) scale(${0.96 + 0.04 * smooth(t, 0, 0.2)})`, transformOrigin: '50% 0', display: 'flex', flexDirection: 'column', flex: 'none' },
       walletCard('Lydian stater', 'Electrum (gold and silver) · Sardis', [P.rgb(0.95, 0.82, 0.45), P.rgb(0.72, 0.55, 0.2)], true, 'wave.3.right'),
       H({ align: 'bottom', style: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 14, color: 'rgba(0,0,0,0.8)', textShadow: 'none' } },
         V({ align: 'leading', spacing: 2 },
@@ -617,16 +619,16 @@
           Tn('⅓ stater = 4.7 g, stamped with a lion', { size: 10, opacity: 0.8 })),
         Spacer(),
         photo));
-    const abs = (n, dy) => { P.style(n, { position: 'absolute', left: 0, right: 0, top: dy, height: 150 }); return n; };
+    const abs = (n, dy, k) => { P.style(n, { position: 'absolute', left: 0, right: 0, top: dy, height: 150, transform: `translateY(${(170 - dy) * (1 - rise(k))}px)` }); return n; };
     return V({ align: 'leading', spacing: 10, style: { padding: '16px 16px 0', background: '#000' } },
       H({ style: { alignSelf: 'stretch' } }, Tn('Wallet', { size: 24, weight: 'bold', color: '#fff' }), Spacer(), Sym('plus.circle.fill', { size: 22, color: 'rgba(255,255,255,0.85)' })),
       front,
       T(t > 0.5 ? 'Paid: 1 stater · about a month\'s pay' : 'Hold near a merchant in Sardis to pay', { size: 11, color: 'rgba(255,255,255,0.7)', align: 'center', style: { alignSelf: 'stretch' } }),
       Spacer(),
       div({ alignSelf: 'stretch', height: 150, position: 'relative', overflow: 'hidden', flex: 'none' },
-        abs(walletCard('Silver by weight: the shekel', 'Mesopotamia · from ~2500 BCE', [P.white(0.8), P.white(0.5)], true, 'scalemass.fill'), 0),
-        abs(walletCard('Cowrie shells', 'China, India, Africa · from ~1200 BCE', [P.rgb(0.93, 0.88, 0.78), P.rgb(0.75, 0.65, 0.5)], true, 'seal.fill'), 44),
-        abs(walletCard('Spade and knife money', 'Bronze · Zhou China · ~650 BCE', [P.rgb(0.25, 0.45, 0.4), P.rgb(0.12, 0.25, 0.22)], false, 'hammer.fill'), 88)));
+        abs(walletCard('Silver by weight: the shekel', 'Mesopotamia · from ~2500 BCE', [P.white(0.8), P.white(0.5)], true, 'scalemass.fill'), 0, 1),
+        abs(walletCard('Cowrie shells', 'China, India, Africa · from ~1200 BCE', [P.rgb(0.93, 0.88, 0.78), P.rgb(0.75, 0.65, 0.5)], true, 'seal.fill'), 44, 2),
+        abs(walletCard('Spade and knife money', 'Bronze · Zhou China · ~650 BCE', [P.rgb(0.25, 0.45, 0.4), P.rgb(0.12, 0.25, 0.22)], false, 'hammer.fill'), 88, 3)));
   };
 
   // The app's text is drawn with macOS's ordinary font smoothing (stems a touch heavier), where base.css asks for

@@ -201,33 +201,46 @@
     ],
     21: [
       [],
+      [dot("constantinople", "Constantinople")],
       [spread("mecca", 0.12, 'green', "Islam")],
       [dot("china", "Tang")],
       [],
       [route(["scandinavia", "britain", "iceland", "newfoundland"], 'cyan')],
       [],
       [route(["tahiti", "hawaii"], 'cyan'), route(["tahiti", "rapanui"], 'cyan')],
+      [dot("kyoto", "Murasaki, Heian-kyō")],
       [],
+      [dot("paris", "Saint-Denis"), dot("angkor", "Angkor Wat")],
       [spread("mongolia", 0.16, 'orange', "Mongol Empire")],
       [dot("runnymede", "Runnymede")],
       [route(["tahiti", "newzealand"], 'cyan')],
+      [dot("florence", "Dante, Florence")],
+      [dot("mexico", "Tenochtitlan")],
       [plague("europe")],
       [route(["china", "java", "india", "eastAfricaCoast"], 'yellow')],
       [spread("mexico", 0.05, 'orange', "Aztec"), spread("peru", 0.06, 'yellow', "Inca")],
+    ],
+    // Renaissance to the early modern world.
+    22: [
+      [dot("florence", "Brunelleschi, Florence")],
       [],
       [route(["spain", "caribbean"], 'yellow')],
       [plague("mexico"), plague("peru")],
       [route(["westAfrica", "brazil"], 'red'), route(["westAfrica", "caribbean"], 'red')],
+      [dot("florence", "Leonardo, Florence"), dot("rome", "Michelangelo, Rome")],
       [spread("germany", 0.05, 'orange', "Protestant Reformation")],
       [route(["spain", "brazil", "straitMagellan", "philippines", "capeGoodHope", "spain"], 'yellow')],
+      [dot("mexico", "Tenochtitlan")],
       [],
+      [dot("london", "Shakespeare, London"), dot("spain", "Cervantes, Madrid")],
       [],
+      [dot("agra", "Agra")],
       [],
       [],
       [],
     ],
     // The industrial revolution: where each thing happened.
-    22: [
+    23: [
       [dot("manchester", "Manchester")],
       [dot("glasgow", "Watt, Glasgow"), dot("philadelphia", "Philadelphia")],
       [dot("paris", "Paris")],
@@ -244,7 +257,8 @@
       [dot("graz", "Boltzmann, Graz")],
     ],
     // Flight, war and the atom.
-    23: [
+    24: [
+      [dot("paris", "Méliès, Montreuil")],
       [dot("kittyHawk", "Kitty Hawk")],
       [dot("bern", "Einstein, Bern")],
       [dot("oppau", "Haber–Bosch, Oppau")],
@@ -262,10 +276,11 @@
       [dot("baikonur", "Baikonur")],
     ],
     // The computer age.
-    24: [
+    25: [
       [dot("sonora", "Sonora"), dot("punjab", "Punjab")],
       [dot("yorktown", "Landauer, IBM Research")],
       [dot("mit", "Project MAC, MIT")],
+      [dot("sanFrancisco", "Engelbart, San Francisco")],
       [dot("capeCanaveral", "Cape Canaveral"), route(["ucla", "sri"], 'cyan')],
       [dot("cern", "CERN")],
       [dot("merka", "Merka: the last case")],
@@ -277,7 +292,7 @@
   const places = {
     berlin: [13.4, 52.52], glenlair: [-3.95, 55.0], graz: [15.44, 47.07], dublin: [-6.26, 53.35],
     downe: [0.05, 51.33], christchurch: [172.64, -43.53],
-    runnymede: [-0.56, 51.44],
+    runnymede: [-0.56, 51.44], kyoto: [135.77, 35.01], angkor: [103.87, 13.41], florence: [11.26, 43.77], agra: [78.04, 27.18], sanFrancisco: [-122.42, 37.78],
     yorktown: [-73.8, 41.27], mit: [-71.09, 42.36],
     redmond: [-122.1, 47.7], roslin: [-3.2, 55.9],
     eastAfrica: [36, 0], southAfrica: [25, -30], morocco: [-7, 32], levant: [35, 32], france: [2, 46],

@@ -830,8 +830,7 @@
           t > 0.86 ? comment('Everyone already living there', 'nobody asked us', smooth(t, 0.86, 0.92)) : null)), Divider()] : null,
       t > 0.2 ? [item('BB', P.rgb(0.2, 0.5, 0.4), [bold('Barings Bank'), ' paid ', bold('Napoleon Bonaparte')], 'financing 🤝 (yes, a London bank, mid-war)', null, '1803', smooth(t, 0.2, 0.28)), Divider()] : null,
       t > 0.04 ? [item('NB', P.rgb(0.75, 0.25, 0.2), [bold('Napoleon Bonaparte'), ' charged ', bold('Spain')], 'Louisiana back pls 🙏', null, '1800', smooth(t, 0.04, 0.12)), Divider()] : null,
-      Spacer(),
-      T('828,000 square miles · about 3 cents an acre · the United States doubles overnight', { size: 9, color: faint, align: 'center', opacity: smooth(t, 0.88, 0.96), style: { padding: 8 } }));
+      Spacer());
   };
 
   // ---- PlagueMini

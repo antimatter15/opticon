@@ -67,9 +67,9 @@
   };
   const root = (style, ...kids) => V({ spacing: 0, align: 'leading', style: Object.assign({ alignItems: 'stretch', overflow: 'hidden' }, style) }, ...kids);
 
-  // ---- SealSignDoc
+  // ---- DocuSealDoc
   const sealYellow = P.rgb(1, 0.8, 0.1);
-  P.artifacts.sealSign = (a, t) => {
+  P.artifacts.docuSeal = (a, t) => {
     const sealed = t > 0.5;
     const party = (name, status, symbol, color) => H({ align: 'top', spacing: 6 },
       Sym(symbol, { size: 12, color }),
@@ -82,7 +82,7 @@
     const green = P.sys('green'), red = P.sys('red');
     return root({},
       H({ style: { padding: '0 12px', height: 34, background: sealYellow, flex: 'none' } },
-        T('SealSign', { size: 13, weight: 'heavy', color: black }),
+        T('DocuSeal', { size: 13, weight: 'heavy', color: black }),
         T(sealed ? 'Completed: Magna Carta.pdf' : 'Please review and seal: Magna Carta.pdf', { size: 11, color: 'rgba(0,0,0,0.8)' }),
         Spacer(),
         Pill(T(sealed ? 'DONE' : 'FINISH', { size: 10, weight: 'heavy', color: sealed ? white : 'rgba(0,0,0,0.4)' }), 12, 22, { borderRadius: 3, background: sealed ? P.rgb(0.15, 0.4, 0.85) : 'rgba(0,0,0,0.1)' })),

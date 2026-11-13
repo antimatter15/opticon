@@ -436,5 +436,59 @@
   "author": "Generated with OpenAI image generation (Codex) for Opticon",
   "license": "Generated",
   "url": "https://openai.com"
+ },
+ "hagia-sophia": {
+  "title": "File:Gaspare Fossati - Louis Haghe - Vue générale de la grande nef, en regardant l'occident (Hagia Sophia - Ayasofya Mosque nave).jpg",
+  "author": "Gaspare Fossati (artist), Louis Haghe (lithographer), Adam Cuerden (restoration)",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Gaspare_Fossati_-_Louis_Haghe_-_Vue_g%C3%A9n%C3%A9rale_de_la_grande_nef,_en_regardant_l%27occident_(Hagia_Sophia_-_Ayasofya_Mosque_nave).jpg"
+ },
+ "florence-dome": {
+  "title": "File:Florence, Italy, Brunelleschi's Dome of Florence Cathedral.jpg",
+  "author": "Vyacheslav Argenberg",
+  "license": "CC BY 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:Florence,_Italy,_Brunelleschi%27s_Dome_of_Florence_Cathedral.jpg"
+ },
+ "creation-adam": {
+  "title": "File:Michelangelo - Creation of Adam (cropped).jpg",
+  "author": "Michelangelo",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Michelangelo_-_Creation_of_Adam_(cropped).jpg"
+ },
+ "tenochtitlan": {
+  "title": "File:Map of Tenochtitlan and Gulf of Mexico, 1524.jpg",
+  "author": "Hernán Cortés (attributed; printed in Nuremberg, 1524)",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Map_of_Tenochtitlan_and_Gulf_of_Mexico,_1524.jpg"
+ },
+ "melies-moon": {
+  "title": "File:Le Voyage dans la Lune (1902).webm (30 frames)",
+  "author": "Georges Méliès",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Le_Voyage_dans_la_Lune_(1902).webm"
+ },
+ "engelbart": {
+  "title": "Douglas Engelbart during the 9 December 1968 demonstration (photograph of the recording, supplied by the project's owner; cropped)",
+  "author": "SRI International (the 1968 recording)",
+  "license": "Not stated",
+  "url": ""
+ },
+ "engelbart-frames": {
+  "title": "Douglas Engelbart in the 9 December 1968 demonstration: eight frames of the recording, reel 1, about three minutes in (cropped)",
+  "author": "SRI International (the 1968 recording)",
+  "license": "Not stated",
+  "url": "https://archive.org/details/XD300-23_68HighlightsAResearchCntAugHumanIntellect"
+ },
+ "first-mouse": {
+  "title": "The first computer mouse: Engelbart's prototype, built by Bill English at SRI in 1964 (photograph supplied by the project's owner; cut out from its background)",
+  "author": "Not stated",
+  "license": "Not stated",
+  "url": ""
+ },
+ "wall-renaissance": {
+  "title": "File:The Ideal City of Urbino.jpg",
+  "author": "Unknown painter, central Italy, c. 1480–1490; photograph by Julian Lupyan",
+  "license": "CC0",
+  "url": "https://commons.wikimedia.org/wiki/File:The_Ideal_City_of_Urbino.jpg"
  }
 }

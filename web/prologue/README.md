@@ -17,7 +17,7 @@ desktop, in plain HTML, CSS and JavaScript. This folder is the one implementatio
   `scripts/build.sh` copies this folder into the app (Contents/Resources/PrologueWeb) with only the symbols in
   `sym-used.txt`: run `scripts/web-symbols.py` after changing which symbols are drawn.
 
-A new SF Symbol: `swift scripts/web-symbol-export.swift <name>` (its pictures, in `sym/`, and its size, in
+A new SF Symbol: `swift scripts/web-symbol-export.swift <name>` (its drawings, in `sym/`, and its size, in
 `data/symbols.js`), then `scripts/web-symbols.py`, then `git add -f` its files named in `sym-used.txt` (the rest
 of `sym/` is ignored).
 
@@ -35,7 +35,7 @@ Open `index.html` in Safari (WebKit is the target: it is what the app shows it w
 | `js/load.js` | Loads the files below in order. |
 | `data/prologue-data.js` | The history itself: chapters, events, what every window says. First exported from the app's Swift; now edited here. |
 | `data/symbols.js`, `data/lineheights.js`, `data/land.js` | Measurements and shapes exported once from the app and the system (symbol sizes, SwiftUI's line heights, coastlines). |
-| `sym/` | Every SF Symbol the app names, as a mask per weight (generated). |
+| `sym/` | Every SF Symbol the app names, as an SVG per weight, used as a mask (generated). |
 | `img/` | Link to `Resources/Prologue` (the pictures). |
 | `js/core.js` | `CosmicPrologue` (the model: where a position is, clocks, text) and `CosmicHistory`'s functions |
 | `js/scenes.js` | `Scenes` (what's on the desk at a moment), `CosmicScene`, `SceneLayer`, `DesktopWindow`, menu bar, cursor |
@@ -43,6 +43,7 @@ Open `index.html` in Safari (WebKit is the target: it is what the app shows it w
 | `js/diorama.js` | The globe (`CosmicDiorama.swift`) |
 | `js/setup.js` | The Setup Assistant (`CosmicSetup.swift`) |
 | `js/artifacts-{a,b,c}.js` | The app windows in `CosmicArtifacts.swift` |
+| `js/artifacts-d.js` | Windows written here first (never Swift): Cinématok (1902), the Mother of all Demos (1968) |
 | `js/parody-{1,3,4}.js`, `js/windows.js` | The app windows in `CosmicParodyApps*.swift` and `CosmicWindows.swift` |
 | `js/timeline.js` | The timeline, the search bar, the welcome card, playing and scrubbing |
 

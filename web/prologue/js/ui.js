@@ -191,7 +191,7 @@
     const w = Object.keys(weights).find((k) => weights[k] === P.weight(o.weight) && k !== 'ultraLight') || 'regular';
     const m = (P.symbols[name] || {})[w];
     if (!m) { window.__errors.push('no symbol ' + name); return P.el('div', { style: { width: size, height: size, outline: '1px solid red' }, title: name }); }
-    const url = P.asset(`sym/${name}@${w}.png`);
+    const url = P.asset(`sym/${name}@${w}.${m[2] || 'svg'}`);  // (a drawing, or a picture where symbols.js says so)
     return P.el('div', { class: 'sym', 'data-sym': name, style: Object.assign({
       width: (m[0] * size) / 100, height: (m[1] * size) / 100, flex: 'none', backgroundColor: o.color || 'currentColor',
       webkitMaskImage: `url("${url}")`, maskImage: `url("${url}")`, webkitMaskSize: '100% 100%', maskSize: '100% 100%', webkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
