@@ -503,6 +503,8 @@ private enum WinContent {
   case gadget(Int, Int, Double)
   /// A dialog of the early universe, and how far through its event.
   case dialog(EarlyDialog, Double)
+  /// The Setup Assistant: chapter, event, how far through it.
+  case setup(Int, Int, Double)
 }
 
 enum ChartKind { case population, mammals, elements, climate, compute }
@@ -562,6 +564,10 @@ private struct SceneFrame {
   var gradientAlpha = 1.0
   /// A desktop picture for the era (in Resources/Prologue).
   var wallpaper: String?
+  /// The desktop picture before this one, and how far it has given way (0…1): for a chapter that
+  /// carries on the desk of the one before, where only the picture changes.
+  var wallpaperBefore: String?
+  var wallpaperMix = 1.0
   /// Windows of the app in use: drawn above everything else on the desk, the globe included.
   var front: Set<String> = []
   var emblem: String?
@@ -672,6 +678,36 @@ private enum Scenes {
   }
 
   static func scene(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
+    var f = backdrop(i, u, p, s)
+    if SetupAssistant.chapters.contains(i) { setup(&f, i, u, p, s) }
+    return f
+  }
+
+  /// From the first instant until there's an Earth, the screen is a Setup Assistant: one window in
+  /// the middle, a page per event, over what the universe looked like then (the glow, the fog, the
+  /// dark, the stars). The pointer clicks through it.
+  static func setup(_ f: inout SceneFrame, _ i: Int, _ u: Double, _ p: Double, _ s: Stage) {
+    f.windows = []
+    f.rings = []
+    f.note = nil
+    f.waitCursor = false
+    f.app = "Setup Assistant"
+    let (k, lu) = CosmicPrologue.event(in: i, at: p)
+    let size = SetupAssistant.size
+    let scale = min(1, (s.area.width - 20) / size.width, s.area.height / size.height)
+    let first = i == SetupAssistant.chapters.lowerBound, last = i == SetupAssistant.chapters.upperBound
+    let open = (first ? smooth(u, 0, 0.04) : 1) * (last ? 1 - smooth(u, 0.975, 1) : 1)
+    let c = CGPoint(x: s.area.midX, y: s.area.midY)
+    f.windows.append(Win(id: "setup", title: "Setup Assistant", center: c, size: size, content: .setup(i, k, lu),
+                         opacity: open, scale: scale * (0.96 + 0.04 * open), topmost: true, bare: true))
+    let (page, t) = SetupAssistant.at(i, k, lu)
+    let at = SetupAssistant.cursor(page, t)
+    f.cursor = CGPoint(x: c.x + (at.x - size.width / 2) * scale, y: c.y + (at.y - size.height / 2) * scale)
+  }
+
+  /// What's behind the windows in chapter `i` (and, in the chapters that aren't the Setup Assistant's,
+  /// the windows too).
+  static func backdrop(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
     switch CosmicPrologue.chapters[i].scene {
     case .bigBang: return bigBang(u, s)
     case .firstSecond: return firstSecond(u, s)
@@ -739,6 +775,12 @@ private enum Scenes {
     f.emblem = chapter.symbol
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
     f.wallpaper = Self.wallpapers[i]
+    if Self.carriesOn(i) {
+      // The same desk as the chapter before: its windows stay as they are, and only the picture changes.
+      let u = (p - CosmicPrologue.starts[i]) / CosmicPrologue.chapters[i].length
+      f.wallpaperBefore = Self.wallpapers[i - 1]
+      f.wallpaperMix = smooth(u, 0, min(0.15, 1.6 / CosmicPrologue.chapters[i].length))
+    }
     if i > 0, CosmicPrologue.chapters[i - 1].isEarth {
       // Straight on from the Earth and Moon (no crossfade): space gives way to this chapter's backdrop.
       let u = (p - CosmicPrologue.starts[i]) / CosmicPrologue.chapters[i].length
@@ -783,13 +825,18 @@ private enum Scenes {
 
   /// Chapters that share one desktop: their windows carry on from one to the next and close
   /// together at the end. (The Earth and Moon runs straight into Microbial Earth.)
-  static func section(_ i: Int) -> [Int] { i == 10 || i == 11 ? [10, 11] : [i] }
+  /// And from the Boring Billion on, all of history is one desk: windows stay open across chapter
+  /// boundaries (closing only as they go stale, like any other), and just the picture behind changes.
+  static let oneDesk = 12...CosmicPrologue.lastHistoryChapter
+  static func section(_ i: Int) -> [Int] { i == 10 || i == 11 ? [10, 11] : oneDesk.contains(i) ? Array(oneDesk) : [i] }
+  /// Whether chapter `i` keeps the desk of the one before it (so nothing fades out and back in between them).
+  static func carriesOn(_ i: Int) -> Bool { i > 0 && section(i).contains(i - 1) && !CosmicPrologue.chapters[i - 1].isEarth }
 
   /// The chapter whose TeX window (Boltzmann's) stays open into the next one.
   static let carriedFrom = 22
   /// Where that window was in its own chapter (laying that chapter out first, if it hasn't been).
   static func carriedPlace(_ s: Stage) -> CGRect? {
-    let key = "\([carriedFrom])-\(Int(s.size.width))x\(Int(s.size.height))"
+    let key = "\(section(carriedFrom))-\(Int(s.size.width))x\(Int(s.size.height))"
     placeLock.lock()
     var place = placeCache[key]?["latex"]
     let known = placeCache[key] != nil
@@ -844,7 +891,7 @@ private enum Scenes {
     let carried = i == Self.carriedFrom + 1 ? Self.carriedPlace(s) : nil
     func happened(_ u: Use) -> Bool { u.chapter < i || (u.chapter == i && u.event <= k) }
     let early = chapters == [10, 11]
-    let modal: Set<String> = ["trash"]  // dramatic one-offs: centered over everything, then gone
+    let modal: Set<String> = ["trash", "gatekeeper"]  // dramatic one-offs: centered over everything, then gone
     let journeys = uses.filter { $0.artifact.app == "maps" }
     let stripHeight: CGFloat = journeys.isEmpty ? 0 : min(200, wr.height * 0.32)
     let area = CGRect(x: wr.minX, y: wr.minY, width: wr.width, height: wr.height - stripHeight)
@@ -1066,7 +1113,26 @@ private enum Scenes {
       let open = smooth(lu, 0, 0.08) * (1 - smooth(lu, 0.9, 1))
       f.windows.append(Win(id: "modal-\(i)-\(k)", title: a.title, center: CGPoint(x: r.midX, y: r.midY), size: a.size,
                            content: .artifact(a, lu, nil), opacity: open, scale: scale * (0.94 + 0.06 * open), topmost: true))
-      cursorTo = CGPoint(x: r.midX + a.size.width * scale * 0.15, y: r.midY + a.size.height * scale * 0.1)
+      // (On the dialog's main button; Gatekeeper's "Open Anyway" is in the middle, lower down.)
+      cursorTo = a.app == "gatekeeper" ? CGPoint(x: r.midX + 30 * scale, y: r.midY + a.size.height * scale * 0.24)
+        : CGPoint(x: r.midX + a.size.width * scale * 0.15, y: r.midY + a.size.height * scale * 0.1)
+    }
+    // The Black Death's warning breeds more popups: windows of their own, opening one after another
+    // all over the desk and on top of everything, faster than they could be closed.
+    if case .plaguePopup? = Artifacts.table[i]?[k] {
+      let count = PlagueMini.all.count
+      for n in 0..<count {
+        let at = 0.2 + 0.6 * Double(n) / Double(count)
+        guard lu > at else { break }
+        let mini = Artifact.plagueMini(n)
+        // Scattered about the warning itself, overlapping it and each other.
+        let main = f.windows.first { $0.id == "app-scareware" }
+        let middle = main?.center ?? CGPoint(x: area.midX, y: area.midY), spread = main?.size ?? CGSize(width: 520, height: 236)
+        let fx = Double((n * 53 + 17) % 100) / 100 - 0.5, fy = Double((n * 71 + 29) % 100) / 100 - 0.5
+        let open = smooth(lu, at, at + 0.03) * (1 - smooth(lu, 0.95, 1))
+        f.windows.append(Win(id: "plague-\(n)", title: mini.title, center: CGPoint(x: middle.x + spread.width * 0.9 * fx, y: max(area.minY + 44, middle.y + (spread.height + 120) * 0.9 * fy)), size: mini.size,
+                             content: .artifact(mini, lu, nil), opacity: open, scale: 0.85 + 0.15 * open, topmost: true))
+      }
     }
     // The cursor goes over to the app being used.
     if let to = cursorTo, closing == 0 {
@@ -1094,8 +1160,17 @@ private enum Scenes {
                       width: mix(Double(big.width), Double(small.width), shrink), height: mix(Double(big.height), Double(small.height), shrink))
     f.windows.append(Win(id: "map", title: u < 0.4 ? "Proto-Earth" : "Earth", center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size,
                          content: .earthBirth(u)))
-    if shrink >= 1 || k >= 2 { addArtifact(&f, i, k, lu, s) } else if let n = Artifacts.notifications[i]?[k] {
-      f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.6, 0.8)))
+    // The insurance claim for the impact is filed once Theia has struck (well into the second event),
+    // over the big window; it stays where it is when that shrinks into the globe.
+    let claim = 0.6
+    if shrink >= 1 || k >= 2 {
+      addArtifact(&f, i, k, lu, s)
+    } else if k == 1, lu >= claim {
+      addArtifact(&f, i, k, (lu - claim) / (1 - claim), s)
+      f.note = nil
+    }
+    if k < 2, let n = Artifacts.notifications[i]?[k] {
+      f.note = Note(title: n.0, body: n.2, symbol: n.1, shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.45, 0.6)))
     }
     return f
   }
@@ -1565,7 +1640,8 @@ struct CosmicScene: View {
           // (Shorter than a chapter's first event, which mustn't be lost under the last chapter.)
           let fade = min(0.15, 1.6 / CosmicPrologue.chapters[i].length)
           // (Not from the Earth and Moon: its globe carries straight on into the next chapter.)
-          if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap, !CosmicPrologue.chapters[i - 1].isEarth {
+          // (Nor between chapters that share a desk: there the picture alone changes, in the scene itself.)
+          if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap, !CosmicPrologue.chapters[i - 1].isEarth, !Scenes.carriesOn(i) {
             SceneLayer(frame: Scenes.frame(i - 1, 1, CosmicPrologue.starts[i] - 0.001, stage), stage: stage, clock: clock, sun: sun)
               .opacity(1 - u / fade)
           }
@@ -1617,11 +1693,16 @@ private struct SceneLayer: View {
       if let g = frame.gradient {
         LinearGradient(colors: g, startPoint: .topLeading, endPoint: .bottomTrailing).opacity(frame.gradientAlpha)
       }
+      if let name = frame.wallpaperBefore, frame.wallpaperMix < 1, let img = ProloguePhotos.image(name) {
+        Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+          .frame(width: stage.size.width, height: stage.size.height).clipped()
+          .overlay(Color.black.opacity(0.18))
+      }
       if let name = frame.wallpaper, let img = ProloguePhotos.image(name) {
         Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
           .frame(width: stage.size.width, height: stage.size.height).clipped()
           .overlay(Color.black.opacity(0.18))  // so windows and text stand out
-          .opacity(frame.gradientAlpha)
+          .opacity(frame.gradientAlpha * frame.wallpaperMix)
       }
       if let e = frame.emblem, frame.wallpaper == nil {
         Image(systemName: e).font(.system(size: 300)).foregroundStyle(.white.opacity(0.05))
@@ -1944,6 +2025,8 @@ private struct WindowContentView: View {
       DioramaGadget(chapter: chapter, event: event, lu: lu)
     case let .dialog(d, t):
       EarlyDialogView(dialog: d, t: t)
+    case let .setup(chapter, event, lu):
+      SetupAssistantView(chapter: chapter, event: event, lu: lu)
     case .notes(let chapter, let event, _):
       NotesContent(chapter: chapter, current: event)
     case .monitor(let p):

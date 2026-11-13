@@ -156,6 +156,10 @@ final class CosmicPrologueTests: XCTestCase {
           for key in XtinctionApp.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .flatPack: XCTAssertNotNil(ProloguePhotos.image("stonhenj"))   // generated for the app, too
         case .revolutionShows: for key in RevolutionShows.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
+        case .toolCatalog: for key in ToolCatalog.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
+        case .creatureDex: for key in CreatureDex.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
+        case .newtonLecture: for key in NewtonLecture.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
+        case .dexTransfer: for key in DexTransfer.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .call(_, let people, _):
           for (key, _) in people where key != "camera-off" { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         default: break
@@ -174,9 +178,9 @@ final class CosmicPrologueTests: XCTestCase {
       XCTAssertNotNil(hits.first?.when, q)
     }
     XCTAssertTrue(CosmicPrologue.search("zzqxnotathing").isEmpty)
-    // What's written in the windows drawn by hand, and in the early universe's dialogs and start-up screen.
+    // What's written in the windows drawn by hand, and in the Setup Assistant and start-up screen.
     for q in ["Ugarit", "Gigantopithecus", "smallpox", "Themistocles", "Xiongnu", "Biblia Latina", "Tennis Court Oath",
-              "Privacy & Heresy", "hand stencil", "Screenshot saved", "Gaia-Enceladus", "Entropy Star", "Good dog"] {
+              "Privacy & Heresy", "Quickly Set Up Universe", "137.035", "Gaia-Enceladus", "Giant Impact Mutual", "unidentified developer", "Entropy Star", "Good dog"] {
       XCTAssertFalse(CosmicPrologue.search(q).isEmpty, q)
     }
   }

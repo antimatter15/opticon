@@ -496,6 +496,123 @@ struct PullRequest: View {
 /// a change of driver, and a rating to give.
 struct TripReceipt: View {
   let t: Double
+  /// When the trip ends and the receipt arrives.
+  private static let arrives = 0.55
+
+  var body: some View {
+    ZStack {
+      if t < Self.arrives + 0.06 { TripMap(u: min(1, t / Self.arrives)) }
+      if t >= Self.arrives { TripReceiptPage(t: (t - Self.arrives) / (1 - Self.arrives)).opacity(smooth(t, Self.arrives, Self.arrives + 0.06)) }
+    }
+  }
+}
+
+/// The trip while it's under way, as the ride app shows it: the route on a map of the world (drawn
+/// from Seville westward all the way round to Seville), the ship on it, and the driver's card below.
+private struct TripMap: View {
+  let u: Double
+  /// The route, as (longitude, latitude), with longitude unwrapped so it only ever decreases: it starts
+  /// at Seville on the map's right edge and ends at Seville on its left.
+  private static let route: [(Double, Double)] = [(354, 37), (344, 28), (330, 5), (317, -23), (302, -36), (291, -53), (280, -45), (250, -18), (200, 5), (145, 13),
+                                                  (124, 10), (127, -1), (124, -10), (90, -32), (40, -40), (18, -36), (5, -15), (-22, 12), (-28, 36), (-6, 37)]
+  private static let stops: [(Int, String)] = [(5, "Strait"), (10, "Mactan"), (15, "Cape")]
+  private static let west = -32.0, east = 360.0, south = -60.0, north = 72.0
+  /// The legs of the trip, for the list under the map: where, and how far along the route (0…1) it's reached.
+  private static let legs: [(String, String, Double)] = [("Seville", "10 Aug 1519", 0), ("Strait at the end of South America", "Nov 1520", 0.265),
+                                                         ("Pacific: 99 days without fresh food", "1520–21", 0.45), ("Mactan, Philippines", "27 Apr 1521", 0.53),
+                                                         ("Spice Islands: cloves loaded", "Nov 1521", 0.58), ("Cape of Good Hope", "May 1522", 0.79), ("Seville", "6 Sep 1522", 1)]
+
+  var body: some View {
+    let ships = u < 0.22 ? 5 : u < 0.3 ? 4 : u < 0.62 ? 3 : u < 0.68 ? 2 : 1
+    let elcano = u > 0.56
+    VStack(spacing: 0) {
+      HStack {
+        Text("Mageller").font(.system(size: 15, weight: .heavy)).foregroundStyle(.white)
+        Spacer()
+        Text(u < 1 ? "Trip in progress" : "Arrived").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
+      }
+      .padding(.horizontal, 14).frame(height: 36).background(Color.black)
+      Canvas { c, size in
+        func at(_ p: (Double, Double)) -> CGPoint {
+          CGPoint(x: size.width * (p.0 - Self.west) / (Self.east - Self.west), y: size.height * (Self.north - p.1) / (Self.north - Self.south))
+        }
+        c.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.68, green: 0.84, blue: 0.95)))
+        for shift in [0.0, 360.0] {
+          for polygon in WorldLand.polygons {
+            var path = Path()
+            for (k, p) in polygon.points.enumerated() {
+              let q = at((p.0 + shift, p.1))
+              if k == 0 { path.move(to: q) } else { path.addLine(to: q) }
+            }
+            path.closeSubpath()
+            c.fill(path, with: .color(Color(red: 0.93, green: 0.92, blue: 0.88)))
+          }
+        }
+        // The route: sailed so far in black, the rest dashed.
+        let points = Self.route.map(at)
+        let along = u * Double(points.count - 1), k = min(Int(along), points.count - 2), r = along - Double(k)
+        let ship = CGPoint(x: points[k].x + (points[k + 1].x - points[k].x) * r, y: points[k].y + (points[k + 1].y - points[k].y) * r)
+        var rest = Path(); rest.move(to: ship); for p in points[(k + 1)...] { rest.addLine(to: p) }
+        c.stroke(rest, with: .color(Color(white: 0.45)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+        var done = Path(); done.move(to: points[0]); for p in points[...k].dropFirst() { done.addLine(to: p) }; done.addLine(to: ship)
+        c.stroke(done, with: .color(.black), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+        for (index, name) in Self.stops {
+          let p = points[index]
+          c.fill(Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)), with: .color(.black))
+          c.draw(Text(name).font(.system(size: 8.5, weight: .semibold)).foregroundColor(.black), at: CGPoint(x: p.x, y: p.y - 9))
+        }
+        let end = points[points.count - 1]
+        c.fill(Path(CGRect(x: end.x - 3.5, y: end.y - 3.5, width: 7, height: 7)), with: .color(.black))
+        c.draw(Text("Seville").font(.system(size: 8.5, weight: .semibold)).foregroundColor(.black), at: CGPoint(x: end.x + 4, y: end.y - 10))
+        c.fill(Path(ellipseIn: CGRect(x: points[0].x - 3, y: points[0].y - 3, width: 6, height: 6)), with: .color(.black))
+        c.draw(Text("Seville").font(.system(size: 8.5, weight: .semibold)).foregroundColor(.black), at: CGPoint(x: points[0].x - 14, y: points[0].y - 10))
+        c.fill(Path(ellipseIn: CGRect(x: ship.x - 9, y: ship.y - 9, width: 18, height: 18)), with: .color(.black))
+        c.draw(Text(Image(systemName: "sailboat.fill")).font(.system(size: 9)).foregroundColor(.white), at: ship)
+      }
+      // (A degree across is as long as a degree up, so the continents keep their shapes.)
+      .aspectRatio((Self.east - Self.west) / (Self.north - Self.south), contentMode: .fit)
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          VStack(alignment: .leading, spacing: 1) {
+            Text(u < 0.26 ? "Heading to the Spice Islands" : u < 0.5 ? "Crossing the Pacific: 99 days without fresh food" : u < 0.56 ? "Stop added: Mactan" : "Heading home, the long way")
+              .font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
+            Text("Day \(Int(1082 * u)) · arriving: unknown · ships left: \(ships) of 5").font(.system(size: 10)).monospacedDigit().foregroundStyle(Color(white: 0.4))
+          }
+          Spacer()
+        }
+        Divider()
+        HStack(spacing: 9) {
+          Circle().fill(Color(white: 0.85)).frame(width: 34, height: 34).overlay(Image(systemName: "person.fill").foregroundStyle(Color(white: 0.5)))
+          VStack(alignment: .leading, spacing: 1) {
+            Text(elcano ? "Juan Sebastián Elcano" : "Ferdinand Magellan").font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+            Text(elcano ? "Your driver has changed · Victoria, carrack" : "★ 4.1 · Trinidad, carrack · 5 ships, about 270 crew").font(.system(size: 10)).foregroundStyle(elcano ? Color(red: 0.75, green: 0.2, blue: 0.1) : Color(white: 0.4))
+          }
+          Spacer()
+          Text("Share trip").font(.system(size: 10, weight: .semibold)).foregroundStyle(.black).padding(.horizontal, 10).frame(height: 22).background(Capsule().fill(Color(white: 0.92)))
+        }
+        Divider()
+        VStack(alignment: .leading, spacing: 5) {
+          ForEach(Array(Self.legs.enumerated()), id: \.offset) { _, leg in
+            let reached = u >= leg.2
+            HStack(spacing: 8) {
+              Image(systemName: reached ? "checkmark.circle.fill" : "circle").font(.system(size: 10)).foregroundStyle(reached ? Color.black : Color(white: 0.7)).frame(width: 12)
+              Text(leg.0).font(.system(size: 11, weight: reached ? .medium : .regular)).foregroundStyle(reached ? Color.black : Color(white: 0.55))
+              Spacer()
+              Text(reached ? leg.1 : "—").font(.system(size: 10)).foregroundStyle(Color(white: 0.45))
+            }
+          }
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(12).frame(maxHeight: .infinity, alignment: .top).background(Color.white)
+    }
+    .background(Color.white)
+  }
+}
+
+/// The receipt, once the trip is over.
+private struct TripReceiptPage: View {
+  let t: Double
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {

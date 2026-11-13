@@ -282,3 +282,165 @@ struct EntropyDoc: View {
     }
   }
 }
+
+/// The giant impact as an insurance claim: proto-Earth files for a collision with a Mars-sized
+/// object. The other party was destroyed, the damage is total, and the settlement is one Moon.
+struct MoonClaim: View {
+  let t: Double
+
+  static let insurer = "Giant Impact Mutual", tagline = "Planetary cover since 4.6 billion years ago"
+  static let fields: [(String, String)] = [
+    ("Policyholder", "Proto-Earth (rocky planet, still under construction)"),
+    ("Date of loss", "About 4.5 billion years ago, 60 to 100 million years into the policy"),
+    ("Type of loss", "Collision with a Mars-sized object"),
+    ("Other party", "Theia. About a tenth of the policyholder's mass. Destroyed; no forwarding address"),
+    ("What happened", "It had been sharing my orbit. It hit at an angle, at about 9 km a second."),
+    ("Witnesses", "None. Police report: none (no police)"),
+  ]
+  static let damage: [(String, String)] = [
+    ("Surface", "Total loss. Melted to a magma ocean"),
+    ("Mantle", "Part of it is now in orbit, as a ring of debris"),
+    ("Core", "Larger: the other party's iron sank into it"),
+    ("Length of day", "Now about 5 hours"),
+  ]
+  static let settlement = "1 Moon"
+  static let terms = "Assembled from the debris and delivered into orbit a few Earth radii away. Includes tides and a steadier tilt. It will drift off at 3.8 cm a year; this is not covered."
+  static let stamp = "TOTAL LOSS"
+  static let searchText: [String] = [insurer, tagline, "Claim #1", "Damage assessed", "Settlement", settlement, terms, stamp]
+    + (fields + damage).map { "\($0.0): \($0.1)" }
+
+  private static let navy = Color(red: 0.07, green: 0.2, blue: 0.42)
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 8) {
+        Image(systemName: "shield.lefthalf.filled").font(.system(size: 20)).foregroundStyle(.white)
+        VStack(alignment: .leading, spacing: 0) {
+          Text(Self.insurer).font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
+          Text(Self.tagline).font(.system(size: 9.5)).foregroundStyle(.white.opacity(0.75))
+        }
+        Spacer()
+        Text("Claim #1").font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(.white)
+      }
+      .padding(.horizontal, 14).frame(height: 44)
+      .background(Self.navy)
+      VStack(alignment: .leading, spacing: 5) {
+        ForEach(Self.fields.indices, id: \.self) { k in
+          row(Self.fields[k]).opacity(smooth(t, 0.03 + 0.06 * Double(k), 0.08 + 0.06 * Double(k)))
+        }
+        Text("Damage assessed").font(.system(size: 11, weight: .bold)).foregroundStyle(Self.navy).padding(.top, 5)
+          .opacity(smooth(t, 0.4, 0.45))
+        ForEach(Self.damage.indices, id: \.self) { k in
+          row(Self.damage[k]).opacity(smooth(t, 0.43 + 0.05 * Double(k), 0.48 + 0.05 * Double(k)))
+        }
+        HStack(alignment: .top, spacing: 12) {
+          ZStack {
+            Circle().fill(RadialGradient(colors: [Color(white: 0.95), Color(white: 0.6)], center: UnitPoint(x: 0.35, y: 0.3), startRadius: 1, endRadius: 30))
+            Circle().fill(Color(white: 0.5).opacity(0.5)).frame(width: 9, height: 9).offset(x: -6, y: -5)
+            Circle().fill(Color(white: 0.5).opacity(0.5)).frame(width: 6, height: 6).offset(x: 8, y: 6)
+            Circle().fill(Color(white: 0.5).opacity(0.4)).frame(width: 5, height: 5).offset(x: 3, y: -11)
+          }
+          .frame(width: 42, height: 42)
+          VStack(alignment: .leading, spacing: 2) {
+            (Text("Settlement: ").font(.system(size: 12, weight: .bold)) + Text(Self.settlement).font(.system(size: 12, weight: .bold)).foregroundColor(Color(red: 0.1, green: 0.5, blue: 0.2)))
+            Text(Self.terms).font(.system(size: 10.5)).foregroundStyle(Color(white: 0.3)).fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .padding(9)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color(red: 0.93, green: 0.96, blue: 0.93)))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(red: 0.1, green: 0.5, blue: 0.2).opacity(0.5)))
+        .padding(.top, 7)
+        .opacity(smooth(t, 0.72, 0.8))
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 8)
+    }
+    .foregroundStyle(Color(white: 0.12))
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color.white)
+    .overlay(alignment: .topTrailing) {
+      // The adjuster's stamp.
+      let on = smooth(t, 0.62, 0.68)
+      Text(Self.stamp).font(.system(size: 21, weight: .heavy, design: .monospaced)).foregroundStyle(Color(red: 0.8, green: 0.1, blue: 0.1).opacity(0.8))
+        .padding(.horizontal, 9).padding(.vertical, 3)
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(red: 0.8, green: 0.1, blue: 0.1).opacity(0.8), lineWidth: 3))
+        .rotationEffect(.degrees(-12))
+        .scaleEffect(1 + 0.6 * (1 - on))
+        .opacity(on)
+        .padding(.top, 214).padding(.trailing, 20)
+    }
+  }
+
+  private func row(_ f: (String, String)) -> some View {
+    HStack(alignment: .top, spacing: 0) {
+      Text(f.0).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color(white: 0.42)).frame(width: 98, alignment: .leading)
+      Text(f.1).font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+/// Life begins as a Mac's warning about an app from nobody knows where: it can't be checked, and it's
+/// opened anyway. Then it starts copying itself.
+struct Gatekeeper: View {
+  let t: Double
+
+  static let title = "“Life” can’t be opened because it is from an unidentified developer."
+  static let message = "Nobody knows who made it, or how. Leading theories: RNA that copies itself; hot springs on the sea floor. The universe cannot check it for anything."
+  static let source = "“Earth” made this file from water, rock and energy, some time before 4.2 billion years ago."
+  static let buttons = ["Open Anyway", "Move to Trash", "Cancel"]
+  static let opening = "Opening “Life”…"
+  static let searchText: [String] = [title, message, source, opening, "It is copying itself."] + buttons
+
+  /// When "Open Anyway" is clicked.
+  static let clicked = 0.62
+
+  var body: some View {
+    let open = t >= Self.clicked
+    VStack(spacing: 9) {
+      ZStack(alignment: .bottomTrailing) {
+        RoundedRectangle(cornerRadius: 13)
+          .fill(LinearGradient(colors: [Color(red: 0.45, green: 0.85, blue: 0.55), Color(red: 0.1, green: 0.55, blue: 0.45)], startPoint: .top, endPoint: .bottom))
+          .overlay(Image(systemName: "circle.hexagongrid.fill").font(.system(size: 30)).foregroundStyle(.white))
+          .frame(width: 58, height: 58)
+        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 20)).foregroundStyle(.yellow)
+          .shadow(color: .black.opacity(0.4), radius: 1, y: 1).offset(x: 6, y: 4)
+          .opacity(open ? 0 : 1)
+      }
+      .padding(.top, 4)
+      if open {
+        let n = min(40, Int((t - Self.clicked) / (0.9 - Self.clicked) * 40))
+        Text(Self.opening).font(.system(size: 13, weight: .bold))
+        Text("It is copying itself.").font(.system(size: 11)).foregroundStyle(Desk.text(0.75))
+        // One cell, two, four, eight…
+        Text("\(CosmicPrologue.group(pow(2, Double(n)))) \(n == 0 ? "copy" : "copies")")
+          .font(.system(size: 20, weight: .semibold).monospacedDigit()).padding(.top, 6)
+        Canvas { ctx, size in
+          let cells = min(260, Int(pow(2, Double(min(n, 9)))))
+          for k in 0..<cells {
+            let p = CGPoint(x: size.width * (0.04 + 0.92 * SetupAssistant.noise(k, 21)), y: size.height * (0.08 + 0.84 * SetupAssistant.noise(k, 22)))
+            ctx.fill(Path(ellipseIn: CGRect(x: p.x - 3.5, y: p.y - 2.5, width: 7, height: 5)), with: .color(Color(red: 0.2, green: 0.65, blue: 0.45).opacity(0.75)))
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        Text(Self.title).font(.system(size: 13, weight: .bold)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        Text(Self.message).font(.system(size: 11)).multilineTextAlignment(.center).foregroundStyle(Desk.text(0.8)).fixedSize(horizontal: false, vertical: true)
+        Text(Self.source).font(.system(size: 10)).multilineTextAlignment(.center).foregroundStyle(Desk.text(0.55)).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 2)
+        VStack(spacing: 6) {
+          ForEach(Self.buttons.indices, id: \.self) { k in
+            let pressed = k == 0 && t > Self.clicked - 0.06
+            Text(Self.buttons[k]).font(.system(size: 12, weight: k == 2 ? .semibold : .regular))
+              .foregroundStyle(pressed || k == 2 ? Color.white : Desk.text)
+              .frame(maxWidth: .infinity).frame(height: 25)
+              .background(RoundedRectangle(cornerRadius: 6).fill(k == 2 ? Color.accentColor : pressed ? Color.accentColor.opacity(0.7) : Desk.text(0.14)))
+          }
+        }
+      }
+    }
+    .foregroundStyle(Desk.text)
+    .padding(.horizontal, 18).padding(.vertical, 12)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .background(Desk.gray(0.14))
+  }
+}

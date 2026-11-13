@@ -6,9 +6,13 @@ import SwiftUI
 
 /// The Late Bronze Age Collapse (~1200 to 1150 BCE) as a service status page: the kingdoms of the
 /// eastern Mediterranean, which traded and wrote to each other as one system, go from Operational to
-/// Outage one after another as the event goes on; below, the incident's updates.
+/// Outage one after another; below, the incident's updates. It runs over three events: the warnings
+/// before (stage 0), the collapse itself (1), and the aftermath at the start of the Iron Age (2).
 struct BronzeStatus: View {
+  var stage = 1
   let t: Double
+  /// How far through all three events it is (0…3); the collapse is 1…2.
+  private var g: Double { Double(stage) + t }
 
   private enum Level { case up, degraded, down }
   /// Name, what happened, how it ends up, and when in the event (0…1) it gets there.
@@ -27,13 +31,25 @@ struct BronzeStatus: View {
     ("Identified", "No single cause. Every kingdom depended on all the others.", 0.55),
     ("Update", "Estimated time to recovery: about 400 years.", 0.74),
   ]
+  /// Before the collapse and after it: label, text, and when (0…3 over the three events).
+  private static let early: [(label: String, text: String, at: Double)] = [
+    ("Monitoring", "Poor harvests in Anatolia. The Hittite king asks Ugarit for grain: “a matter of life or death.”", 0.25),
+    ("Monitoring", "Tin shipments from the east are late. Earthquakes reported along the coast.", 0.6),
+  ]
+  private static let late: [(label: String, text: String, at: Double)] = [
+    ("Post-mortem", "Bronze will not be restored at scale. Migrating to iron: the ore is everywhere, and it needs no tin.", 2.2),
+    ("Post-mortem", "Lesson: do not build every kingdom on one supply chain. (Lesson not retained.)", 2.55),
+  ]
 
   static let searchText = ["status.bronze-age.net", "Bronze Age Status", "Major outage", "Outage", "Degraded", "Operational"]
-    + services.flatMap { [$0.name, $0.detail] } + updates.map { "\($0.label): \($0.text)" }
+    + services.flatMap { [$0.name, $0.detail] } + (early + updates + late).map { "\($0.label): \($0.text)" } + ["Iron smelting (new)"]
 
   private static let green = Color(red: 0.18, green: 0.65, blue: 0.32), amber = Color(red: 0.9, green: 0.58, blue: 0.1), red = Color(red: 0.84, green: 0.22, blue: 0.2)
 
-  private func level(_ k: Int) -> Level { t >= Self.services[k].at ? Self.services[k].level : .up }
+  private func level(_ k: Int) -> Level {
+    if g >= 1 + Self.services[k].at { return Self.services[k].level }
+    return k == 0 && g > 0.6 ? .degraded : .up   // the tin runs short before anything falls
+  }
 
   var body: some View {
     let levels = Self.services.indices.map(level)
@@ -45,7 +61,7 @@ struct BronzeStatus: View {
         HStack {
           Text("Bronze Age Status").font(.system(size: 17, weight: .bold))
           Spacer()
-          Text("Eastern Mediterranean · ~1200 to 1150 BCE").font(.system(size: 10)).foregroundStyle(Color(white: 0.45))
+          Text("Eastern Mediterranean · " + (stage == 0 ? "~1250 to 1200 BCE" : stage == 1 ? "~1200 to 1150 BCE" : "~1150 to 1000 BCE")).font(.system(size: 10)).foregroundStyle(Color(white: 0.45))
         }
         HStack(spacing: 8) {
           Image(systemName: banner.1 == Self.green ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -75,11 +91,22 @@ struct BronzeStatus: View {
           }
         }
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(white: 0.82)))
+        if g > 2.35 {
+          HStack {
+            Text("Iron smelting (new)").font(.system(size: 12, weight: .medium))
+            Text("Ore is common. No tin required").font(.system(size: 10)).foregroundStyle(Color(white: 0.4))
+            Spacer()
+            Text("Operational").font(.system(size: 11, weight: .semibold)).foregroundStyle(Self.green)
+          }
+          .padding(.horizontal, 10).frame(height: 28).overlay(RoundedRectangle(cornerRadius: 6).stroke(Self.green.opacity(0.6))).opacity(smooth(g, 2.35, 2.45))
+        }
+        // The latest three updates.
+        let all = Self.early + Self.updates.map { ($0.label, $0.text, 1 + $0.at) } + Self.late
         VStack(alignment: .leading, spacing: 4) {
-          ForEach(Array(Self.updates.enumerated()), id: \.offset) { _, u in
-            (Text(u.label + " — ").bold() + Text(u.text)).font(.system(size: 11))
+          ForEach(Array(all.filter { g >= $0.2 }.suffix(g > 2.35 ? 2 : 3).enumerated()), id: \.element.1) { _, u in   // (two, once the new row has taken a line)
+            (Text(u.0 + " — ").bold() + Text(u.1)).font(.system(size: 11))
               .fixedSize(horizontal: false, vertical: true)
-              .opacity(smooth(t, u.at, u.at + 0.08))
+              .opacity(smooth(g, u.2, u.2 + 0.08))
           }
         }
         Spacer(minLength: 0)
@@ -652,46 +679,8 @@ struct EarlyDialog {
   }
 
   /// Chapter (index into `CosmicPrologue.chapters`) → event → its dialog.
-  static let table: [Int: [Int: EarlyDialog]] = [
-    2: [0: EarlyDialog(app: "Installer", symbol: "shippingbox.fill", tint: .brown, title: "Installing Elements…",
-                       message: "Hydrogen 75%, helium 25%, lithium: a trace. Carbon, oxygen and the rest are not included: they need stars, which aren't available yet. About 17 minutes remaining.",
-                       progress: .filling)],
-    3: [0: EarlyDialog(app: "Default Apps", symbol: "arrow.left.arrow.right.circle.fill", title: "“Matter” is now the default",
-                       message: "“Radiation” was the default for the first 50,000 years. This can't be changed back.", buttons: ["OK"]),
-        1: EarlyDialog(app: "Screenshot", symbol: "camera.viewfinder", title: "Screenshot saved",
-                       message: "The universe has just turned transparent, and this is the light set free: the oldest picture there will ever be. “Screen Shot 380,000 yr.png”.",
-                       buttons: ["Show in Finder"], photo: "cmb", at: 0.45,
-                       details: [("Taken", "380,000 years after the Big Bang, at about 3,000 K"),
-                                 ("Now", "stretched by the expansion from orange light to microwaves: 2.7 K"),
-                                 ("Evenness", "the same in every direction to 1 part in 100,000"),
-                                 ("Those speckles", "slightly denser spots: the seeds of every galaxy"),
-                                 ("First opened", "1965, by Penzias and Wilson in New Jersey, who first blamed pigeons in the antenna")])],
-    4: [0: EarlyDialog(app: "Energy Saver", symbol: "moon.zzz.fill", tint: .indigo, title: "The display has gone to sleep",
-                       message: "No light sources found. Nothing will shine for about 100 million years. Gravity is still running in the background.",
-                       buttons: ["Wake When There Are Stars"])],
-    5: [0: EarlyDialog(app: "Problem Report", symbol: "exclamationmark.triangle.fill", tint: .yellow, title: "A star quit unexpectedly",
-                       message: "It was a few hundred times the mass of the Sun and ran out of fuel in 3 million years. The heavy elements it made were saved.",
-                       buttons: ["Ignore", "Report…", "Reopen"], at: 0.6)],
-    6: [0: EarlyDialog(app: "Universe", symbol: "wand.and.stars", title: "Clearing the fog…",
-                       message: "Starlight is stripping the electrons back off the hydrogen between the galaxies. About 850 million years remaining.", progress: .filling),
-        1: EarlyDialog(app: "AirDrop", symbol: "dot.radiowaves.left.and.right", title: "“JWST” would like to share a photo",
-                       message: "Taken 13.5 billion years ago; it has only just arrived. A galaxy, 300 million years after the Big Bang.", buttons: ["Decline", "Accept"])],
-    7: [1: EarlyDialog(app: "Finder", symbol: "folder.fill", title: "Merge “Gaia-Enceladus” into “Milky Way”?",
-                       message: "An item named “stars” already exists in this location. The smaller galaxy's stars will be kept, on tilted orbits. This can't be undone.",
-                       buttons: ["Stop", "Keep Both", "Merge"])],
-    8: [0: EarlyDialog(app: "Software Update", symbol: "gearshape.2.fill", tint: .gray, title: "Elements 2.0 is available",
-                       message: "Adds carbon, oxygen, silicon and iron, from stars that explode. Gold and platinum need two neutron stars to collide (sold separately).",
-                       buttons: ["Later", "Install"], progress: .filling),
-        1: EarlyDialog(app: "Battery", symbol: "bolt.fill", tint: .orange, title: "Using significant energy: Dark Energy",
-                       message: "68% of everything, and rising. It can't be quit, and nobody knows what it is.", buttons: ["OK"], progress: .level(0.68))],
-    9: [0: EarlyDialog(app: "Setup Assistant", symbol: "sun.max.fill", tint: .orange, title: "Hello. Set up your Solar System",
-                       message: "A cloud of gas and dust left by nine billion years of earlier stars is ready to use. Stars: 1. Planets: to be decided.", buttons: ["Continue"]),
-        1: EarlyDialog(app: "Date & Time", symbol: "clock.fill", title: "The clock has been set to zero",
-                       message: "4,568,000,000 years ago: the first solid grains. Some are still out there, and will be delivered later as meteorites.", buttons: ["OK"]),
-        2: EarlyDialog(app: "Disk Utility", symbol: "internaldrive.fill", tint: .gray, title: "Partition “Solar System”?",
-                       message: "Jupiter will split it in two. Inner: rock and metal. Outer: gas and ice. Nothing can be moved between them afterwards.", buttons: ["Cancel", "Partition"]),
-        3: EarlyDialog(app: "Displays", symbol: "sun.min.fill", tint: .orange, title: "Brightness: 70%",
-                       message: "The Sun is now fusing hydrogen steadily. Auto-brightness will turn it up slowly for the next ten billion years.", progress: .level(0.7))],
+  /// (None now: the Setup Assistant tells those chapters. See `SetupAssistant`.)
+  static let table: [Int: [Int: EarlyDialog]] = [:
   ]
 
   static let size = CGSize(width: 420, height: 168)

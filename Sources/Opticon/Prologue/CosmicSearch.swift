@@ -21,6 +21,7 @@ extension CosmicPrologue {
         if let a = Artifacts.table[i]?[k] { texts += strings(in: a) + a.searchText }
         if let d = EarlyDialog.table[i]?[k] { texts += d.searchText }
         if i == 0 { texts += BIOSBoot.searchText }
+        if SetupAssistant.chapters.contains(i) { texts += SetupAssistant.searchText(i, k) }
         if let n = Artifacts.notifications[i]?[k] { texts.append("\(n.0): \(n.2)") }
         if i == 14 {
           texts += XtinctionApp.posts.filter { $0.stage == k }.map { "\($0.name) \($0.handle): \($0.text)" }

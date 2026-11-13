@@ -250,6 +250,7 @@ enum Diorama {
       [.map(.dot("manchester", "Manchester"))],
       [.map(.dot("glasgow", "Watt, Glasgow")), .map(.dot("philadelphia", "Philadelphia"))],
       [.map(.dot("paris", "Paris"))],
+      [.map(.route(["paris", "neworleans"], .green)), .map(.dot("neworleans", "New Orleans"))],
       [.map(.dot("paris", "Carnot, Paris"))],
       [.map(.route(["washington", "baltimore"], .yellow)), .map(.dot("washington", "Washington"))],
       [.map(.dot("berlin", "Clausius, Berlin")), .map(.dot("glasgow", "Kelvin, Glasgow"))],
@@ -314,7 +315,7 @@ enum Diorama {
     "nigeria": (8, 9), "yangtze": (112, 30), "newguinea": (143, -6), "alps": (11, 46), "mecca": (40, 21), "canada": (-115, 65), "panama": (-80, 9),
     // The modern chapters' places.
     "manchester": (-2.24, 53.48), "glasgow": (-4.25, 55.86), "philadelphia": (-75.17, 39.95), "paris": (2.35, 48.86),
-    "washington": (-77.04, 38.9), "baltimore": (-76.61, 39.29), "titusville": (-79.67, 41.63), "london": (-0.13, 51.51),
+    "neworleans": (-90.07, 29.95), "washington": (-77.04, 38.9), "baltimore": (-76.61, 39.29), "titusville": (-79.67, 41.63), "london": (-0.13, 51.51),
     "boston": (-71.06, 42.36), "menloPark": (-74.33, 40.56), "kittyHawk": (-75.7, 36.06), "bern": (7.45, 46.95),
     "oppau": (8.4, 49.5), "sarajevo": (18.41, 43.86), "somme": (2.7, 50.0), "kansas": (-97, 38.5), "mountWilson": (-118.06, 34.22),
     "normandy": (-0.6, 49.3), "stalingrad": (44.5, 48.7), "pearlHarbor": (-157.95, 21.36), "trinity": (-106.48, 33.68),

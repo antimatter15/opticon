@@ -65,6 +65,20 @@ enum Artifact {
   case copperReview, fireQuestion, templeGantt, cavePaint, whatsNew, flatPack
   /// In place of photographs and update panels (CosmicParodyApps3.swift).
   case workAnniversary, airQuality, stepCounter, flightTracker, relativeMatch, launchSlide, farmingPaywall, glyphKeyboard, oracleConsole, closedPlace, revolutionShows
+  /// The stone tools as a supply catalogue, with this many product families so far.
+  case toolCatalog(Int)
+  /// The Cambrian animals as a creature-collecting game (0: the explosion; 1: the Burgess Shale).
+  case creatureDex(Int)
+  /// The Black Death as a scareware popup.
+  case plaguePopup
+  /// The Principia as an open-courseware lecture video.
+  case newtonLecture
+  /// The Louisiana Purchase as a payment in a pay-your-friends app.
+  case landPayment
+  /// A mass extinction as a transfer to the professor in the creature-collecting game (0: Ordovician; 1: Permian).
+  case dexTransfer(Int)
+  /// One of the popups that open over the Black Death's warning.
+  case plagueMini(Int)
   /// A terminal: the Ice Age's giant animals deleted one by one with a single careless command.
   case megafaunaTerminal
   /// The Great Pyramid drawn in four-viewport 3D modelling software (CosmicWindows.swift).
@@ -72,6 +86,8 @@ enum Artifact {
   /// CosmicParodyApps4.swift: an image challenge, an air-quality reading, a crossing's status page; and
   /// Boltzmann's document turning into Shannon's (which isn't placed like the rest: see `Scenes.addArtifact`).
   case captcha, coalAir, bridgeStatus, entropyDoc
+  /// The Moon as an insurance claim; life as an app from an unidentified developer.
+  case moonClaim, gatekeeper
   /// A little farming game: plots of the first crops growing (stage 0), then the first herd in its
   /// pen as well (stage 1).
   case farmGame(Int)
@@ -90,7 +106,7 @@ enum Artifact {
   case flyerCAD
   /// The Late Bronze Age Collapse as a service status page: kingdom after kingdom goes from Operational
   /// to Outage, with the incident's updates below.
-  case statusPage
+  case statusPage(Int = 1)
   /// The primates' family tree in a commit-graph viewer, grown as far as the event it's shown at (an
   /// event index of the age of mammals; see `PrimateGit.stages`).
   case primateGit(Int)
@@ -186,8 +202,17 @@ enum Artifact {
     case .oracleConsole: return "workbench"
     case .closedPlace: return "maps"
     case .revolutionShows: return "streaming"
+    case .toolCatalog: return "catalog"
+    case .creatureDex: return "creaturedex"
+    case .plaguePopup: return "scareware"
+    case .newtonLecture: return "courseware"
+    case .landPayment: return "payments"
+    case .dexTransfer: return "creaturedex"
+    case .plagueMini(let n): return "scareware-\(n)"
     case .cad: return "cad"
     case .captcha: return "captcha"
+    case .moonClaim: return "claim"
+    case .gatekeeper: return "gatekeeper"
     case .coalAir: return "air"
     case .bridgeStatus: return "bridge"
     case .entropyDoc: return Artifact.carriedApp
@@ -252,7 +277,7 @@ enum Artifact {
     case .marketTerminal: return "OIL Cmdty — Terminal"
     case .datingCard: return "Spark"
     case .pullRequest: return "Reform indulgences, and 94 other things · Pull Request #95"
-    case .tripReceipt: return "Your trip receipt — Mageller"
+    case .tripReceipt: return "Mageller"
     case .caravanOrder: return "Your Orders — Silk Road"
     case .megafaunaTerminal: return "sapiens — -zsh — 88×26"
     case .copperReview: return "Ea-nasir Fine Copper — Ur — yalp"
@@ -261,7 +286,7 @@ enum Artifact {
     case .cavePaint: return "lascaux.bmp - Paint"
     case .whatsNew: return "App Store"
     case .flatPack: return "STÖNHENJ assembly instructions.pdf"
-    case .workAnniversary: return "inlinked"
+    case .workAnniversary: return "linkedbefore"
     case .airQuality: return "Air Quality"
     case .stepCounter: return "Fitness"
     case .flightTracker: return "SkyRadar — live"
@@ -269,15 +294,24 @@ enum Artifact {
     case .launchSlide: return "Launch Event.key"
     case .farmingPaywall: return "Farming Plus"
     case .glyphKeyboard: return "Messages"
-    case .oracleConsole: return "Oracle Bone Workbench"
+    case .oracleConsole: return "Oracle Bone Database"
     case .closedPlace: return "Maps"
     case .revolutionShows: return "Tricolore — Home"
+    case .toolCatalog: return "McMastodon-Carve"
+    case .creatureDex: return "Cambrian GO"
+    case .plaguePopup: return "WARNING!!! Your continent may be infected — PestScan 1347 (FREE)"
+    case .newtonLecture: return "Lecture 2: Laws of Motion — Trinity OCW"
+    case .landPayment: return "Vendôme"
+    case .dexTransfer: return "Cambrian GO"
+    case .plagueMini(let n): return PlagueMini.all[n % PlagueMini.all.count].title
     case .cad: return "great_pyramid_final_FINAL.3dm — Hippo 3D"
     case .captcha: return "Security check"
+    case .moonClaim: return "Claim #1 — Giant Impact Mutual"
+    case .gatekeeper: return "Gatekeeper"
     case .coalAir: return "Air Quality"
     case .bridgeStatus: return "Beringia Land Bridge — Crossing Status"
     case .entropyDoc: return "TeX — \(EntropyDoc.shannon.file)"
-    case .farmGame: return "Fertile Crescent Farm"
+    case .farmGame: return "Farmvilla"
     case .xtinction: return "Xtinction — the everything app"
     case .xtinctionDM: return "Asteroid (@10km_rock) — Xtinction"
     case .rover: return "Rover"
@@ -338,7 +372,7 @@ enum Artifact {
     case .marketTerminal: return CGSize(width: 600, height: 420)
     case .datingCard: return CGSize(width: 340, height: 520)
     case .pullRequest: return CGSize(width: 600, height: 470)
-    case .tripReceipt: return CGSize(width: 400, height: 500)
+    case .tripReceipt: return CGSize(width: 520, height: 500)
     case .caravanOrder: return CGSize(width: 600, height: 420)
     case .megafaunaTerminal: return CGSize(width: 640, height: 420)
     case .copperReview: return CGSize(width: 560, height: 430)
@@ -358,8 +392,17 @@ enum Artifact {
     case .oracleConsole: return CGSize(width: 720, height: 360)
     case .closedPlace: return CGSize(width: 420, height: 470)
     case .revolutionShows: return CGSize(width: 720, height: 390)
+    case .toolCatalog: return CGSize(width: 700, height: 440)
+    case .creatureDex: return CGSize(width: 350, height: 525)
+    case .plaguePopup: return CGSize(width: 520, height: 236)
+    case .newtonLecture: return CGSize(width: 640, height: 400)
+    case .landPayment: return CGSize(width: 370, height: 480)
+    case .dexTransfer: return CGSize(width: 350, height: 470)
+    case .plagueMini: return CGSize(width: 290, height: 78)
     case .cad: return CGSize(width: 680, height: 440)
     case .captcha: return CGSize(width: 360, height: 500)
+    case .moonClaim: return CGSize(width: 560, height: 452)
+    case .gatekeeper: return CGSize(width: 300, height: 352)
     case .coalAir: return CGSize(width: 560, height: 330)
     case .bridgeStatus: return CGSize(width: 600, height: 400)
     case .entropyDoc: return CGSize(width: 680, height: 400)
@@ -382,6 +425,8 @@ extension Artifact {
     case .notebook: return AlJabrNotebook.searchText
     case .cad: return PyramidCAD.searchText
     case .captcha: return AnimalCaptcha.searchText
+    case .moonClaim: return MoonClaim.searchText
+    case .gatekeeper: return Gatekeeper.searchText
     case .coalAir: return CoalAir.searchText
     case .bridgeStatus: return BridgeStatus.searchText
     case .entropyDoc: return EntropyDoc.searchText
@@ -395,6 +440,11 @@ extension Artifact {
       return ["Strive", a.athlete, a.title, a.award, "Distance \(a.distance)", "Pace \(a.pace)"]
     case .revolutionGit: return RevolutionGit.searchText
     case .revolutionShows: return RevolutionShows.searchText
+    case .toolCatalog: return ToolCatalog.searchText
+    case .creatureDex: return CreatureDex.searchText
+    case .newtonLecture: return NewtonLecture.searchText
+    case .landPayment: return LandPayment.searchText
+    case .dexTransfer: return DexTransfer.searchText
     default: return Artifacts.windowText[app] ?? []
     }
   }
@@ -414,26 +464,12 @@ enum Artifacts {
   static let cambrian = ["Anomalocaris", "Opabinia", "Hallucigenia", "Wiwaxia", "Marrella", "Pikaia", "Trilobites", "Brachiopods", "Sponges", "Comb jellies", "Priapulid worms", "Lobopodians"]
 
   static let table: [Int: [Int: Artifact]] = [
+    10: [
+      1: .moonClaim,
+    ],
     11: [
-      0: .originSearch,
-      1: .code("luca/package.json", "JSON · last common ancestor of everything", """
-        {
-          "name": "life",
-          "version": "1.0.0",
-          "description": "A complete, working cell. All life is a fork of this.",
-          "dependencies": {
-            "dna": "^1.0",            // holds the instructions
-            "ribosome": "^1.0",       // builds the proteins
-            "atp": "*",               // energy, in every release since
-            "membrane": "^1.0"        // keeps it all in
-          },
-          "scripts": {
-            "start": "metabolize",
-            "build": "divide"
-          },
-          "license": "copyleft: all descendants must use the same genetic code"
-        }
-        """),
+      0: .gatekeeper,
+      1: .originSearch,
       7: .workAnniversary,
       13: .airQuality,
     ],
@@ -447,15 +483,15 @@ enum Artifacts {
       4: .datingCard,
     ],
     13: [
-      0: .finder("Animals", cambrian, preview: nil),
+      0: .creatureDex(0),
       1: .whatsNew,
-      3: .finder("Animals", cambrian, preview: "burgess"),  // Quick Look on Marrella, Burgess Shale
-      6: .trash("About 85% of marine species will be deleted permanently.", ["Brachiopods (most)", "Trilobites (many)", "Graptolites", "Conodonts (many)"]),
+      3: .creatureDex(1),
+      6: .dexTransfer(0),
       11: .stepCounter,
       14: .coalAir,
       16: .flightTracker,
       19: .relativeMatch,
-      20: .trash("About 90% of marine species and 70% of land vertebrates will be deleted permanently.", ["Trilobites (all)", "Rugose and tabulate corals", "Blastoids", "Most synapsids", "Giant insects"]),
+      20: .dexTransfer(1),
     ],
     14: [
       5: .xtinction(5),
@@ -472,22 +508,21 @@ enum Artifacts {
     ],
     16: [
       2: .contact("Lucy", "Australopithecus afarensis · AL 288-1", [("lived", "~3.2 million years ago"), ("found", "24 November 1974, Hadar, Ethiopia"), ("height", "~1.1 m"), ("brain", "~400–500 cc"), ("named after", "“Lucy in the Sky with Diamonds”")], photo: "lucy"),
-      4: .finder("Tools", tools16a, preview: nil),
+      4: .toolCatalog(2),
       6: .weather("Northern Hemisphere", from: 12, to: -5, cold: true, "The Quaternary ice ages begin"),
-      9: .finder("Tools", tools16b, preview: "handaxe"),
+      9: .toolCatalog(4),
       12: .fireQuestion,
     ],
     17: [
       0: .launchSlide,
-      1: .finder("Tools", tools17a, preview: "handaxe"),
+      1: .toolCatalog(5),
       6: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
       7: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
-      8: .finder("Tools", tools17b, preview: "handaxe"),
+      8: .toolCatalog(6),
       10: .call("Eurasia, ~50,000 years ago", [("camera-off", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
-      11: .finder("Tools", tools17c, preview: "handaxe"),
+      11: .toolCatalog(7),
       13: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
       12: .megafaunaTerminal,
-      14: .pinboard,
       16: .bridgeStatus,
       15: .friendRequest("Dog", "Canis familiaris · formerly a wolf", [("Lives near", "your fire, since ~30,000 to 15,000 years ago"),
                   ("Interests", "leftovers, the hunt, you"), ("Oldest grave", "Bonn-Oberkassel, ~14,000 years ago, buried with two people")], photo: "c-dog"),
@@ -506,7 +541,6 @@ enum Artifacts {
       12: .findMy("Ötzi", "Ötztal Alps, Italy–Austria border", "Last seen ~3300 BCE · found 19 September 1991"),
     ],
     19: [
-      1: .glyphKeyboard,
       3: .flatPack,
       6: .cad,
       9: .calculator("60 × 60", "3,600", "Babylonian Calculator"),
@@ -541,9 +575,11 @@ enum Artifacts {
       11: .copperReview,
       12: .oracleConsole,
       13: .maps("New Guinea", "Samoa", "Outrigger canoe", "~3,000 km"),
-      15: .statusPage,
+      14: .statusPage(0),
+      15: .statusPage(1),
     ],
     20: [
+      0: .statusPage(2),
       1: .fontBook,
       7: .poll,
       5: .wallet,
@@ -554,7 +590,6 @@ enum Artifacts {
       16: .closedPlace,
     ],
     21: [
-      0: .calculator("10 − 10", "0", "Zero Calculator"),
       3: .notebook,
       6: .maps("Tahiti", "Hawaii", "Voyaging canoe", "~4,000 km by the stars"),
       14: .printQueue,
@@ -563,39 +598,28 @@ enum Artifacts {
       19: .tripReceipt,
       20: .heliocentric,
       16: .exchange,
-      23: .book("Principia (1687)", "Axioms, or Laws of Motion", "Law I.\nEvery body perseveres in its state of rest, or of uniform motion in a right line, unless it is compelled to change that state by forces impressed thereon."),
+      23: .newtonLecture,
       9: .sealSign,
+      11: .plaguePopup,
     ],
     22: [
       0: .activity,
-      6: .marketTerminal,
+      7: .marketTerminal,
       1: .declarationDoc,
       2: .revolutionShows,
-      4: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
-      9: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
-        "\\nabla \\cdot \\mathbf{E} = \\rho / \\varepsilon_0",
-        "\\nabla \\cdot \\mathbf{B} = 0",
-        "\\nabla \\times \\mathbf{E} = -\\partial_t \\mathbf{B}",
-        "\\nabla \\times \\mathbf{B} = \\mu_0 \\mathbf{J} + \\mu_0 \\varepsilon_0 \\partial_t \\mathbf{E}",
-      ], ["∇ · E = ρ / ε_{0}", "∇ · B = 0", "∇ × E = −∂B / ∂t", "∇ × B = μ_{0}J + μ_{0}ε_{0} ∂E / ∂t"], "Light is a wave of electric and magnetic fields."),
-      11: .telephoneSchematic,
-      10: .mail("James Clerk Maxwell", "A being who can see the molecules", "Dear Tait,\n\nSuppose a vessel of air divided in two by a partition with a small hole, and a being whose faculties are so sharpened that he can follow every molecule in its course. He opens the hole only for the swifter molecules going one way and the slower going the other.\n\nHe will thus, without expenditure of work, make one side hot and the other cold, in contradiction to the second law."),
-      12: .latex("boltzmann.tex", "Ludwig Boltzmann, 1877", [
+      3: .landPayment,
+      5: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
+      12: .telephoneSchematic,
+      13: .latex("boltzmann.tex", "Ludwig Boltzmann, 1877", [
         "S = k \\log W",
       ], ["S = k log W"], "Entropy counts the arrangements. It is carved on his gravestone in Vienna."),
-      7: .book("On the Origin of Species (1859)", "XIV. Recapitulation and Conclusion", "There is grandeur in this view of life, with its several powers, having been originally breathed into a few forms or into one; and that, whilst this planet has gone cycling on according to the fixed law of gravity, from so simple a beginning endless forms most beautiful and most wonderful have been, and are being, evolved."),
-      8: .news("The Press", [("Christchurch, 13 June 1863 · a letter signed Cellarius (Samuel Butler)", "Darwin among the Machines"),
+      9: .news("The Press", [("Christchurch, 13 June 1863 · a letter signed Cellarius (Samuel Butler)", "Darwin among the Machines"),
                              ("", "Day by day, however, the machines are gaining ground upon us; day by day we are becoming more subservient to them; more men are daily bound down as slaves to tend them, more men are daily devoting the energies of their whole lives to the development of mechanical life."),
-                             ("", "Every machine of every sort should be destroyed by the well-wisher of his species. Let there be no exceptions made, no quarter shown; let us at once go back to the primeval condition of the race. If it be urged that this is impossible under the present condition of human affairs, this at once proves that the mischief is already done, that our servitude has commenced in good earnest, that we have raised a race of beings whom it is beyond our power to destroy, and that we are not only enslaved but are absolutely acquiescent in our bondage.")]),
+                             ("", "Every machine of every sort should be destroyed by the well-wisher of his species. Let there be no exceptions made, no quarter shown; let us at once go back to the primeval condition of the race."),
+                             ("", "If it be urged that this is impossible under the present condition of human affairs, this at once proves that the mischief is already done, that our servitude has commenced in good earnest, that we have raised a race of beings whom it is beyond our power to destroy, and that we are not only enslaved but are absolutely acquiescent in our bondage.")]),
     ],
     23: [
       2: .calculator("N₂ + 3H₂", "2NH₃", "Haber-Bosch Calculator"),
-      3: .news("The Times", [("28 July 1914", "Austria-Hungary declares war on Serbia; within a week, Europe is at war"),
-                             ("1 July 1916", "The Somme: 57,000 British casualties on the first day"),
-                             ("11 November 1918", "Armistice. About 20 million dead")]),
-      8: .news("The Times", [("1 September 1939", "Germany invades Poland"), ("7 December 1941", "Japan attacks Pearl Harbor"),
-                             ("6 June 1944", "D-Day: Allied landings in Normandy"),
-                             ("2 September 1945", "The war ends. About 70 to 85 million dead, most of them civilians")]),
       0: .flyerCAD,
       1: .latex("relativity.tex", "Albert Einstein, 1905 & 1915", [
         "E = mc^2",
@@ -603,7 +627,6 @@ enum Artifacts {
       ], ["E = mc^{2}", "G_{μν} + Λg_{μν} = (8πG / c^{4}) T_{μν}"], "Mass is energy; mass and energy curve spacetime."),
       7: .photo("hubble", title: "Nearly every dot is a galaxy", date: "Hubble Ultra Deep Field · light up to 13 billion years old", place: "Hubble Space Telescope"),
       10: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
-      13: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
       14: .voiceMemo("Sputnik 1"),
       9: .book("What Is Life? · Erwin Schrödinger, 1944", "6. Order, Disorder and Entropy", "A living organism continually increases its entropy … and thus tends to approach the dangerous state of maximum entropy, which is death. It can only keep aloof from it, i.e. alive, by continually drawing from its environment negative entropy.\n\nWhat an organism feeds upon is negative entropy. Or, to put it less paradoxically, the essential thing in metabolism is that the organism succeeds in freeing itself from all the entropy it cannot help producing while alive."),
       12: .entropyDoc,  // (Boltzmann's document from the chapter before, still open: it turns into Shannon's)
@@ -612,7 +635,6 @@ enum Artifacts {
       3: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
       6: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
       7: .rover,
-      2: .mail("Fernando Corbató", "Why we call them daemons", "Our use of the word daemon was inspired by the Maxwell's daemon of physics and thermodynamics. (My background is physics.)\n\nMaxwell's daemon was an imaginary agent which helped sort molecules of different speeds and worked tirelessly in the background. We fancifully began to use the word daemon to describe background processes which worked tirelessly to perform system chores.\n\n(Project MAC, MIT, 1963, as he recalled it later.)"),
     ],
   ]
 
@@ -651,12 +673,12 @@ enum Artifacts {
     15: [1: ("Real Estate", "house.fill", "Now vacant: every niche the dinosaurs held."),
          3: ("Air Traffic", "airplane", "Bats: flight evolves for the fourth and last time.")],
     16: [1: ("Fitness", "figure.walk", "Stand goal met: Ardi walks upright (and still climbs)."),
-         10: ("Population", "person.3.fill", "Breeding population: about 1,300?"),
-         12: ("Home", "flame.fill", "Dinner is now cooked. Daily.")],
+         10: ("Population", "person.3.fill", "Breeding population: about 1,300?")],
     17: [2: ("Wardrobe", "tshirt.fill", "Clothing is now a thing. (We know because the lice moved in.)"),
          3: ("Wallet", "sparkles", "First jewellery: shell beads. Status is now visible."),
          9: ("Photos", "photo.fill", "New memory: a pig, painted on a cave wall in Sulawesi."),
          12: ("Terminal", "terminal.fill", "rm finished: most big mammals of Australia and the Americas removed. 2 could not be removed."),
+         16: ("Farming On Hold", "thermometer.snowflake", "Farming will resume when Earth returns to normal temperature."),
          17: ("Home", "cup.and.saucer.fill", "Pottery: you can now boil soup.")],
     18: [7: ("Wallet", "crown.fill", "Gold. Some graves now hold far more of it than others."),
          10: ("Transport", "circle.dashed", "New: the wheel.")],
@@ -673,12 +695,7 @@ enum Artifacts {
          10: ("Maps", "map.fill", "New Zealand reached. That was the last big one."),
          18: ("Comments", "text.bubble.fill", "Wittenberg: 95 comments were posted on a church door."),
          24: ("Hardware", "gearshape.fill", "Newcomen's engine burns coal to pump water out of coal mines.")],
-    22: [5: ("Storage", "internaldrive.fill", "New word: entropy. It can go up or stay the same. It never goes down."),
-         11: ("Home", "lightbulb.fill", "Living room light turned on. (Edison's bulb, 1879; Pearl Street Station, 1882)")],
-    23: [5: ("Population", "person.3.fill", "2 billion people. The first billion took 300,000 years; this one, 123."),
-         11: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions.")],
-    24: [1: ("Hardware", "thermometer.medium", "Erasing one bit gives off at least kT ln 2 of heat. The demon has to forget, so it can't win."),
-         3: ("Wi-Fi", "wifi", "Networks: UCLA, SRI, UCSB, Utah. First message sent: \"LO\". It crashed before \"LOGIN\"."),
+    24: [3: ("Wi-Fi", "wifi", "Networks: UCLA, SRI, UCSB, Utah. First message sent: \"LO\". It crashed before \"LOGIN\"."),
          5: ("Health", "checkmark.seal.fill", "Smallpox eradicated."),
          8: ("Photos", "photo.on.rectangle", "Duplicate found: 1 sheep.")],
   ]
@@ -773,7 +790,7 @@ struct ArtifactView: View {
     case .declarationDoc: DeclarationDoc(t: t)
     case .revolutionGit: RevolutionGit(t: t)
     case .primateGit(let stage): PrimateGit(stage: stage, t: t)
-    case .statusPage: BronzeStatus(t: t)
+    case .statusPage(let stage): BronzeStatus(stage: stage, t: t)
     case .poll: AthensPoll(t: t)
     case .thinkersChat: ThinkersChat(t: t)
     case .pinboard: CaveBoard(t: t)
@@ -811,8 +828,17 @@ struct ArtifactView: View {
     case .oracleConsole: OracleConsole(t: t)
     case .closedPlace: ClosedPlace(t: t)
     case .revolutionShows: RevolutionShows(t: t)
+    case .toolCatalog(let stage): ToolCatalog(stage: stage, t: t)
+    case .creatureDex(let stage): CreatureDex(stage: stage, t: t)
+    case .plaguePopup: PlaguePopup(t: t)
+    case .newtonLecture: NewtonLecture(t: t)
+    case .landPayment: LandPayment(t: t)
+    case .dexTransfer(let stage): DexTransfer(stage: stage, t: t)
+    case .plagueMini(let n): PlagueMini(index: n)
     case .cad: PyramidCAD(t: t)
     case .captcha: AnimalCaptcha(t: t)
+    case .moonClaim: MoonClaim(t: t)
+    case .gatekeeper: Gatekeeper(t: t)
     case .coalAir: CoalAir(t: t)
     case .bridgeStatus: BridgeStatus(t: t)
     case .entropyDoc: EntropyDoc(t: t)
@@ -2739,8 +2765,9 @@ private struct FarmGame: View {
           ForEach(Array(Self.crops.enumerated()), id: \.offset) { _, crop in tool(crop.grown, crop.name) }
           if stage > 0 { ForEach(Array(Self.animals.enumerated()), id: \.offset) { _, a in tool(a.icon, a.name).opacity(smooth(t, 0.1, 0.3)) } }
           Spacer()
-          Text("Known issue: you can't stop playing").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).fixedSize()
-            .padding(.trailing, 24)
+          // (Never wider than what's left of the bar: at stage 1 the animals take most of it.)
+          Text("Known issue: you can't stop playing").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+            .lineLimit(1).minimumScaleFactor(0.6).padding(.trailing, 8)
         }
       }
       .padding(10)
@@ -2756,8 +2783,8 @@ private struct FarmGame: View {
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(red: 1, green: 0.95, blue: 0.75)).overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.6, green: 0.4, blue: 0.1), lineWidth: 2)))
         .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
+        .scaleEffect(0.9 + 0.1 * smooth(t, stage > 0 ? 0.3 : 0.55, stage > 0 ? 0.4 : 0.65))   // about its own middle, before it's placed
         .position(x: 470, y: 120)
-        .scaleEffect(0.9 + 0.1 * smooth(t, stage > 0 ? 0.3 : 0.55, stage > 0 ? 0.4 : 0.65))
       }
     }
   }
@@ -2776,7 +2803,7 @@ private struct FarmGame: View {
       Text(icon).font(.system(size: 18))
       Text(name).font(.system(size: 8, weight: .heavy)).foregroundStyle(Color(red: 0.35, green: 0.2, blue: 0.05))
     }
-    .frame(width: 46, height: 40)
+    .frame(width: stage > 0 ? 42 : 46, height: 40)
     .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 1, green: 0.93, blue: 0.7)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(red: 0.6, green: 0.4, blue: 0.1), lineWidth: 1.5)))
   }
 
@@ -2791,7 +2818,7 @@ private struct FarmGame: View {
       }
       // The plots: a slanted 4 × 4 grid, a crop to a row, back to front.
       let hw: CGFloat = 46, hh: CGFloat = 23
-      let origin = CGPoint(x: size.width * (stage > 0 ? 0.36 : 0.44), y: size.height * 0.22)
+      let origin = CGPoint(x: size.width * 0.36, y: size.height * 0.22)   // the same at both stages, so the field stays put when the herd arrives
       func center(_ i: Int, _ j: Int) -> CGPoint { CGPoint(x: origin.x + CGFloat(i - j) * hw, y: origin.y + CGFloat(i + j) * hh) }
       func diamond(_ c: CGPoint, _ inset: CGFloat = 3) -> Path {
         var p = Path()

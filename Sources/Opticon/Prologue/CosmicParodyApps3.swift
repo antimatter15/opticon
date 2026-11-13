@@ -105,7 +105,10 @@ struct WorkAnniversary: View {
     let likes = Int(3_480 * smooth(t, 0.3, 0.9))
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 8) {
-        Text("inlinked").font(.system(size: 14, weight: .heavy)).foregroundStyle(Self.blue)
+        HStack(spacing: 2) {
+          Text("linked").font(.system(size: 15, weight: .heavy)).foregroundStyle(ink)
+          Text("before").font(.system(size: 13, weight: .heavy)).foregroundStyle(.white).padding(.horizontal, 3).frame(height: 18).background(RoundedRectangle(cornerRadius: 3).fill(Self.blue))
+        }
         Spacer()
         ForEach(["house.fill", "person.2.fill", "briefcase.fill", "bell.fill"], id: \.self) { Image(systemName: $0).font(.system(size: 12)).foregroundStyle(faint) }
       }
@@ -298,8 +301,8 @@ struct RelativeMatch: View {
 struct LaunchSlide: View {
   let t: Double
   private static let specs = [("1,350 cc", "brain"), ("20 W", "to run it"), ("∞", "things to say"), ("0", "fur, mostly")]
-  private static let notes = ["Pause. Let them wait 3.5 billion years.", "Hold for applause (clapping not invented yet).", "Don't mention the childbirth trade-off.",
-                              "If asked about Neanderthals: “a valued partner”.", "Do NOT promise a date for the other continents."]
+  private static let notes = ["Pause. Let them wait 3.5 billion years.", "Hold for applause (clapping not invented yet).", "If asked about Neanderthals: “a valued partner”.",
+                              "Do NOT promise a date for the other continents.", "Leave this one up. Don't mention the childbirth trade-off."]
   private static let base = CGSize(width: 480, height: 270)
 
   /// Slide `k` at its natural size (480 × 270).
@@ -315,15 +318,6 @@ struct LaunchSlide: View {
           Text("The thinnest skull we’ve ever made.").font(.system(size: 16)).foregroundStyle(.white.opacity(0.7))
         }
       case 2:
-        HStack(spacing: 30) {
-          ForEach(Array(Self.specs.enumerated()), id: \.offset) { _, s in
-            VStack(spacing: 3) {
-              Text(s.0).font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(.white)
-              Text(s.1).font(.system(size: 12)).foregroundStyle(.white.opacity(0.55))
-            }
-          }
-        }
-      case 3:
         VStack(alignment: .leading, spacing: 9) {
           Text("vs. the previous model").font(.system(size: 13)).foregroundStyle(.white.opacity(0.55))
           ForEach([("Language", 1.0, "full"), ("Throwing arm", 0.85, "better"), ("Brow ridge", 0.2, "removed"), ("Strength", 0.45, "worse, honestly")], id: \.0) { name, f, note in
@@ -334,11 +328,31 @@ struct LaunchSlide: View {
             }
           }
         }
-      default:
+      case 3:
         VStack(spacing: 8) {
           Text("Available now in Africa.").font(.system(size: 30, weight: .semibold)).foregroundStyle(.white)
           Text("Other continents coming soon.").font(.system(size: 16)).foregroundStyle(.white.opacity(0.65))
-          Text("Jebel Irhoud, Morocco · ~300,000 years ago").font(.system(size: 10)).foregroundStyle(.white.opacity(0.4)).padding(.top, 14)
+        }
+      default:
+        // The overview the deck ends (and rests) on: the name, the line, the numbers.
+        VStack(spacing: 9) {
+          Text("Homo sapiens").font(.system(size: 40, weight: .semibold)).foregroundStyle(LinearGradient(colors: [.white, Color(white: 0.55)], startPoint: .top, endPoint: .bottom))
+          Text("The thinnest skull we’ve ever made.").font(.system(size: 14)).foregroundStyle(.white.opacity(0.7))
+          HStack(spacing: 28) {
+            ForEach(Array(Self.specs.enumerated()), id: \.offset) { _, s in
+              VStack(spacing: 2) {
+                Text(s.0).font(.system(size: 24, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                Text(s.1).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.55))
+              }
+            }
+          }
+          .padding(.top, 10)
+          HStack {
+            Text("Available now in Africa. Other continents coming soon.")
+            Spacer()
+            Text("Jebel Irhoud, Morocco · ~300,000 years ago")
+          }
+          .font(.system(size: 8.5)).foregroundStyle(.white.opacity(0.45)).padding(.horizontal, 18).padding(.top, 22)
         }
       }
     }
@@ -359,7 +373,7 @@ struct LaunchSlide: View {
   }
 
   var body: some View {
-    let now = min(4, Int(smooth(t, 0.5, 0.98) * 5))  // late: the chapter is still fading in before that
+    let now = min(4, Int(smooth(t, 0.3, 0.8) * 4.999))  // reaches the overview by 0.7 or so, and stays on it
     VStack(spacing: 0) {
       HStack(spacing: 0) {
         tool("sidebar.left", "View"); tool("plus.magnifyingglass", "Zoom"); tool("plus.rectangle", "Add Slide")
@@ -704,5 +718,500 @@ struct RevolutionShows: View {
       Spacer(minLength: 0)
     }
     .background(Color(white: 0.08))
+  }
+}
+
+/// The stone tools as an industrial-supply catalogue page: a dense list of product families, each with
+/// a drawing, a line about it and a table of part numbers. `stage` is how many families exist yet (the
+/// newest is marked). The drawings (tool-*.jpg) were generated for the app.
+struct ToolCatalog: View {
+  let stage: Int
+  let t: Double
+  /// A family: its picture, name, the line under it, and its rows (part no., size, material, price each).
+  static let families: [(key: String, name: String, about: String, rows: [[String]])] = [
+    ("tool-hammerstone", "Hammerstones", "For striking. Doubles as the anvil. Lomekwi, Kenya, 3.3 million years ago: older than our genus.",
+     [["3300K11", "Fist", "Basalt cobble", "Pick one up"], ["3300K12", "Two-hand", "Basalt cobble", "Pick one up"]]),
+    ("tool-flake", "Flakes, Sharp", "One razor edge. Cuts hide and meat. Not resharpenable: strike another.",
+     [["3300K21", "4 cm", "Basalt", "1 strike"], ["3300K22", "8 cm", "Phonolite", "1 strike"]]),
+    ("tool-chopper", "Choppers, Oldowan", "A cobble with an edge knocked onto it. Opens bones for marrow. 2.6 million years ago.",
+     [["2600K31", "9 cm", "Quartzite", "5 strikes"]]),
+    ("tool-handaxe", "Handaxes, Acheulean", "Two faces, one point, symmetrical. In stock, unchanged, for 1.5 million years. No revisions planned.",
+     [["1760K41", "12 cm", "Flint", "20 min"], ["1760K42", "18 cm", "Flint", "40 min"], ["1760K43", "25 cm", "Lava", "1 hr"]]),
+    ("tool-levallois", "Prepared Cores, Levallois", "Shape the core first, then strike off a finished flake. Requires planning ahead. 300,000 years ago.",
+     [["0300K51", "Core, 10 cm", "Flint", "30 min"], ["0300K52", "Flake, from above", "Flint", "1 strike"]]),
+    ("tool-point", "Arrow Points", "Tiny, for a bow. Grotte Mandrin, France, 54,000 years ago. Bow sold separately.",
+     [["0054K61", "2 cm", "Flint", "10 min"]]),
+    ("tool-needle", "Needles, Eyed", "Bone, with a drilled eye. For fitted clothing; opens up cold climates. About 40,000 years ago.",
+     [["0040K71", "7 cm", "Bird bone", "1 evening"]]),
+  ]
+  static var images: [String] { families.map(\.key) }
+  static var searchText: [String] { families.flatMap { [$0.name, $0.about] + $0.rows.flatMap { $0 } } + ["McMastodon-Carve", "Fastening and Joining", "Metals: not yet"] }
+  private static let yellow = Color(red: 1, green: 0.86, blue: 0.2), green = Color(red: 0.16, green: 0.32, blue: 0.24), link = Color(red: 0.1, green: 0.3, blue: 0.6)
+
+  var body: some View {
+    let count = min(max(stage, 1), Self.families.count), fresh = smooth(t, 0.15, 0.45)
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Text("McMASTODON-CARVE").font(.system(size: 13, weight: .heavy)).foregroundStyle(Self.green)
+        HStack { Text(Self.families[count - 1].name.lowercased()).font(.system(size: 10.5)).foregroundStyle(ink); Spacer(); Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundStyle(faint) }
+          .padding(.horizontal, 7).frame(height: 21).background(Color.white).overlay(Rectangle().stroke(Color(white: 0.5), lineWidth: 0.5))
+        Text("ORDER").font(.system(size: 9.5, weight: .bold)).foregroundStyle(Self.green)
+        Text("ORDER HISTORY").font(.system(size: 9.5, weight: .bold)).foregroundStyle(Self.green)
+      }
+      .padding(.horizontal, 10).frame(height: 32).background(Self.yellow)
+      HStack(alignment: .top, spacing: 0) {
+        VStack(alignment: .leading, spacing: 5) {
+          Text("Choose a Category").font(.system(size: 9.5, weight: .bold)).foregroundStyle(.white)
+          ForEach(Array(["Hammering", "Cutting", "Chopping", "Butchering", "Core Preparation", "Projectiles", "Sewing"].enumerated()), id: \.offset) { k, s in
+            Text(s).font(.system(size: 10)).foregroundStyle(.white.opacity(k < count ? 1 : 0.35)).fontWeight(k == count - 1 ? .bold : .regular)
+          }
+          Rectangle().fill(.white.opacity(0.3)).frame(height: 1).padding(.vertical, 2)
+          ForEach(["Fastening and Joining", "Metals: not yet", "Power Transmission: you"], id: \.self) { Text($0).font(.system(size: 10)).foregroundStyle(.white.opacity(0.35)) }
+          Spacer(minLength: 0)
+          Text("Over \(count) products.\nDelivery: walk there.").font(.system(size: 9)).foregroundStyle(.white.opacity(0.7))
+        }
+        .padding(9).frame(width: 128, alignment: .leading).frame(maxHeight: .infinity).background(Self.green)
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(Array(Self.families.prefix(count).enumerated().reversed()), id: \.offset) { k, f in
+            let isNew = k == count - 1
+            HStack(alignment: .top, spacing: 9) {
+              Group { if let img = ProloguePhotos.image(f.key) { Image(nsImage: img).resizable().aspectRatio(contentMode: .fit) } else { Color(white: 0.9) } }
+                .frame(width: 46, height: 46)
+              VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                  Text(f.name).font(.system(size: 11.5, weight: .bold)).foregroundStyle(ink)
+                  if isNew { Text("NEW").font(.system(size: 7.5, weight: .heavy)).foregroundStyle(.white).padding(.horizontal, 4).frame(height: 12).background(Color(red: 0.8, green: 0.2, blue: 0.1)) }
+                }
+                Text(f.about).font(.system(size: 9.5)).foregroundStyle(Color(white: 0.3)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+              }
+              .frame(width: 215, alignment: .leading)
+              VStack(spacing: 0) {
+                ForEach(Array(f.rows.prefix(isNew ? 3 : 1).enumerated()), id: \.offset) { r, row in
+                  HStack(spacing: 0) {
+                    Text(row[1]).frame(width: 78, alignment: .leading)
+                    Text(row[2]).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(row[0]).foregroundStyle(Self.link).frame(width: 52, alignment: .leading)
+                    Text(row[3]).frame(width: 62, alignment: .trailing)
+                  }
+                  .font(.system(size: 9.5)).monospacedDigit().foregroundStyle(ink).padding(.horizontal, 4).frame(height: 15)
+                  .background(r % 2 == 0 ? Color(white: 0.94) : .white)
+                }
+              }
+            }
+            .padding(.vertical, 5).padding(.horizontal, 10)
+            .background(isNew ? Self.yellow.opacity(0.25 * (1 - fresh) + 0.08) : .clear)
+            .opacity(isNew ? 0.3 + 0.7 * fresh : 1)
+            Rectangle().fill(Color(white: 0.85)).frame(height: 0.5)
+          }
+          Spacer(minLength: 0)
+        }
+        .background(Color.white)
+      }
+    }
+    .background(Color.white)
+  }
+}
+
+/// The Cambrian explosion as a creature-collecting game on a phone: a numbered collection that fills
+/// in as the animals appear, and a card for the latest catch. `stage` 0 is the explosion (the first
+/// eight are caught as it goes on); stage 1 is the Burgess Shale (all twelve). The creatures
+/// (dex-*.jpg) were drawn for the app.
+struct CreatureDex: View {
+  let stage: Int
+  let t: Double
+  /// A creature: its picture, name, kind, power (its length in millimetres), and a line about it.
+  static let creatures: [(key: String, name: String, kind: String, cp: Int, about: String)] = [
+    ("dex-trilobite", "Trilobite", "Arthropod", 70, "Armoured, with eyes of calcite crystal. Will be around for 270 million years."),
+    ("dex-sponge", "Vauxia", "Sponge", 80, "Does not move. Does not need to."),
+    ("dex-brachiopod", "Lamp Shell", "Brachiopod", 30, "Two shells on a stalk. Filters the water for a living."),
+    ("dex-combjelly", "Comb Jelly", "Ctenophore", 40, "Rows of beating combs that shimmer. Possibly the oldest animal line of all."),
+    ("dex-priapulid", "Ottoia", "Priapulid", 80, "Lives in a burrow. Ambush predator. Occasional cannibal."),
+    ("dex-lobopodian", "Aysheaia", "Lobopodian", 50, "A worm with legs. Cousin of the velvet worms."),
+    ("dex-anomalocaris", "Anomalocaris", "Arthropod kin", 380, "Apex predator, the size of a house cat. Everything else here is prey."),
+    ("dex-pikaia", "Pikaia", "Chordate", 40, "Has a rod down its back. Evolves into fish, and eventually you."),
+    ("dex-wiwaxia", "Wiwaxia", "Mollusc kin", 50, "A slug in scale armour with blades on top."),
+    ("dex-hallucigenia", "Hallucigenia", "Lobopodian", 30, "First reconstructed upside down and back to front. Sorry."),
+    ("dex-opabinia", "Opabinia", "Arthropod kin", 70, "Five eyes and a claw on a hose. The room laughed when it was first shown, in 1972."),
+    ("dex-marrella", "Marrella", "Arthropod", 20, "The lace crab: the most common animal in the Burgess Shale."),
+  ]
+  static var images: [String] { creatures.map(\.key) + ["cambrian-go"] }
+  static var searchText: [String] { creatures.flatMap { [$0.name, $0.kind, $0.about] } + ["Cambrian GO", "Gotcha!"] }
+  private static let teal = Color(red: 0.1, green: 0.62, blue: 0.62)
+
+  // Where things are in the picture of the screen (cambrian-go.jpg), as fractions of its size.
+  private static let columns: [(Double, Double)] = [(0.022, 0.246), (0.261, 0.488), (0.502, 0.735), (0.750, 0.978)]
+  private static let rows: [(Double, Double)] = [(0.164, 0.352), (0.361, 0.539), (0.547, 0.728)]
+  private static let card = CGRect(x: 0.022, y: 0.739, width: 0.956, height: 0.155)
+  private static let pill = CGRect(x: 0.325, y: 0.110, width: 0.363, height: 0.044)
+
+  /// The screen is a picture generated for the app, showing all twelve caught and Marrella's card.
+  /// Until then, drawn over it: the cards not caught yet, the count, and the latest catch's card.
+  var body: some View {
+    let caught = stage == 0 ? min(8, 1 + Int(7.99 * smooth(t, 0.05, 0.9))) : min(12, 9 + Int(3.99 * smooth(t, 0.05, 0.75)))
+    let latest = Self.creatures[caught - 1]
+    return GeometryReader { g in
+      let w = g.size.width, h = g.size.height
+      ZStack(alignment: .topLeading) {
+        if let img = ProloguePhotos.image("cambrian-go") { Image(nsImage: img).resizable().interpolation(.high).frame(width: w, height: h) }
+        ForEach(caught..<12, id: \.self) { k in
+          let c = Self.columns[k % 4], r = Self.rows[k / 4]
+          RoundedRectangle(cornerRadius: w * 0.03, style: .continuous).fill(Color(red: 0.8, green: 0.93, blue: 0.94))
+            .overlay(Text("?").font(.system(size: w * 0.11, weight: .black, design: .rounded)).foregroundStyle(Self.teal.opacity(0.45)))
+            .overlay(alignment: .bottom) { Text(String(format: "#%03d", k + 1)).font(.system(size: w * 0.03, weight: .bold, design: .rounded)).foregroundStyle(Self.teal.opacity(0.6)).padding(.bottom, h * 0.012) }
+            .frame(width: w * (c.1 - c.0), height: h * (r.1 - r.0)).offset(x: w * c.0, y: h * r.0)
+        }
+        if caught < 12 {
+          Capsule().fill(Color(red: 0.07, green: 0.5, blue: 0.56)).overlay(Capsule().stroke(Color(red: 0.6, green: 0.9, blue: 0.9), lineWidth: 1.5))
+            .overlay(Text("CAUGHT \(caught) / 12").font(.system(size: w * 0.042, weight: .heavy, design: .rounded)).foregroundStyle(.white))
+            .frame(width: w * Self.pill.width, height: h * Self.pill.height).offset(x: w * Self.pill.minX, y: h * Self.pill.minY)
+          HStack(spacing: w * 0.03) {
+            Group { if let img = ProloguePhotos.image(latest.key) { Image(nsImage: img).resizable().aspectRatio(contentMode: .fit) } }
+              .frame(width: w * 0.2, height: w * 0.2)
+            VStack(alignment: .leading, spacing: 1) {
+              HStack(alignment: .firstTextBaseline) {
+                Text("Gotcha!").font(.system(size: w * 0.038, weight: .heavy, design: .rounded)).foregroundStyle(Self.teal)
+                Spacer()
+                Text("CP \(latest.cp)").font(.system(size: w * 0.05, weight: .heavy, design: .rounded)).foregroundStyle(Color(red: 0.08, green: 0.2, blue: 0.35))
+              }
+              Text(latest.name).font(.system(size: w * 0.068, weight: .heavy, design: .rounded)).foregroundStyle(Color(red: 0.08, green: 0.2, blue: 0.35)).lineLimit(1).minimumScaleFactor(0.7)
+              HStack(spacing: 4) {
+                Text(latest.kind.uppercased()).font(.system(size: w * 0.026, weight: .heavy, design: .rounded)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2)
+                  .background(Capsule().fill(Color(red: 0.93, green: 0.55, blue: 0.2)))
+                Text("WATER").font(.system(size: w * 0.026, weight: .heavy, design: .rounded)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(Color(red: 0.25, green: 0.6, blue: 0.9)))
+              }
+              Text(latest.about).font(.system(size: w * 0.028, weight: .medium, design: .rounded)).foregroundStyle(ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .padding(.horizontal, w * 0.03)
+          .frame(width: w * Self.card.width, height: h * Self.card.height)
+          .background(RoundedRectangle(cornerRadius: w * 0.035, style: .continuous).fill(.white))
+          .offset(x: w * Self.card.minX, y: h * Self.card.minY).id(caught)
+        }
+      }
+    }
+  }
+}
+
+/// The Black Death as a scareware popup of the early web: a flashing warning, a fake scan of Europe's
+/// cities, and worthless remedies to download.
+struct PlaguePopup: View {
+  let t: Double
+  private static let cities = [("Caffa", "1346"), ("Messina", "Oct 1347"), ("Marseille", "Jan 1348"), ("Florence", "Mar 1348"), ("Paris", "Jun 1348"), ("London", "Sep 1348"), ("Bergen", "1349"), ("Moscow", "1352")]
+  private static let face = Color(red: 0.83, green: 0.82, blue: 0.78), navy = Color(red: 0, green: 0, blue: 0.5)
+
+  var body: some View {
+    let scan = smooth(t, 0.05, 0.75), found = Int(Double(Self.cities.count) * scan + 0.3)
+    let flash = Int(t * 40) % 2 == 0
+    VStack(spacing: 7) {
+      Text("⚠ (1) VIRUS DETECTED: Black Death ⚠").font(.custom("Impact", size: 19)).foregroundStyle(flash ? Color.red : Color(red: 0.7, green: 0, blue: 0))
+        .frame(maxWidth: .infinity).padding(.vertical, 3).background(Color.yellow)
+      HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Scanning Europe…  \(Int(scan * 100))%").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.black)
+          GeometryReader { g in
+            HStack(spacing: 2) { ForEach(0..<Int(scan * 18), id: \.self) { _ in Rectangle().fill(Self.navy).frame(width: (g.size.width - 40) / 18, height: 11) } }
+              .padding(2).frame(maxWidth: .infinity, alignment: .leading).background(Color.white).overlay(Rectangle().stroke(.black.opacity(0.6), lineWidth: 1))
+          }
+          .frame(height: 15)
+          ForEach(0..<found, id: \.self) { k in
+            HStack {
+              Text("C:\\EUROPE\\" + Self.cities[k].0.uppercased()).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.black)
+              Spacer()
+              Text("INFECTED").font(.system(size: 9.5, weight: .heavy, design: .monospaced)).foregroundStyle(.red)
+            }
+          }
+        }
+        .frame(width: 230, alignment: .leading)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Threats found: \((Int(25_000_000 * scan)).formatted())").font(.system(size: 11, weight: .heavy)).foregroundStyle(.red)
+          Text("Source: fleas.exe, bundled with rats.dll, arrived by ship from Caffa. (Technically a bacterium. This popup lies.)")
+            .font(.custom("Comic Sans MS", size: 10)).foregroundStyle(.black).fixedSize(horizontal: false, vertical: true)
+          Text(flash ? "▶ CLEAN NOW ◀" : "▷ CLEAN NOW ◁").font(.system(size: 12, weight: .heavy)).foregroundStyle(.white).frame(maxWidth: .infinity).frame(height: 24)
+            .background(Color(red: 0, green: 0.6, blue: 0.1)).overlay(Rectangle().stroke(.white, lineWidth: 1.5))
+          Text("Download FREE remedies: posies · bloodletting · a beak mask · flee the city · blame someone").font(.system(size: 9)).underline().foregroundStyle(Color(red: 0, green: 0, blue: 0.8))
+            .fixedSize(horizontal: false, vertical: true)
+          Text("Effectiveness: 0%.  Actual cure: antibiotics, shipping in 600 years.").font(.system(size: 8.5)).foregroundStyle(Color(white: 0.3)).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Self.face)
+  }
+}
+
+/// The Principia as a lecture on an open-courseware site: Newton at the chalkboard in the video (a
+/// frame generated for the app, newton-lecture.jpg), captions of the three laws, the course's lectures
+/// down the side.
+struct NewtonLecture: View {
+  let t: Double
+  static let images = ["newton-lecture"]
+  private static let laws = [
+    "Law I. Every body perseveres in its state of rest, or of uniform motion in a right line, unless it is compelled to change that state by forces impressed thereon.",
+    "Law II. The alteration of motion is ever proportional to the motive force impressed, and is made in the direction of the right line in which that force is impressed.",
+    "Law III. To every action there is always opposed an equal reaction.",
+    "And the same force that drops an apple holds the Moon. Problem set 1 is the Solar System.",
+  ]
+  private static let lectures = [("1", "Definitions: mass, motion, force", "41:10"), ("2", "Axioms, or Laws of Motion", "50:13"), ("3", "Orbits, and why they are ellipses", "1:12:40"),
+                                 ("4", "Bodies in resisting fluids", "58:02"), ("5", "The System of the World", "1:31:55"), ("6", "The tides. Comets. The shape of the Earth", "1:04:20")]
+  static var searchText: [String] { laws + lectures.map(\.1) + ["Trinity OCW", "Natural Philosophy", "Prof. Isaac Newton", "Principia (1687)"] }
+  private static let crimson = Color(red: 0.64, green: 0.12, blue: 0.2)
+
+  var body: some View {
+    let f = smooth(t, 0.04, 0.96), law = min(3, Int(f * 4))
+    let seconds = Int(f * 3013), time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Text("Trinity").font(.system(size: 13, weight: .heavy)).foregroundStyle(.white).padding(.horizontal, 5).frame(height: 20).background(Self.crimson)
+        Text("OCW").font(.system(size: 13, weight: .heavy)).foregroundStyle(ink)
+        Spacer()
+        Text("Courses  ·  About  ·  Give").font(.system(size: 10)).foregroundStyle(faint)
+      }
+      .padding(.horizontal, 12).frame(height: 32).background(Color.white)
+      Rectangle().fill(Color(white: 0.85)).frame(height: 1)
+      HStack(alignment: .top, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
+          ZStack(alignment: .bottom) {
+            Group { if let img = ProloguePhotos.image("newton-lecture") { Image(nsImage: img).resizable().aspectRatio(4.0 / 3, contentMode: .fit) } else { Color.black.aspectRatio(4.0 / 3, contentMode: .fit) } }
+            Text(Self.laws[law]).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white).multilineTextAlignment(.center).lineSpacing(1)
+              .padding(.horizontal, 6).padding(.vertical, 3).background(Color.black.opacity(0.75)).padding(.horizontal, 22).padding(.bottom, 30).id(law)
+            VStack(spacing: 3) {
+              GeometryReader { g in
+                ZStack(alignment: .leading) {
+                  Capsule().fill(.white.opacity(0.35)).frame(height: 3)
+                  Capsule().fill(Self.crimson).frame(width: g.size.width * f, height: 3)
+                  Circle().fill(Self.crimson).frame(width: 9, height: 9).offset(x: g.size.width * f - 4.5)
+                }
+                .frame(maxHeight: .infinity)
+              }
+              .frame(height: 9)
+              HStack(spacing: 9) {
+                Image(systemName: "pause.fill"); Image(systemName: "speaker.wave.2.fill")
+                Text("\(time) / 50:13").font(.system(size: 9.5)).monospacedDigit()
+                Spacer()
+                Text("CC").font(.system(size: 8.5, weight: .heavy)).padding(.horizontal, 3).overlay(Rectangle().stroke(.white, lineWidth: 1))
+                Text("2×").font(.system(size: 9.5, weight: .heavy)).foregroundStyle(Color(red: 1, green: 0.8, blue: 0.3)); Image(systemName: "arrow.up.left.and.arrow.down.right")
+              }
+              .font(.system(size: 10)).foregroundStyle(.white)
+            }
+            .padding(.horizontal, 9).padding(.bottom, 5).background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom))
+          }
+          .background(Color.black)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Lecture 2: Axioms, or Laws of Motion").font(.system(size: 13, weight: .bold)).foregroundStyle(ink)
+            Text("Natural Philosophy I  ·  Prof. Isaac Newton  ·  Michaelmas term, 1687  ·  Language: Latin").font(.system(size: 9.5)).foregroundStyle(faint)
+          }
+          .padding(.horizontal, 10).padding(.vertical, 7)
+        }
+        .frame(width: 400)
+        Rectangle().fill(Color(white: 0.85)).frame(width: 1)
+        VStack(alignment: .leading, spacing: 0) {
+          Text("LECTURE VIDEOS").font(.system(size: 9, weight: .heavy)).foregroundStyle(Self.crimson).padding(.horizontal, 10).padding(.top, 9).padding(.bottom, 5)
+          ForEach(Array(Self.lectures.enumerated()), id: \.offset) { k, l in
+            HStack(alignment: .top, spacing: 6) {
+              Image(systemName: k == 1 ? "play.circle.fill" : k == 0 ? "checkmark.circle" : "circle").font(.system(size: 11)).foregroundStyle(k == 1 ? Self.crimson : faint)
+              VStack(alignment: .leading, spacing: 1) {
+                Text("\(l.0). \(l.1)").font(.system(size: 10.5, weight: k == 1 ? .semibold : .regular)).foregroundStyle(ink).fixedSize(horizontal: false, vertical: true)
+                Text(l.2).font(.system(size: 9)).monospacedDigit().foregroundStyle(faint)
+              }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(k == 1 ? Self.crimson.opacity(0.08) : .clear)
+          }
+          Spacer(minLength: 0)
+          Text("Prerequisite: the calculus (invented for this course).\nAttendance: often nobody. He lectured to the walls.")
+            .font(.system(size: 9)).foregroundStyle(faint).fixedSize(horizontal: false, vertical: true).padding(10)
+        }
+        .background(Color(white: 0.975))
+      }
+    }
+    .background(Color.white)
+  }
+}
+
+/// The Louisiana Purchase as a payment in a pay-your-friends app's feed, with the comments under it.
+struct LandPayment: View {
+  let t: Double
+  static let searchText = ["Vendôme", "Thomas Jefferson paid Napoleon Bonaparte", "Louisiana (all of it)", "$15,000,000", "we were only sent to buy New Orleans",
+                           "828,000 square miles", "about 3 cents an acre", "Barings Bank"]
+  private static let blue = Color(red: 0.0, green: 0.55, blue: 0.9)
+
+  private func avatar(_ s: String, _ c: Color) -> some View {
+    Circle().fill(c).frame(width: 30, height: 30).overlay(Text(s).font(.system(size: 11, weight: .bold)).foregroundStyle(.white))
+  }
+
+  private func item(_ initials: String, _ color: Color, _ who: Text, _ note: String, _ amount: String?, _ when: String) -> some View {
+    HStack(alignment: .top, spacing: 9) {
+      avatar(initials, color)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top) {
+          who.font(.system(size: 11.5)).foregroundStyle(ink).fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 4)
+          if let amount { Text(amount).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color(red: 0.8, green: 0.2, blue: 0.2)) }
+        }
+        Text(when + "  ·  🌐").font(.system(size: 9)).foregroundStyle(faint)
+        Text(note).font(.system(size: 12)).foregroundStyle(ink).fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(.horizontal, 12).padding(.vertical, 8)
+  }
+
+  private func comment(_ who: String, _ text: String) -> some View {
+    (Text(who + "  ").font(.system(size: 10.5, weight: .semibold)) + Text(text).font(.system(size: 10.5))).foregroundStyle(ink)
+      .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  var body: some View {
+    // The feed fills from the bottom up: Napoleon gets Louisiana back (1800), finds a bank, sells.
+    let sent = t > 0.36
+    VStack(spacing: 0) {
+      HStack {
+        Image(systemName: "line.3.horizontal").foregroundStyle(.white)
+        Spacer()
+        Text("vendôme").font(.system(size: 17, weight: .heavy, design: .rounded)).italic().foregroundStyle(.white)
+        Spacer()
+        Image(systemName: "square.and.pencil").foregroundStyle(.white)
+      }
+      .font(.system(size: 13)).padding(.horizontal, 12).frame(height: 38).background(Self.blue)
+      HStack(spacing: 0) {
+        ForEach(["globe", "person.2.fill", "person.fill"], id: \.self) { s in
+          Image(systemName: s).font(.system(size: 11)).foregroundStyle(s == "globe" ? Self.blue : faint).frame(maxWidth: .infinity).frame(height: 26)
+            .overlay(alignment: .bottom) { Rectangle().fill(s == "globe" ? Self.blue : .clear).frame(height: 2) }
+        }
+      }
+      Divider()
+      if sent {
+        VStack(alignment: .leading, spacing: 0) {
+          item("TJ", Color(red: 0.45, green: 0.3, blue: 0.6), Text("Thomas Jefferson").bold() + Text(" paid ") + Text("Napoleon Bonaparte").bold(),
+               "🐊🌽🦬  Louisiana (all of it)", "− $15,000,000", "30 April 1803")
+          VStack(alignment: .leading, spacing: 5) {
+            Text("❤️ \(Int(5_000_000 * smooth(t, 0.4, 0.95)).formatted())   💬 \(t > 0.86 ? 4 : t > 0.74 ? 3 : t > 0.62 ? 2 : t > 0.5 ? 1 : 0)").font(.system(size: 10)).foregroundStyle(faint)
+            if t > 0.5 { comment("James Monroe", "we were only sent to buy New Orleans 😬").opacity(smooth(t, 0.5, 0.56)) }
+            if t > 0.62 { comment("Napoleon", "merci. need it for a war with Britain. Haiti went badly").opacity(smooth(t, 0.62, 0.68)) }
+            if t > 0.74 { comment("Spain", "that was not his to sell??").opacity(smooth(t, 0.74, 0.8)) }
+            if t > 0.86 { comment("Everyone already living there", "nobody asked us").opacity(smooth(t, 0.86, 0.92)) }
+          }
+          .padding(.leading, 51).padding(.trailing, 12).padding(.bottom, 9)
+        }
+        .background(Self.blue.opacity(0.06)).opacity(smooth(t, 0.36, 0.44)).transition(.move(edge: .top))
+        Divider()
+      }
+      if t > 0.2 {
+      item("BB", Color(red: 0.2, green: 0.5, blue: 0.4), Text("Barings Bank").bold() + Text(" paid ") + Text("Napoleon Bonaparte").bold(),
+           "financing 🤝 (yes, a London bank, mid-war)", nil, "1803").opacity(smooth(t, 0.2, 0.28))
+      Divider()
+      }
+      if t > 0.04 {
+      item("NB", Color(red: 0.75, green: 0.25, blue: 0.2), Text("Napoleon Bonaparte").bold() + Text(" charged ") + Text("Spain").bold(), "Louisiana back pls 🙏", nil, "1800").opacity(smooth(t, 0.04, 0.12))
+      Divider()
+      }
+      Spacer(minLength: 0)
+      Text("828,000 square miles · about 3 cents an acre · the United States doubles overnight").font(.system(size: 9)).foregroundStyle(faint).padding(8)
+        .opacity(smooth(t, 0.88, 0.96))
+    }
+    .background(Color.white)
+  }
+}
+
+/// One of the extra popups that open over the Black Death's warning, in quick succession, each a
+/// window of its own (see `CosmicPrologue.addArtifact`).
+struct PlagueMini: View {
+  let index: Int
+  /// Each popup: its title bar, its icon, its headline, its line, its button.
+  static let all: [(title: String, icon: String, head: String, line: String, button: String)] = [
+    ("INFECTED: Messina", "⚠️", "Messina has (1) plague!", "12 galleys from Caffa. Click OK to panic.", "OK"),
+    ("You are a WINNER!!", "🎉", "Congratulations!", "You are the 1,000,000th victim. Claim your prize.", "CLAIM"),
+    ("INFECTED: Florence", "⚠️", "Florence has (1) plague!", "Boccaccio is already writing about it.", "OK"),
+    ("Hot singles?", "🔥", "Flagellants in YOUR area", "They are walking to your town right now.", "MEET"),
+    ("Humours Alert", "🩸", "Your humours are unbalanced!", "Download more leeches (free trial).", "BLEED"),
+    ("INFECTED: Paris", "⚠️", "Paris has (1) plague!", "The university blames a conjunction of Saturn.", "OK"),
+    ("Doctors HATE him", "🌼", "One weird trick: posies", "Local man fills beak mask with herbs.", "SEE HOW"),
+    ("INFECTED: London", "⚠️", "London has (1) plague!", "Back again in 1361, 1369, 1665…", "OK"),
+    ("Speed up your PC", "🐀", "rats.dll is running slowly", "34 fleas found. Remove now?", "REMOVE"),
+    ("INFECTED: Bergen", "⚠️", "Bergen has (1) plague!", "Arrived on a ship with nobody alive aboard.", "OK"),
+    ("Final notice", "☠", "Your feudal contract has expired", "Too few peasants left. Wages are rising.", "RENEW"),
+    ("INFECTED: Moscow", "⚠️", "Moscow has (1) plague!", "Detected 1352.", "OK"),
+  ]
+  private static let face = Color(red: 0.83, green: 0.82, blue: 0.78)
+
+  var body: some View {
+    let p = Self.all[index % Self.all.count]
+    HStack(spacing: 8) {
+      Text(p.icon).font(.system(size: 24))
+      VStack(alignment: .leading, spacing: 2) {
+        Text(p.head).font(.system(size: 11.5, weight: .bold)).foregroundStyle(p.icon == "⚠️" ? Color.black : Color(red: 0.75, green: 0, blue: 0))
+        Text(p.line).font(.system(size: 9.5)).foregroundStyle(.black).fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 0)
+      Text(p.button).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.black).padding(.horizontal, 7).frame(height: 19).background(Self.face)
+        .overlay(Rectangle().stroke(.black.opacity(0.6), lineWidth: 1))
+    }
+    .padding(9).frame(maxWidth: .infinity, maxHeight: .infinity).background(Self.face)
+  }
+}
+
+/// A mass extinction, in the creature-collecting game: the animals being lost are selected and
+/// transferred to Professor Extinction, who gives nothing back. `stage` 0 is the end of the Ordovician,
+/// 1 the end of the Permian. (The pictures were drawn for the app.)
+struct DexTransfer: View {
+  let stage: Int
+  let t: Double
+  /// For each extinction: its headline, the professor's line, why it happened, and who goes (picture, name, how many).
+  static let events: [(share: String, line: String, cause: String, going: [(String, String, String)])] = [
+    ("85% of marine species", "An ice age, then a sudden thaw. Send them over, I'll take very good care of them.", "End of the Ordovician · 445 million years ago",
+     [("dex-brachiopod", "Lamp Shells", "most"), ("dex-trilobite", "Trilobites", "many"), ("dex-graptolite", "Graptolites", "nearly all"), ("dex-conodont", "Conodonts", "many")]),
+    ("90% of marine species, 70% of land vertebrates", "Siberia has been erupting for a million years. This is my largest transfer yet!", "End of the Permian · 252 million years ago",
+     [("dex-trilobite", "Trilobites", "all, for good"), ("dex-coral", "Horn Corals", "all"), ("dex-blastoid", "Blastoids", "all"), ("dex-synapsid", "Synapsids", "most"),
+      ("dex-griffinfly", "Giant Insects", "all")]),
+  ]
+  static var images: [String] { ["dex-professor", "cambrian-go"] + events.flatMap { $0.going.map(\.0) } }
+  static var searchText: [String] { events.flatMap { [$0.share, $0.line, $0.cause] + $0.going.flatMap { [$0.1, $0.2] } } + ["Professor Extinction", "Transfer", "0 Candy"] }
+  private static let teal = Color(red: 0.1, green: 0.62, blue: 0.62), navy = Color(red: 0.08, green: 0.2, blue: 0.35)
+
+  var body: some View {
+    let e = Self.events[min(stage, 1)], pressed = t > 0.5, gone = smooth(t, 0.55, 0.85)
+    VStack(spacing: 9) {
+      // The game's own title, from the top of its screen.
+      GeometryReader { g in
+        if let img = ProloguePhotos.image("cambrian-go") {
+          Image(nsImage: img).resizable().frame(width: g.size.width, height: g.size.width * 1.5).frame(width: g.size.width, height: g.size.height, alignment: .top).clipped()
+        }
+      }
+      .frame(height: 56)
+      HStack(alignment: .top, spacing: 8) {
+        Group { if let img = ProloguePhotos.image("dex-professor") { Image(nsImage: img).resizable().aspectRatio(contentMode: .fill) } }
+          .frame(width: 60, height: 60).clipShape(Circle()).overlay(Circle().stroke(.white, lineWidth: 2.5))
+        VStack(alignment: .leading, spacing: 2) {
+          Text("PROFESSOR EXTINCTION").font(.system(size: 8.5, weight: .heavy, design: .rounded)).foregroundStyle(Self.teal)
+          Text(pressed && gone >= 1 ? "Wonderful. You won't be seeing these again. Lots of vacancies now!" : e.line).font(.system(size: 10.5, weight: .medium, design: .rounded)).foregroundStyle(Self.navy)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 11).fill(.white))
+      }
+      .padding(.horizontal, 12)
+      VStack(spacing: 2) {
+        Text("Transfer \(e.share)?").font(.system(size: 13.5, weight: .heavy, design: .rounded)).foregroundStyle(.white).multilineTextAlignment(.center)
+        Text(e.cause).font(.system(size: 9, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.8))
+      }
+      .padding(.horizontal, 12)
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: e.going.count > 4 ? 5 : 4), spacing: 6) {
+        ForEach(Array(e.going.enumerated()), id: \.offset) { k, c in
+          let out = min(max(gone * Double(e.going.count) - Double(k), 0), 1)
+          VStack(spacing: 1) {
+            Group { if let img = ProloguePhotos.image(c.0) { Image(nsImage: img).resizable().aspectRatio(contentMode: .fit) } }.frame(height: 46)
+            Text(c.1).font(.system(size: 8.5, weight: .bold, design: .rounded)).foregroundStyle(Self.navy).lineLimit(1).minimumScaleFactor(0.7)
+            Text(c.2).font(.system(size: 7.5, weight: .medium, design: .rounded)).foregroundStyle(Color(red: 0.8, green: 0.25, blue: 0.2))
+          }
+          .padding(.vertical, 5).padding(.horizontal, 2).frame(maxWidth: .infinity).background(RoundedRectangle(cornerRadius: 9).fill(.white))
+          .overlay(alignment: .topTrailing) { Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(Self.teal).background(Circle().fill(.white)).padding(3) }
+          .scaleEffect(1 - 0.5 * out).opacity(1 - out).offset(y: -30 * out)
+        }
+      }
+      .padding(.horizontal, 12)
+      Spacer(minLength: 0)
+      Text("You will receive:  🍬 0 Candy.   This cannot be undone.").font(.system(size: 9.5, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.9))
+      Text(gone >= 1 ? "TRANSFERRED" : "TRANSFER").font(.system(size: 13, weight: .heavy, design: .rounded)).foregroundStyle(.white).frame(width: 180, height: 34)
+        .background(Capsule().fill(gone >= 1 ? Color(white: 0.5) : Color(red: 0.9, green: 0.25, blue: 0.25)).overlay(Capsule().stroke(.white, lineWidth: 2)))
+        .scaleEffect(t > 0.47 && t < 0.53 ? 0.94 : 1).padding(.bottom, 12)
+    }
+    .background(LinearGradient(colors: [Color(red: 0.16, green: 0.66, blue: 0.75), Color(red: 0.05, green: 0.42, blue: 0.55)], startPoint: .top, endPoint: .bottom))
   }
 }

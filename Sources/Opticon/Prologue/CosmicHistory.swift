@@ -44,15 +44,14 @@ enum CosmicHistory {
     // The Big Bang
     [S("13.8 Ga", after: 0, "Big Bang (13.787 ± 0.020 billion years ago): space, time and energy begin expanding from a hot, dense state", weight: 3.6)],
     // The first second
-    [S("10⁻⁴³ to 10⁻¹² s after", after: 1e-43, "The four fundamental forces separate as the universe cools", weight: 1.2),
+    [S("10⁻⁴³ to 10⁻¹² s after", after: 1e-43, "The four fundamental forces separate as the universe cools", weight: 2.6),
      S("10⁻³⁶ to 10⁻³² s after", after: 1e-36, "Inflation: space swells by a factor of at least 10²⁶ in an instant; tiny ripples in it will grow into galaxies", weight: 1.2),
      S("First fraction of a second", after: 1e-11, "Matter beats antimatter: about 1 extra matter particle per billion pairs survives annihilation", weight: 1.2),
      S("~1 µs to 1 s after", after: 1e-6, "Quarks bind into protons and neutrons", weight: 2.4)],
     // Nucleosynthesis
     [S("~3 to 20 min after", after: 180, "The first atomic nuclei form: about 75% hydrogen and 25% helium by mass, a trace of lithium, and nothing heavier", weight: 4.5)],
     // Recombination
-    [S("~50,000 yr after", after: 5e4 * yr, "Matter overtakes light as most of what the universe is made of", weight: 1.6),
-     S("~380,000 yr after", after: 3.8e5 * yr, "The first atoms form as the universe cools to ~3,000 K. It turns transparent, and the light set free is still arriving today: the cosmic microwave background", weight: 3)],
+    [S("~380,000 yr after", after: 3.8e5 * yr, "The first atoms form as the universe cools to ~3,000 K. It turns transparent, and the light set free is still arriving today: the cosmic microwave background", weight: 4)],
     // Dark Ages
     [S("0.38 to ~100 Myr after", after: 4e5 * yr, "The Dark Ages: no stars yet. Dark matter (five times the ordinary kind) clumps, and gas falls in after it", weight: 3.6)],
     // First stars
@@ -276,6 +275,7 @@ enum CosmicHistory {
     [Y("~1760 to 1840", 1760, "Industrial Revolution, Britain first: coal, steam and factories tap ~300 million years of stored sunlight"),
      Y("1776", 1776, "Watt steam engines enter commercial use; American independence; Adam Smith's Wealth of Nations"),
      Y("1789", 1789, "French Revolution: the Declaration of the Rights of Man"),
+     Y("1803", 1803, "Louisiana Purchase: Napoleon sells the United States 2.1 million km² of North America for $15 million, about 3 cents an acre"),
      Y("1824", 1824, "Carnot's Reflections on the Motive Power of Fire: no heat engine can beat a limit set only by its hot and cold temperatures. Thermodynamics begins"),
      Y("1844", 1844, "Morse's telegraph line: information outruns people for the first time"),
      Y("1850 to 1865", 1850, "The laws of thermodynamics (Clausius, Kelvin): energy is never made or lost, and heat won't flow from cold to hot by itself. Clausius names the measure of that one-way street entropy"),
