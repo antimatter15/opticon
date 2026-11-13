@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- One window of the history on its own, for comparing with the app: artifact.html?c=<chapter>&e=<event>&t=<0…1>[&scheme=light]
+     Or any view: artifact.html?view=<name in P.views>&args=<JSON array>&w=<width>&h=<height> draws P.views[name](...args). -->
+<meta charset="utf-8">
+<link rel="stylesheet" href="css/base.css">
+<script>
+// (Served from this machine, a browser would keep old copies of files being worked on: they're asked for afresh.)
+(function () {
+  var t = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? '?t=' + Date.now() : '';
+  ['js/ui.js', 'data/prologue-data.js', 'data/symbols.js', 'data/lineheights.js', 'js/load.js'].forEach(function (src) { document.write('<script src="' + src + t + '"><\/script>'); });
+})();
+</script>
+<body>
+<script>
+(async function () {
+  await P.loaded;
+  await Promise.all(P.waits || []);   // (data a file loads for itself, e.g. the globe's coastlines)
+  const q = P.query, c = q.get('c'), e = q.get('e'), t = parseFloat(q.get('t') || '0.9');
+  let root, make;
+  if (q.get('view')) {
+    const args = JSON.parse(q.get('args') || '[]');
+    root = P.div({ width: +q.get('w'), height: +q.get('h'), position: 'relative', overflow: 'hidden' });
+    make = () => { const n = P.views[q.get('view')](...args); if (!n.style.width) n.style.width = '100%'; if (!n.style.height) n.style.height = '100%'; return n; };
+  } else {
+    const artifact = (P.data.artifacts[c] || {})[e];
+    if (!artifact) { document.body.textContent = 'no artifact ' + c + ':' + e; window.__ready = true; return; }
+    root = P.div({ width: artifact.size[0], height: artifact.size[1], position: 'relative', overflow: 'hidden' });
+    make = () => P.artifactView(artifact, t, null);
+  }
+  document.body.appendChild(root);
+  const draw = () => { root.replaceChildren(make()); };
+  draw();
+  await P.assetsReady();
+  draw();                      // (again, now that pictures drawn into canvases have loaded)
+  await P.assetsReady();
+  setTimeout(() => { window.__ready = true; }, 50);
+})();
+</script>
+</body>

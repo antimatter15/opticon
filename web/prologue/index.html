@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- The history of the universe before your first recording, as the Opticon app shows it.
+     index.html                          the landing page for Opticon, then the whole thing from the Big Bang: desktop, timeline, search bar
+     index.html?c=13&e=0&lu=0.6          opened at a moment (chapter, event, how far through it), or ?p=<position>
+     index.html?bare=1&c=13&e=0&lu=0.6   the desktop alone (what CosmicScene draws), for comparing with the app
+     &scheme=light|dark                  instead of following the system -->
+<meta charset="utf-8">
+<title>Opticon: everything your Mac has shown you, kept</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Opticon is a menu-bar app for macOS that records your screen every few seconds and lets you scroll back through time or search anything you have seen. It all stays on your Mac.">
+<link rel="stylesheet" href="css/base.css">
+<script>
+// (Served from this machine, a browser would keep old copies of files being worked on: they're asked for afresh.)
+(function () {
+  var t = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? '?t=' + Date.now() : '';
+  ['js/ui.js', 'data/prologue-data.js', 'data/symbols.js', 'data/lineheights.js', 'js/load.js'].forEach(function (src) { document.write('<script src="' + src + t + '"><\/script>'); });
+})();
+</script>
+<body>
+<script>
+(async function () {
+  const q = P.query;
+  const given = q.get('p') !== null || q.get('c') !== null || q.get('bare') || q.get('q');
+  // Opened at the top (the landing page): only what the first screen needs is fetched before it's drawn, and the
+  // rest (the history's windows, the globe's coastlines) after. Opened at a moment: everything first, as before.
+  await (given ? P.loaded : P.critical);
+  if (given) await Promise.all(P.waits || []);   // (data a file loads for itself, e.g. the globe's coastlines)
+  const position = q.get('p') !== null ? parseFloat(q.get('p'))
+    : q.get('c') !== null ? P.CP.position(+q.get('c'), +(q.get('e') || 0), parseFloat(q.get('lu') || '0.5')) : null;
+  const root = P.div({ position: 'fixed', inset: 0, overflow: 'hidden' });
+  document.body.appendChild(root);
+  if (q.get('bare')) {
+    // The desktop alone: P.sceneView(position, width, height) is CosmicScene.
+    const draw = () => root.replaceChildren(P.sceneView(position === null ? 0 : position, window.innerWidth, window.innerHeight));
+    draw(); await P.assetsReady(); draw(); await P.assetsReady();
+    window.onresize = draw;
+  } else {
+    // The whole history: P.app.start (timeline.js) owns the page from here.
+    await P.app.start(root, { position, query: q.get('q') });
+    if (!given) {
+      await P.loaded;
+      await Promise.all(P.waits || []);
+      P.app.refresh();          // (the desktop, now that everything that draws it is here)
+      await P.assetsReady();
+    }
+  }
+  setTimeout(() => { window.__ready = true; }, 80);
+})();
+</script>
+</body>

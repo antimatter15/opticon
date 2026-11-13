@@ -1,0 +1,837 @@
+// CosmicArtifacts.swift, the last third of its views (from FarmGame on), and the two views of the early
+// Earth the scenes draw directly (EarlyWeatherView, EarthBirthView).
+(function () {
+  const P = window.P, { V, H, Z, T, Sym, Spacer, div } = P;
+  const smooth = P.smooth;
+
+  // ---- helpers of this file
+
+  /// `.overlay(shape.stroke(color, lineWidth: w))`: a line centred on the edge of the box it's put in (which must be positioned).
+  const stroke = (color, w, radius) => div({ position: 'absolute', inset: -w / 2, border: `${w}px solid ${color}`, borderRadius: radius + w / 2, pointerEvents: 'none', boxSizing: 'border-box' });
+  /// Text made of runs: [[text, color], …] (Text + Text). Options as P.T's.
+  const runs = (parts, o) => T(parts.filter((p) => p[0] !== '').map((p) => P.el('span', { style: { color: p[1] } }, p[0])), o);
+  /// Label(text, systemImage:) at a font: the symbol, then the title.
+  const Label = (text, symbol, o = {}) => {
+    const size = o.size === undefined ? 13 : o.size;
+    // (The stack's baseline is the title's: the symbol is centred on the line, and doesn't count.)
+    return H({ align: 'firstTextBaseline', spacing: o.spacing === undefined ? labelGap(size) : o.spacing, style: Object.assign({ color: o.color }, o.style) },
+      Sym(symbol, { size, weight: o.weight, style: { alignSelf: 'center' } }), T(text, { size, weight: o.weight, nowrap: o.nowrap, lineLimit: o.lineLimit }));
+  };
+  const labelGap = (size) => 8;
+  /// ctx.draw(Text(…), at:, anchor:) in a canvas: the text's box (its line) centred on the point, or its leading/trailing edge there.
+  const font = (o) => `${o.italic ? 'italic ' : ''}${P.weight(o.weight)} ${o.size || 13}px ${P.family(o.design)}`;
+  const ctxText = (ctx, str, x, y, o = {}) => {
+    ctx.font = font(o);
+    ctx.fillStyle = o.color || '#fff';
+    ctx.textAlign = o.anchor === 'leading' ? 'left' : o.anchor === 'trailing' ? 'right' : 'center';
+    ctx.textBaseline = 'alphabetic';
+    const m = ctx.measureText('Ag');
+    const up = (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2;
+    if (o.digits) {
+      // (.monospacedDigit(): every digit as wide as a zero.)
+      const cell = ctx.measureText('0').width, chars = [...str];
+      ctx.textAlign = 'center';
+      let x0 = o.anchor === 'leading' ? x : o.anchor === 'trailing' ? x - cell * chars.length : x - (cell * chars.length) / 2;
+      for (const ch of chars) { ctx.fillText(ch, x0 + cell / 2, y + up + (o.dy || 0)); x0 += cell; }
+    } else ctx.fillText(str, x, y + up + (o.dy || 0));
+  };
+  const ellipse = (ctx, x, y, w, h) => { ctx.beginPath(); ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, 2 * Math.PI); };
+  const roundRect = (ctx, x, y, w, h, r) => {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  };
+  const chars = (s) => Array.from(s);
+  /// How wide a wrapping text is in SwiftUI when it has `max` to wrap in: as wide as its longest line (CSS would take all of `max`).
+  const wrappedWidth = (text, max, size, weight, design, extra) => {
+    let widest = 0;
+    for (const para of text.split('\n')) {
+      let line = '';
+      for (const word of para.split(' ')) {
+        const next = line ? line + ' ' + word : word;
+        if (line && P.textWidth(next, size, weight, design, extra) > max) { widest = Math.max(widest, P.textWidth(line, size, weight, design, extra)); line = word; } else line = next;
+      }
+      widest = Math.max(widest, P.textWidth(line, size, weight, design, extra));
+    }
+    return Math.min(max, Math.ceil(widest * 2) / 2);
+  };
+  /// A line of text drawn `scale` times its size, as .minimumScaleFactor draws it: the same letters and spacing, smaller
+  /// (a smaller font size alone would be set looser, so the spacing is corrected to the scaled width).
+  const scaledText = (text, size, weight, scale, o = {}) => {
+    if (scale >= 1) return T(text, Object.assign({ size, weight, nowrap: true }, o));
+    const want = P.textWidth(text, size, weight, o.design, o) * scale, has = P.textWidth(text, size * scale, weight, o.design, o);
+    return T(text, Object.assign({ size: size * scale, weight, nowrap: true, tracking: (want - has) / Math.max(1, chars(text).length) }, o));
+  };
+  /// The scale at which a line of text is `width` wide, no less than minScale and no more than 1.
+  const fitScale = (text, size, weight, width, minScale, o) => P.clamp(width / P.textWidth(text, size, weight, o && o.design, o), minScale, 1);
+
+  /// The width of a text that takes two lines when it has `max`: SwiftUI breaks it so the lines are as even as can be, and the
+  /// text is as wide as the longer one. null when it fits on one line (or wouldn't on two).
+  const twoLineWidth = (text, max, size, weight) => {
+    if (P.textWidth(text, size, weight) <= max) return null;
+    const words = text.split(' ');
+    let best = null;
+    for (let i = 1; i < words.length; i++) {
+      const w = Math.max(P.textWidth(words.slice(0, i).join(' '), size, weight), P.textWidth(words.slice(i).join(' '), size, weight));
+      if (w <= max && (best === null || w < best)) best = w;
+    }
+    return best === null ? null : Math.ceil(best * 2) / 2 + 0.5;
+  };
+
+  // ---- RemindersApp
+  P.artifacts.reminders = (a, t) => {
+    const [list, items] = a.args;
+    const done = (k) => t > 0.15 + 0.17 * k;
+    const count = items.filter((_, k) => done(k)).length;
+    const orange = P.sys('orange');
+    const left = String(items.length - count);
+    // (A Spacer in a stack is never narrower than 8.)
+    const fit = a.size[0] - 44 - 8 - P.textWidth(left, 22, 'bold', 'default', { digits: true });
+    // The title shrinks (minimumScaleFactor) to the width it has, and also to the height the stack offers it (so it is
+    // smaller even when it would fit).
+    const rowH = Math.max(P.symSize('circle', 18)[1], P.lineHeight(15)), titleH = P.lineHeight(22);
+    // (Fitted to the app's pictures of the two lists, both of four items, not derived: alone (270 high) the title is
+    // 24 tall, on the desk (248 high) 20.7. `tight` is the old rule's room, zero at 270 with four items.)
+    const tight = 270 - a.size[1] + 33 * (items.length - 4);
+    const offer = 24 - 0.15 * tight;
+    const scale = Math.min(fitScale(list, 22, 'bold', fit, 0.7), P.clamp(offer / titleH, 0.7, 1));
+    return V({ align: 'leading', spacing: 12, style: { padding: 22, background: P.Desk.gray(0.12), justifyContent: 'flex-start' } },
+      H({ align: 'firstTextBaseline', spacing: 0, style: { alignSelf: 'stretch', color: orange, minHeight: titleH + (scale < 1 ? 0.5 : 0) } },
+        scaledText(list, 22, 'bold', scale, { style: { flex: 'none' } }), Spacer(8), T(left, { size: 22, weight: 'bold', digits: true })),
+      T(count + ' Completed', { size: 11, color: P.sys('secondary'), style: { marginTop: -8 } }),
+      items.map((item, k) => H({ spacing: 10, style: { height: Math.round(rowH) } },
+        Sym(done(k) ? 'checkmark.circle.fill' : 'circle', { size: 18, color: done(k) ? orange : P.sys('gray') }),
+        T(item, { size: 15, color: P.Desk.text(done(k) ? 0.5 : 1), strike: done(k) }))),
+      Spacer());
+  };
+
+  // ---- FarmGame
+  const crops = [['Wheat', '🌾'], ['Barley', '🌾'], ['Lentils', '🫘'], ['Peas', '🫛']];
+  const animals = [['Sheep', '🐑'], ['Goat', '🐐'], ['Cattle', '🐄'], ['Pig', '🐖']];
+  P.artifacts.farmGame = (a, t) => {
+    const stage = a.args[0], [w, h] = a.size;
+    const growth = (i, j) => {
+      if (stage > 0) return 3;
+      const start = 0.05 + 0.1 * j + 0.03 * i;
+      return Math.max(0, Math.min(3, Math.trunc((t - start) / 0.14) + (t > start ? 1 : 0) - 1));
+    };
+    const ready = stage > 0 || growth(3, 0) === 3;
+    const brown = P.rgb(0.35, 0.2, 0.05), edge = P.rgb(0.6, 0.4, 0.1);
+    const pill = (icon, text) => H({ spacing: 4, style: { padding: '4px 8px', background: P.rgb(0.2, 0.4, 0.75), borderRadius: 99, position: 'relative' } },
+      T(icon, { size: 12, nowrap: true }), T(text, { size: 10, weight: 'heavy', color: '#fff', nowrap: true }), stroke(P.white(1, 0.8), 1.5, 99));
+    const tool = (icon, name, opacity) => V({ spacing: 1, style: { width: stage > 0 ? 42 : 46, height: 40, justifyContent: 'center', background: P.rgb(1, 0.93, 0.7), borderRadius: 8, position: 'relative', opacity } },
+      T(icon, { size: 18, nowrap: true }), T(name, { size: 8, weight: 'heavy', color: brown, nowrap: true }), stroke(edge, 1.5, 8));
+    const field = P.Canvas(w, h, (ctx) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, P.rgb(0.55, 0.82, 0.3)); g.addColorStop(1, P.rgb(0.4, 0.7, 0.22));
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = P.rgb(0.35, 0.65, 0.2, 0.5);
+      for (let k = 0; k < 40; k++) { ellipse(ctx, (((k * 97) % 600) / 600) * w, (((k * 53) % 430) / 430) * h, 14, 5); ctx.fill(); }
+      const hw = 46, hh = 23, ox = w * 0.36, oy = h * 0.22;
+      const center = (i, j) => [ox + (i - j) * hw, oy + (i + j) * hh];
+      const diamond = (c, inset = 3) => {
+        ctx.beginPath(); ctx.moveTo(c[0], c[1] - hh + inset); ctx.lineTo(c[0] + hw - inset * 2, c[1]);
+        ctx.lineTo(c[0], c[1] + hh - inset); ctx.lineTo(c[0] - hw + inset * 2, c[1]); ctx.closePath();
+      };
+      for (let j = 0; j < 4; j++) {
+        for (let i = 0; i < 4; i++) {
+          const c = center(i, j), gr = growth(i, j);
+          diamond(c); ctx.fillStyle = P.rgb(0.5, 0.33, 0.16); ctx.fill();
+          diamond(c); ctx.strokeStyle = P.rgb(0.36, 0.22, 0.1); ctx.lineWidth = 1.5; ctx.stroke();
+          for (const f of [-0.4, 0.0, 0.4]) {
+            ctx.beginPath();
+            ctx.moveTo(c[0] - hw * 0.5 + f * hw * 0.6, c[1] - hh * 0.5 * (1 - f));
+            ctx.lineTo(c[0] + hw * 0.5 + f * hw * 0.6, c[1] + hh * 0.5 * (1 + f));
+            ctx.strokeStyle = P.rgb(0.36, 0.22, 0.1, 0.5); ctx.lineWidth = 1; ctx.stroke();
+          }
+          if (gr <= 0) continue;
+          const icon = gr === 1 ? '🌱' : gr === 2 ? '🌿' : crops[j][1];
+          for (const [dx, dy] of [[-14, 0], [10, -5], [0, 7]]) ctxText(ctx, icon, c[0] + dx, c[1] + dy - 8, { size: gr === 3 ? 19 : 15, color: '#fff' });
+        }
+        const end = center(0, j);
+        ctxText(ctx, crops[j][0], end[0] - hw * 0.62, end[1] - hh * 0.62, { size: 9, weight: 'heavy', color: '#fff', anchor: 'trailing' });
+      }
+      ctxText(ctx, '🧑‍🌾', ox + 4.6 * hw, oy + 1.2 * hh, { size: 30 });
+      if (stage > 0) {
+        const px = w * 0.66, py = h * 0.5, pw = 170, ph = 110;
+        roundRect(ctx, px, py, pw, ph, 10); ctx.fillStyle = P.rgb(0.62, 0.85, 0.4, smooth(t, 0, 0.2)); ctx.fill();
+        roundRect(ctx, px, py, pw, ph, 10);
+        for (let k = 1; k < 8; k++) { ctx.moveTo(px + (k * pw) / 8, py - 5); ctx.lineTo(px + (k * pw) / 8, py + 6); }
+        ctx.strokeStyle = P.rgb(0.5, 0.33, 0.16, smooth(t, 0, 0.2)); ctx.lineWidth = 3; ctx.stroke();
+        animals.forEach((an, k) => {
+          const shown = smooth(t, 0.12 + 0.12 * k, 0.22 + 0.12 * k);
+          if (shown <= 0) return;
+          ctx.save(); ctx.globalAlpha = shown;
+          ctxText(ctx, an[1], px + 36 + (k % 2) * 84 + Math.sin(t * 20 + k) * 4, py + 32 + Math.floor(k / 2) * 46, { size: 30 });
+          ctx.restore();
+        });
+      }
+    }, { position: 'absolute', left: 0, top: 0 });
+    const issue = 'Known issue: you can\'t stop playing';
+    const tools = (stage > 0 ? 8 * 42 + 7 * 6 : 4 * 46 + 3 * 6);
+    // (.shadow on the bubble falls from each thing in it: the card's edge, the words, the button.)
+    const shade = { filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.25))' };
+    const bubble = ready && V({ spacing: 5, style: {
+      padding: 10,
+      position: 'absolute', left: 470, top: 120, transform: `translate(-50%, -50%) scale(${0.9 + 0.1 * smooth(t, stage > 0 ? 0.3 : 0.55, stage > 0 ? 0.4 : 0.65)})`,
+    } },
+      div(Object.assign({ position: 'absolute', inset: 0, background: P.rgb(1, 0.95, 0.75), borderRadius: 12 }, shade)),
+      P.style(stroke(edge, 2, 12), shade),
+      T(stage > 0 ? 'New neighbors moved in!' : 'Your wheat is ready!', { size: 12, weight: 'heavy', color: brown, nowrap: true, style: shade }),
+      T(stage > 0 ? 'Sheep, goats, cattle and pigs' : 'Harvest, and stay for next year?', { size: 10, color: brown, nowrap: true, style: shade }),
+      div(Object.assign({ padding: '4px 16px', background: P.rgb(0.3, 0.7, 0.15), borderRadius: 99, position: 'relative' }, shade),
+        T(stage > 0 ? 'Feed' : 'Harvest', { size: 11, weight: 'heavy', color: '#fff', nowrap: true }), stroke('#fff', 1.5, 99)));
+    return div({ position: 'relative', overflow: 'hidden' },
+      field,
+      V({ spacing: 8, style: { position: 'absolute', inset: 0, padding: 10, alignItems: 'stretch' } },
+        H({ spacing: 8 },
+          pill('🪙', 'not invented yet'), pill('⭐', stage > 0 ? 'Level 3 · Herder' : ready ? 'Level 2 · Farmer' : 'Level 1 · Forager'),
+          Spacer(), pill('👥', '5,000,000'), pill('📅', stage > 0 ? '~8500 BCE' : '~9500 BCE')),
+        Spacer(),
+        H({ spacing: 6 },
+          crops.map((c) => tool(c[1], c[0])),
+          stage > 0 && animals.map((an) => tool(an[1], an[0], smooth(t, 0.1, 0.3))),
+          Spacer(),
+          T(issue, { size: 9, weight: 'semibold', color: P.white(1, 0.85), nowrap: true, minScale: 0.6, fitWidth: w - 20 - tools - 6 - 8 - 8, style: { paddingRight: 8, flex: 'none' } }))),
+      bubble);
+  };
+
+  // ---- MegafaunaTerminal
+  const megafauna = [
+    ['prompt', 'rm -rfv --no-preserve-animals /dev/*', ''],
+    ['removed', '/dev/diprotodon', 'Australia, ~45 ka'],
+    ['removed', '/dev/giant_kangaroo', 'Australia, ~45 ka'],
+    ['removed', '/dev/cave_bear', 'Europe, ~24 ka'],
+    ['removed', '/dev/woolly_rhino', 'Eurasia, ~14 ka'],
+    ['removed', '/dev/dire_wolf', 'Americas, ~13 ka'],
+    ['removed', '/dev/mastodon', 'North America, ~11 ka'],
+    ['removed', '/dev/ground_sloth', 'Americas, ~11 ka'],
+    ['removed', '/dev/sabretooth', 'Americas, ~10 ka'],
+    ['removed', '/dev/glyptodon', 'South America, ~10 ka'],
+    ['removed', '/dev/mammoth', '~10 ka; Wrangel Island until ~4 ka'],
+    ['removed', '/dev/irish_elk', 'Eurasia, ~7.7 ka'],
+    ['error', 'rm: /dev/wolf: Resource busy (in use by \'dog\', pid 1)', ''],
+    ['error', 'rm: /dev/horse: removed from /americas only', ''],
+    ['prompt', 'du --genera-lost /megafauna', ''],
+    ['output', 'Australia 88%   S America 83%   N America 72%   Eurasia 36%   Africa 18%', ''],
+    ['prompt', 'git blame', ''],
+    ['comment', '# disputed: the climate, sapiens, or both', ''],
+    ['prompt', '', ''],
+  ];
+  P.artifacts.megafaunaTerminal = (a, t) => {
+    const shown = Math.max(1, Math.ceil(megafauna.length * Math.min(1, t / 0.85)));
+    const o = { size: 11.5, design: 'monospaced', nowrap: true };
+    const row = ([kind, text, note], last) => {
+      if (kind === 'prompt') return runs([['sapiens@earth', P.rgb(0.45, 0.85, 0.45)], [' ~ % ', P.white(0.6)], [text, '#fff'], [last ? '█' : '', P.white(0.8)]],
+        Object.assign({}, o, { style: { paddingTop: text === '' || text.startsWith('rm') ? 0 : 6 } }));
+      if (kind === 'removed') return H({ spacing: 0 },
+        runs([['removed ', P.rgb(0.95, 0.4, 0.35)], [`'${text}'`, P.white(0.85)]], Object.assign({}, o, { style: { width: 250, flex: 'none' } })),
+        T('# ' + note, Object.assign({}, o, { color: P.white(0.45) })));
+      return T(text, Object.assign({}, o, { color: kind === 'error' ? P.rgb(0.95, 0.8, 0.35) : kind === 'output' ? P.white(0.85) : P.white(0.5) }));
+    };
+    return V({ align: 'leading', spacing: 2.5, style: { padding: 12, background: P.rgb(0.07, 0.08, 0.1), justifyContent: 'flex-start', overflow: 'hidden' } },
+      megafauna.slice(0, shown).map((line, k) => row(line, k === shown - 1)));
+  };
+
+  // ---- FindMyApp
+  const findMyItems = [
+    ['hammer.fill', 'Copper axe', 'With Ötzi'],
+    ['figure.archery', 'Yew longbow', 'Unfinished'],
+    ['arrow.up.right', 'Quiver', '14 arrows · 2 finished'],
+    ['suit.diamond.fill', 'Flint dagger', 'With Ötzi'],
+    ['flame.fill', 'Ember carrier', 'Out of charge'],
+    ['hat.cap.fill', 'Bearskin cap', 'With Ötzi'],
+  ];
+  P.x.FindMyApp = { images: ['otzi-map'] };
+  P.artifacts.findMy = (a, t) => {
+    const [name, place] = a.args, [W, Ht] = a.size;
+    const found = smooth(t, 0.5, 0.6), isFound = found > 0.5;
+    const green = P.sys('green'), blue = P.sys('blue');
+    const avatar = (side) => div({ width: side, height: side, borderRadius: '50%', flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: `linear-gradient(180deg, ${P.rgb(0.75, 0.5, 0.3)}, ${P.rgb(0.5, 0.3, 0.18)})`, filter: `saturate(${0.25 + 0.75 * found})` },
+      T(chars(name)[0], { size: side * 0.48, weight: 'bold', color: '#fff', nowrap: true }));
+    const label = (text, spaced, x, y) => T(text, { size: spaced ? 11 : 9.5, weight: 'semibold', tracking: spaced ? 4 : 0, nowrap: true,
+      color: P.rgb(0.3, 0.3, 0.36, spaced ? 0.6 : 0.9), style: { position: 'absolute', left: x, top: y, transform: 'translate(-50%, -50%)', textShadow: '0 0 3px #fff' } });
+    const action = (symbol, text, on) => Label(text, symbol, { size: 10, weight: 'medium', nowrap: true, color: on ? '#fff' : P.Desk.text(0.9),
+      style: { padding: '5px 8px', borderRadius: 99, background: on ? blue : P.Desk.text(0.12), flex: 'none' } });
+    const side = V({ align: 'leading', spacing: 5, style: { padding: 10, width: 192, alignSelf: 'stretch', background: P.Desk.gray(0.16), flex: 'none', justifyContent: 'flex-start' } },
+      H({ spacing: 0, style: { padding: 2, borderRadius: 7, background: P.Desk.text(0.07), alignSelf: 'stretch', marginBottom: 4 } },
+        ['People', 'Devices', 'Items'].map((tab) => div({ flex: '1 1 0', padding: '4px 0', borderRadius: 5, background: P.Desk.text(tab === 'People' ? 0.18 : 0), display: 'flex', justifyContent: 'center' },
+          T(tab, { size: 10.5, weight: 'medium', color: P.Desk.text(tab === 'People' ? 1 : 0.6), nowrap: true })))),
+      H({ spacing: 8, style: { padding: 7, borderRadius: 7, background: P.sys('blue', 0.55), alignSelf: 'stretch' } },
+        avatar(30),
+        V({ align: 'leading', spacing: 1 },
+          T(name, { size: 12.5, weight: 'semibold', color: P.Desk.text(), nowrap: true }),
+          T(isFound ? 'Found, 5,300 years on' : 'No location found', { size: 10, color: isFound ? green : P.Desk.text(0.55), nowrap: true }))),
+      T('WITH ' + name.toUpperCase(), { size: 9.5, weight: 'semibold', color: P.Desk.text(0.45), nowrap: true, style: { paddingTop: 8, paddingLeft: 4 } }),
+      findMyItems.map(([symbol, title, status]) => H({ spacing: 8, style: { padding: '2px 5px' } },
+        div({ width: 24, height: 24, borderRadius: '50%', background: P.Desk.text(0.12), display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' },
+          Sym(symbol, { size: 11, color: P.Desk.text(0.85) })),
+        V({ align: 'leading', spacing: 0 },
+          T(title, { size: 11.5, weight: 'medium', color: P.Desk.text(), nowrap: true }),
+          T(status, { size: 9.5, color: P.Desk.text(0.5), nowrap: true })))));
+    const w = W - 192, h = Ht, pinX = w * 0.5, pinY = h * 0.56;
+    const pulse = (t * 5) % 1;
+    const at = (x, y, node) => { P.style(node, { position: 'absolute', left: x, top: y, transform: 'translate(-50%, -50%)' }); return node; };
+    const cardW = Math.min(360, w - 24);
+    const map = div({ position: 'relative', flex: '1 1 0', alignSelf: 'stretch', overflow: 'hidden', background: P.rgb(0.86, 0.88, 0.84) },
+      P.Img('otzi-map', { style: { position: 'absolute', left: 0, top: 0, width: w, height: h } }),
+      P.Canvas(w, h, (ctx) => {
+        const ys = [0.40, 0.44, 0.40, 0.47, 0.52, 0.50, 0.53, 0.50, 0.52, 0.47, 0.50];
+        ctx.beginPath();
+        ys.forEach((y, k) => { const x = (w * k) / (ys.length - 1); if (k === 0) ctx.moveTo(x, h * y); else ctx.lineTo(x, h * y); });
+        ctx.strokeStyle = P.rgb(0.55, 0.3, 0.6, 0.75); ctx.lineWidth = 1.5; ctx.lineJoin = 'round'; ctx.setLineDash([7, 4, 2, 4]); ctx.stroke();
+      }, { position: 'absolute', left: 0, top: 0 }),
+      label('AUSTRIA', true, w * 0.8, h * 0.16), label('ITALY', true, w * 0.82, h * 0.64),
+      label('▲ Fineilspitze 3,514 m', false, w * 0.2, h * 0.33), label('Tisenjoch 3,210 m', false, w * 0.66, h * 0.47),
+      at(pinX, pinY, div({ width: 74, height: 74, borderRadius: '50%', background: P.sys('green', 0.22 * found) })),
+      at(pinX, pinY, div({ width: 34 + 70 * pulse, height: 34 + 70 * pulse, position: 'relative' }, stroke(P.sys('green', (1 - pulse) * found), 2, 999))),
+      at(pinX, pinY - 22, V({ spacing: -3 },
+        div({ position: 'relative', width: 34, height: 34 }, avatar(34), P.style(stroke('#fff', 3, 999), { boxShadow: '0 2px 8px rgba(0,0,0,0.35)' })),
+        Sym('arrowtriangle.down.fill', { size: 10, color: '#fff' }))),
+      at(12 + cardW / 2, h - 62, V({ align: 'leading', spacing: 6, style: { padding: 11, width: cardW, color: P.Desk.text(), borderRadius: 12, opacity: smooth(t, 0.08, 0.18),
+        background: P.dark ? P.white(0.15, 0.96) : P.white(1 - 0.15 * 0.5, 0.96), boxShadow: '0 3px 16px rgba(0,0,0,0.3)' } },
+        H({ align: 'firstTextBaseline', style: { alignSelf: 'stretch' } },
+          T(name, { size: 16, weight: 'bold', nowrap: true }), Spacer(),
+          Label(isFound ? 'Found' : 'Lost Mode', isFound ? 'checkmark.circle.fill' : 'lock.fill', { size: 10, weight: 'semibold', color: isFound ? green : P.sys('red'), nowrap: true })),
+        T(place, { size: 11, nowrap: true }),
+        T(isFound ? 'Found 19 September 1991 by two hikers, 92 m inside Italy' : 'Last seen ~3300 BCE · No signal for 5,291 years', { size: 10.5, color: P.Desk.text(0.6), lineLimit: 1 }),
+        H({ spacing: 6 },
+          action('speaker.wave.2.fill', 'Play Sound'), action('arrow.triangle.turn.up.right.diamond.fill', 'Directions'),
+          action(isFound ? 'bell.badge.fill' : 'bell.fill', isFound ? 'Notified' : 'Notify When Found', true)))));
+    return H({ spacing: 0, style: { alignItems: 'stretch' } }, side, map);
+  };
+
+  // ---- ActivityApp
+  P.artifacts.activity = (a, t) => {
+    const f = smooth(t, 0.1, 0.85), W = a.size[0];
+    const rows = [['Steam engines (coal)', 'flame.fill', 0.05, 0.6], ['Horses', 'hare.fill', 0.45, 0.2], ['People', 'figure.walk', 0.25, 0.1], ['Water wheels', 'drop.fill', 0.15, 0.07], ['Windmills', 'wind', 0.1, 0.03]];
+    const share = (r) => r[2] + (r[3] - r[2]) * f;
+    const sorted = rows.slice().sort((x, y) => share(y) - share(x));
+    const bar = W - 28 - 18 - 164 - 100 - 24;
+    const head = { size: 11, weight: 'semibold', color: P.Desk.text(0.6), nowrap: true };
+    return V({ spacing: 0, style: { background: P.Desk.gray(0.12), alignItems: 'stretch', justifyContent: 'flex-start' } },
+      H({ style: { padding: 8, justifyContent: 'center', background: P.Desk.gray(0.2) } },
+        ['CPU', 'Memory', 'Energy', 'Disk', 'Network'].map((tab) => T(tab, { size: 11, weight: tab === 'Energy' ? 'semibold' : 'regular', nowrap: true,
+          style: { padding: '4px 10px', borderRadius: 5, background: tab === 'Energy' ? P.Desk.text(0.15) : 'transparent' } }))),
+      H({ style: { padding: '6px 14px' } },
+        T('Process Name', Object.assign({ style: { width: 190 } }, head)), T('Energy Impact', Object.assign({ style: { width: 100 }, align: 'trailing' }, head))),
+      sorted.map((r, k) => {
+        const steam = r[0].startsWith('Steam');
+        return H({ spacing: 8, style: { padding: '6px 14px', background: k % 2 === 0 ? P.Desk.text(0.04) : 'transparent', color: P.Desk.text() } },
+          div({ width: 18, display: 'flex', justifyContent: 'center', flex: 'none' }, Sym(r[1], { size: 12, color: steam ? P.sys('orange') : P.Desk.text(0.7) })),
+          T(r[0], { size: 12, nowrap: true, style: { width: 164, flex: 'none' } }),
+          T((share(r) * 100).toFixed(0), { size: 12, digits: true, align: 'trailing', nowrap: true, style: { width: 100, flex: 'none' } }),
+          div({ width: bar, height: 10, flex: 'none' }, div({ width: bar * share(r), height: 10, borderRadius: 3, background: steam ? P.sys('orange') : P.sys('blue', 0.7) })));
+      }),
+      Spacer(),
+      T(f < 0.5 ? '1760 · Britain' : '1840 · Britain: coal output up about fivefold', { size: 11, color: P.Desk.text(0.55), nowrap: true, style: { padding: 10, alignSelf: 'center' } }));
+  };
+
+  // ---- NewsApp
+  /// Text in .custom("Times New Roman", size:): its line is the font's ascent and descent, each rounded to a point, with the baseline that far down.
+  const times = (text, size, bold, extra = {}) => {
+    const asc = Math.round(0.891 * size), lh = asc + Math.round(0.216 * size), gap = extra.lineSpacing || 0;
+    const style = Object.assign({ lineHeight: lh + gap + 'px', top: asc - ((lh - 1.107 * size) / 2 + 0.891 * size), marginTop: -gap / 2, marginBottom: -gap / 2 }, extra.style);
+    return T(text, Object.assign({ size, weight: bold ? 'bold' : 'regular', design: '"Times New Roman", Times, serif', color: '#000' }, extra, { lineSpacing: 0, style }));
+  };
+  P.artifacts.news = (a, t) => {
+    const [masthead, items] = a.args;
+    return V({ align: 'leading', spacing: 0, style: { background: P.rgb(0.97, 0.95, 0.9), justifyContent: 'flex-start', overflow: 'hidden' } },
+      times(masthead, 30, true, { nowrap: true, style: { alignSelf: 'center', padding: '10px 0' } }),
+      div({ height: 2, background: '#000', margin: '0 16px', alignSelf: 'stretch' }),
+      items.map((item, k) => {
+        const from = 0.08 + (0.7 * k) / Math.max(1, items.length), shown = smooth(t, from, from + 0.08);
+        const paragraph = item[0] === '';
+        return V({ align: 'leading', spacing: 3, style: { padding: `${paragraph ? 6 : 9}px 18px`, position: 'relative', opacity: shown, transform: `translateY(${8 * (1 - shown)}px)` } },
+          paragraph ? times(item[1], 14, false, { lineSpacing: 2 })
+            : [T(item[0].toUpperCase(), { size: 10, weight: 'semibold', color: P.white(0.4) }), times(item[1], k === items.length - 1 ? 20 : 17, true),
+              div({ position: 'absolute', left: 16, right: 16, bottom: 0, height: 1, background: 'rgba(0,0,0,0.12)' })]);
+      }));
+  };
+
+  // ---- CalculatorApp
+  P.artifacts.calculator = (a, t) => {
+    const [keys, result, name] = a.args, rounds = name.startsWith('Babylonian');
+    const all = chars(keys);
+    const typed = all.slice(0, Math.trunc(all.length * smooth(t, 0.05, 0.5) + 0.5));
+    const done = t > 0.6;
+    const rows = [['AC', '±', '%', '÷'], ['7', '8', '9', '×'], ['4', '5', '6', '−'], ['1', '2', '3', '+'], ['0', '.', '⌫', '=']];
+    const radius = rounds ? 3 + 17 * smooth(t, 0.62, 0.92) : 20;
+    return V({ spacing: 8, style: { padding: 14, background: P.white(0.1), justifyContent: 'center' } },
+      T(done ? result : typed.length ? typed.join('') : '0', { size: 44, weight: 'light', digits: true, color: '#fff', align: 'trailing', nowrap: true, minScale: 0.4, fitWidth: a.size[0] - 28, style: { alignSelf: 'stretch' } }),
+      rows.map((row) => H({ spacing: 8 }, row.map((k) => {
+        const pressed = (k === '=' && t > 0.55 && t < 0.62) || (typed[typed.length - 1] === k && !done);
+        return div({ width: 48, height: 40, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' },
+          div({ position: 'absolute', left: 4, top: 0, width: 40, height: 40, borderRadius: radius, background: '÷×−+='.includes(k) ? P.sys('orange', pressed ? 0.6 : 1) : P.white(pressed ? 0.55 : 0.3) }),
+          T(k, { size: 18, weight: 'medium', color: '#fff', nowrap: true }));
+      }))));
+  };
+
+  // ---- MusicApp
+  P.artifacts.music = (a, t) => {
+    const [track, artist, photo] = a.args;
+    const pink = P.sys('pink');
+    return H({ spacing: 20, style: { padding: 22, background: P.Desk.gray(0.12), justifyContent: 'center' } },
+      P.Img(photo, { style: { width: 190, height: 190, borderRadius: 10, flex: 'none', boxShadow: '0 0 20px rgba(0,0,0,0.33)' } }),
+      V({ align: 'leading', spacing: 8, style: { color: P.Desk.text(), flex: '1 1 0', minWidth: 0 } },
+        T(track, { size: 22, weight: 'semibold' }),
+        T(artist, { size: 12, color: P.sys('secondary') }),
+        H({ align: 'bottom', spacing: 3, style: { height: 40, alignItems: 'center' } },
+          H({ align: 'bottom', spacing: 3 }, Array.from({ length: 26 }, (_, k) => div({ width: 4, borderRadius: 1.5, background: pink, flex: 'none',
+            height: 6 + 30 * Math.abs(Math.sin(t * 40 + k * 0.7) * Math.sin(k * 1.3 + t * 13)) })))),
+        // ProgressView(value: t).tint(.pink): a bar 8 high in a box 20 high. (In the app's own pictures the fill is grey, as
+        // it is in a window that isn't the key one; in the history's window it takes the tint.)
+        div({ alignSelf: 'stretch', height: 20, position: 'relative' },
+          div({ position: 'absolute', left: 0, right: 0, top: 6.5, height: 8, borderRadius: 4, background: P.dark ? P.white(1, 0.08) : P.white(0, 0.08), overflow: 'hidden' },
+            div({ width: `${P.clamp(t, 0, 1) * 100}%`, height: 8, borderRadius: 4, background: pink }))),
+        H({ spacing: 26, style: { alignSelf: 'stretch', justifyContent: 'center' } },
+          Sym('backward.fill'), Sym('pause.fill', { size: 24 }), Sym('forward.fill'))));
+  };
+
+  // ---- VoiceMemoApp
+  P.artifacts.voiceMemo = (a, t) => {
+    const two = (n) => String(n).padStart(2, '0');
+    return V({ spacing: 14, style: { color: P.Desk.text(), background: P.Desk.gray(0.1), justifyContent: 'center' } },
+      T(a.args[0], { size: 18, weight: 'semibold', nowrap: true }),
+      T('4 October 1957 · 20.005 MHz', { size: 11, color: P.sys('secondary'), nowrap: true }),
+      H({ spacing: 2, style: { height: 50 } }, Array.from({ length: 70 }, (_, k) => {
+        const phase = (k * 0.05 + t * 3) % 0.6;
+        return div({ width: 3, height: phase < 0.3 ? 40 : 3, borderRadius: 1, background: P.sys('red'), flex: 'none' });
+      })),
+      T(`00:${two(Math.trunc(t * 30))}.${two(Math.trunc(t * 3000) % 100)}`, { size: 26, weight: 'light', digits: true, nowrap: true }),
+      T('beep… beep… beep…', { size: 12, color: P.sys('secondary'), nowrap: true }));
+  };
+
+  // ---- DiffApp
+  const diffRuns = [[3], [1, 1], [2], [2, 0], [3], [0, 1], [2], [1, 1], [2]];   // [n] the same on both sides; [left, right] a difference
+  const bases = ['A', 'C', 'G', 'T'];
+  const M64 = (1n << 64n) - 1n;
+  const diffLines = new Map();
+  const diffLine = (seed) => {
+    let line = diffLines.get(seed);
+    if (!line) {
+      line = [];
+      for (let k = 0; k < 34; k++) {
+        let hh = (BigInt(seed * 1000 + k + 1) * 0x9E3779B97F4A7C15n) & M64;
+        hh ^= hh >> 29n; hh = (hh * 0xBF58476D1CE4E5B9n) & M64; hh ^= hh >> 32n;
+        line.push(bases[Number(hh % 4n)]);
+      }
+      diffLines.set(seed, line);
+    }
+    return line;
+  };
+  P.artifacts.diff = (a, t) => {
+    const [left, right, verdict] = a.args, [W, Ht] = a.size;
+    const headH = Math.ceil(Math.max(P.lineHeight(11), P.symSize('arrow.left.arrow.right', 11)[1])) + 12, namesH = P.lineHeight(11) + 8, verdictH = P.lineHeight(17) + 20;
+    const ch = Ht - headH - namesH - verdictH;
+    const canvas = P.Canvas(W, ch, (ctx, w, h) => {
+      const gutter = 44, rowH = 15, top = 8, pane = (w - gutter) / 2, leftX = 0, rightX = pane + gutter, numW = 26;
+      const mono = { size: 10.5, design: 'monospaced' };
+      ctx.font = font(mono);
+      const charW = ctx.measureText('A').width;
+      const blue = [0.35, 0.55, 1], red = [1, 0.35, 0.35], green = [0.3, 0.8, 0.4];
+      ctx.fillStyle = P.Desk.gray(0.16); ctx.fillRect(pane, 0, gutter, h);
+      const text = (cs, x, y, number, color, marks, mark) => {
+        ctxText(ctx, String(number), x + numW - 4, y + rowH / 2, { size: 9, digits: true, color: P.Desk.text(0.3), anchor: 'trailing' });
+        if (marks) for (const m of marks) { roundRect(ctx, x + numW + 4 + m * charW - 0.5, y + 1, charW + 1, rowH - 2, 2); ctx.fillStyle = mark; ctx.fill(); }
+        ctxText(ctx, cs.join(''), x + numW + 4, y + rowH / 2, Object.assign({ color, anchor: 'leading', dy: -0.5 }, mono));
+      };
+      let l = 0, r = 0, seed = 0, diff = 0;
+      for (const run of diffRuns) {
+        if (run.length === 1) {
+          for (let n = 0; n < run[0]; n++) {
+            const cs = diffLine(seed);
+            text(cs, leftX, top + l * rowH, l + 1, P.Desk.text(0.75));
+            text(cs, rightX, top + r * rowH, r + 1, P.Desk.text(0.75));
+            l++; r++; seed++;
+          }
+          continue;
+        }
+        const [nl, nr] = run;
+        const shown = smooth(t, 0.08 + 0.14 * diff, 0.16 + 0.14 * diff);
+        diff++;
+        const c = nl === 0 ? green : nr === 0 ? red : blue, col = (o) => P.rgb(c[0], c[1], c[2], o);
+        const ly0 = top + l * rowH, ly1 = ly0 + nl * rowH, ry0 = top + r * rowH, ry1 = ry0 + nr * rowH;
+        ctx.fillStyle = col(0.22 * shown);
+        if (nl > 0) ctx.fillRect(leftX, ly0, pane, ly1 - ly0);
+        if (nr > 0) ctx.fillRect(rightX, ry0, pane, ry1 - ry0);
+        ctx.fillStyle = col(shown);
+        if (nl === 0) ctx.fillRect(leftX, ly0 - 1, pane, 2);
+        if (nr === 0) ctx.fillRect(rightX, ry0 - 1, pane, 2);
+        const gl = pane, gr = pane + gutter, mid = pane + gutter / 2;
+        ctx.beginPath();
+        ctx.moveTo(gl, ly0 - (nl === 0 ? 1 : 0));
+        ctx.bezierCurveTo(mid, ly0, mid, ry0, gr, ry0 - (nr === 0 ? 1 : 0));
+        ctx.lineTo(gr, ry1 + (nr === 0 ? 1 : 0));
+        ctx.bezierCurveTo(mid, ry1, mid, ly1, gl, ly1 + (nl === 0 ? 1 : 0));
+        ctx.closePath();
+        ctx.fillStyle = col(0.35 * shown); ctx.fill();
+        ctx.strokeStyle = col(0.9 * shown); ctx.lineWidth = 1; ctx.stroke();
+        for (let n = 0; n < Math.max(nl, nr); n++) {
+          const cs = diffLine(seed), other = cs.slice();
+          const marks = nl > 0 && nr > 0 ? [...new Set([((seed * 7) % 30) + 2, ((seed * 11) % 30) + 3])] : [];
+          for (const m of marks) other[m] = bases[(bases.indexOf(cs[m]) + 2) % 4];
+          if (n < nl) text(cs, leftX, ly0 + n * rowH, l + n + 1, P.Desk.text(0.9), marks, col(0.55 * shown));
+          if (n < nr) text(nl > 0 ? other : cs, rightX, ry0 + n * rowH, r + n + 1, P.Desk.text(0.9), marks, col(0.55 * shown));
+          seed++;
+        }
+        l += nl; r += nr;
+      }
+    }, { background: P.Desk.gray(0.1) });
+    const nameT = (s) => T(s, { size: 11, weight: 'semibold', color: P.Desk.text(0.85), align: 'center', nowrap: true, style: { flex: '1 1 0' } });
+    return V({ spacing: 0, style: { alignItems: 'stretch', justifyContent: 'flex-start' } },
+      H({ style: { padding: '6px 10px', background: P.Desk.gray(0.2), height: headH } },
+        Label('4 differences', 'arrow.left.arrow.right', { size: 11, color: P.Desk.text(0.7), nowrap: true }), Spacer(),
+        T('Actions: Choose left', { size: 11, color: P.Desk.text(0.5), nowrap: true })),
+      H({ spacing: 0, style: { padding: '4px 0', background: P.Desk.gray(0.16) } }, nameT(left), div({ width: 44, height: 1, flex: 'none' }), nameT(right)),
+      canvas,
+      div({ background: P.Desk.gray(0.18), padding: 10, opacity: smooth(t, 0.7, 0.8), display: 'flex', justifyContent: 'center' },
+        T(verdict, { size: 17, weight: 'semibold', color: P.Desk.text(), nowrap: true })));
+  };
+
+  // ---- CodeApp
+  const codeKeywords = new Set(['law', 'if', 'else', 'return', 'let', 'var', 'func', 'true', 'false']);
+  const isLetter = (c) => /\p{L}/u.test(c), isNumber = (c) => /\p{N}/u.test(c);
+  /// One line, coloured: [[text, colour], …].
+  const highlight = (line) => {
+    const r = line.indexOf('//');
+    if (r >= 0) return highlight(line.slice(0, r)).concat([[line.slice(r), P.rgb(0.42, 0.6, 0.33)]]);
+    const out = [];
+    let word = '';
+    const flush = (next) => {
+      if (!word) return;
+      const first = chars(word)[0];
+      const color = codeKeywords.has(word) ? P.rgb(0.78, 0.47, 0.86) : isNumber(first) ? P.rgb(0.71, 0.81, 0.66) : first === '.' ? P.rgb(0.31, 0.76, 0.85)
+        : next === '(' ? P.rgb(0.86, 0.86, 0.67) : P.rgb(0.61, 0.86, 1);
+      out.push([word, color]);
+      word = '';
+    };
+    const cs = chars(line);
+    cs.forEach((ch, n) => {
+      if (isLetter(ch) || isNumber(ch) || (ch === '.' && word === '' && n + 1 < cs.length && isLetter(cs[n + 1]))) word += ch;
+      else { flush(ch); out.push([ch, P.white(0.8)]); }
+    });
+    flush(null);
+    return out;
+  };
+  P.artifacts.code = (a, t) => {
+    const [file, language, code] = a.args;
+    const cs = chars(code);
+    const typed = cs.slice(0, Math.trunc(cs.length * smooth(t, 0.03, 0.85))).join('');
+    const folder = file.startsWith('luca/') ? ['luca', 'CHANGELOG (empty)'] : file.startsWith('diamond-sutra/') ? ['diamond-sutra', 'sutra.txt'] : ['babylon', 'ur-nammu.law'];
+    const all = typed.split('\n');
+    const first = Math.max(0, all.length - 26);
+    const lines = all.slice(first);
+    const mono = { size: 14, design: 'monospaced', nowrap: true };
+    const lh = P.lineHeight(14, 'monospaced');
+    return H({ spacing: 0, style: { alignItems: 'stretch', overflow: 'hidden' } },
+      // (The column is as wide as its widest row, and centred in the sidebar: .frame(width:) centres.)
+      div({ padding: 10, width: 150, flex: 'none', background: P.rgb(0.15, 0.15, 0.16), display: 'flex', justifyContent: 'center', alignItems: 'flex-start' }, V({ align: 'leading', spacing: 6, style: { flex: 'none' } },
+        T('EXPLORER', { size: 10, weight: 'semibold', color: P.white(0.55), nowrap: true }),
+        Label(folder[0], 'chevron.down', { size: 11, color: P.white(0.75), nowrap: true }),
+        Label(file.split('/').pop(), 'doc.text', { size: 11, color: '#fff', nowrap: true, style: { padding: '3px 4px', borderRadius: 3, background: P.white(1, 0.1) } }),
+        Label(folder[1], 'doc.text', { size: 11, color: P.white(0.6), nowrap: true }))),
+      V({ spacing: 0, style: { flex: '1 1 0', minWidth: 0, alignItems: 'stretch' } },
+        H({ spacing: 0, style: { background: P.rgb(0.17, 0.17, 0.18) } },
+          T(file, { size: 11, color: '#fff', nowrap: true, style: { padding: '6px 12px', background: P.rgb(0.12, 0.12, 0.13) } })),
+        H({ align: 'top', spacing: 10, style: { padding: 10, flex: '1 1 0', minHeight: 0, background: P.rgb(0.12, 0.12, 0.13), overflow: 'hidden' } },
+          V({ align: 'trailing', spacing: 2 }, Array.from({ length: Math.max(1, lines.length) }, (_, n) => T(String(first + n + 1), Object.assign({ color: P.white(n === lines.length - 1 ? 0.8 : 0.4) }, mono)))),
+          V({ align: 'leading', spacing: 2 }, lines.map((line, n) => runs(highlight(line).concat([[n === lines.length - 1 && Math.trunc(t * 20) % 2 === 0 ? '▏' : '', '#fff']]),
+            Object.assign({ style: { height: line === '' && !(n === lines.length - 1 && Math.trunc(t * 20) % 2 === 0) ? 14 : lh } }, mono))))),
+        H({ style: { padding: '3px 10px', background: P.rgb(0, 0.48, 0.8), color: '#fff' } },
+          T(language, { size: 10, nowrap: true }), Spacer(),
+          T(`Ln ${all.length}, Col ${chars(all[all.length - 1] || '').length + 1}`, { size: 10, digits: true, nowrap: true }), T('UTF-8', { size: 10, nowrap: true }))));
+  };
+
+  // ---- math, LatexApp
+  /// Swift's math(_:size:): _{…} subscripts and ^{…} superscripts, in a serif italic. A P.T (opts as its; color and so on).
+  const math = (s, size, o = {}) => {
+    const parts = [];
+    let rest = s;
+    for (;;) {
+      const i = rest.search(/[_^]/);
+      if (i < 0) break;
+      parts.push(rest.slice(0, i));
+      const sub = rest[i] === '_';
+      let after = rest.slice(i + 1), piece;
+      const close = after.indexOf('}');
+      if (after[0] === '{' && close >= 0) { piece = after.slice(1, close); after = after.slice(close + 1); }
+      else { piece = chars(after).slice(0, 1).join(''); after = after.slice(piece.length); }
+      // (baselineOffset: up for a superscript, down for a subscript.)
+      parts.push(P.el('span', { style: { fontSize: size * 0.62, position: 'relative', top: sub ? size * 0.22 : -size * 0.38 } }, piece));
+      rest = after;
+    }
+    parts.push(rest);
+    return T(parts.filter((p) => p !== ''), Object.assign({ size, design: 'serif', italic: true, nowrap: true }, o));
+  };
+  P.x.math = math;
+  const paper = P.rgb(0.96, 0.94, 0.89);
+  /// ProgressView().controlSize(.mini): the spinner, standing still.
+  const spinner = (side, color) => P.Canvas(side, side, (ctx) => {
+    for (let k = 0; k < 8; k++) {
+      const an = (k / 8) * 2 * Math.PI - Math.PI / 2;
+      ctx.beginPath();
+      ctx.moveTo(side / 2 + Math.cos(an) * side * 0.24, side / 2 + Math.sin(an) * side * 0.24);
+      ctx.lineTo(side / 2 + Math.cos(an) * side * 0.46, side / 2 + Math.sin(an) * side * 0.46);
+      ctx.strokeStyle = color(0.12 + 0.3 * (k / 7)); ctx.lineWidth = side * 0.1; ctx.lineCap = 'round'; ctx.stroke();
+    }
+  });
+  P.artifacts.latex = (a, t) => {
+    const [file, author, source, typeset, caption] = a.args;
+    const code = ['\\documentclass{article}', '\\begin{document}', '\\begin{align*}'].concat(source.map((s) => '  ' + s + ' \\\\'), ['\\end{align*}', '\\end{document}']).join('\n');
+    const cs = chars(code);
+    const typed = cs.slice(0, Math.trunc(cs.length * smooth(t, 0.03, 0.55))).join('');
+    const compiling = t > 0.55 && t < 0.65, compiled = t >= 0.65, half = a.size[0] / 2;
+    return V({ spacing: 0, style: { alignItems: 'stretch' } },
+      H({ style: { padding: 10, background: P.Desk.gray(0.2), color: P.Desk.text() } },
+        T(file, { size: 12, weight: 'semibold', nowrap: true }), Spacer(),
+        H({ spacing: 6, style: { padding: '5px 10px', borderRadius: 6, background: P.rgb(0.2, 0.55, 0.3, compiling ? 0.6 : 1) } },
+          compiling ? spinner(10, (o) => P.Desk.text(o)) : Sym('arrow.clockwise', { size: 12, weight: 'semibold' }), T('Recompile', { size: 12, weight: 'semibold', nowrap: true }))),
+      H({ spacing: 0, style: { flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } },
+        div({ width: '50%', flex: 'none', padding: 10, background: P.rgb(0.12, 0.13, 0.17), overflow: 'hidden' },
+          T(typed + (compiled || Math.trunc(t * 24) % 2 === 1 ? '' : '▍'), { size: 11, design: 'monospaced', color: P.rgb(0.85, 0.9, 1) })),
+        V({ spacing: 14, style: { width: '50%', flex: 'none', padding: '26px 14px 0', background: paper, justifyContent: 'flex-start' } },
+          compiled ? [
+            T(author, { size: 11, design: 'serif', color: P.white(0.35), style: { width: wrappedWidth(author, half - 28, 11, 'regular', 'serif') } }),
+            typeset.map((line) => math(line, typeset.length > 2 ? 17 : 24, { color: '#000' })),
+            T(caption, { size: 11, design: 'serif', color: P.white(0.4), style: { paddingTop: 6, width: wrappedWidth(caption, half - 28, 11, 'regular', 'serif') } }),
+          ] : T('PDF', { size: 11, color: P.white(0.6) }))));
+  };
+
+  // ---- CallApp
+  P.artifacts.call = (a, t) => {
+    const [, people, chat] = a.args, W = a.size[0];
+    const speaker = Math.trunc(t * 8) % Math.max(1, people.length);
+    const cols = people.length > 4 ? 3 : 2, cellH = people.length > 4 ? 124 : 140, cellW = (W - 24 - 8 * (cols - 1)) / cols;
+    const tints = [P.rgb(0.75, 0.55, 0.4), P.rgb(0.6, 0.55, 0.5), P.rgb(0.55, 0.5, 0.6), P.rgb(0.7, 0.55, 0.48)];
+    const hasPicture = (key) => /^call-/.test(key);
+    const cell = (p, k) => {
+      const joined = t > 0.05 + (0.5 / Math.max(1, people.length)) * k;
+      const fill = { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' };
+      let inside;
+      if (joined && p[0] === 'camera-off') inside = div(Object.assign({ gap: 6 }, fill),
+        div({ width: 54, height: 54, borderRadius: '50%', background: P.rgb(0.35, 0.4, 0.75), display: 'flex', alignItems: 'center', justifyContent: 'center' }, T(chars(p[1])[0], { size: 26, weight: 'semibold', color: '#fff' })),
+        Sym('video.slash.fill', { size: 11, color: P.white(1, 0.5) }));
+      else if (joined && hasPicture(p[0])) inside = P.Img(p[0], { style: { position: 'absolute', inset: 0, borderRadius: 8 } });
+      else if (joined) inside = div(fill, Sym(p[0], { size: 60, color: tints[k % 4] }));
+      else inside = div(fill, T('Joining…', { size: 12, color: P.sys('secondary') }));
+      return div({ position: 'relative', height: cellH, borderRadius: 8, background: P.white(0.2), minWidth: 0 },
+        inside,
+        H({ spacing: 4, style: { position: 'absolute', left: 6, bottom: 6, maxWidth: 'calc(100% - 12px)', padding: '3px 6px', borderRadius: 99, background: 'rgba(0,0,0,0.5)', color: '#fff' } },
+          Sym(k === speaker && joined ? 'mic.fill' : 'mic.slash.fill', { size: 9 }),
+          T(p[1], { size: 11, weight: 'medium', style: { width: twoLineWidth(p[1], cellW - 24 - 4 - P.symSize('mic.slash.fill', 9)[0], 11, 'medium') } })),
+        k === speaker && joined && stroke(P.sys('green'), 2, 8));
+    };
+    return V({ spacing: 8, style: { padding: 12, background: P.white(0.1), justifyContent: 'center', alignItems: 'stretch' } },
+      div({ display: 'grid', gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gap: 8 }, people.map(cell)),
+      H({}, T(chat, { size: 12, color: '#fff', style: { padding: 8, borderRadius: 8, background: P.sys('blue', 0.8), opacity: smooth(t, 0.6, 0.75) } })),
+      H({ spacing: 16, style: { justifyContent: 'center' } },
+        ['mic.fill', 'video.fill', 'rectangle.on.rectangle', 'message.fill'].map((s) => div({ width: 34, height: 34, borderRadius: '50%', background: P.white(0.25), display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }, Sym(s, { size: 14, color: '#fff' }))),
+        T('Leave', { size: 12, weight: 'semibold', color: '#fff', nowrap: true, style: { padding: '8px 14px', borderRadius: 99, background: P.sys('red') } })));
+  };
+
+  // ---- MailApp
+  const inboxes = {
+    'James Clerk Maxwell': ['1867', [['William Thomson', 'I shall call him a demon'], ['P. G. Tait', 'Re: Re: quaternions']]],
+    'Fernando Corbató': ['1963', [['Operations', 'The 7094 is down for maintenance at 2 am'], ['ARPA', 'Re: Project MAC funding']]],
+    'Imperator Caesar Augustus': ['27 BCE', [['The Senate', 'Re: Re: titles (how about “Augustus”?)'], ['Livia', 'Dinner. And do stop saying “restored”']]],
+  };
+  P.artifacts.mail = (a, t) => {
+    const [from, subject, text] = a.args;
+    const [year, others] = inboxes[from] || ['1956', [['Caltech', 'Lab budget'], ['Ethyl Corp.', 'Re: your lead claims']]];
+    const secondary = P.sys('secondary');
+    return H({ spacing: 0, style: { alignItems: 'stretch' } },
+      V({ align: 'leading', spacing: 0, style: { width: 220, flex: 'none', background: P.Desk.gray(0.15), justifyContent: 'flex-start', alignItems: 'stretch' } },
+        [[from, subject, true]].concat(others.map((o) => [o[0], o[1], false])).map((m, k) => V({ align: 'leading', spacing: 2, style: { padding: 10, color: P.Desk.text(), background: k === 0 && t >= 0.2 ? P.sys('ns:accent', 0.6) : 'transparent' } },
+          H({ style: { alignSelf: 'stretch' } },
+            m[2] && t < 0.2 && div({ width: 7, height: 7, borderRadius: '50%', background: P.sys('blue'), flex: 'none' }),
+            T(m[0], { size: 12, weight: 'semibold', style: { textWrap: 'balance' } }), Spacer(8), T(year, { size: 10, color: secondary, nowrap: true })),
+          T(m[1], { size: 11, color: secondary })))),
+      V({ align: 'leading', spacing: 10, style: { padding: 16, flex: '1 1 0', minWidth: 0, color: P.Desk.text(), background: P.Desk.gray(0.11), opacity: smooth(t, 0.2, 0.35), justifyContent: 'flex-start' } },
+        T(subject, { size: 18, weight: 'bold' }),
+        T('From: ' + from, { size: 11, color: secondary }),
+        div({ height: 1, alignSelf: 'stretch', background: P.sys('ns:separator') }),
+        T(text, { size: 14, lineSpacing: 4 })));
+  };
+
+  // ---- EarlyWeatherView
+  P.x.weatherSize = [360, 440];
+  const wx = (temp, sky, symbol, o2, uv) => ({ temp, sky, symbol, o2, uv });
+  const wxMagma = wx(230, 'Magma ocean, cooling', 'flame.fill', 'none', 'Extreme');
+  const wxSteam = wx(150, 'Steam', 'cloud.fog.fill', 'none', 'Extreme');
+  const wxRain = wx(90, 'Rain for millions of years', 'cloud.heavyrain.fill', 'none', 'Extreme');
+  const wxStates = [
+    wx(40, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(40, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'),
+    wx(38, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(38, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'),
+    wx(45, 'Meteor showers', 'sparkles', 'none', 'Extreme'),
+    wx(35, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(35, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(32, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'),
+    wx(32, 'Methane haze', 'smoke.fill', 'none', 'Extreme'), wx(30, 'Methane haze', 'smoke.fill', 'none', 'Extreme'), wx(28, 'Methane haze', 'smoke.fill', 'none', 'Extreme'),
+    wx(26, 'Methane haze', 'smoke.fill', 'trace', 'Extreme'), wx(25, 'Methane haze', 'smoke.fill', 'trace', 'Extreme'),
+    wx(20, 'Clearing', 'sun.max.fill', '~1%', 'Very high'), wx(-40, 'Snow', 'snowflake', '~1%', 'High'), wx(15, 'Clear', 'sun.max.fill', '~1%', 'Low'),
+  ];
+  /// Swift's .rounded() (halves away from zero).
+  const rounded = (x) => Math.sign(x) * Math.round(Math.abs(x));
+  P.x.EarlyWeatherView = { states: wxStates };
+  P.views.earlyWeather = (event, lu) => {
+    const s = wxStates, early = [wxMagma, wxSteam, wxRain];
+    const a = event < 0 ? early[Math.max(0, 3 + event)] : s[Math.min(event, s.length - 1)];
+    const prev = event <= -3 ? { temp: 1200 } : event < 0 ? early[2 + event] : event === 0 ? wxRain : s[Math.min(event, s.length - 1) - 1];
+    const temp = rounded(prev.temp + (a.temp - prev.temp) * smooth(lu, 0.05, 0.6));
+    const cold = a.temp < 0;
+    const row = (symbol, label, value) => H({ style: { alignSelf: 'stretch' } },
+      Label(label, symbol, { size: 11, nowrap: true, style: { opacity: 0.85 } }), Spacer(), T(value, { size: 12, weight: 'semibold', nowrap: true }));
+    const colors = event === -3 ? [[0.75, 0.25, 0.1], [0.95, 0.55, 0.2]] : cold ? [[0.45, 0.6, 0.85], [0.75, 0.85, 0.95]] : event >= 13 ? [[0.3, 0.55, 0.9], [0.55, 0.75, 0.95]] : [[0.8, 0.55, 0.35], [0.9, 0.72, 0.5]];
+    return V({ spacing: 4, style: { padding: 16, color: '#fff', background: `linear-gradient(180deg, ${P.arr(colors[0])}, ${P.arr(colors[1])})`, justifyContent: 'center' } },
+      T('Earth', { size: 20, weight: 'medium', nowrap: true }),
+      T(String(temp).replace('-', '−').replace('−', '-') + '°', { size: 60, weight: 'thin', digits: true, nowrap: true }),
+      Label(a.sky, a.symbol, { size: 13, weight: 'medium', nowrap: true }),
+      Spacer(6),
+      V({ spacing: 8, style: { padding: 12, borderRadius: 12, background: P.white(1, 0.15), alignSelf: 'stretch' } },
+        row('aqi.medium', 'Oxygen', a.o2),
+        row('sun.max.trianglebadge.exclamationmark', 'UV index', a.uv),
+        row('sun.min.fill', 'Sun', '~80% of today\'s brightness'),
+        row('drop.fill', 'Oceans', event === -3 ? 'none yet' : event === -2 ? 'the first water' : event === -1 ? 'filling' : 'global, iron-rich' + (event >= 13 ? ', rusting' : ''))));
+  };
+
+  // ---- EarthBirthView
+  const noiseCache = new Map();
+  const noise = (i, salt) => {
+    const key = i * 4096 + salt;
+    let v = noiseCache.get(key);
+    if (v === undefined) {
+      let z = (BigInt(i * 7919 + salt * 104729 + 31) + 0x9E3779B97F4A7C15n) & M64;
+      z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & M64;
+      z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & M64;
+      z ^= z >> 31n;
+      v = Number(z >> 11n) / 9007199254740992;
+      noiseCache.set(key, v);
+    }
+    return v;
+  };
+  const disc = (ctx, x, y, r, fill) => { if (!(r > 0)) return; ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fillStyle = fill; ctx.fill(); };
+  const radial = (ctx, cx, cy, r, colors) => { const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r); colors.forEach((c, k) => g.addColorStop(k / (colors.length - 1), c)); return g; };
+  const orange = () => P.data.systemColors[P.dark ? 'dark' : 'light'].swiftuiOrange;
+  /// EarthBirthView.paint(ctx, size, u:, time:, stars:): the young Earth at `u`, into a canvas of w × h points.
+  const paintEarth = (ctx, w, h, u, time, stars = true) => {
+    const or = orange(), orangeA = (o) => P.arr(or, o);
+    if (stars) for (let k = 0; k < 80; k++) disc(ctx, w * noise(k, 1), h * noise(k, 2), 0.6 + noise(k, 3), P.white(1, 0.25 + 0.5 * noise(k, 4)));
+    const shrunk = smooth(u, 0.4, 0.5);
+    const cx = w * 0.5, cy = h * 0.5 - 2 * shrunk;
+    const R0 = Math.min(w, h) * (0.3 + 0.11 * shrunk);
+    const grow = smooth(u, 0, 0.18);
+    const R = R0 * (0.65 + 0.35 * grow);
+    const oceans = smooth(u, 0.78, 0.96);
+    const labels = 1 - smooth(u, 0.4, 0.46);
+
+    if (u < 0.2) {
+      for (let k = 0; k < 18; k++) {
+        const t0 = noise(k, 5) * 0.16, f = smooth(u, t0, t0 + 0.04);
+        if (!(f > 0 && f < 1)) continue;
+        const an = noise(k, 6) * 2 * Math.PI;
+        const fx = cx + Math.cos(an) * R0 * 2.4, fy = cy + Math.sin(an) * R0 * 2.4, tx = cx + Math.cos(an) * R, ty = cy + Math.sin(an) * R;
+        disc(ctx, fx + (tx - fx) * f, fy + (ty - fy) * f, R0 * 0.04, P.white(0.6));
+      }
+    }
+
+    const moonAngle = 2.3 + (u - 0.4) * 9;
+    const moonDist = R0 * (1.75 + 0.6 * smooth(u, 0.45, 1)) * (1 - 0.38 * shrunk);
+    const orbX = cx + Math.cos(moonAngle) * moonDist, orbY = cy + Math.sin(moonAngle) * moonDist * 0.35;
+    const settle = smooth(u, 0.7, 0.85);
+    const parkX = cx + R0 * 1.18, parkY = cy - R0 * 0.78;
+    const moonX = orbX + (parkX - orbX) * settle, moonY = orbY + (parkY - orbY) * settle;
+    const moonR = R0 * 0.27 * smooth(u, 0.38, 0.44) * (1 - 0.25 * settle);
+    const moonBehind = Math.sin(moonAngle) < 0 && settle < 0.5;
+    const moonFade = 1 - smooth(u, 0.86, 0.97);
+    const drawMoon = () => {
+      if (!(u > 0.38 && moonFade > 0)) return;
+      ctx.save(); ctx.globalAlpha = moonFade;
+      disc(ctx, moonX, moonY, moonR, radial(ctx, moonX - moonR * 0.4, moonY - moonR * 0.4, moonR * 1.6, [P.white(0.85), P.white(0.45)]));
+      ctx.restore();
+    };
+    if (moonBehind) drawMoon();
+
+    const molten = Math.max(0.35 * (1 - smooth(u, 0.12, 0.22)), smooth(u, 0.3, 0.33) * (1 - smooth(u, 0.45, 0.62)));
+    disc(ctx, cx, cy, R * 1.1, orangeA(0.3 * molten));
+    disc(ctx, cx, cy, R, radial(ctx, cx - R * 0.3, cy - R * 0.3, R * 1.4, [P.rgb(0.62, 0.5, 0.38), P.rgb(0.42, 0.32, 0.24), P.rgb(0.2, 0.15, 0.12)]));
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.clip();
+    const spin = time * 0.02;
+    const onSurface = (k, salt) => [cx + (((noise(k, salt) * 2.4 + spin) % 2.4) - 1.2) * R, cy + (noise(k, salt + 1) * 2 - 1) * R * 0.85];
+    for (let k = 0; k < 22; k++) { const p = onSurface(k, 7); disc(ctx, p[0], p[1], R * (0.1 + 0.16 * noise(k, 9)), P.rgb(0.3, 0.22, 0.16, 0.6)); }
+    ctx.save(); ctx.globalAlpha = molten;
+    disc(ctx, cx, cy, R, radial(ctx, cx - R * 0.3, cy - R * 0.3, R * 1.4, [P.rgb(1, 0.85, 0.4), P.rgb(0.95, 0.35, 0.1), P.rgb(0.45, 0.08, 0.05)]));
+    ctx.restore();
+    const comets = 9;
+    for (let k = 0; k < comets; k++) {
+      const land = 0.64 + 0.034 * k, sea = smooth(u, land, land + 0.12);
+      if (!(sea > 0)) continue;
+      const p = onSurface(k, 20);
+      disc(ctx, p[0], p[1], R * (0.12 + 0.55 * sea), P.rgb(0.15, 0.4, 0.8, 0.85));
+    }
+    const oceanFill = smooth(u, 0.85, 0.98);
+    disc(ctx, cx, cy, R, P.rgb(0.15, 0.4, 0.8, 0.75 * oceanFill));
+    if (oceanFill > 0) for (let k = 0; k < 5; k++) { const p = onSurface(k, 40); disc(ctx, p[0], p[1], R * (0.18 + 0.12 * noise(k, 42)), P.rgb(0.45, 0.36, 0.26, oceanFill)); }
+    disc(ctx, cx + R * 0.9, cy + R * 0.2, R * 1.4, 'rgba(0,0,0,0.35)');
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.strokeStyle = P.rgb(0.6, 0.8, 1, 0.2 + 0.4 * oceans); ctx.lineWidth = 2; ctx.stroke();
+    for (let k = 0; k < comets; k++) {
+      const land = 0.64 + 0.034 * k, f = smooth(u, land - 0.05, land);
+      if (!(f > 0 && f < 1)) continue;
+      const target = onSurface(k, 20), an = noise(k, 21) * 2 * Math.PI;
+      const fx = target[0] + Math.cos(an) * R0 * 2.5, fy = target[1] + Math.sin(an) * R0 * 2.5;
+      const px = fx + (target[0] - fx) * f, py = fy + (target[1] - fy) * f;
+      const ex = px + Math.cos(an) * R0 * 0.5, ey = py + Math.sin(an) * R0 * 0.5;
+      const g = ctx.createLinearGradient(px, py, ex, ey); g.addColorStop(0, P.white(1, 0.9)); g.addColorStop(1, 'rgba(0,0,0,0)');   // (.clear is a transparent black)
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(ex, ey); ctx.strokeStyle = g; ctx.lineWidth = Math.max(2, R0 * 0.04); ctx.stroke();
+      disc(ctx, px, py, Math.max(2, R0 * 0.03), P.rgb(0.85, 0.95, 1));
+    }
+    if (u > 0.6 && u < 0.8) ctxText(ctx, 'comets and icy bodies bring water', cx, h - 12, { dy: -0.5, size: 11, weight: 'medium', color: P.white(1, 0.8 * smooth(u, 0.62, 0.66)) });
+
+    const conX = cx - R * 0.75, conY = cy - R * 0.6;
+    if (u > 0.16 && u < 0.31) {
+      const f = smooth(u, 0.16, 0.3);
+      const fx = cx - R0 * 2.6, fy = cy - R0 * 1.9, px = fx + (conX - fx) * f, py = fy + (conY - fy) * f, tr = R0 * 0.5;
+      ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(px, py); ctx.strokeStyle = orangeA(0.25); ctx.lineWidth = tr * 0.6; ctx.stroke();
+      disc(ctx, px, py, tr, radial(ctx, px - tr * 0.3, py - tr * 0.3, tr * 1.5, [P.rgb(0.75, 0.65, 0.55), P.rgb(0.35, 0.28, 0.24)]));
+      ctxText(ctx, 'Theia', px, py - tr - 12, { size: 13, weight: 'semibold', color: P.white(1, labels) });
+    }
+    const flash = smooth(u, 0.29, 0.31) * (1 - smooth(u, 0.31, 0.37));
+    if (flash > 0) disc(ctx, conX, conY, R0 * (0.4 + 1.6 * smooth(u, 0.29, 0.36)), radial(ctx, conX, conY, R0 * 2, [P.white(1, flash), orangeA(0.6 * flash), 'rgba(0,0,0,0)']));
+    if (u > 0.3 && u < 0.45) {
+      const spray = smooth(u, 0.3, 0.35), ring = smooth(u, 0.34, 0.39), gather = smooth(u, 0.39, 0.44);
+      for (let k = 0; k < 90; k++) {
+        const an = noise(k, 10) * 2 * Math.PI;
+        const ox = conX + Math.cos(an) * R0 * (0.3 + 1.2 * noise(k, 11)) * spray, oy = conY + Math.sin(an) * R0 * (0.3 + 1.0 * noise(k, 11)) * spray;
+        const ra = (k / 90) * 2 * Math.PI;
+        const rx = cx + Math.cos(ra) * moonDist * (0.9 + 0.2 * noise(k, 12)), ry = cy + Math.sin(ra) * moonDist * 0.35;
+        let px = ox + (rx - ox) * ring, py = oy + (ry - oy) * ring;
+        px += (moonX - px) * gather; py += (moonY - py) * gather;
+        disc(ctx, px, py, 1.6 + 1.6 * noise(k, 13), P.rgb(1, 0.7 + 0.3 * noise(k, 14), 0.4, 1 - 0.5 * gather));
+      }
+    }
+    if (!moonBehind) drawMoon();
+    if (u > 0.4) ctxText(ctx, 'Moon', moonX, moonY - moonR - 12, { size: 13, weight: 'semibold', color: P.white(1, labels * moonFade) });
+  };
+  P.x.EarthBirthView = { paint: paintEarth, noise };
+  /// The clock the young Earth turns by (seconds, as the app's: since 2001, wrapping every 10,000).
+  const earthClock = () => (Date.now() / 1000 - 978307200) % 10000;
+  let earthBox = [640, 480];   // the size of the box it was last drawn in, for when the caller doesn't say
+  /// EarthBirthView(u:). It fills its box; pass the box's size ([w, h], in points) when you know it, which the scenes do.
+  /// `time` stops the clock (for pictures).
+  P.views.earthBirth = (u, size, time) => {
+    const [w, h] = size || earthBox;
+    const canvas = P.Canvas(w, h, (ctx, cw, ch) => paintEarth(ctx, cw, ch, u, time === undefined || time === null ? earthClock() : time), { width: '100%', height: '100%' });
+    const box = div({ position: 'relative', background: P.rgb(0.03, 0.05, 0.12), overflow: 'hidden' }, canvas);
+    if (!size) requestAnimationFrame(() => {
+      // (No size given: measure the box once it's on the page, and draw again if it isn't the size assumed.)
+      const live = canvas.isConnected ? canvas : null, r = live && live.parentNode.getBoundingClientRect();
+      if (!r || !r.width || !r.height) return;
+      const scale = live.offsetWidth ? r.width / live.parentNode.offsetWidth : 1;
+      const bw = live.parentNode.offsetWidth, bh = live.parentNode.offsetHeight;
+      if (scale && (Math.abs(bw - live._w) > 0.5 || Math.abs(bh - live._h) > 0.5)) {
+        earthBox = [bw, bh]; live._w = bw; live._h = bh; live.width = Math.round(bw * 2); live.height = Math.round(bh * 2); P.paint(live);
+      }
+    });
+    return box;
+  };
+})();
