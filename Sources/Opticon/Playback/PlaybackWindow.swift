@@ -776,6 +776,8 @@ final class PlaybackModel: ObservableObject {
             loadingIsSlow = false
           }
           imagePosition = t
+          // (A copy asked for while this frame was still on its way.)
+          if let copy = copyWhenShown, copy.position == t { copyWhenShown = nil; copy.run() } else { copyWhenShown = nil }
           refreshOverlay()
           refreshRuns()
         }
@@ -1203,17 +1205,43 @@ final class PlaybackModel: ObservableObject {
   }
   private var prologuePicture: (position: Double, image: CGImage)?
   private var prologuePictureTask: Task<Void, Never>?
+  /// A copy of the selection to make once the frame at `position` has been decoded and is showing.
+  private var copyWhenShown: (position: Int, run: @MainActor () -> Void)?
+  /// The moment a picture is being taken of, if one is.
+  private var prologuePicturePending: Double?
 
   /// Takes the picture `prologueImage` hands out, of the history as it's showing.
   func takeProloguePicture() {
-    guard let p = prologue, prologuePicture?.position != p else { return }
+    guard let p = prologue, prologuePicture?.position != p, prologuePicturePending != p else { return }
     prologuePictureTask?.cancel()
+    prologuePicturePending = p
     prologuePictureTask = Task { [weak self] in
+      defer { if let self, self.prologuePicturePending == p { self.prologuePicturePending = nil } }
       PrologueWebPage.shared.show(p)
       let image = await PrologueWebPage.shared.snapshot(scale: PlaybackController.screen?.backingScaleFactor ?? 2)
       guard let self, !Task.isCancelled, let image, self.prologue == p else { return }
       self.prologuePicture = (p, image)
     }
+  }
+
+  /// In the history, the picture a copy is made from may still be on its way (it's asked for when the
+  /// selection is drawn, and a quick ⌘C gets there first): true if so, and `then` runs once it has come.
+  private func awaitingProloguePicture(_ then: @escaping @MainActor () -> Void) -> Bool {
+    // (A recording's frame that's still being decoded: the copy is made when it shows.)
+    if prologue == nil, currentImage == nil, selection != nil, frames.indices.contains(position) {
+      copyWhenShown = (position, then)
+      return true
+    }
+    guard let p = prologue, prologueImage() == nil else { return false }
+    takeProloguePicture()
+    let task = prologuePictureTask
+    Task { [weak self] in
+      await task?.value
+      guard let self, self.prologue == p else { return }
+      guard self.prologueImage() != nil else { NSSound.beep(); return }
+      then()
+    }
+    return true
   }
 
   /// The size the history's scene is drawn at: as on screen, or the screen's before it has been shown.
@@ -1245,6 +1273,7 @@ final class PlaybackModel: ObservableObject {
   }
 
   func copySelectionAsImage() {
+    if awaitingProloguePicture({ [weak self] in self?.copySelectionAsImage() }) { return }
     guard let cropped = selectedImage() else { return }
     if bookmarkCopies { addBookmark(kind: .image) }
     // Close first so it feels instant; encoding the PNG is quick but needn't hold the UI.
@@ -1256,6 +1285,7 @@ final class PlaybackModel: ObservableObject {
   /// takes a moment, and a paste made before it's ready waits for it instead of getting stale
   /// clipboard contents. Beeps if the selection turns out to contain no text.
   func copySelectionAsText() {
+    if awaitingProloguePicture({ [weak self] in self?.copySelectionAsText() }) { return }
     guard let img = currentImage, let sel = selection else {
       NSSound.beep()  // the frame shown isn't decoded yet
       return
