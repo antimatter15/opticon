@@ -237,4 +237,45 @@ final class CosmicPrologueTests: XCTestCase {
     let sun = CosmicHistory.cosmicBudget(seconds: 9.2e9 * yr)
     XCTAssertLessThan(sun.darkEnergy, sun.darkMatter + sun.matter)
   }
+
+  /// A window that has gone out of sight (closed, or covered by others) doesn't come back into view unless
+  /// it's the one being used: nothing reappears, showing something from a while ago, when what covered it closes.
+  func testWindowsDontComeBackUnused() {
+    for size in [CGSize(width: 1440, height: 900), CGSize(width: 1728, height: 1117)] {
+      var series: [String: [(c: Int, k: Int, v: Double)]] = [:]
+      for i in 10...CosmicPrologue.lastHistoryChapter {
+        for k in CosmicPrologue.chapters[i].events.indices {
+          for step in 0..<5 {
+            let ws = CosmicPrologue.deskWindows(at: CosmicPrologue.position(chapter: i, event: k, lu: 0.02 + Double(step) * 0.2), size: size)
+            var seen = Set<String>()
+            for (j, w) in ws.enumerated() where !["map", "gadget", "climate"].contains(w.id) {
+              // How much of it shows: not under a window drawn over it.
+              var free = 0
+              for a in 0..<8 {
+                for b in 0..<8 {
+                  let pt = CGPoint(x: w.rect.minX + w.rect.width * (CGFloat(a) + 0.5) / 8, y: w.rect.minY + w.rect.height * (CGFloat(b) + 0.5) / 8)
+                  if !ws[(j + 1)...].contains(where: { $0.opacity > 0.5 && $0.rect.contains(pt) }) { free += 1 }
+                }
+              }
+              series[w.id, default: []].append((i, k, w.opacity * Double(free) / 64))
+              seen.insert(w.id)
+            }
+            for id in series.keys where !seen.contains(id) { series[id]!.append((i, k, 0)) }
+          }
+        }
+      }
+      for (id, s) in series {
+        var high: Int?, low: Int?
+        for (n, x) in s.enumerated() {
+          if x.v >= 0.55 {
+            let used = Artifacts.table[x.c]?[x.k].map { "app-" + $0.app == id || ($0.app == "maps" && id.hasPrefix("maps-")) } ?? false
+            if high != nil, let l = low, !used {
+              XCTFail("\(id) went out of sight at \(s[l].c):\(s[l].k) and came back unused at \(x.c):\(x.k) (\(Int(size.width))×\(Int(size.height)))")
+            }
+            high = n; low = nil
+          } else if x.v < 0.25, high != nil, low == nil { low = n }
+        }
+      }
+    }
+  }
 }

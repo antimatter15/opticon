@@ -908,11 +908,67 @@ private enum Scenes {
       chapters.filter { $0 < c }.reduce(0) { $0 + CosmicPrologue.chapters[$1].events.count }
         + min(e, CosmicPrologue.chapters[c].events.count - 1)
     }
-    func onScreen(through c: Int, _ e: Int) -> [String] {
-      let done = uses.filter { $0.chapter < c || ($0.chapter == c && $0.event <= e) }
-        .filter { $0.artifact.app != "maps" && !modal.contains($0.artifact.app) }
-      var lastUse: [String: Int] = [:], firstUse: [String: Int] = [:]
-      for (n, u) in done.enumerated() { lastUse[u.artifact.app] = n; firstUse[u.artifact.app] = firstUse[u.artifact.app] ?? n }
+    // Where the journeys' maps go, along the bottom (see below), by slot.
+    let mapSlots: [CGRect] = {
+      guard let size = journeys.first?.artifact.size else { return [] }
+      let scale = min(1, s.area.width / size.width)
+      let w = size.width * scale, h = size.height * scale
+      let slots = max(1, min(journeys.count, Int(wr.width / w)))
+      let gap = slots > 1 ? (wr.width - CGFloat(slots) * w) / CGFloat(slots - 1) : 0
+      return (0..<slots).map { CGRect(x: wr.minX + CGFloat($0) * (w + gap), y: wr.maxY - h, width: w, height: h) }
+    }()
+    // (The carried document comes to the front, over whatever shares its place, at the event that changes it.)
+    // (From then on it covers what's under it, in the chapters after as well.)
+    let carriedCover: (rect: CGRect, chapter: Int, event: Int)? = {
+      let c = Self.carriedFrom + 1
+      guard i >= c, chapters.contains(c), let r = Self.carriedPlace(s),
+            let turn = Artifacts.table[c]?.first(where: { $0.value.app == Artifact.carriedApp })?.key else { return nil }
+      return (r, c, turn)
+    }()
+    /// With `places` (each app's spot), a window that has been buried closes: one that's mostly covered by
+    /// windows used since it was. It was out of sight anyway, and this way it doesn't come back into view,
+    /// showing something from a while ago, when what covered it closes. (It opens again when it's next used.)
+    func onScreen(through c: Int, _ e: Int, buried places: [String: CGRect]? = nil) -> [String] {
+      let all = uses.filter { $0.chapter < c || ($0.chapter == c && $0.event <= e) }.filter { !modal.contains($0.artifact.app) }
+      let done = all.filter { $0.artifact.app != "maps" }
+      var lastUse: [String: Int] = [:]
+      for (n, u) in done.enumerated() { lastUse[u.artifact.app] = n }
+      // (How many other apps have been used since each was.)
+      let order = lastUse.values.sorted()
+      let newer = lastUse.mapValues { n in order.count - 1 - (order.firstIndex(of: n) ?? 0) }
+      if let places {
+        func shown(_ app: String, _ size: CGSize) -> CGRect? {
+          guard let r = places[app], size.width > 0, size.height > 0 else { return nil }
+          let k = min(r.width / size.width, r.height / size.height, 1)
+          return CGRect(x: r.midX - size.width * k / 2, y: r.midY - size.height * k / 2, width: size.width * k, height: size.height * k)
+        }
+        for (app, n) in lastUse {
+          let use = done[n]
+          guard let mine = shown(app, use.artifact.size),
+                let at = all.lastIndex(where: { $0.artifact.app == app }) else { continue }
+          var over: [CGRect] = []
+          var journey = all[...at].filter { $0.artifact.app == "maps" }.count
+          for u in all[(at + 1)...] {
+            if u.artifact.app == "maps" {
+              if !mapSlots.isEmpty { over.append(mapSlots[journey % mapSlots.count]) }
+              journey += 1
+            } else if let r = shown(u.artifact.app, u.artifact.size) {
+              over.append(r)
+            }
+          }
+          if let cc = carriedCover, (use.chapter, use.event) < (cc.chapter, cc.event), (c, e) >= (cc.chapter, cc.event) { over.append(cc.rect) }
+          guard !over.isEmpty else { continue }
+          var covered = 0
+          let grid = 8
+          for a in 0..<grid {
+            for b in 0..<grid {
+              let pt = CGPoint(x: mine.minX + mine.width * (CGFloat(a) + 0.5) / CGFloat(grid), y: mine.minY + mine.height * (CGFloat(b) + 0.5) / CGFloat(grid))
+              if over.contains(where: { $0.contains(pt) }) { covered += 1 }
+            }
+          }
+          if covered * 2 >= grid * grid { lastUse[app] = nil }
+        }
+      }
       // An app left unused for a few events closes (weather a little later, so comparisons stay
       // side by side), so stale windows don't linger and new ones find room.
       // (Stalest first, and never down to fewer than two, so the desktop doesn't empty out.)
@@ -925,16 +981,18 @@ private enum Scenes {
         guard u.chapter > c || (u.chapter == c && u.event > e), let n = lastUse[u.artifact.app] else { return false }
         return ordinal(u.chapter, u.event) - ordinal(done[n].chapter, done[n].event) <= 8
       }.map(\.artifact.app))
-      let stale = lastUse.filter { app, n in
+      // Each rule depends only on what has been used since the app was (and whether it's coming back), so a
+      // window that has closed stays closed until it's used again: nothing comes back into view by itself
+      // when something else closes.
+      // Left unused for a few events, once two other apps have been used since (so the desk doesn't empty
+      // out); or as soon as three have (the three most recently used stay).
+      for (app, n) in lastUse where !returning.contains(app) {
         let document = app.hasPrefix("books-") || app.hasPrefix("textedit-")
         // (The land bridge's status stays up until the walk across it, three events on.)
-        return !returning.contains(app) && now - ordinal(done[n].chapter, done[n].event) > (document ? 5 : app.hasPrefix("weather") || app == "bridge" ? 4 : 2)
+        let stale = now - ordinal(done[n].chapter, done[n].event) > (document ? 5 : app.hasPrefix("weather") || app == "bridge" ? 4 : 2)
+        if newer[app]! >= 3 || (stale && newer[app]! >= 2) { lastUse[app] = nil }
       }
-        .sorted { $0.value < $1.value }.map(\.key)
-      for app in stale where lastUse.count > 2 { lastUse[app] = nil }
-      let byRecency = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
-      // The three most recently used, and any that are coming back.
-      let recent = Array(byRecency.prefix(3)) + byRecency.dropFirst(3).filter(returning.contains)
+      let recent = Array(lastUse.keys)
       // Stacked by when each was last used (the latest on top), as on a real desk: a window that was
       // in front stays in front of the older ones when attention moves on.
       return recent.sorted { lastUse[$0]! < lastUse[$1]! }
@@ -1005,18 +1063,22 @@ private enum Scenes {
     }
     // Before this event and after it: apps opening fade in at their spot, the one closing (used
     // longest ago) fades out at its own.
-    let before = k > 0 ? onScreen(through: i, k - 1) : (i > chapters.first! ? onScreen(through: i - 1, Int.max) : [])
-    let after = onScreen(through: i, k)
+    let before = k > 0 ? onScreen(through: i, k - 1, buried: places) : (i > chapters.first! ? onScreen(through: i - 1, Int.max, buried: places) : [])
+    let after = onScreen(through: i, k, buried: places)
     let glide = smooth(lu, 0, 0.15)
     var cursorFrom: CGPoint?, cursorTo: CGPoint?
     let previousUse = uses.last { $0.chapter < i || ($0.chapter == i && $0.event < k) }
     // Windows at full size in their spot; the one in use is drawn on top.
-    func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool) {
+    // (Windows not in use are stacked by `rank`, when each was last used: the latest on top, as on a real
+    // desk, so a window that was in front stays in front of the older ones when attention moves on.)
+    var idle: [(rank: Int, win: Win)] = []
+    var onTop: [Win] = []
+    func put(_ id: String, _ title: String, _ size: CGSize, _ content: WinContent, in r: CGRect, opacity: Double, current: Bool, rank: Int) {
       let scale = min(r.width / size.width, r.height / size.height, 1)
       let center = CGPoint(x: r.midX, y: r.midY)
       var win = Win(id: id, title: title, center: center, size: size, content: content, opacity: opacity, scale: scale * (0.94 + 0.06 * opacity))
       if case .artifact(.rover, _, _) = content { win.bare = true }
-      if current { onTop.append(win); f.front.insert(id) } else { f.windows.append(win) }
+      if current { onTop.append(win); f.front.insert(id) } else { idle.append((win.bare ? Int.min : rank, win)) }
       // The cursor rests near the window's lower-right corner, clear of what it shows.
       if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.42, y: center.y + size.height * scale * 0.4) }
       // In the settings pane for the centre of the universe, it goes over to "Sun" and clicks it (which
@@ -1033,8 +1095,6 @@ private enum Scenes {
         cursorTo = mix(rest, hold, smooth(lu, 0.22, 0.36) * (1 - smooth(lu, 0.6, 0.7)))
       }
     }
-    var onTop: [Win] = []
-    let underApps = f.windows.count
     for app in before.filter({ !after.contains($0) }) + after {
       // (A window opens quickly, so that it's plainly in front of what it lands on and not showing through.)
       let opacity: Double = !before.contains(app) ? smooth(lu, 0, 0.06) : !after.contains(app) ? 1 - glide : 1
@@ -1047,7 +1107,8 @@ private enum Scenes {
       // (It changes over from what it showed before only if it was still open: a window opening afresh
       // doesn't fade through something from ages ago.)
       put("app-\(app)", latest.artifact.title, latest.artifact.size,
-          .artifact(latest.artifact, current ? lu : 1, current && before.contains(app) ? previous?.artifact : nil), in: r, opacity: opacity, current: current)
+          .artifact(latest.artifact, current ? lu : 1, current && before.contains(app) ? previous?.artifact : nil), in: r, opacity: opacity, current: current,
+          rank: ordinal(latest.chapter, latest.event))
       if let p = previousUse, p.artifact.app == app { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
     }
     // The early Earth's weather, just below the globe: from when the Earth and Moon's window has
@@ -1083,7 +1144,7 @@ private enum Scenes {
         let previous = mine.dropLast().last.flatMap { ordinal(latest.chapter, latest.event) - ordinal($0.chapter, $0.event) <= linger ? $0 : nil }
         let opening = current && previous == nil
         put("maps-\(slot)", latest.artifact.title, size, .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil),
-            in: r, opacity: opening ? glide : age == linger ? 1 - glide : 1, current: current)
+            in: r, opacity: opening ? glide : age == linger ? 1 - glide : 1, current: current, rank: ordinal(latest.chapter, latest.event))
         if let p = previousUse, mine.contains(where: { $0.chapter == p.chapter && $0.event == p.event }) { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
       }
     }
@@ -1093,15 +1154,13 @@ private enum Scenes {
        let old = Artifacts.table[Self.carriedFrom]?.values.first(where: { if case .latex(EntropyDoc.boltzmann.file, _, _, _, _) = $0 { return true } else { return false } }) {
       let new = Artifact.entropyDoc
       if k < turn {
-        put("app-\(Artifact.carriedApp)", old.title, old.size, .artifact(old, 1, nil), in: carried, opacity: 1, current: false)
-        // (It was opened before anything in this chapter, so it's under what has opened since: a window
-        // sharing its place isn't hidden by it whenever that window isn't the one in use.)
-        f.windows.insert(f.windows.removeLast(), at: underApps)
+        put("app-\(Artifact.carriedApp)", old.title, old.size, .artifact(old, 1, nil), in: carried, opacity: 1, current: false, rank: -1)
       } else {
         let current = k == turn
-        put("app-\(Artifact.carriedApp)", current && lu < EntropyDoc.renamed ? old.title : new.title, new.size, .artifact(new, current ? lu : 1, nil), in: carried, opacity: 1, current: current)
+        put("app-\(Artifact.carriedApp)", current && lu < EntropyDoc.renamed ? old.title : new.title, new.size, .artifact(new, current ? lu : 1, nil), in: carried, opacity: 1, current: current, rank: ordinal(i, turn))
       }
     }
+    f.windows += idle.enumerated().sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }.map(\.element.win)
     f.windows += onTop
     // The asteroid's DM opens in a browser window of its own and stays open through the unfollowing. It
     // goes where it covers nothing of xtinction.com, and as little as it can of the globe and the rest.
@@ -2834,5 +2893,17 @@ struct PrologueTimeline: View {
     }
     .padding(.horizontal, 9).padding(.vertical, 5)
     .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.12)))
+  }
+}
+
+extension CosmicPrologue {
+  /// For tests: the windows on the desk at `p` (not the notepad, monitor and charts), bottom to top, with
+  /// where each is drawn on a screen of `size` and how opaque it is.
+  static func deskWindows(at p: Double, size: CGSize) -> [(id: String, rect: CGRect, opacity: Double)] {
+    let (i, u) = locate(p)
+    return Scenes.frame(i, u, p, Stage(size: size)).windows.filter { !$0.onTop }.map { w in
+      let s = CGSize(width: w.size.width * w.scale, height: w.size.height * w.scale)
+      return (w.id, CGRect(x: w.center.x - s.width / 2, y: w.center.y - s.height / 2, width: s.width, height: s.height), w.opacity)
+    }
   }
 }
