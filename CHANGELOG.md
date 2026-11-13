@@ -3,7 +3,7 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
-## Unreleased
+## 0.5.1 — 2026-11-13
 
 - **Daemons:** what monitors are now called, after Maxwell's demon (the being that watches every molecule,
   and the reason background programs have been called daemons since MIT's Project MAC).
@@ -14,6 +14,15 @@ timestamp build number (`CFBundleVersion`).
   first telephone call as a circuit schematic, and a friend request from Dog.
 - **Delete frames containing a word:** with a search under way, the delete card offers the searched words.
 - Settings lists the Claude Desktop connector as "Claude Desktop".
+- **The history's desktop:** events are told with parody apps in place of photos and weather cards, on one
+  continuous desk, with fewer events and notifications: Cambrian GO, a stone tool catalogue, the plague as
+  scareware, Newton on OpenCourseWare, an insurance claim for the Moon, Gatekeeper asking before life opens.
+- **The universe starts up like a computer:** a BIOS boot, then a Setup Assistant ("Quickly Set Up Universe")
+  with the Standard Model and the physical constants as its terms and conditions. JWST shares a photo by
+  AirDrop, and its deep field becomes the desktop picture.
+- What's written in the history's hand-drawn windows can be searched.
+- Windows in the history stack by when they were last used, and one that has gone out of sight doesn't come
+  back into view by itself.
 
 ## 0.5.0 — 2026-11-12
 
