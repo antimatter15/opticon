@@ -268,9 +268,10 @@
 
   // ---- EntropyDoc
   const EntropyDoc = {
-    boltzmann: { file: 'boltzmann.tex', author: 'Ludwig Boltzmann, 1877', source: '  S = k \\log W \\\\', formula: 'S = k log W',
+    // (One file, entropy.tex, all along: what's in it is rewritten, not what it's called.)
+    boltzmann: { file: 'entropy.tex', author: 'Ludwig Boltzmann, 1877', source: '  S = k \\log W \\\\', formula: 'S = k log W',
       caption: 'Entropy counts the arrangements. It is carved on his gravestone in Vienna.' },
-    shannon: { file: 'information.tex', author: 'Claude Shannon, 1948', source: '  H = -\\sum_i p_i \\log_2 p_i \\\\', formula: 'H = −Σ pᵢ log₂ pᵢ',
+    shannon: { file: 'entropy.tex', author: 'Claude Shannon, 1948', source: '  H = -\\sum_i p_i \\log_2 p_i \\\\', formula: 'H = −Σ pᵢ log₂ pᵢ',
       caption: "Boltzmann's formula again, now measuring messages. The unit is the bit." },
     naming: 'Why “entropy”? Von Neumann told him to: the formula already had that name in physics, and “no one really knows what entropy really is, so in a debate you will always have the advantage.”',
     renamed: 0.88,
@@ -317,7 +318,7 @@
     const caption = noisy(t, o.caption, n.caption, 4), formula = noisy(t, o.formula, n.formula, 3);
     return V({ spacing: 0, style: smooth },
       H({ style: { alignSelf: 'stretch', padding: 10, background: P.Desk.gray(0.2), color: P.Desk.text() } },
-        T(noisy(t, o.file, n.file, 1), { size: 12, weight: semibold, nowrap: true, style: { top: 0 } }),
+        T(n.file, { size: 12, weight: semibold, nowrap: true, style: { top: 0 } }),
         Spacer(),
         H({ spacing: 6, style: { padding: '5px 10px', borderRadius: 6, background: P.rgb(0.2, 0.55, 0.3, busy ? 0.6 : 1), color: P.Desk.text() } },
           Sym('arrow.clockwise', { size: 12, weight: 'semibold', style: { transform: `rotate(${busy ? (t * 2880) % 360 : 0}deg)` } }),

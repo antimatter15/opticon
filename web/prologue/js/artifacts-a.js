@@ -857,18 +857,47 @@
   };
 
   // ---- ContactApp
-  P.artifacts.contact = (a, t) => {
+  P.artifacts.tardygram = (a, t) => {
+    // A profile on "Tardygram" (a photo-sharing app, and she's 3.2 million years late to it): her picture and
+    // numbers, what she says about herself, then her photos in threes.
     const [name, subtitle, fields, photo] = a.args;
-    return V({ spacing: 10, style: Object.assign({ padding: 20, background: P.Desk.gray(0.12) }, full) },
-      div({ width: 96, height: 96, position: 'relative', flex: 'none', transform: `scale(${0.8 + 0.2 * smooth(t, 0, 0.2)})` },
-        PhotoImage(photo, { width: 96, height: 96, borderRadius: 48 }), stroke(P.white(1, 0.3), 'capsule')),
-      T(name, { size: 24, weight: 'semibold', color: P.Desk.text() }),
-      T(subtitle, { size: 12, color: P.sys('secondary') }),
-      V({ align: 'leading', spacing: 8, style: { marginTop: 6 } },
-        fields.map((f, k) => H({ align: 'firstTextBaseline', style: { opacity: smooth(t, 0.2 + 0.1 * k, 0.3 + 0.1 * k) } },
-          low(T(f[0], { size: 11, color: P.sys('secondary'), align: 'trailing', style: { width: 90, flex: 'none' } })),
-          low(T(f[1], { size: 13, color: P.Desk.text() }))))),
-      Spacer());
+    const field = (key) => (fields.find((f) => f[0] === key) || ['', ''])[1];
+    const ink = (o = 1) => P.rgb(0.06, 0.06, 0.07, o), blue = 'rgb(0, 149, 246)';
+    const line = (text, o = {}) => low(T(text, Object.assign({ size: 11.5, color: ink() }, o)));
+    const stat = (n, label) => H({ spacing: 4 }, line(n, { weight: 'semibold', size: 12.5, nowrap: true }), line(label, { size: 12.5, nowrap: true }));
+    const button = (text, filled) => div({ height: 26, padding: '0 14px', borderRadius: 7, background: filled ? blue : ink(0.08), display: 'flex', alignItems: 'center', flex: 'none' },
+      line(text, { size: 11.5, weight: 'semibold', color: filled ? '#fff' : ink(), nowrap: true }));
+    const side = 86, ring = 3;
+    const avatar = div({ width: side, height: side, borderRadius: '50%', flex: 'none', position: 'relative', transform: `scale(${0.85 + 0.15 * smooth(t, 0, 0.2)})`,
+      background: 'conic-gradient(from 200deg, #feda75, #fa7e1e, #d62976, #962fbf, #4f5bd5, #feda75)' },
+      div({ position: 'absolute', left: ring, top: ring, right: ring, bottom: ring, borderRadius: '50%', background: '#fff' }),
+      PhotoImage(photo + '-avatar', { position: 'absolute', left: ring + 2.5, top: ring + 2.5, width: side - 2 * ring - 5, height: side - 2 * ring - 5, borderRadius: '50%' }));
+    // Her photos: [picture, fill the square (or fit inside it, for the tall one)].
+    const posts = [['walk', true], ['footprints', true], ['tree', true], ['figs', true], ['hadar', true], ['', false]];
+    const tile = ([key, fill], k) => div({ position: 'relative', aspectRatio: '1 / 1', background: fill ? '#111' : '#fff', overflow: 'hidden', opacity: smooth(t, 0.3 + 0.07 * k, 0.4 + 0.07 * k) },
+      PhotoImage(photo + (key ? '-' + key : ''), { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }, fill));
+    const tab = (symbol, on) => div({ flex: '1 1 0', height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: on ? `inset 0 1.5px 0 ${ink()}` : 'none' },
+      Sym(symbol, { size: 13, color: ink(on ? 1 : 0.4) }));
+    return V({ spacing: 0, style: Object.assign({ background: '#fff', color: ink(), alignItems: 'stretch', overflow: 'hidden' }, full) },
+      H({ spacing: 16, style: { height: 44, padding: '0 16px', flex: 'none', boxShadow: `inset 0 -1px 0 ${ink(0.1)}` } },
+        // (The name in a flowing hand, as the app it's modelled on writes its own.)
+        P.el('div', { style: { font: '700 25px "Snell Roundhand", "Savoye LET", "Brush Script MT", cursive', color: ink(), whiteSpace: 'nowrap', lineHeight: '44px', position: 'relative', top: 1 } }, 'Tardygram'),
+        Spacer(), Sym('plus.app', { size: 16, color: ink() }), Sym('heart', { size: 16, color: ink() }), Sym('paperplane', { size: 16, color: ink() })),
+      H({ spacing: 26, align: 'top', style: { padding: '16px 22px 10px', alignItems: 'center', flex: 'none' } },
+        avatar,
+        V({ align: 'leading', spacing: 11, style: { flex: '1 1 0', minWidth: 0 } },
+          H({ spacing: 8 },
+            line('lucy_al288', { size: 15, nowrap: true }), Sym('checkmark.seal.fill', { size: 12, color: blue }),
+            div({ width: 4, flex: 'none' }), button('Follow', true), button('Message', false)),
+          H({ spacing: 22 }, stat(String(posts.length), 'posts'), stat('3.2M', 'years ago'), stat('0', 'following')))),
+      V({ align: 'leading', spacing: 2.5, style: { padding: '0 22px 12px', flex: 'none' } },
+        line(name, { weight: 'semibold', size: 12 }),
+        line(subtitle, { color: ink(0.55) }),
+        line(`Lived ${field('lived')}. ${field('height')} tall, brain ${field('brain')}.`, { opacity: smooth(t, 0.14, 0.24) }),
+        line('Walks upright. Still climbs.', { opacity: smooth(t, 0.2, 0.3) }),
+        line(`Found ${field('found')} · named after ${field('named after')}`, { opacity: smooth(t, 0.26, 0.36) })),
+      H({ spacing: 0, style: { flex: 'none', boxShadow: `inset 0 1px 0 ${ink(0.1)}` } }, tab('square.grid.3x3', true), tab('play.rectangle', false), tab('person.crop.square', false)),
+      div({ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 2, flex: 'none' }, posts.map(tile)));
   };
 
   // ---- FriendRequest
@@ -880,7 +909,7 @@
     const people = Sym('person.2.fill', { size: 13, color: P.white(1, accepted ? 0.6 : 1) });
     return V({ spacing: 0, style: Object.assign({ background: '#fff', justifyContent: 'center' }, full) },
       H({ spacing: 8, style: { padding: '0 14px', height: 36, alignSelf: 'stretch', background: blue() } },
-        T('packbook', { size: 17, weight: 'heavy', color: '#fff', tracking: 0.2 })  /* (heavy is a little wider in the app than in WebKit) */, Spacer(),
+        T('faceboop', { size: 17, weight: 'heavy', color: '#fff', tracking: 0.2 })  /* (heavy is a little wider in the app than in WebKit) */, Spacer(),
         div({ position: 'relative', flex: 'none', marginRight: 8 }, people,
           !accepted && div({ position: 'absolute', right: -8, top: -7, width: 14, height: 14, borderRadius: 7, background: P.sys('red'), display: 'flex', alignItems: 'center', justifyContent: 'center' },
             T('1', { size: 9, weight: 'bold', color: '#fff' })))),

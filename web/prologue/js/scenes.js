@@ -116,6 +116,8 @@
     black: 1, plasma: 0, cmb: 0, stars: 0, today: 0, windows: [], bang: null, bios: null, fog: 0, photons: null, bubbles: [], bubbleFog: 0,
     rings: [], flash: 0, menu: 1, app: 'Universe', cursor: null, waitCursor: false, note: null, gradient: null, gradientAlpha: 1,
     wallpaper: null, wallpaperBefore: null, wallpaperMix: 1, front: new Set(), emblem: null, frost: 0, redFlash: 0, impact: null,
+    shade: null,  // a notice that takes over the whole display: {shown: 0…1, title, message, button}
+    wifi: null,   // the menu bar's Wi-Fi menu: {open: 0…1, hover: 0…1 (the pointer is on the list)}
   }));
   const C = (name, ...args) => ({ case: name, args });
 
@@ -164,8 +166,8 @@
     return { app, symbol, tint, title, message, buttons: ['OK'], progress: 'none', photo: null, at: 0.12, details: [] };
   };
   const dialogTable = () => (P.x.EarlyDialog && P.x.EarlyDialog.table) || {
-    17: { 16: { app: 'Farming', symbol: 'exclamationmark.triangle.fill', tint: P.sys('yellow'), title: 'Farming is on hold.',
-      message: 'Farming will resume when Earth returns to normal temperature.', buttons: ['OK'], progress: 'none', photo: null, at: 0.12, details: [] } },
+    17: { 16: { app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
+      message: 'Earth needs to warm up before you can farm it.', buttons: ['Keep foraging'], progress: 'none', photo: null, at: 0.12, details: [], shade: true } },
   };
 
   // ---- Scenes
@@ -194,7 +196,11 @@
     r.height = h;
     f.windows.push(Win({ id: 'notes', title: 'Notes', center: pt(r.midX, r.midY), size: r.size, content: C('notes', i, k, lu), paper: true }));
     const d = (dialogTable()[i] || {})[k];
-    if (d) {
+    if (d && d.shade) {
+      // Over the whole display for the first half of the event, then it lifts and the event's own window is seen.
+      const at = d.at === undefined ? 0.12 : d.at;
+      f.shade = { shown: smooth(lu, at, at + 0.08) * (1 - smooth(lu, 0.5, 0.6)), title: d.title, message: d.message, button: d.buttons[0] || null };
+    } else if (d) {
       const at = d.at === undefined ? 0.12 : d.at;
       const open = smooth(lu, at, at + 0.08) * (1 - smooth(lu, 0.9, 0.98));
       f.windows.push(Win({ id: `dialog-${i}-${k}`, title: d.app, center: s.popup, size: dialogSize(d), content: C('dialog', d, lu),
@@ -669,7 +675,7 @@
     if (carried) {
       const turn = L.turnOf(i);
       const olds = table(Scenes.carriedFrom);
-      const oldKey = Object.keys(olds).find((e) => olds[e].case === 'latex' && olds[e].args && olds[e].args[0] === 'boltzmann.tex');
+      const oldKey = Object.keys(olds).find((e) => olds[e].case === 'latex' && olds[e].args && olds[e].args[0] === 'entropy.tex');
       if (turn !== null && oldKey !== undefined) {
         const old = olds[oldKey], fresh = table(i)[turn];
         if (k < turn) {
@@ -744,6 +750,16 @@
     if (cursorTo && closing === 0) {
       const from = cursorFrom || pt(wr.midX, wr.maxY);
       f.cursor = mixP(from, cursorTo, smooth(lu, 0, 0.12));
+    }
+    // 1969, the first four machines on a network: the cursor goes up to the menu bar's Wi-Fi symbol and clicks it,
+    // and the networks in range are those four.
+    if (WifiMenu.here(i, k) && closing === 0) {
+      const icon = WifiMenu.spot(CP().clock(CP().position(i, k, lu)), s.size.width);
+      const rest = f.cursor || pt(wr.midX, wr.midY);
+      const up = smooth(lu, 0.38, 0.52), down = smooth(lu, 0.64, 0.76), away = smooth(lu, 0.9, 0.98);
+      const onList = pt(icon.x - 40, icon.y + 86);
+      f.cursor = mixP(mixP(mixP(rest, icon, up), onList, down), rest, away);
+      f.wifi = { open: smooth(lu, 0.55, 0.58) * (1 - smooth(lu, 0.88, 0.92)), hover: down * (1 - away) };
     }
     const n = notification(i, k);
     if (n) f.note = Note({ title: n[0], body: n[2], symbol: n[1], shown: smooth(lu, 0.05, 0.15) * (1 - smooth(lu, 0.9, 1)) });
@@ -946,6 +962,83 @@
     // (Its opacity goes to the background and to what's on it separately, as SwiftUI's does.)
     return div({ position: 'absolute', left: 0, top: 0, width, height: 26, background: P.rgb(0, 0, 0, 0.35 * opacity) },
       P.H({ spacing: 18, style: { width, height: 26, padding: '0 16px', color: P.white(1), webkitFontSmoothing: 'subpixel-antialiased', opacity: opacity >= 1 ? null : opacity } }, ...kids));
+  };
+
+  /// The menu under the menu bar's Wi-Fi symbol, at the one moment it's opened (1969: ARPANET's first four hosts).
+  const WifiMenu = (P.x.WifiMenu = {
+    known: ['UCLA', 'First message sent: “LO”. It crashed before “LOGIN”.'],
+    others: ['SRI', 'UCSB', 'Utah'],
+    width: 330,
+    /// Which event it's opened at: the one that mentions the network.
+    event: null,
+    here: (i, k) => {
+      if (!WifiMenu.event) {
+        WifiMenu.event = [-1, -1];
+        CP().chapters.forEach((c, ci) => c.events.forEach((e, ek) => { if (/ARPANET/.test(e.text)) WifiMenu.event = [ci, ek]; }));
+      }
+      return WifiMenu.event[0] === i && WifiMenu.event[1] === k;
+    },
+    /// The middle of the Wi-Fi symbol in a menu bar `width` wide showing `clock` (FakeMenuBar's own arithmetic).
+    spot: (clock, width) => {
+      const text = Math.ceil(P.textWidth(String(clock), 13, undefined, undefined, { size: 13, digits: true }) * 2 - 0.001) / 2;
+      const sym = Math.ceil(P.symSize('wifi', 12)[0] - 0.001);
+      return pt(width - 16 - text - 18 - sym / 2, 13);
+    },
+  });
+  WifiMenu.searchText = ['Wi-Fi', 'Known Network', 'Other Networks'].concat(WifiMenu.known, WifiMenu.others);
+  WifiMenu.view = (state, clock, width) => {
+    const at = WifiMenu.spot(clock, width), w = WifiMenu.width;
+    const ink = (a = 1) => (P.dark ? P.white(1, a) : P.white(0, a));
+    const dot = (on) => div({ width: 26, height: 26, borderRadius: 13, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', background: on ? P.sys('blue') : ink(0.14) },
+      P.Sym('wifi', { size: 12, weight: 'semibold', color: on ? P.white(1) : ink(0.85) }));
+    const label = (text) => P.T(text, { size: 11, weight: 'semibold', color: ink(0.5), nowrap: true, style: { padding: '6px 9px 3px' } });
+    const rule = () => div({ height: 1, margin: '5px 9px', background: ink(0.12), flex: 'none' });
+    const row = (name, detail, on, lit) => P.H({ spacing: 9, style: { padding: '4px 9px', borderRadius: 7, background: lit > 0 ? ink(0.1 * lit) : 'transparent' } },
+      dot(on),
+      P.V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0 } },
+        P.T(name, { size: 13, color: ink(), nowrap: true }),
+        detail ? P.T(detail, { size: 10.5, color: ink(0.55) }) : null),
+      on ? P.Sym('checkmark', { size: 11, weight: 'semibold', color: ink(0.8) }) : null);
+    return P.V({ spacing: 0, style: {
+      position: 'absolute', left: Math.min(at.x - 22, width - w - 8), top: 26 + 3 - (1 - state.open) * 4, width: w, padding: 5, alignItems: 'stretch',
+      borderRadius: 12, background: P.dark ? 'rgb(40, 40, 44)' : 'rgb(244, 244, 246)',
+      boxShadow: `inset 0 0 0 0.5px ${ink(0.2)}, 0 10px 34px rgba(0, 0, 0, 0.45)`, color: ink(), opacity: state.open, webkitFontSmoothing: 'subpixel-antialiased' } },
+      P.H({ spacing: 8, style: { padding: '5px 9px 4px' } },
+        P.T('Wi-Fi', { size: 13, weight: 'bold', color: ink(), nowrap: true }), P.Spacer(0),
+        div({ width: 32, height: 19, borderRadius: 10, background: P.sys('blue'), position: 'relative', flex: 'none' },
+          div({ position: 'absolute', right: 1.5, top: 1.5, width: 16, height: 16, borderRadius: 8, background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,0.3)' }))),
+      rule(),
+      label('Known Network'),
+      row(WifiMenu.known[0], WifiMenu.known[1], true, 0),
+      rule(),
+      label('Other Networks'),
+      WifiMenu.others.map((name, n) => row(name, null, false, n === 0 ? state.hover : 0)));
+  };
+
+  /// A notice over the whole display, everything behind it dimmed and out of focus: as a phone shows when it's
+  /// too hot to use. Here it's the planet, and it's too cold (the last ice age): the thermometer is nearly empty.
+  const ShadeNotice = (shade, W, H) => {
+    const scale = Math.max(0.75, Math.min(1.25, W / 1440));
+    const cold = 'rgb(120, 190, 255)';
+    const tube = 12 * scale, bulb = 26 * scale, tall = 74 * scale;
+    const thermometer = div({ position: 'relative', width: bulb, height: tall + bulb * 0.72, flex: 'none' },
+      div({ position: 'absolute', left: (bulb - tube) / 2, top: 0, width: tube, height: tall + bulb * 0.3, borderRadius: tube / 2, background: P.white(1, 0.92) }),
+      div({ position: 'absolute', left: 0, bottom: 0, width: bulb, height: bulb, borderRadius: '50%', background: P.white(1, 0.92) }),
+      div({ position: 'absolute', left: (bulb - tube) / 2 + 2.5 * scale, bottom: bulb * 0.5, width: tube - 5 * scale, height: tall * 0.16 + bulb * 0.3, background: cold }),
+      div({ position: 'absolute', left: 2.5 * scale, bottom: 2.5 * scale, width: bulb - 5 * scale, height: bulb - 5 * scale, borderRadius: '50%', background: cold }));
+    return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, opacity: shade.shown, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+      // (No blur of what's behind: a web view's picture of itself, which is what a copied selection and a video are
+      // made from, doesn't draw one. It's dimmed nearly all the way instead.)
+      background: 'radial-gradient(120% 95% at 22% 100%, rgba(22, 60, 112, 0.93), rgba(7, 16, 38, 0.95) 58%, rgba(3, 6, 16, 0.96))',
+      color: P.white(1), webkitFontSmoothing: 'subpixel-antialiased' },
+      thermometer,
+      div({ height: 26 * scale, flex: 'none' }),
+      P.T(shade.title, { size: 40 * scale, weight: 'regular', color: P.white(1, 0.95), nowrap: true, style: { top: 0 } }),
+      div({ height: 8 * scale, flex: 'none' }),
+      P.T(shade.message, { size: 21 * scale, color: P.white(1, 0.95), align: 'center', style: { top: 0, maxWidth: 300 * scale, textAlign: 'center' } }),
+      shade.button ? div({ position: 'absolute', left: '50%', bottom: H * 0.09, transform: 'translateX(-50%)', height: 44 * scale, padding: `0 ${26 * scale}px`, borderRadius: 22 * scale,
+        background: 'rgba(120, 170, 255, 0.24)', display: 'flex', alignItems: 'center' },
+        P.T(shade.button, { size: 17 * scale, color: P.white(1, 0.95), nowrap: true, style: { top: 0 } })) : null);
   };
 
   const FakeCursor = (wait, c) => {
@@ -1215,8 +1308,10 @@
     if (frame.flash > 0) kids.push(full({ background: P.white(1, frame.flash) }));
     for (const w of frame.windows) if (onTop(w) && !panel(w) && !w.over) kids.push(DesktopWindow(w, stage));
     for (const w of frame.windows) if (onTop(w) && w.over) kids.push(DesktopWindow(w, stage));
+    if (frame.shade && frame.shade.shown > 0) kids.push(ShadeNotice(frame.shade, W, H));
     if (frame.note && frame.note.shown > 0) kids.push(NoteBanner(frame.note, stage));
     if (frame.menu * opacity > 0) tail.push(FakeMenuBar(frame.app, clock, W, sun, frame.menu * opacity));
+    if (frame.wifi && frame.wifi.open > 0 && frame.menu * opacity > 0) { const n = WifiMenu.view(frame.wifi, clock, W); n.style.opacity = frame.wifi.open * opacity; tail.push(n); }
     if (frame.cursor) kids.push(FakeCursor(frame.waitCursor, frame.cursor));
     if (opacity < 1) {
       for (const k of kids) if (k) k.style.opacity = (k.style.opacity === '' ? 1 : parseFloat(k.style.opacity)) * opacity;

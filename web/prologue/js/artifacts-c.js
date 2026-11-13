@@ -334,19 +334,95 @@
     const style = Object.assign({ lineHeight: lh + gap + 'px', top: asc - ((lh - 1.107 * size) / 2 + 0.891 * size), marginTop: -gap / 2, marginBottom: -gap / 2 }, extra.style);
     return T(text, Object.assign({ size, weight: bold ? 'bold' : 'regular', design: '"Times New Roman", Times, serif', color: '#000' }, extra, { lineSpacing: 0, style }));
   };
+  // The Press, as the loudest kind of paper would run it: a red masthead, a ticker, a splash headline over a
+  // lurid picture, and a sidebar of quizzes, polls and other things you won't believe. What Butler wrote is his
+  // own words (a.args), set as the story.
+  const Tabloid = P.x.Tabloid = {
+    sections: ['NEWS', 'MACHINES', 'SHEEP', 'SCANDAL', 'MR DARWIN', 'QUIZZES', 'WIN A COW'],
+    ticker: ['Steam engine declines to comment', 'Sheep “not worried”', 'Luddites: “We TOLD you”', 'Is YOUR loom looking at you funny?', 'Telegraph “just a fad”, says man with pigeon'],
+    kicker: 'EXCLUSIVE · A SHEEP FARMER WRITES',
+    headline: 'MACHINES ARE EVOLVING… AND SOON THEY WON’T NEED US',
+    pictured: 'PICTURED: a machine, gaining ground',
+    byline: 'By CELLARIUS (Samuel Butler, 27, sheep farmer)  ·  2,417 furious letters',
+    quiz: ['QUIZ', 'Which machine will take YOUR job?', ['Spinning jenny', 'Threshing machine', 'Steam locomotive', 'All of them']],
+    trending: [
+      ['press-ape', 'You won’t BELIEVE who Mr Darwin says your great-grandfather was'],
+      ['press-underground', 'Londoners now riding trains UNDERGROUND. On purpose'],
+      ['press-loom', '17 signs your loom is plotting against you (No. 9 will SHOCK you)'],
+    ],
+    poll: ['POLL', 'Should machines get the vote?', [['Yes', 0.12], ['Never', 0.31], ['Women first, surely', 0.57]]],
+    advert: ['ADVERTISEMENT', 'LUDD & SONS HAMMERS', '“Smash a frame today.” From 2s 6d.'],
+    images: ['press-machines', 'press-loom', 'press-ape', 'press-underground'],
+  };
   P.artifacts.news = (a, t) => {
     const [masthead, items] = a.args;
-    return V({ align: 'leading', spacing: 0, style: { background: P.rgb(0.97, 0.95, 0.9), justifyContent: 'flex-start', overflow: 'hidden' } },
-      times(masthead, 30, true, { nowrap: true, style: { alignSelf: 'center', padding: '10px 0' } }),
-      div({ height: 2, background: '#000', margin: '0 16px', alignSelf: 'stretch' }),
-      items.map((item, k) => {
-        const from = 0.08 + (0.7 * k) / Math.max(1, items.length), shown = smooth(t, from, from + 0.08);
-        const paragraph = item[0] === '';
-        return V({ align: 'leading', spacing: 3, style: { padding: `${paragraph ? 6 : 9}px 18px`, position: 'relative', opacity: shown, transform: `translateY(${8 * (1 - shown)}px)` } },
-          paragraph ? times(item[1], 14, false, { lineSpacing: 2 })
-            : [T(item[0].toUpperCase(), { size: 10, weight: 'semibold', color: P.white(0.4) }), times(item[1], k === items.length - 1 ? 20 : 17, true),
-              div({ position: 'absolute', left: 16, right: 16, bottom: 0, height: 1, background: 'rgba(0,0,0,0.12)' })]);
-      }));
+    const [dateline, title] = items[0], paragraphs = items.slice(1).map((x) => x[1]);
+    const red = 'rgb(226, 0, 26)', yellow = 'rgb(255, 230, 0)', ink = '#111';
+    const sans = (text, size, weight, o = {}) => T(text, Object.assign({ size, weight, color: ink }, o, { style: Object.assign({ top: 0 }, o.style) }));
+    const shown = (from) => smooth(t, from, from + 0.08);
+    const tag = (text, bg = red, fg = '#fff') => div({ padding: '1.5px 5px', background: bg, flex: 'none', display: 'flex' }, sans(text, 8.5, 'heavy', { color: fg, nowrap: true }));
+    const sideW = 204, mainW = a.size[0] - sideW - 24 - 14;
+
+    const head = H({ spacing: 10, style: { height: 48, padding: '0 12px', background: red, flex: 'none', position: 'relative', overflow: 'hidden' } },
+      P.el('div', { style: { font: `italic 900 33px ${P.family('default')}`, letterSpacing: '-1.6px', color: '#fff', whiteSpace: 'nowrap', textTransform: 'uppercase', lineHeight: '48px', textShadow: '2px 2px 0 rgba(0,0,0,0.25)' } }, masthead),
+      V({ align: 'leading', spacing: 1 },
+        sans(dateline.split(' · ')[0].toUpperCase(), 8.5, 'bold', { color: '#fff', nowrap: true }),
+        sans('ONE PENNY  ·  PRINTED FIRST, CHECKED LATER', 7.5, 'semibold', { color: 'rgba(255,255,255,0.8)', nowrap: true })),
+      Spacer(),
+      div({ padding: '4px 9px', background: yellow, transform: 'rotate(-5deg)', boxShadow: '2px 2px 0 rgba(0,0,0,0.3)', flex: 'none', display: 'flex' }, sans('WORLD EXCLUSIVE', 11, 'black', { nowrap: true })));
+    const nav = H({ spacing: 13, style: { height: 20, padding: '0 12px', background: ink, flex: 'none' } },
+      Tabloid.sections.map((x, k) => sans(x, 8.5, 'bold', { color: k === 1 ? yellow : '#fff', nowrap: true })), Spacer());
+    // The ticker slides along as the event goes by.
+    const ticker = H({ spacing: 0, style: { height: 19, background: yellow, flex: 'none', overflow: 'hidden' } },
+      div({ alignSelf: 'stretch', display: 'flex', alignItems: 'center', padding: '0 8px', background: red, flex: 'none', position: 'relative', zIndex: 1 }, sans('BREAKING', 9, 'black', { color: '#fff', nowrap: true })),
+      div({ flex: '1 1 0', minWidth: 0, overflow: 'hidden', display: 'flex' },
+        H({ spacing: 0, style: { flex: 'none', transform: `translateX(${10 - 260 * t}px)` } },
+          Tabloid.ticker.concat(Tabloid.ticker).map((x) => sans(x.toUpperCase() + '   ●   ', 9, 'bold', { nowrap: true, style: { whiteSpace: 'pre' } })))));
+
+    const story = (text, from) => times(text, 11.5, false, { lineSpacing: 1.5, opacity: shown(from) });
+    const main = V({ align: 'leading', spacing: 7, style: { width: mainW, flex: 'none', alignItems: 'stretch' } },
+      H({ spacing: 6 }, tag(Tabloid.kicker), sans(title.toUpperCase(), 8.5, 'heavy', { color: red, nowrap: true }), Spacer()),
+      P.el('div', { style: { font: `900 27px ${P.family('default')}`, letterSpacing: '-1.1px', lineHeight: '27px', color: ink, textTransform: 'uppercase', opacity: shown(0.04) } }, Tabloid.headline),
+      div({ position: 'relative', height: 182, flex: 'none', background: '#222', overflow: 'hidden', opacity: shown(0.1) },
+        P.Img('press-machines', { style: { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' } }),
+        div({ position: 'absolute', left: 0, bottom: 8, display: 'flex' }, tag(Tabloid.pictured, yellow, ink))),
+      sans(Tabloid.byline, 8.5, 'semibold', { color: 'rgba(0,0,0,0.55)', nowrap: true }),
+      story(paragraphs[0], 0.2),
+      div({ padding: '8px 10px', background: ink, borderLeft: `5px solid ${red}`, opacity: shown(0.42), transform: `translateY(${6 * (1 - shown(0.42))}px)` },
+        sans('“' + paragraphs[1] + '”', 12, 'heavy', { color: yellow, lineSpacing: 1 })),
+      story(paragraphs[2], 0.62));
+
+    const card = (kids, from) => V({ align: 'leading', spacing: 5, style: { alignItems: 'stretch', padding: 8, background: '#fff', boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.1)', opacity: shown(from) } }, kids);
+    const [quizTag, quizTitle, answers] = Tabloid.quiz, [pollTag, pollTitle, votes] = Tabloid.poll;
+    const side = V({ align: 'leading', spacing: 8, style: { width: sideW, flex: 'none', alignItems: 'stretch' } },
+      card([
+        H({ spacing: 6 }, tag(quizTag, yellow, ink), Spacer()),
+        sans(quizTitle, 12.5, 'heavy'),
+        div({ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }, answers.map((x, k) => div({ padding: '4px 5px', borderRadius: 3, background: k === 3 ? red : 'rgba(0,0,0,0.07)', display: 'flex', justifyContent: 'center' },
+          sans(x, 8.5, 'bold', { color: k === 3 ? '#fff' : ink, nowrap: true }))))], 0.16),
+      V({ align: 'leading', spacing: 6, style: { alignItems: 'stretch', opacity: shown(0.3) } },
+        H({ spacing: 5 }, Sym('flame.fill', { size: 10, color: red }), sans('TRENDING', 9.5, 'black', { color: red, nowrap: true }), div({ flex: '1 1 0', height: 2, background: red })),
+        Tabloid.trending.map(([key, text], k) => H({ spacing: 7, align: 'top', style: { alignItems: 'flex-start' } },
+          div({ position: 'relative', width: 54, height: 54, flex: 'none', background: '#222', overflow: 'hidden' },
+            P.Img(key, { style: { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' } }),
+            div({ position: 'absolute', left: 0, top: 0, width: 15, height: 15, background: red, display: 'flex', alignItems: 'center', justifyContent: 'center' }, sans(String(k + 1), 9, 'black', { color: '#fff', nowrap: true }))),
+          sans(text, 10.5, 'bold', { style: { flex: '1 1 0', minWidth: 0 } })))),
+      card([
+        H({ spacing: 6 }, tag(pollTag), Spacer()),
+        sans(pollTitle, 11.5, 'heavy'),
+        votes.map(([label, share]) => div({ position: 'relative', height: 17, background: 'rgba(0,0,0,0.07)', display: 'flex', alignItems: 'center', overflow: 'hidden' },
+          div({ position: 'absolute', left: 0, top: 0, bottom: 0, width: share * smooth(t, 0.5, 0.9) * 100 + '%', background: yellow }),
+          H({ spacing: 4, style: { position: 'relative', flex: '1 1 0', padding: '0 5px' } }, sans(label, 8.5, 'bold', { nowrap: true }), Spacer(),
+            sans(Math.round(share * smooth(t, 0.5, 0.9) * 100) + '%', 8.5, 'heavy', { digits: true, nowrap: true }))))], 0.46),
+      // An advertisement, for the other side of the argument.
+      V({ spacing: 2, style: { alignItems: 'center', padding: '7px 8px', background: yellow, border: `1.5px dashed ${ink}`, opacity: shown(0.7) } },
+        sans(Tabloid.advert[0], 6.5, 'bold', { color: 'rgba(0,0,0,0.55)', nowrap: true }),
+        sans(Tabloid.advert[1], 13, 'black', { nowrap: true }),
+        sans(Tabloid.advert[2], 8.5, 'semibold', { align: 'center', style: { textAlign: 'center' } })));
+
+    return V({ spacing: 0, style: { background: '#fff', alignItems: 'stretch', justifyContent: 'flex-start', overflow: 'hidden' } },
+      head, nav, ticker,
+      H({ spacing: 0, align: 'top', style: { alignItems: 'flex-start', padding: '10px 12px', gap: 0, background: 'rgb(246, 246, 244)', flex: '1 1 0', minHeight: 0, justifyContent: 'space-between' } }, main, side));
   };
 
   // ---- CalculatorApp

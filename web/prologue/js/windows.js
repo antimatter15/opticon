@@ -298,9 +298,10 @@
   // ---- BIOSBoot(u:size:)
   const BIOSBoot = P.x.BIOSBoot = {
     lines: [
-      ['Cosmos Modular BIOS v13.787, An Entropy Star Ally', 0.01],
-      ['Copyright (C) 13,787,000,000 BCE, No One In Particular', 0.01],
-      ['', 0.01],
+      // (Its heading is up from the very first moment: the history never opens on a black screen.)
+      ['Cosmos Modular BIOS v13.787, An Entropy Star Ally', 0],
+      ['Copyright (C) 13,787,000,000 BCE, No One In Particular', 0],
+      ['', 0],
       ['SINGULARITY(TM) CPU at 10^32 K', 0.05],
       ['Memory Test :', 0.08],
       ['', 0.08],
@@ -381,8 +382,9 @@
   };
   /// Chapter → event → its dialog.
   EarlyDialog.table = {
-    17: { 16: EarlyDialog.make({ app: 'Farming', symbol: 'exclamationmark.triangle.fill', tint: P.sys('yellow'), title: 'Farming is on hold.',
-      message: 'Farming will resume when Earth returns to normal temperature.', buttons: ['OK'] }) },
+    // (Not a window: `shade` has it take over the whole display, as a phone that's too hot does. See scenes.js.)
+    17: { 16: EarlyDialog.make({ app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
+      message: 'Earth needs to warm up before you can farm it.', buttons: ['Keep foraging'], shade: true }) },
   };
 
   P.views.earlyDialog = (dialog, t) => {
@@ -414,7 +416,8 @@
           })) : null));
   };
 
-  // ---- AthensPoll
+  // ---- AthensPoll: an ostracism, held as a poll in "Discordance" (a chat app with servers and channels: the
+  // server rail, the channel list, then the channel itself).
   const Poll = P.x.AthensPoll = {
     options: [
       ['Themistocles', 'too clever by half', 0.41],
@@ -422,36 +425,102 @@
       ['Megacles', 'his family again', 0.17],
       ['Nobody, they\'re all fine', '', 0.08],
     ],
+    servers: [['Sp', '#a63d40'], ['Co', '#3d7ea6'], ['Th', '#6b8f3a'], ['Ar', '#8a5fb5']],
+    // [category, [[channel, kind]]]: kind is 'text', 'locked' or 'voice'.
+    channels: [
+      ['AGORA', [['general', 'text'], ['grain-prices', 'text'], ['philosophy', 'text']]],
+      ['THE ASSEMBLY', [['announcements', 'text'], ['ostracism', 'text'], ['generals-only', 'locked']]],
+      ['VOICE', [['Pnyx', 'voice']]],
+    ],
   };
-  Poll.searchText = ['The Assembly · Athens', 'Who should leave Athens for ten years?', 'Ostracism: scratch a name on a piece of broken pot.',
-    '6,000 votes needed. Whoever gets the most goes, no trial, property untouched.',
-    'Eligible to vote: adult male citizens. Not eligible: women, slaves, foreigners (most of Athens).'].concat(Poll.options.flatMap((o) => [o[0], o[1]]));
+  // (What a.searchText in data/prologue-data.js lists for this window: keep the two the same.)
 
   P.artifacts.poll = (a, t) => {
     const counted = smooth(t, 0.1, 0.7);
-    const ac = P.data.systemColors[P.dark ? 'dark' : 'light'].accent;
-    // (The row's own grey: Desk.text(0.07) over Desk.gray(0.12).)
-    const grey = (P.dark ? 0.12 : 1 - 0.12 * 0.5) * 0.93 + (P.dark ? 1 : 0.1) * 0.07, row = [grey, grey, grey];
-    return V({ align: 'leading', spacing: 10, style: { color: P.Desk.text(), padding: 16, background: P.Desk.gray(0.12), alignItems: 'stretch' } },
-      H({ spacing: 8 },
-        SymR('building.columns.fill', { size: 18, color: accent() }),
-        T('The Assembly · Athens', { size: 12, weight: 'semibold', color: P.Desk.text(0.7), nowrap: true }),
-        Spacer(),
-        frame({ height: 17, padding: '0 7px', borderRadius: 8.5, background: accent() }, T('Poll', { size: 10, weight: 'bold', color: '#fff', nowrap: true, style: { top: 0 } }))),
-      T('Who should leave Athens for ten years?', { size: 16, weight: 'bold' }),
-      V({ spacing: 7, style: { alignItems: 'stretch' } },
-        Poll.options.map(([name, note, share], k) => div({ height: 28, position: 'relative', borderRadius: 6, background: P.Desk.text(0.07), display: 'flex', alignItems: 'center' },
-          div({ position: 'absolute', left: 0, top: 0, bottom: 0, width: share * counted * 100 + '%', borderRadius: 6, background: p3over(ac, k === 0 ? 0.55 : 0.28, row) }),
-          H({ spacing: 6, style: { padding: '0 9px', flex: '1 1 0', minWidth: 0, position: 'relative' } },
-            T(name, { size: 12, weight: k === 0 ? 'bold' : 'medium', nowrap: true }),
-            note ? T(note, { size: 10, color: P.Desk.text(0.55), lineLimit: 1, style: { top: 0 } }) : null,
-            Spacer(4),
-            T(rounded(share * counted * 100) + '%', { size: 12, weight: 'semibold', digits: true, nowrap: true }))))),
-      T(Math.trunc(6214 * counted).toLocaleString('en-US') + ' votes · 6,000 needed · closes at sunset', { size: 11, digits: true, color: P.Desk.text(0.6) }),
-      Spacer(0),
-      V({ align: 'leading', spacing: 3, style: { opacity: smooth(t, 0.6, 0.75) } },
-        T('Ostracism: scratch a name on a piece of broken pot. Whoever gets the most goes, no trial, property untouched.', { size: 10 }),
-        T('Eligible to vote: adult male citizens. Not eligible: women, slaves, foreigners (most of Athens).', { size: 10, color: P.Desk.text(0.55) })));
+    // Its own colours whatever the system's appearance, as the app it's modelled on has.
+    const C = { rail: '#1e1f22', side: '#2b2d31', chat: '#313338', line: '#26272b', card: '#2b2d31', edge: '#3f4147', field: '#383a40',
+      text: '#dbdee1', bright: '#f2f3f5', muted: '#949ba4', dim: '#80848e', brand: '#5865f2', green: '#23a55a', gold: '#f0b232' };
+    const text = (str, o = {}) => T(str, Object.assign({ size: 11, color: C.text }, o));
+    const avatar = (letter, color, size = 30) => frame({ width: size, height: size, borderRadius: size / 2, background: color },
+      T(letter, { size: size * 0.42, weight: 'semibold', color: '#fff', nowrap: true, style: { top: 0 } }));
+
+    // The servers: this one (picked: a white pill beside it), a few others, and the button for another.
+    const rail = V({ spacing: 7, style: { width: 50, flex: 'none', background: C.rail, padding: '9px 0', alignItems: 'center' } },
+      div({ position: 'relative', display: 'flex' },
+        div({ position: 'absolute', left: -9, top: 5, width: 3.5, height: 24, borderRadius: 2, background: '#fff' }),
+        frame({ width: 34, height: 34, borderRadius: 11, background: C.brand }, Sym('building.columns.fill', { size: 15, color: '#fff' }))),
+      div({ width: 22, height: 1.5, borderRadius: 1, background: C.field, flex: 'none' }),
+      Poll.servers.map(([letters, color]) => avatar(letters, color, 34)),
+      frame({ width: 34, height: 34, borderRadius: 17, background: C.chat }, Sym('plus', { size: 14, color: C.green })));
+
+    const channel = ([name, kind]) => {
+      const picked = name === 'ostracism';
+      return H({ spacing: 5, style: { height: 22, padding: '0 6px', margin: '0 6px', borderRadius: 4, background: picked ? '#404249' : 'transparent' } },
+        frame({ width: 13 }, Sym(kind === 'voice' ? 'speaker.wave.2.fill' : kind === 'locked' ? 'lock.fill' : 'number', { size: kind === 'text' ? 11 : 9.5, weight: 'semibold', color: C.dim })),
+        text(name, { size: 11, weight: picked ? 'semibold' : 'medium', color: picked ? C.bright : C.muted, nowrap: true }),
+        Spacer(0),
+        kind === 'voice' ? text(Math.trunc(6214 * counted).toLocaleString('en-US'), { size: 9, digits: true, color: C.dim, nowrap: true }) : null);
+    };
+    const side = V({ spacing: 0, style: { width: 148, flex: 'none', minHeight: 0, background: C.side, alignItems: 'stretch' } },
+      H({ spacing: 4, style: { height: 36, padding: '0 11px', borderBottom: `1px solid ${C.line}`, flex: 'none' } },
+        text('Athens', { size: 12.5, weight: 'bold', color: C.bright, nowrap: true }), Spacer(0), Sym('chevron.down', { size: 9, weight: 'bold', color: C.text })),
+      V({ spacing: 1, style: { alignItems: 'stretch', padding: '8px 0', flex: '1 1 0', minHeight: 0 } },
+        Poll.channels.map(([category, list], k) => [
+          text(category, { size: 8.5, weight: 'bold', color: C.muted, nowrap: true, style: { padding: `${k ? 9 : 0}px 12px 3px`, letterSpacing: 0.3 } }),
+          list.map(channel)])),
+      // You, at the bottom: here, but not somebody who gets a say.
+      H({ spacing: 7, style: { height: 40, padding: '0 8px', background: '#232428', flex: 'none' } },
+        div({ position: 'relative', display: 'flex', flex: 'none' }, avatar('M', '#b5727c', 24),
+          div({ position: 'absolute', right: -2, bottom: -2, width: 9, height: 9, borderRadius: 5, background: C.green, border: '2px solid #232428' })),
+        V({ align: 'leading', spacing: 0 },
+          text('metic_from_miletus', { size: 10, weight: 'semibold', color: C.bright, nowrap: true }),
+          text('Foreigner · no vote', { size: 8.5, color: C.muted, nowrap: true })),
+        Spacer(0)));
+
+    // A message: who, when, and what they said (or anything else under their name).
+    const message = (letter, color, name, tag, when, body, opacity = 1) => H({ spacing: 10, align: 'top', style: { alignItems: 'flex-start', opacity } },
+      avatar(letter, color),
+      V({ align: 'leading', spacing: 3, style: { flex: '1 1 0', minWidth: 0, alignItems: 'stretch' } },
+        H({ spacing: 5 },
+          text(name, { size: 11.5, weight: 'semibold', color, nowrap: true }),
+          tag ? frame({ height: 12, padding: '0 4px', borderRadius: 3, background: C.brand }, T(tag, { size: 7.5, weight: 'bold', color: '#fff', nowrap: true, style: { top: 0 } })) : null,
+          text(when, { size: 8.5, color: C.dim, nowrap: true }),
+          Spacer(0)),
+        body));
+    const option = ([name, note, share], k) => div({ height: 27, position: 'relative', borderRadius: 6, background: C.field, display: 'flex', alignItems: 'center', overflow: 'hidden', flex: 'none' },
+      div({ position: 'absolute', left: 0, top: 0, bottom: 0, width: share * counted * 100 + '%', background: k === 0 ? 'rgba(88, 101, 242, 0.62)' : 'rgba(88, 101, 242, 0.3)' }),
+      H({ spacing: 6, style: { padding: '0 9px', flex: '1 1 0', minWidth: 0, position: 'relative' } },
+        text(name, { size: 11.5, weight: k === 0 ? 'bold' : 'medium', color: C.bright, nowrap: true }),
+        note ? text(note, { size: 9.5, color: C.muted, lineLimit: 1, style: { top: 0 } }) : null,
+        Spacer(4),
+        k === 0 && counted > 0.98 ? Sym('checkmark.circle.fill', { size: 11, color: C.bright }) : null,
+        text(rounded(share * counted * 100) + '%', { size: 11.5, weight: 'semibold', digits: true, color: C.bright, nowrap: true })));
+    const poll = V({ align: 'leading', spacing: 7, style: { alignItems: 'stretch', padding: 12, borderRadius: 8, background: C.card, border: `1px solid ${C.edge}` } },
+      V({ align: 'leading', spacing: 2 },
+        text('Who should leave Athens for ten years?', { size: 13.5, weight: 'bold', color: C.bright }),
+        text('Scratch one name on a piece of broken pot', { size: 9.5, color: C.muted })),
+      V({ spacing: 5, style: { alignItems: 'stretch' } }, Poll.options.map(option)),
+      text(Math.trunc(6214 * counted).toLocaleString('en-US') + ' votes · 6,000 needed · closes at sunset', { size: 9.5, digits: true, color: C.muted }));
+    const said = (str) => text(str, { size: 11, color: C.text });
+
+    const chat = V({ spacing: 0, style: { flex: '1 1 0', minWidth: 0, minHeight: 0, background: C.chat, alignItems: 'stretch' } },
+      H({ spacing: 6, style: { height: 36, padding: '0 12px', borderBottom: `1px solid ${C.line}`, flex: 'none' } },
+        Sym('number', { size: 13, weight: 'semibold', color: C.dim }),
+        text('ostracism', { size: 12.5, weight: 'bold', color: C.bright, nowrap: true }),
+        div({ width: 1, height: 14, background: C.edge, flex: 'none', margin: '0 3px' }),
+        text('Whoever gets the most goes. No trial, property untouched.', { size: 9.5, color: C.muted, lineLimit: 1, style: { flex: '1 1 0', minWidth: 0 } }),
+        Sym('pin.fill', { size: 11, color: C.muted }), Sym('person.2.fill', { size: 12, color: C.muted })),
+      V({ spacing: 11, style: { flex: '1 1 0', minHeight: 0, padding: '12px 12px 0', alignItems: 'stretch', justifyContent: 'flex-end', overflow: 'hidden' } },
+        message('C', '#e8a23d', 'Cleisthenes', 'MOD', '508 BCE', poll),
+        message('f', '#7c9a5e', 'farmer_from_the_hills', null, 'Today at noon',
+          said('can someone write “Aristides” on mine? never learned to write. tired of hearing him called the Just'), smooth(t, 0.42, 0.52)),
+        message('A', '#5aa9d6', 'Aristides', null, 'Today at noon', said('…sure. here you go.'), smooth(t, 0.58, 0.68))),
+      // Where you'd type: this channel isn't for you.
+      div({ padding: '10px 12px 12px', flex: 'none', display: 'flex', opacity: 0.55 + 0.45 * smooth(t, 0.6, 0.75) },
+        H({ spacing: 8, style: { flex: '1 1 0', minWidth: 0, height: 32, padding: '0 10px', borderRadius: 8, background: C.field } },
+          Sym('lock.fill', { size: 10, color: C.dim }),
+          text('Only @citizens vote: adult men. Not women, slaves or foreigners (most of Athens).', { size: 9.5, color: C.dim, lineLimit: 1, style: { flex: '1 1 0', minWidth: 0 } }))));
+    return H({ spacing: 0, style: { alignItems: 'stretch', background: C.chat, color: C.text, overflow: 'hidden' } }, rail, side, chat);
   };
 
   // ---- AlJabrNotebook

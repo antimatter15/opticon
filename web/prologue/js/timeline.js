@@ -143,6 +143,8 @@
     } else complete = false;
     const n = ((P.data.notifications || {})[i] || {})[k];
     if (n) texts.push(`${n[0]}: ${n[2]}`);
+    // (The Wi-Fi menu the cursor opens, at the event it's opened at.)
+    if (X.WifiMenu && X.WifiMenu.here) { if (X.WifiMenu.here(i, k)) texts.push(...X.WifiMenu.searchText); } else complete = false;
     const XA = X.XtinctionApp;
     const post = (p) => `${p.name} ${p.handle}: ${p.text}`;
     if (i === 14) { if (XA) texts.push(...XA.posts.filter((p) => p.stage === k).map(post)); else complete = false; }
@@ -589,7 +591,7 @@
     .ld-search { display: flex; flex-direction: column; justify-content: flex-end; }
     .ld-aside { display: flex; align-items: flex-start; gap: 10px; max-width: 320px; font-size: 14px; line-height: 1.5; color: rgba(255, 255, 255, 0.45); }
     .ld-aside .sym { margin-top: 4px; }
-    .ld-screen { width: min(100%, 560px); border-radius: 12px; background: #15151a; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 20px 60px rgba(0, 0, 0, 0.5); position: relative; padding-bottom: 62px; }
+    .ld-screen { width: min(100%, 560px); border-radius: 12px; background: #15151a; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 20px 60px rgba(0, 0, 0, 0.5); position: relative; padding-bottom: 26px; }
     .ld-screen-bar { display: flex; gap: 7px; padding: 11px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
     .ld-screen-body { display: flex; flex-direction: column; gap: 11px; padding: 18px 22px 6px; }
     .ld-picked { position: relative; margin: 4px -8px; padding: 10px 12px; }
@@ -603,7 +605,7 @@
       repeating-linear-gradient(90deg, #fff 0 6px, transparent 6px 10px) top / 100% 1.5px no-repeat, repeating-linear-gradient(90deg, #fff 0 6px, transparent 6px 10px) bottom / 100% 1.5px no-repeat,
       repeating-linear-gradient(0deg, #fff 0 6px, transparent 6px 10px) left / 1.5px 100% no-repeat, repeating-linear-gradient(0deg, #fff 0 6px, transparent 6px 10px) right / 1.5px 100% no-repeat,
       linear-gradient(rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.06)); }
-    .ld-tools { position: absolute; left: 14px; bottom: 14px; display: flex; }
+    .ld-tools { position: absolute; right: 0; top: calc(100% + 8px); display: flex; z-index: 1; }
     .ld-card { border-radius: 12px; background: rgb(31, 31, 31); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 16px 50px rgba(0, 0, 0, 0.5); color: rgba(255, 255, 255, 0.85); min-width: 0; }
     .ld-pipe { width: min(100%, 620px); border-radius: 16px; padding: 12px 16px 12px; border: 1.5px dashed rgba(255, 255, 255, 0.3); position: relative; background: rgba(0, 0, 0, 0.35); }
     .ld-pipe-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.7); }
@@ -747,11 +749,12 @@
           el('div', { class: 'ld-picked-text' }, 'Error: ENOSPC: no space left on device, write\n    at Object.writeSync (node:fs:920:3)\n    at SegmentWriter.flush (writer.js:214:12)'),
           t > 0.1 && el('div', { class: 'ld-ants', style: { width: drag * 100 + '%', height: drag * 100 + '%' } }),
           // The pointer, at the corner being dragged (gone once the drag has ended).
-          t > 0.02 && tools < 1 && el('div', { class: 'ld-cross', style: { left: drag * 100 + '%', top: drag * 100 + '%', opacity: 1 - tools } })),
-        line('76%'), line('58%')),
-      el('div', { class: 'ld-tools', style: { opacity: tools, transform: `translateY(${(1 - tools) * 6}px)` } }, capsule({},
-        toolButton('Copy Image', 'photo', '⌘C', 'copy-image'), toolButton('Copy Text', 'text.viewfinder', '⇧⌘C', 'copy-text'), toolButton('Bookmark', 'bookmark', '⌘B', 'bookmark'),
-        toolClose('none', 'Clear selection (Esc)'))));
+          t > 0.02 && tools < 1 && el('div', { class: 'ld-cross', style: { left: drag * 100 + '%', top: drag * 100 + '%', opacity: 1 - tools } }),
+          // The toolbar, where the app puts it: under the corner the drag ended at, its edge on the selection's.
+          el('div', { class: 'ld-tools', style: { opacity: tools, transform: `translateY(${(1 - tools) * 6}px)` } }, capsule({},
+            toolButton('Copy Image', 'photo', '⌘C', 'copy-image'), toolButton('Copy Text', 'text.viewfinder', '⇧⌘C', 'copy-text'), toolButton('Bookmark', 'bookmark', '⌘B', 'bookmark'),
+            toolClose('none', 'Clear selection (Esc)')))),
+        line('76%'), line('58%')));
   };
   /// What Opticon looks out for and leaves out (Settings: "Never record these apps, websites and folders", and
   /// "Redact API keys and tokens", which is off until it's turned on).
@@ -869,7 +872,7 @@
   /// The landing page's measurements for this window. Wide: each feature's words with its picture beside them.
   /// Under 900 points: the picture below the words. A picture is drawn 600 points wide and scaled to the room
   /// (`scale`), so its height is known without measuring anything.
-  const SHOW_W = 600, SHOW_H = [40, 191, 322, 400, 262, 284];
+  const SHOW_W = 600, SHOW_H = [40, 191, 286, 400, 262, 284];
   let landCache = null;
   const landSizes = () => {
     const w = S.w, h = S.h;
@@ -1005,9 +1008,19 @@
     const beyond = hovered >= CP.end;
     const canvas = P.Canvas(w, 34, (ctx, cw, ch) => {
       // The landing page's stretch, before the history.
+      // A stretch of the bar. Where a run of them begins or ends (the very start, either side of the gap) its
+      // corners are rounded, like a day's lump on the recordings' timeline zoomed out.
+      const stretch = (x0, width, left, right) => {
+        const y = (ch - 18) / 2, r = Math.min(4, width / 2);
+        if (!(left || right) || !ctx.roundRect) { ctx.fillRect(x0, y, width, 18); return; }
+        ctx.beginPath();
+        ctx.roundRect(x0, y, width, 18, [left ? r : 0, right ? r : 0, right ? r : 0, left ? r : 0]);
+        ctx.fill();
+      };
+      // The landing page's stretch, before the history.
       const l0 = x(-LAND_UNITS), l1 = x(0);
       if (l1 > 0 && l0 < w) {
-        ctx.fillStyle = LAND_COLOR; ctx.fillRect(l0, (ch - 18) / 2, Math.max(1.5, l1 - l0 - 1.5), 18);
+        ctx.fillStyle = LAND_COLOR; stretch(l0, Math.max(1.5, l1 - l0 - 1.5), true, false);
         ctx.fillStyle = white(0.35); ctx.fillRect(l0, 0, 1, 9);
       }
       chapters.forEach((c, i) => {
@@ -1015,7 +1028,10 @@
         const x0 = x(CP.starts[i]), x1 = x(CP.starts[i] + c.length);
         if (!(x1 > 0 && x0 < w)) return;
         ctx.fillStyle = P.arr(c.color, 0.85);
-        ctx.fillRect(x0, (ch - 18) / 2, Math.max(1.5, x1 - x0 - 1.5), 18);
+        const first = i > 0 && chapters[i - 1].isGap,   // (the very first follows the landing page's stretch)
+        last = i + 1 < chapters.length && chapters[i + 1].isGap;
+        // (The last of a run takes its whole length: the 1.5-point break is between neighbours.)
+        stretch(x0, Math.max(1.5, x1 - x0 - (last ? 0 : 1.5)), first, last);
       });
       // Your recordings, from the end of the history on (none here).
       const xr = x(CP.end);

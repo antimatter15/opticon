@@ -155,10 +155,18 @@ struct PrologueTimeline: View {
     let hx = hoverX ?? w / 2
     return ZStack(alignment: .topLeading) {
       Canvas { ctx, sz in
-        for (i, c) in CosmicPrologue.chapters.enumerated() where !c.isGap {
+        let chapters = CosmicPrologue.chapters
+        for (i, c) in chapters.enumerated() where !c.isGap {
           let x0 = x(CosmicPrologue.starts[i], p, w), x1 = x(CosmicPrologue.starts[i] + c.length, p, w)
           guard x1 > 0, x0 < w else { continue }
-          ctx.fill(Path(CGRect(x: x0, y: (sz.height - 18) / 2, width: max(1.5, x1 - x0 - 1.5), height: 18)), with: .color(c.color.opacity(0.85)))
+          // Where a run of chapters begins or ends (the very start, either side of the gap) its corners are
+          // rounded, like a day's lump on the recordings' timeline zoomed out. (The last of a run takes its whole
+          // length: the 1.5-point break is between neighbours.)
+          let first = i == 0 || chapters[i - 1].isGap, last = i + 1 < chapters.count && chapters[i + 1].isGap
+          let rect = CGRect(x: x0, y: (sz.height - 18) / 2, width: max(1.5, x1 - x0 - (last ? 0 : 1.5)), height: 18)
+          let r = min(4, rect.width / 2)
+          let shape = UnevenRoundedRectangle(cornerRadii: .init(topLeading: first ? r : 0, bottomLeading: first ? r : 0, bottomTrailing: last ? r : 0, topTrailing: last ? r : 0))
+          ctx.fill(shape.path(in: rect), with: .color(c.color.opacity(0.85)))
         }
         // Your recordings, from the end of the prologue on.
         let xr = x(CosmicPrologue.end, p, w)

@@ -751,7 +751,8 @@
   };
   P.artifacts.newtonLecture = (a, t) => {
     const crimson = P.arr(Newton.crimson);
-    const f = smooth(t, 0.04, 0.96), law = Math.min(3, Math.floor(f * 4));
+    // Paused, halfway through: what's on the screen is one still picture, so nothing plays.
+    const f = 0.5, law = Math.min(3, Math.floor(f * 4));
     const seconds = Math.floor(f * 3013), time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
     const gw = 400 - 18, side = a.size[0] - 401;
     // The picture is aspect-fit in what the column has left under the header and above the two lines of caption.
@@ -776,7 +777,7 @@
                 div({ position: 'absolute', left: 0, top: 3, height: 3, width: gw * f, borderRadius: 1.5, background: crimson }),
                 div({ position: 'absolute', left: gw * f - 4.5, top: 0, width: 9, height: 9, borderRadius: 4.5, background: crimson })),
               H({ spacing: 9, style: { color: '#fff' } },
-                Sym('pause.fill', { size: 10 }), Sym('speaker.wave.2.fill', { size: 10 }),
+                Sym('play.fill', { size: 10 }), Sym('speaker.wave.2.fill', { size: 10 }),
                 T(`${time} / 50:13`, { size: 9.5, digits: true, nowrap: true }),
                 Spacer(),
                 div({ position: 'relative', padding: '0 3px' }, T('CC', { size: 8.5, weight: 'heavy', nowrap: true }), stroke('#fff', 1)),

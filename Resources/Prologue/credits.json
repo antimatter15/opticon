@@ -376,5 +376,65 @@
   "author": "ESA/Webb, NASA, ESA, CSA, B. Robertson (UC Santa Cruz), B. Johnson (Center for Astrophysics, Harvard & Smithsonian), S. Tacchella (University of Cambridge), M. Rieke (Univ. of Arizona), D. Eisenstein (Center for Astrophysics, Harvard & Smithsonian), A. Pagan (STScI)",
   "license": "CC BY 4.0",
   "url": "https://commons.wikimedia.org/wiki/File:Crop_of_the_GOODS-S_field-_JADES_(NIRCam_image,_clean)_(weic2317c).jpg"
+ },
+ "lucy-avatar": {
+  "title": "Lucy, Australopithecus afarensis (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "lucy-walk": {
+  "title": "Australopithecus walking on the savanna (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "lucy-tree": {
+  "title": "View from an acacia (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "lucy-figs": {
+  "title": "A hand holding wild figs (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "lucy-footprints": {
+  "title": "Footprints in volcanic ash (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "lucy-hadar": {
+  "title": "The badlands of Hadar (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "press-machines": {
+  "title": "A steam engine over a sheep station (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "press-loom": {
+  "title": "A scowling power loom (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "press-ape": {
+  "title": "A chimpanzee as a Victorian gentleman (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
+ },
+ "press-underground": {
+  "title": "The Underground, 1863 (illustration)",
+  "author": "Generated with OpenAI image generation (Codex) for Opticon",
+  "license": "Generated",
+  "url": "https://openai.com"
  }
 }
