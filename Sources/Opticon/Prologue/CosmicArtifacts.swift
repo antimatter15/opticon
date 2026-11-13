@@ -567,7 +567,7 @@ enum Artifacts {
       5: .reminders("Crops, elsewhere", ["Rice (Yangtze)", "Maize (Mexico)", "Bananas (New Guinea)", "Millet (northern China)"]),
       9: .farmingPaywall,
       11: .ledger("Uruk accounts", [("Barley", "30 gur"), ("Sheep", "54"), ("Beer rations", "120 jars"), ("Workers", "18"), ("Dates", "5 gur")]),
-      12: .findMy("Ötzi", "Tisenjoch, Ötztal Alps · 3,210 m", "Last seen ~3300 BCE · found 19 September 1991"),
+      12: .findMy("Ötzi Iceman", "Tisenjoch, Ötztal Alps · 3,210 m", "Last seen ~3300 BCE · found 19 September 1991"),
     ],
     19: [
       3: .flatPack,
@@ -665,7 +665,7 @@ enum Artifacts {
   static let windowText: [String: [String]] = [
     "wallalert": ["The Great Wall has blocked some features of this horde", "The Great Wall has blocked some features of the Xiongnu on all northern and north-western frontiers.", "Name:", "Xiongnu", "Publisher:", "Modu Chanyu, steppe confederation", "Path:", "N:\\\\steppe\\\\ordos\\\\raid.exe", "Begun under Qin, 221 BCE, by joining older walls; rebuilt for 1,800 years. Allow the Xiongnu to communicate on these networks:", "Private networks, such as border markets and marriage alliances. The wall is already configured for this network type.", "Public networks, such as the Silk Road and the capital (not recommended because these networks often have silk and grain)", "What are the risks of allowing a horde through a wall?", "Allow access", "Cancel"],
     "printqueue": ["Gutenberg Press", "Mainz · movable metal type · about 6 pages an hour", "Biblia Latina (42 lines per page).pdf", "1,286 pages · 2 volumes · paper and vellum", "Printing", "Completed", "J. Gutenberg", "Türkenkalender for 1455.pdf", "6 leaves · a warning about the Turks, in German", "Waiting", "Indulgence form (fill in name).pdf", "1 page · thousands of copies · for Pope Nicholas V", "Completed 1454", "the Church", "Donatus, Ars minor.pdf", "28 pages · Latin grammar for schoolboys", "Ink: oil-based, lampblack", "Before this: one Bible, one scribe, about three years"],
-    "wallet": ["Wallet", "Lydian stater", "Electrum (gold and silver) · Sardis", "KING ALYATTES", "•••• ~600 BCE", "⅓ stater = 4.7 g, stamped with a lion", "Paid: 1 stater · about a month's pay", "Hold near a merchant in Sardis to pay", "Silver by weight: the shekel", "Mesopotamia · from ~2500 BCE", "Cowrie shells", "China, India, Africa · from ~1200 BCE", "Spade and knife money", "Bronze · Zhou China · ~650 BCE", "Coming soon: Athens's silver owl (~510 BCE) · paper money, China (~1000 CE)"],
+    "wallet": ["Wallet", "Lydian stater", "Electrum (gold and silver) · Sardis", "KING ALYATTES", "•••• ~600 BCE", "⅓ stater = 4.7 g, stamped with a lion", "Paid: 1 stater · about a month's pay", "Hold near a merchant in Sardis to pay", "Silver by weight: the shekel", "Mesopotamia · from ~2500 BCE", "Cowrie shells", "China, India, Africa · from ~1200 BCE", "Spade and knife money", "Bronze · Zhou China · ~650 BCE"],
     "shareddoc": ["We hold these truths to be", "sacred & undeniable", ", that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness.", "Franklin", "Adams", "Jefferson", "Declaration of Independence", "All changes saved · 4 July 1776", "Saving…", "Insert", "Format", "Tools", "Share", "Normal text", "Caslon", "Editing", "A Declaration by the Representatives of the UNITED STATES OF AMERICA, in General Congress assembled.", "Benjamin Franklin", "Replace: “sacred & undeniable” with “self-evident”", "✓ Accepted by Thomas Jefferson", "Suggestion"],
     "schematic": ["Z 1.40", "X 127.00  Y 88.90", "grid 1.27", "ERC: 0 errors, 0 warnings", "Battery", "Liquid transmitter", "needle on a diaphragm, in acid water", "Receiver", "magnet + reed", "Bell's laboratory", "Mr. Watson's room", "“Mr. Watson—come here—I want to see you.”", "heard, every word: he came", "Title: The first telephone call", "A. G. Bell · 5 Exeter Place, Boston", "Date: 1876-03-10   Rev: 1   Sheet 1/1"],
     "cad": ["Fully Defined", "Editing Assembly", "Span 12.29 m · Mass 274 kg · 12 hp", "Insert Components", "Linear Pattern", "Move Component", "Section View", "Measure", "Mass Properties", "Flow Simulation", "Assembly", "Layout", "Sketch", "Evaluate", "Simulation", "Flyer I  (Default)", "History", "Sensors", "Annotations", "Front Plane", "Top Plane", "Right Plane", "Origin", "Wing, upper <spruce, muslin>", "Wing, lower", "Strut ×18", "Elevator (canard)", "Rudder ×2", "Propeller ×2", "Engine, 4 cyl, 12 hp", "Pilot (prone)", "Mates", "12.29 m", "Kitty Hawk, 17 December 1903 · first flight: 12 s, 37 m"],
@@ -701,7 +701,6 @@ enum Artifacts {
          3: ("Wallet", "sparkles", "First jewellery: shell beads. Status is now visible."),
          9: ("Photos", "photo.fill", "New memory: a pig, painted on a cave wall in Sulawesi."),
          12: ("Terminal", "terminal.fill", "rm finished: most big mammals of Australia and the Americas removed. 2 could not be removed."),
-         16: ("Farming On Hold", "thermometer.snowflake", "Farming will resume when Earth returns to normal temperature."),
          17: ("Home", "cup.and.saucer.fill", "Pottery: you can now boil soup.")],
     18: [7: ("Wallet", "crown.fill", "Gold. Some graves now hold far more of it than others."),
          10: ("Transport", "circle.dashed", "New: the wheel.")],
@@ -2774,7 +2773,8 @@ private struct WalletApp: View {
       .scaleEffect(0.96 + 0.04 * smooth(t, 0, 0.2), anchor: .top)
       Text(t > 0.5 ? "Paid: 1 stater · about a month's pay" : "Hold near a merchant in Sardis to pay")
         .font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity)
-      // What money was before: only their top edges show.
+      Spacer(minLength: 0)
+      // What money was before: only their top edges show, and the stack runs off the bottom of the wallet.
       ZStack(alignment: .top) {
         card("Silver by weight: the shekel", "Mesopotamia · from ~2500 BCE", [Color(white: 0.8), Color(white: 0.5)], dark: true, symbol: "scalemass.fill")
         card("Cowrie shells", "China, India, Africa · from ~1200 BCE", [Color(red: 0.93, green: 0.88, blue: 0.78), Color(red: 0.75, green: 0.65, blue: 0.5)], dark: true, symbol: "seal.fill")
@@ -2784,11 +2784,8 @@ private struct WalletApp: View {
       }
       .frame(height: 150, alignment: .top)
       .clipped()
-      Text("Coming soon: Athens's silver owl (~510 BCE) · paper money, China (~1000 CE)")
-        .font(.system(size: 9)).foregroundStyle(.white.opacity(0.45)).frame(maxWidth: .infinity)
-      Spacer(minLength: 0)
     }
-    .padding(16)
+    .padding([.horizontal, .top], 16)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .background(Color.black)
   }

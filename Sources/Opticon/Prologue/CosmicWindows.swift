@@ -679,8 +679,11 @@ struct EarlyDialog {
   }
 
   /// Chapter (index into `CosmicPrologue.chapters`) → event → its dialog.
-  /// (None now: the Setup Assistant tells those chapters. See `SetupAssistant`.)
-  static let table: [Int: [Int: EarlyDialog]] = [:
+  /// (None in the early universe now: the Setup Assistant tells those chapters. See `SetupAssistant`.)
+  static let table: [Int: [Int: EarlyDialog]] = [
+    // The Younger Dryas: a warning, not a notification.
+    17: [16: EarlyDialog(app: "Farming", symbol: "exclamationmark.triangle.fill", tint: .yellow, title: "Farming is on hold.",
+                         message: "Farming will resume when Earth returns to normal temperature.", buttons: ["OK"])],
   ]
 
   static let size = CGSize(width: 420, height: 168)

@@ -208,7 +208,9 @@ struct EntropyDoc: View {
                           caption: "Entropy counts the arrangements. It is carved on his gravestone in Vienna.")
   static let shannon = (file: "information.tex", author: "Claude Shannon, 1948", source: "  H = -\\sum_i p_i \\log_2 p_i \\\\", formula: "H = −Σ pᵢ log₂ pᵢ",
                         caption: "Boltzmann's formula again, now measuring messages. The unit is the bit.")
-  static let searchText = [shannon.file, shannon.author, shannon.source, shannon.formula, shannon.caption, "Recompile", "\\documentclass{article}", "\\begin{align*}"]
+  /// Why Shannon called it entropy, as he told it later (Tribus and McIrvine, 1971).
+  static let naming = "Why “entropy”? Von Neumann told him to: the formula already had that name in physics, and “no one really knows what entropy really is, so in a debate you will always have the advantage.”"
+  static let searchText = [shannon.file, shannon.author, shannon.source, shannon.formula, shannon.caption, naming, "Recompile", "\\documentclass{article}", "\\begin{align*}"]
   /// When the file's name (and the window's title) has changed.
   static let renamed = 0.88
 
@@ -273,7 +275,12 @@ struct EntropyDoc: View {
             Text(noisy(o.formula, n.formula, 3)).font(.system(size: 24, design: .serif).italic()).foregroundColor(.black).lineLimit(1)
           }
           Text(noisy(o.caption, n.caption, 4)).font(.system(size: 11, design: .serif)).foregroundStyle(Color(white: 0.4)).padding(.top, 6)
-          Spacer()
+          Spacer(minLength: 0)
+          // A footnote, once the page is Shannon's.
+          Text(Self.naming).font(.system(size: 10, design: .serif)).italic().foregroundStyle(Color(white: 0.4))
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6).overlay(alignment: .top) { Rectangle().fill(Color(white: 0.75)).frame(height: 0.5) }
+            .padding(.bottom, 10).opacity(smooth(t, 0.92, 0.97))
         }
         .padding(.top, 26).padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

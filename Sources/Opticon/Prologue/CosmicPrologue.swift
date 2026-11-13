@@ -935,7 +935,9 @@ private enum Scenes {
       let byRecency = lastUse.keys.sorted { lastUse[$0]! > lastUse[$1]! }
       // The three most recently used, and any that are coming back.
       let recent = Array(byRecency.prefix(3)) + byRecency.dropFirst(3).filter(returning.contains)
-      return recent.sorted { firstUse[$0]! < firstUse[$1]! }
+      // Stacked by when each was last used (the latest on top), as on a real desk: a window that was
+      // in front stays in front of the older ones when attention moves on.
+      return recent.sorted { lastUse[$0]! < lastUse[$1]! }
     }
     // Each app's place: picked when it first opens in the section and kept from then on, so
     // nothing rearranges when something new comes in. It goes where it covers least of what's on
@@ -1032,6 +1034,7 @@ private enum Scenes {
       }
     }
     var onTop: [Win] = []
+    let underApps = f.windows.count
     for app in before.filter({ !after.contains($0) }) + after {
       // (A window opens quickly, so that it's plainly in front of what it lands on and not showing through.)
       let opacity: Double = !before.contains(app) ? smooth(lu, 0, 0.06) : !after.contains(app) ? 1 - glide : 1
@@ -1091,6 +1094,9 @@ private enum Scenes {
       let new = Artifact.entropyDoc
       if k < turn {
         put("app-\(Artifact.carriedApp)", old.title, old.size, .artifact(old, 1, nil), in: carried, opacity: 1, current: false)
+        // (It was opened before anything in this chapter, so it's under what has opened since: a window
+        // sharing its place isn't hidden by it whenever that window isn't the one in use.)
+        f.windows.insert(f.windows.removeLast(), at: underApps)
       } else {
         let current = k == turn
         put("app-\(Artifact.carriedApp)", current && lu < EntropyDoc.renamed ? old.title : new.title, new.size, .artifact(new, current ? lu : 1, nil), in: carried, opacity: 1, current: current)
