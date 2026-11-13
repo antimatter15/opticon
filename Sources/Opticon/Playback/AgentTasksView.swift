@@ -145,7 +145,7 @@ private struct AgentTaskSlot: View {
         withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
       }
       .frame(width: AgentTasksColumn.width)
-      .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
+      .background(AgentCardBackground())
       .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
       .transition(.move(edge: .trailing).combined(with: .opacity))
     } else if shown {
@@ -218,7 +218,9 @@ struct AgentTaskCard: View {
       }
     }
     .help(opensTranscript ? "Open the transcript" : task.collapsed && task.state == .done ? "Show the answer" : "")
-    .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
+    .background(AgentCardBackground())
+    // (Links: a lighter blue than the system's, which is hard to read on the dark card.)
+    .tint(Color(red: 0.55, green: 0.78, blue: 1))
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
   }
 
@@ -952,7 +954,7 @@ struct ReportRow: View {
     }
     .padding(10)
     .frame(width: AgentTasksColumn.width, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial))
+    .background(AgentCardBackground())
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(hovered ? 0.25 : 0.08)))
     .contentShape(Rectangle())
     .onHover { hovered = $0 }
@@ -1206,5 +1208,14 @@ struct MonitorRecordCard: View {
         .foregroundStyle(quiet ? Color.white.opacity(0.45) : check.status == 0 ? Color.yellow.opacity(0.95) : Color.orange)
         .fixedSize(horizontal: false, vertical: true)
     }
+  }
+}
+
+/// Behind an agent task's card: blurred like the rest of Playback's chrome, but darkened, so its light
+/// text reads whatever is on the frame behind it (over a white page the blur alone is a pale gray).
+struct AgentCardBackground: View {
+  var body: some View {
+    RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial)
+      .overlay(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.55)))
   }
 }

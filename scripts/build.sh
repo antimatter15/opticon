@@ -33,7 +33,7 @@ SPARKLE=.build/artifacts/sparkle/Sparkle
 # picked up a stale binary from an older one).
 ARCHS=(--arch arm64 --arch x86_64)
 swift build -c release "${ARCHS[@]}" 2>/dev/null || { ARCHS=(); swift build -c release; }
-BIN=$(swift build -c release "${ARCHS[@]}" --show-bin-path)
+BIN=$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)
 
 [ -f Resources/AppIcon.icns ] || swift scripts/make-icon.swift .
 

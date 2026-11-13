@@ -154,6 +154,8 @@ final class CosmicPrologueTests: XCTestCase {
         case .xtinction:
           // Generated for the app (no Commons credit needed).
           for key in XtinctionApp.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
+        case .flatPack: XCTAssertNotNil(ProloguePhotos.image("stonhenj"))   // generated for the app, too
+        case .revolutionShows: for key in RevolutionShows.images { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         case .call(_, let people, _):
           for (key, _) in people where key != "camera-off" { XCTAssertNotNil(ProloguePhotos.image(key), key) }
         default: break
@@ -172,6 +174,16 @@ final class CosmicPrologueTests: XCTestCase {
       XCTAssertNotNil(hits.first?.when, q)
     }
     XCTAssertTrue(CosmicPrologue.search("zzqxnotathing").isEmpty)
+    // What's written in the windows drawn by hand, and in the early universe's dialogs and start-up screen.
+    for q in ["Ugarit", "Gigantopithecus", "smallpox", "Themistocles", "Xiongnu", "Biblia Latina", "Tennis Court Oath",
+              "Privacy & Heresy", "hand stencil", "Screenshot saved", "Gaia-Enceladus", "Entropy Star", "Good dog"] {
+      XCTAssertFalse(CosmicPrologue.search(q).isEmpty, q)
+    }
+  }
+
+  /// The early universe's dialogs are for events that exist.
+  func testEarlyDialogsHaveEvents() {
+    for (i, events) in EarlyDialog.table { for k in events.keys { XCTAssertTrue(CosmicPrologue.chapters[i].events.indices.contains(k), "\(i):\(k)") } }
   }
 
   /// A selection in the history copies like one in a recording: the scene renders, and its text reads.

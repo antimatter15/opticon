@@ -2103,8 +2103,8 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.contentView = host
     host.layoutSubtreeIfNeeded()
     panel.onScroll = { [weak model] e in
-      model?.scroll(delta: playbackDelta(dy: e.scrollingDeltaY, dx: e.scrollingDeltaX,
-                                       precise: e.hasPreciseScrollingDeltas),
+      model?.scroll(delta: ScrollAxisLock.shared.delta(dy: e.scrollingDeltaY, dx: e.scrollingDeltaX,
+                                                       precise: e.hasPreciseScrollingDeltas, began: e.phase == .began),
                     precise: e.hasPreciseScrollingDeltas)
     }
     panel.scrollsContent = { [weak model] in model?.bookmarks != nil }
@@ -5175,6 +5175,63 @@ private struct TimeLabels: View {
 func playbackDelta(dy: CGFloat, dx: CGFloat, precise: Bool) -> CGFloat {
   if abs(dy) >= abs(dx) { return -dy }
   return precise ? dx : -dx
+}
+
+/// Keeps a scroll gesture to the axis it's mostly moving along, without any sudden switch. A swipe is
+/// never purely sideways or purely up and down, and taking whichever axis is larger event by event
+/// makes the timeline jump whenever the other one briefly wins (its direction can be the opposite).
+/// Instead the movement along each axis is added up over the gesture, and each axis counts by its share
+/// of the total: an axis with most of the movement counts in full, one with little is ignored, and in
+/// between it fades. At the start, before there's enough movement to tell, both count. Everything
+/// changes gradually with the movement, so there's no moment where the timeline jumps. A gesture ends
+/// with a new touch or a pause in the events (momentum after the fingers lift carries on).
+struct ScrollAxisLock {
+  enum Axis { case vertical, horizontal }
+  private var last: TimeInterval = -.infinity
+  /// Movement so far in the gesture along each axis (points, regardless of direction).
+  private var travelled = CGSize.zero
+  private var wheel = false
+
+  /// Events further apart than this are separate gestures.
+  static let gap: TimeInterval = 0.25
+  /// Movement (points, both axes together) over which the gesture's direction is taken on trust.
+  static let settle: CGFloat = 14
+  /// An axis with less than `ignoredBelow` of the movement doesn't count; with more than `fullAbove`
+  /// it counts in full.
+  static let ignoredBelow = 0.35, fullAbove = 0.65
+
+  /// The gesture Playback is following (main thread only).
+  @MainActor static var shared = ScrollAxisLock()
+
+  /// How much each axis counts right now (0…1).
+  var weights: (horizontal: Double, vertical: Double) {
+    let total = Double(travelled.width + travelled.height)
+    guard total > 0 else { return (1, 1) }
+    // (A wheel's notches come one axis at a time: no need to wait and see.)
+    let sure = wheel ? 1 : min(1, total / Double(Self.settle))
+    func weight(_ share: Double) -> Double {
+      1 - sure * (1 - smooth(share, Self.ignoredBelow, Self.fullAbove))
+    }
+    return (weight(Double(travelled.width) / total), weight(Double(travelled.height) / total))
+  }
+
+  /// The axis the gesture has settled on, once it clearly has.
+  var axis: Axis? {
+    let w = weights
+    return w.horizontal > 0.9 && w.vertical < 0.1 ? .horizontal : w.vertical > 0.9 && w.horizontal < 0.1 ? .vertical : nil
+  }
+
+  /// What `playbackDelta` gives, each axis counted by its weight. `began`: a new touch.
+  mutating func delta(dy: CGFloat, dx: CGFloat, precise: Bool, began: Bool = false,
+                      now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> CGFloat {
+    if began || now - last > Self.gap { travelled = .zero }
+    last = now
+    wheel = !precise
+    travelled.width += abs(dx)
+    travelled.height += abs(dy)
+    let w = weights
+    return CGFloat(w.vertical) * -dy + CGFloat(w.horizontal) * (precise ? dx : -dx)
+  }
 }
 
 /// App icons by bundle ID, looked up once each (nil for apps that aren't installed).

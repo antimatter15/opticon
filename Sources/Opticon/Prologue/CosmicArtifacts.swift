@@ -26,6 +26,7 @@ enum Artifact {
   case findMy(String, String, String)
   case update(String, String, [String])
   case trash(String, [String])
+  /// A calculator: what's keyed in, the answer, and what the calculator is called (its window's title).
   case calculator(String, String, String)
   /// Activity Monitor's Energy tab: where the power comes from, steam overtaking muscle.
   case activity
@@ -53,11 +54,62 @@ enum Artifact {
   case mail(String, String, String)
   /// A code editor (dark, monospace, syntax-highlighted): file name, language, the code.
   case code(String, String, String)
+  /// A print queue: the Gutenberg press working through the Bible, with the jobs before and after it.
+  case printQueue
+  /// A wallet app holding the first money: the Lydian coin in front, older kinds of money behind it.
+  case wallet
+  // Familiar kinds of app and site, each for one event (CosmicParodyApps.swift).
+  case sealSign, homeListing, originSearch, classified, marketTerminal, datingCard, pullRequest, tripReceipt, caravanOrder
+  /// More of the same (CosmicParodyApps2.swift): a one-star review, a Q&A site, a project plan, an old
+  /// paint program, an app store's "What's New".
+  case copperReview, fireQuestion, templeGantt, cavePaint, whatsNew, flatPack
+  /// In place of photographs and update panels (CosmicParodyApps3.swift).
+  case workAnniversary, airQuality, stepCounter, flightTracker, relativeMatch, launchSlide, farmingPaywall, glyphKeyboard, oracleConsole, closedPlace, revolutionShows
+  /// A terminal: the Ice Age's giant animals deleted one by one with a single careless command.
+  case megafaunaTerminal
+  /// The Great Pyramid drawn in four-viewport 3D modelling software (CosmicWindows.swift).
+  case cad
+  /// CosmicParodyApps4.swift: an image challenge, an air-quality reading, a crossing's status page; and
+  /// Boltzmann's document turning into Shannon's (which isn't placed like the rest: see `Scenes.addArtifact`).
+  case captcha, coalAir, bridgeStatus, entropyDoc
+  /// A little farming game: plots of the first crops growing (stage 0), then the first herd in its
+  /// pen as well (stage 1).
+  case farmGame(Int)
+  /// The Great Wall as a firewall's security alert: it has blocked the Xiongnu; allow access, or cancel.
+  case wallAlert
+  /// The French Revolution as a repository's history in a commit-graph viewer: the Ancien Régime at the
+  /// bottom, branches for the National Assembly, the wars, the Terror and Napoleon, merging up to the Empire.
+  case revolutionGit
+  /// The Declaration of Independence being drafted in a shared online document: the committee's cursors
+  /// in it at once, typing and editing.
+  case declarationDoc
   /// A schematic editor with the circuit of the first telephone call: battery, liquid transmitter, the
   /// wire to the next room, the receiver.
   case telephoneSchematic
   /// A CAD program with a model of the 1903 Wright Flyer open, turning slowly.
   case flyerCAD
+  /// The Late Bronze Age Collapse as a service status page: kingdom after kingdom goes from Operational
+  /// to Outage, with the incident's updates below.
+  case statusPage
+  /// The primates' family tree in a commit-graph viewer, grown as far as the event it's shown at (an
+  /// event index of the age of mammals; see `PrimateGit.stages`).
+  case primateGit(Int)
+  /// Copernicus as a settings pane: "Centre of the universe" switched from Earth to Sun.
+  case heliocentric
+  /// The Columbian Exchange as a file transfer between the Old World and the New: crops and animals
+  /// each way, and the diseases one way.
+  case exchange
+  /// The Phoenician alphabet as a typeface in a font manager: its 22 letters, and what it replaces.
+  case fontBook
+  /// Al-Khwarizmi's worked example (x² + 10x = 39, by completing the square) as a computer-algebra notebook.
+  case notebook
+  /// A board of pinned pictures and notes, "Cave wall ideas": Chauvet's lions among the animals that
+  /// were painted, a bone flute, and tips on pigment and lighting.
+  case pinboard
+  /// Athenian democracy as a poll: this year's ostracism.
+  case poll
+  /// The thinkers of ~800 to 200 BCE in a group chat (they never met).
+  case thinkersChat
   /// A LaTeX editor: file, author line, source lines, how they typeset (with _{…} and ^{…}), a caption.
   case latex(String, String, [String], [String], String)
 
@@ -94,6 +146,52 @@ enum Artifact {
     case .code: return "code"
     case .flyerCAD: return "cad"
     case .telephoneSchematic: return "schematic"
+    case .declarationDoc: return "shareddoc"
+    case .revolutionGit, .primateGit: return "gitk"
+    case .statusPage: return "status"
+    case .poll: return "poll"
+    case .thinkersChat: return "groupchat"
+    case .pinboard: return "pinboard"
+    case .notebook: return "notebook"
+    case .fontBook: return "fontbook"
+    case .heliocentric: return "settings"
+    case .exchange: return "transfer"
+    case .wallAlert: return "wallalert"
+    case .printQueue: return "printqueue"
+    case .wallet: return "wallet"
+    case .sealSign: return "sealsign"
+    case .homeListing: return "listing"
+    case .originSearch: return "websearch"
+    case .classified: return "classified"
+    case .marketTerminal: return "market"
+    case .datingCard: return "dating"
+    case .pullRequest: return "pullrequest"
+    case .tripReceipt: return "receipt"
+    case .caravanOrder: return "order"
+    case .megafaunaTerminal: return "terminal"
+    case .copperReview: return "review"
+    case .fireQuestion: return "qa"
+    case .templeGantt: return "plan"
+    case .cavePaint: return "paint"
+    case .whatsNew: return "appstore"
+    case .flatPack: return "preview"
+    case .workAnniversary: return "network"
+    case .airQuality: return "weather"
+    case .stepCounter: return "fitness"
+    case .flightTracker: return "flights"
+    case .relativeMatch: return "relatives"
+    case .launchSlide: return "keynote"
+    case .farmingPaywall: return "paywall"
+    case .glyphKeyboard: return "messages"
+    case .oracleConsole: return "workbench"
+    case .closedPlace: return "maps"
+    case .revolutionShows: return "streaming"
+    case .cad: return "cad"
+    case .captcha: return "captcha"
+    case .coalAir: return "air"
+    case .bridgeStatus: return "bridge"
+    case .entropyDoc: return Artifact.carriedApp
+    case .farmGame: return "farmgame"
     case .xtinction: return "xtinction"
     case .xtinctionDM: return "xtinction-dm"
     case .rover: return "rover"
@@ -108,7 +206,8 @@ enum Artifact {
     case let .messages(who, _, _, app): return "\(app) — \(who)"
     case .safari: return "Safari"
     case .weather: return "Weather"
-    case .maps: return "Maps"
+    // (A journey on foot is an activity in a fitness tracker, not directions.)
+    case let .maps(_, _, mode, _): return mode == "Walking" ? "Strive — Activity" : "Maps"
     case .ledger(let t, _): return "\(t).numbers"
     case .translate: return "Translate"
     case .contact: return "Contacts"
@@ -116,7 +215,7 @@ enum Artifact {
     case .findMy: return "Find My"
     case .update: return "Software Update"
     case .trash: return "Trash"
-    case .calculator: return "Calculator"
+    case .calculator(_, _, let name): return name
     case .activity: return "Activity Monitor — Energy"
     case .stocks: return "Stocks"
     case .news(let masthead, _): return masthead
@@ -132,6 +231,53 @@ enum Artifact {
     case .code(let file, _, _): return "\(file) — Code"
     case .flyerCAD: return "Flyer I.asm — Wright Cycle Works"
     case .telephoneSchematic: return "telephone.sch — Schematic Editor"
+    case .declarationDoc: return "Declaration of Independence — Docs"
+    case .revolutionGit: return "gitk: france"
+    case .primateGit: return "gitk: primates"
+    case .statusPage: return "Bronze Age Status"
+    case .poll: return "Ostrakon — Polls"
+    case .thinkersChat: return "Messages — New ways of thinking"
+    case .pinboard: return "Pinstone — Cave wall ideas"
+    case .notebook: return "Untitled-1.nb — Tungsten Language"
+    case .fontBook: return "Font Book"
+    case .heliocentric: return "System Settings"
+    case .exchange: return "columbus — rsync — 104×28"
+    case .wallAlert: return "Great Wall Security Alert"
+    case .printQueue: return "Gutenberg Press — Print Queue"
+    case .wallet: return "Wallet"
+    case .sealSign: return "SealSign — Magna Carta.pdf"
+    case .homeListing: return "Xillow — Çatalhöyük homes for sale"
+    case .originSearch: return "how did life begin — Ooze Search"
+    case .classified: return "primordial list: rooms & shares"
+    case .marketTerminal: return "OIL Cmdty — Terminal"
+    case .datingCard: return "Spark"
+    case .pullRequest: return "Reform indulgences, and 94 other things · Pull Request #95"
+    case .tripReceipt: return "Your trip receipt — Mageller"
+    case .caravanOrder: return "Your Orders — Silk Road"
+    case .megafaunaTerminal: return "sapiens — -zsh — 88×26"
+    case .copperReview: return "Ea-nasir Fine Copper — Ur — yalp"
+    case .fireQuestion: return "How do I make fire? — LogStackOverflow"
+    case .templeGantt: return "Göbekli Tepe.plan"
+    case .cavePaint: return "lascaux.bmp - Paint"
+    case .whatsNew: return "App Store"
+    case .flatPack: return "STÖNHENJ assembly instructions.pdf"
+    case .workAnniversary: return "inlinked"
+    case .airQuality: return "Air Quality"
+    case .stepCounter: return "Fitness"
+    case .flightTracker: return "SkyRadar — live"
+    case .relativeMatch: return "23andUs — DNA Relatives"
+    case .launchSlide: return "Launch Event.key"
+    case .farmingPaywall: return "Farming Plus"
+    case .glyphKeyboard: return "Messages"
+    case .oracleConsole: return "Oracle Bone Workbench"
+    case .closedPlace: return "Maps"
+    case .revolutionShows: return "Tricolore — Home"
+    case .cad: return "great_pyramid_final_FINAL.3dm — Hippo 3D"
+    case .captcha: return "Security check"
+    case .coalAir: return "Air Quality"
+    case .bridgeStatus: return "Beringia Land Bridge — Crossing Status"
+    case .entropyDoc: return "TeX — \(EntropyDoc.shannon.file)"
+    case .farmGame: return "Fertile Crescent Farm"
     case .xtinction: return "Xtinction — the everything app"
     case .xtinctionDM: return "Asteroid (@10km_rock) — Xtinction"
     case .rover: return "Rover"
@@ -147,7 +293,7 @@ enum Artifact {
     case .safari: return CGSize(width: 620, height: 440)
     case .weather: return CGSize(width: 360, height: 440)
     case .maps: return CGSize(width: 600, height: 420)
-    case .ledger: return CGSize(width: 480, height: 330)
+    case .ledger: return CGSize(width: 580, height: 330)
     case .translate: return CGSize(width: 580, height: 280)
     case .contact: return CGSize(width: 440, height: 420)
     case .friendRequest: return CGSize(width: 430, height: 290)
@@ -172,6 +318,84 @@ enum Artifact {
     case .code: return CGSize(width: 900, height: 640)  // big: it takes over the desk while it's open
     case .flyerCAD: return CGSize(width: 700, height: 470)
     case .telephoneSchematic: return CGSize(width: 660, height: 440)
+    case .declarationDoc: return CGSize(width: 680, height: 440)
+    case .revolutionGit, .primateGit: return CGSize(width: 700, height: 446)
+    case .statusPage: return CGSize(width: 600, height: 500)
+    case .poll: return CGSize(width: 460, height: 370)
+    case .thinkersChat: return CGSize(width: 420, height: 500)
+    case .pinboard: return CGSize(width: 620, height: 500)
+    case .notebook: return CGSize(width: 560, height: 410)
+    case .fontBook: return CGSize(width: 620, height: 310)
+    case .heliocentric: return CGSize(width: 640, height: 330)
+    case .exchange: return CGSize(width: 700, height: 420)
+    case .wallAlert: return CGSize(width: 540, height: 372)
+    case .printQueue: return CGSize(width: 560, height: 360)
+    case .wallet: return CGSize(width: 360, height: 500)
+    case .sealSign: return CGSize(width: 660, height: 400)
+    case .homeListing: return CGSize(width: 660, height: 400)
+    case .originSearch: return CGSize(width: 560, height: 420)
+    case .classified: return CGSize(width: 520, height: 430)
+    case .marketTerminal: return CGSize(width: 600, height: 420)
+    case .datingCard: return CGSize(width: 340, height: 520)
+    case .pullRequest: return CGSize(width: 600, height: 470)
+    case .tripReceipt: return CGSize(width: 400, height: 500)
+    case .caravanOrder: return CGSize(width: 600, height: 420)
+    case .megafaunaTerminal: return CGSize(width: 640, height: 420)
+    case .copperReview: return CGSize(width: 560, height: 430)
+    case .fireQuestion: return CGSize(width: 600, height: 480)
+    case .templeGantt: return CGSize(width: 720, height: 366)
+    case .cavePaint: return CGSize(width: 640, height: 440)
+    case .whatsNew: return CGSize(width: 520, height: 400)
+    case .flatPack: return CGSize(width: 660, height: 472)
+    case .workAnniversary: return CGSize(width: 460, height: 500)
+    case .airQuality: return CGSize(width: 400, height: 400)
+    case .stepCounter: return CGSize(width: 340, height: 420)
+    case .flightTracker: return CGSize(width: 640, height: 380)
+    case .relativeMatch: return CGSize(width: 520, height: 360)
+    case .launchSlide: return CGSize(width: 740, height: 400)
+    case .farmingPaywall: return CGSize(width: 380, height: 440)
+    case .glyphKeyboard: return CGSize(width: 360, height: 440)
+    case .oracleConsole: return CGSize(width: 720, height: 360)
+    case .closedPlace: return CGSize(width: 420, height: 470)
+    case .revolutionShows: return CGSize(width: 720, height: 390)
+    case .cad: return CGSize(width: 680, height: 440)
+    case .captcha: return CGSize(width: 360, height: 500)
+    case .coalAir: return CGSize(width: 560, height: 330)
+    case .bridgeStatus: return CGSize(width: 600, height: 400)
+    case .entropyDoc: return CGSize(width: 680, height: 400)
+    case .farmGame: return CGSize(width: 600, height: 430)
+    }
+  }
+}
+
+extension Artifact {
+  /// The app of the one window that stays open from one chapter into the next (see `Scenes.addArtifact`).
+  static let carriedApp = "latex-carried"
+
+  /// What's written in this window beyond the strings it's made from (see `Artifacts.windowText`), for search.
+  var searchText: [String] {
+    switch self {
+    case .statusPage: return BronzeStatus.searchText
+    case .heliocentric: return HeliocentricSettings.searchText
+    case .exchange: return ExchangeTransfer.searchText
+    case .pinboard: return CaveBoard.searchText
+    case .notebook: return AlJabrNotebook.searchText
+    case .cad: return PyramidCAD.searchText
+    case .captcha: return AnimalCaptcha.searchText
+    case .coalAir: return CoalAir.searchText
+    case .bridgeStatus: return BridgeStatus.searchText
+    case .entropyDoc: return EntropyDoc.searchText
+    case .flatPack: return FlatPack.searchText
+    case .fontBook: return PhoenicianFont.searchText
+    case .poll: return AthensPoll.searchText
+    case .thinkersChat: return ThinkersChat.searchText
+    case .primateGit(let stage): return PrimateGit.searchText(stage)
+    case let .maps(from, to, mode, _):
+      guard mode == "Walking", let a = MapsApp.activity(from, to) else { return [] }
+      return ["Strive", a.athlete, a.title, a.award, "Distance \(a.distance)", "Pace \(a.pace)"]
+    case .revolutionGit: return RevolutionGit.searchText
+    case .revolutionShows: return RevolutionShows.searchText
+    default: return Artifacts.windowText[app] ?? []
     }
   }
 }
@@ -190,44 +414,51 @@ enum Artifacts {
   static let cambrian = ["Anomalocaris", "Opabinia", "Hallucigenia", "Wiwaxia", "Marrella", "Pikaia", "Trilobites", "Brachiopods", "Sponges", "Comb jellies", "Priapulid worms", "Lobopodians"]
 
   static let table: [Int: [Int: Artifact]] = [
-    10: [
-      3: .photo("zircon", title: "Jack Hills zircons", date: "Up to 4.4 billion years old", place: "Jack Hills, Western Australia"),
-    ],
     11: [
-      0: .photo("vent", title: "A black smoker", date: "Today, as it may have been then", place: "Mid-Atlantic Ridge, ~3,000 m down"),
-      1: .update("Life", "1.0 (LUCA)", ["DNA to hold the instructions", "Ribosomes to build proteins", "ATP for energy", "A membrane to keep it all in"]),
-      3: .photo("acasta", title: "Acasta Gneiss", date: "4.0 billion years old", place: "Northwest Territories, Canada"),
-      7: .photo("stromatolites", title: "Stromatolites", date: "Living today; the oldest fossils 3.48 billion years old", place: "Shark Bay, Western Australia"),
-      11: .update("Photosynthesis", "2.0 (oxygenic)", ["Splits water to get electrons", "Releases oxygen as a by-product", "Known issue: oxygen may poison most existing life"]),
-      13: .photo("bif", title: "Banded iron", date: "Laid down ~2.4 billion years ago", place: "Iron rusted out of the oceans"),
+      0: .originSearch,
+      1: .code("luca/package.json", "JSON · last common ancestor of everything", """
+        {
+          "name": "life",
+          "version": "1.0.0",
+          "description": "A complete, working cell. All life is a fork of this.",
+          "dependencies": {
+            "dna": "^1.0",            // holds the instructions
+            "ribosome": "^1.0",       // builds the proteins
+            "atp": "*",               // energy, in every release since
+            "membrane": "^1.0"        // keeps it all in
+          },
+          "scripts": {
+            "start": "metabolize",
+            "build": "divide"
+          },
+          "license": "copyleft: all descendants must use the same genetic code"
+        }
+        """),
+      7: .workAnniversary,
+      13: .airQuality,
     ],
     12: [
-      0: .contact("Mitochondrion", "Former free-living bacterium · moved in ~2 billion years ago",
-                  [("lives in", "nearly every one of your cells"), ("job", "power plant: makes ATP"), ("still has", "its own DNA (from your mother)")],
-                  photo: "c-mitochondrion"),
-      2: .reminders("Things that happened, 1.8–0.8 Ga", ["Not much", "Still not much", "Oxygen stays low", "Climate stays stable"]),
-      4: .messages("Cyanobacterium", [(false, "hey, can I move in?"), (true, "what do you bring?"), (false, "I turn sunlight into sugar ☀️"),
+      0: .classified,
+      1: .reminders("Things that happened, 1.8–0.8 Ga", ["Not much", "Still not much", "Oxygen stays low", "Climate stays stable"]),
+      2: .messages("Cyanobacterium", [(false, "hey, can I move in?"), (true, "what do you bring?"), (false, "I turn sunlight into sugar ☀️"),
                                        (true, "deal. you're a chloroplast now 🌱")], "~1.5 billion years ago"),
-      11: .weather("Earth", from: 5, to: -50, cold: true, "Snowball Earth: ice to the equator"),
-      12: .photo("dickinsonia", title: "Dickinsonia costata", date: "~558 million years old", place: "Flinders Ranges, South Australia"),
+      7: .weather("Earth", from: 5, to: -50, cold: true, "Snowball Earth: ice to the equator"),
+      8: .captcha,
+      4: .datingCard,
     ],
     13: [
       0: .finder("Animals", cambrian, preview: nil),
-      1: .photo("trilobite", title: "Elrathia kingii", date: "~507 million years old", place: "Wheeler Shale, Utah"),
+      1: .whatsNew,
       3: .finder("Animals", cambrian, preview: "burgess"),  // Quick Look on Marrella, Burgess Shale
       6: .trash("About 85% of marine species will be deleted permanently.", ["Brachiopods (most)", "Trilobites (many)", "Graptolites", "Conodonts (many)"]),
-      10: .photo("dunkleosteus", title: "Dunkleosteus terrelli", date: "~360 million years old", place: "Cleveland Shale, Ohio"),
-      13: .photo("tiktaalik", title: "Tiktaalik roseae (reconstruction)", date: "~375 million years ago", place: "Ellesmere Island, Canada"),
-      17: .weather("Carboniferous swamp", from: 22, to: 28, cold: false, "Oxygen ~30–35%: insects grow huge"),
-      19: .photo("meganeura", title: "Meganeura monyi", date: "~300 million years old · 70 cm wingspan", place: "Commentry, France"),
-      23: .photo("dimetrodon", title: "Dimetrodon (a synapsid: closer to us than to dinosaurs)", date: "~295 million years old", place: "Texas"),
-      24: .trash("About 90% of marine species and 70% of land vertebrates will be deleted permanently.", ["Trilobites (all)", "Rugose and tabulate corals", "Blastoids", "Most synapsids", "Giant insects"]),
+      11: .stepCounter,
+      14: .coalAir,
+      16: .flightTracker,
+      19: .relativeMatch,
+      20: .trash("About 90% of marine species and 70% of land vertebrates will be deleted permanently.", ["Trilobites (all)", "Rugose and tabulate corals", "Blastoids", "Most synapsids", "Giant insects"]),
     ],
     14: [
       5: .xtinction(5),
-      6: .photo("brachiosaurus", title: "Giraffatitan (Brachiosaurus)", date: "~150 million years old", place: "Museum für Naturkunde, Berlin"),
-      9: .photo("archaeopteryx", title: "Archaeopteryx (Berlin specimen)", date: "~150 million years old", place: "Solnhofen, Germany"),
-      14: .photo("trex", title: "Sue the T. rex", date: "~67 million years old", place: "Field Museum, Chicago"),
       0: .xtinction(0), 1: .xtinction(1), 2: .xtinction(2), 3: .xtinction(3), 7: .xtinction(7), 8: .xtinction(8),
       10: .xtinction(10), 12: .xtinction(12), 13: .xtinction(13), 15: .xtinction(15), 16: .xtinction(16),
     ],
@@ -235,52 +466,51 @@ enum Artifacts {
       2: .weather("Arctic Ocean", from: 10, to: 23, cold: false, "Paleocene–Eocene Thermal Maximum: +5 to 8 °C"),
       6: .weather("Antarctica", from: 10, to: -20, cold: true, "The Antarctic ice sheet forms"),
       13: .diff("human.genome", "chimpanzee.genome", "98.8% identical"),
+      0: .primateGit(0), 5: .primateGit(5), 7: .primateGit(7), 8: .primateGit(8), 9: .primateGit(9), 10: .primateGit(10),
+      11: .primateGit(11), 12: .primateGit(12),
       4: .messages("Pakicetus", [(false, "thinking of moving back to the sea"), (true, "we JUST got out"), (false, "the fish is better. also, I'm going to be enormous 🐋")], "~50 million years ago"),
     ],
     16: [
-      0: .photo("toumai", title: "Toumaï (Sahelanthropus tchadensis)", date: "~7 million years old", place: "Djurab Desert, Chad"),
-      4: .contact("Lucy", "Australopithecus afarensis · AL 288-1", [("lived", "~3.2 million years ago"), ("found", "24 November 1974, Hadar, Ethiopia"), ("height", "~1.1 m"), ("brain", "~400–500 cc"), ("named after", "“Lucy in the Sky with Diamonds”")], photo: "lucy"),
-      5: .photo("laetoli", title: "Laetoli footprints (cast)", date: "3.66 million years old", place: "Laetoli, Tanzania"),
-      6: .finder("Tools", tools16a, preview: nil),
-      10: .weather("Northern Hemisphere", from: 12, to: -5, cold: true, "The Quaternary ice ages begin"),
-      12: .maps("East Africa", "Java", "Walking", "~200,000 years"),
-      11: .update("Homo erectus", "1.8", ["Long legs, built for distance", "Brain up to 1,100 cc", "Now shipping outside Africa"]),
-      13: .finder("Tools", tools16b, preview: "handaxe"),
+      2: .contact("Lucy", "Australopithecus afarensis · AL 288-1", [("lived", "~3.2 million years ago"), ("found", "24 November 1974, Hadar, Ethiopia"), ("height", "~1.1 m"), ("brain", "~400–500 cc"), ("named after", "“Lucy in the Sky with Diamonds”")], photo: "lucy"),
+      4: .finder("Tools", tools16a, preview: nil),
+      6: .weather("Northern Hemisphere", from: 12, to: -5, cold: true, "The Quaternary ice ages begin"),
+      9: .finder("Tools", tools16b, preview: "handaxe"),
+      12: .fireQuestion,
     ],
     17: [
-      0: .update("Homo sapiens", "1.0", ["Brain ~1,350 cc", "Language (version unknown)", "Runs on: Africa, expanding soon"]),
+      0: .launchSlide,
       1: .finder("Tools", tools17a, preview: "handaxe"),
-      10: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
-      11: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
-      12: .finder("Tools", tools17b, preview: "handaxe"),
-      14: .call("Eurasia, ~50,000 years ago", [("camera-off", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
-      15: .finder("Tools", tools17c, preview: "handaxe"),
-      18: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
-      16: .xtinction(XtinctionApp.iceAge),
-      19: .photo("chauvet", title: "Chauvet Cave paintings (replica)", date: "~36,000 years old", place: "Ardèche, France"),
-      21: .weather("Bering land bridge", from: 0, to: -20, cold: true, "Last Glacial Maximum: sea level 120 m lower"),
-      20: .friendRequest("Dog", "Canis familiaris · formerly a wolf", [("Lives near", "your fire, since ~30,000 to 15,000 years ago"),
+      6: .maps("Sunda", "Sahul (Australia)", "Boat", "≥ 90 km of open sea"),
+      7: .maps("East Africa", "Asia", "Walking", "~10,000 years"),
+      8: .finder("Tools", tools17b, preview: "handaxe"),
+      10: .call("Eurasia, ~50,000 years ago", [("camera-off", "Homo sapiens"), ("call-neanderthal", "Neanderthal"), ("call-denisovan", "Denisovan"), ("call-floresiensis", "Homo floresiensis"), ("call-luzonensis", "Homo luzonensis"), ("call-denny", "Denny (Neanderthal × Denisovan)")], "Today, non-Africans carry ~1–2% Neanderthal DNA; Papuans ~4–6% Denisovan."),
+      11: .finder("Tools", tools17c, preview: "handaxe"),
+      13: .music("Flute", "Unknown, Hohle Fels, ~40,000 years ago", photo: "flute"),
+      12: .megafaunaTerminal,
+      14: .pinboard,
+      16: .bridgeStatus,
+      15: .friendRequest("Dog", "Canis familiaris · formerly a wolf", [("Lives near", "your fire, since ~30,000 to 15,000 years ago"),
                   ("Interests", "leftovers, the hunt, you"), ("Oldest grave", "Bonn-Oberkassel, ~14,000 years ago, buried with two people")], photo: "c-dog"),
-      24: .preview("Lascaux, the Hall of the Bulls.pdf", photo: "lascaux"),
-      25: .maps("Siberia", "the Americas", "Walking", "across Beringia"),
+      18: .cavePaint,
+      19: .maps("Siberia", "the Americas", "Walking", "across Beringia"),
     ],
     18: [
       0: .weather("Fertile Crescent", from: 5, to: 18, cold: false, "The Holocene: a long, stable climate"),
-      1: .photo("gobekli", title: "Göbekli Tepe, Pillar 27", date: "~11,600 years old", place: "Şanlıurfa, Turkey"),
-      2: .reminders("Crops", ["Wheat", "Barley", "Lentils", "Peas"]),
-      3: .reminders("Animals", ["Sheep", "Goats", "Cattle", "Pigs"]),
-      5: .photo("catalhoyuk", title: "Çatalhöyük", date: "~9,000 years old", place: "Konya, Turkey"),
-      6: .reminders("Crops, elsewhere", ["Rice (Yangtze)", "Maize (Mexico)", "Bananas (New Guinea)", "Millet (northern China)"]),
-      11: .update("Farming", "2.0", ["Milk", "Wool", "Plows pulled by oxen", "Known issue: cannot be uninstalled"]),
-      13: .ledger("Uruk accounts", [("Barley", "30 gur"), ("Sheep", "54"), ("Beer rations", "120 jars"), ("Workers", "18"), ("Dates", "5 gur")]),
-      14: .findMy("Ötzi", "Ötztal Alps, Italy–Austria border", "Last seen ~3300 BCE · found 19 September 1991"),
+      1: .templeGantt,
+      2: .farmGame(0),
+      3: .farmGame(1),
+      4: .homeListing,
+      5: .reminders("Crops, elsewhere", ["Rice (Yangtze)", "Maize (Mexico)", "Bananas (New Guinea)", "Millet (northern China)"]),
+      9: .farmingPaywall,
+      11: .ledger("Uruk accounts", [("Barley", "30 gur"), ("Sheep", "54"), ("Beer rations", "120 jars"), ("Workers", "18"), ("Dates", "5 gur")]),
+      12: .findMy("Ötzi", "Ötztal Alps, Italy–Austria border", "Last seen ~3300 BCE · found 19 September 1991"),
     ],
     19: [
-      1: .translate("𓋹𓍑𓋴", "Egyptian hieroglyphs", "life, prosperity, health"),
-      3: .photo("stonehenge", title: "Stonehenge", date: "Begun ~3000 BCE", place: "Wiltshire, England"),
-      6: .photo("pyramid", title: "The Great Pyramid", date: "~2560 BCE", place: "Giza, Egypt"),
-      12: .calculator("60 × 60", "3,600", "seconds in an hour, thanks to Babylon"),
-      13: .code("hammurabi.law", "Akkadian · Cuneiform", """
+      1: .glyphKeyboard,
+      3: .flatPack,
+      6: .cad,
+      9: .calculator("60 × 60", "3,600", "Babylonian Calculator"),
+      10: .code("hammurabi.law", "Akkadian · Cuneiform", """
         // Code of Hammurabi, Babylon, c. 1754 BCE
         // (laws 196–199, after L. W. King's 1910 translation)
 
@@ -308,38 +538,39 @@ enum Artifacts {
           }
         }
         """),
-      14: .translate("王", "Shang oracle-bone script", "king"),
-      16: .maps("New Guinea", "Samoa", "Outrigger canoe", "~3,000 km"),
-      17: .photo("olmec", title: "Olmec colossal head", date: "~1200–400 BCE", place: "La Venta, Tabasco, Mexico"),
+      11: .copperReview,
+      12: .oracleConsole,
+      13: .maps("New Guinea", "Samoa", "Outrigger canoe", "~3,000 km"),
+      15: .statusPage,
     ],
     20: [
-      1: .translate("𐤀𐤁𐤂𐤃", "Phoenician", "A B G D: the alphabet"),
-      5: .book("The Analects", "Book I", "The Master said, “Is it not pleasant to learn with a constant perseverance and application?\n\nIs it not delightful to have friends coming from distant quarters?”"),
-      8: .photo("lydian", title: "Lydian electrum coins", date: "~600 BCE", place: "Lydia (western Turkey)"),
-      14: .photo("greatwall", title: "The Great Wall", date: "Begun under Qin, 221 BCE; this stretch Ming", place: "Mutianyu, China"),
-      16: .maps("Chang'an", "Rome", "Caravan", "~6,400 km"),
-      18: .photo("augustus", title: "Augustus of Prima Porta", date: "1st century CE", place: "Vatican Museums"),
-      20: .book("The Bible (King James Version)", "John 1", "In the beginning was the Word, and the Word was with God, and the Word was God.\n\nThe same was in the beginning with God.\n\nAll things were made by him; and without him was not any thing made that was made.\n\nIn him was life; and the life was the light of men.\n\nAnd the light shineth in darkness; and the darkness comprehended it not."),
-      21: .photo("tikal", title: "Tikal", date: "Classic Maya, 200–900 CE", place: "Petén, Guatemala"),
+      1: .fontBook,
+      7: .poll,
+      5: .wallet,
+      10: .wallAlert,
+      12: .caravanOrder,
+      13: .mail("Imperator Caesar Augustus", "We’ve updated our terms of service", "Dear citizen,\n\nThe Republic is restored. Nothing is changing for you. The Senate still meets, the consuls are still elected, and I hold no office that did not exist before.\n\nI will simply also be First Citizen, commander of every legion, and, since this morning, “Augustus”. Please do not call me king.\n\nBy continuing to live here you accept these terms."),
+      15: .book("The Bible (King James Version)", "John 1", "In the beginning was the Word, and the Word was with God, and the Word was God.\n\nThe same was in the beginning with God.\n\nAll things were made by him; and without him was not any thing made that was made.\n\nIn him was life; and the life was the light of men.\n\nAnd the light shineth in darkness; and the darkness comprehended it not."),
+      16: .closedPlace,
     ],
     21: [
-      0: .calculator("10 − 10", "0", "a number for nothing"),
-      3: .photo("diamondsutra", title: "The Diamond Sutra", date: "Printed 868 CE: the oldest dated printed book", place: "Dunhuang, China · British Library"),
-      4: .textEdit("al-Jabr", "x² + 10x = 39\nx² + 10x + 25 = 39 + 25\n(x + 5)² = 64\nx + 5 = 8\nx = 3"),
-      7: .maps("Tahiti", "Hawaii", "Voyaging canoe", "~4,000 km by the stars"),
-      16: .photo("gutenberg", title: "Gutenberg Bible", date: "Printed c. 1455", place: "Mainz, Germany"),
-      17: .maps("Palos, Spain", "the Bahamas", "Sailing", "70 days"),
-      21: .textEdit("95 Theses", "1. When our Lord and Master Jesus Christ said, “Repent,” he willed the entire life of believers to be one of repentance."),
-      22: .maps("Seville", "Seville, the long way", "Around the world", "1,082 days · 18 of ~270 men return"),
-      23: .preview("De revolutionibus (1543)", photo: "copernicus"),
-      24: .preview("Sidereus Nuncius (1610)", photo: "sidereus"),
-      26: .book("Principia (1687)", "Axioms, or Laws of Motion", "Law I.\nEvery body perseveres in its state of rest, or of uniform motion in a right line, unless it is compelled to change that state by forces impressed thereon."),
+      0: .calculator("10 − 10", "0", "Zero Calculator"),
+      3: .notebook,
+      6: .maps("Tahiti", "Hawaii", "Voyaging canoe", "~4,000 km by the stars"),
+      14: .printQueue,
+      15: .maps("Palos, Spain", "the Bahamas", "Sailing", "70 days"),
+      18: .pullRequest,
+      19: .tripReceipt,
+      20: .heliocentric,
+      16: .exchange,
+      23: .book("Principia (1687)", "Axioms, or Laws of Motion", "Law I.\nEvery body perseveres in its state of rest, or of uniform motion in a right line, unless it is compelled to change that state by forces impressed thereon."),
+      9: .sealSign,
     ],
     22: [
       0: .activity,
-      6: .stocks("OIL", "Crude oil · Pennsylvania", [(1859, 20), (1860, 9.59), (1861, 0.49), (1862, 1.05), (1863, 3.15), (1864, 8.06), (1865, 6.59)], "Drake's well, Titusville, 27 August 1859: boom, glut, bust (and boom)"),
-      1: .textEdit("Declaration of Independence", "We hold these truths to be self-evident, that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."),
-      2: .textEdit("Declaration of the Rights of Man", "Article 1.\nMen are born and remain free and equal in rights."),
+      6: .marketTerminal,
+      1: .declarationDoc,
+      2: .revolutionShows,
       4: .messages("Baltimore", [(false, ".-- .... .- -   .... .- - ....   --. --- -..   .-- .-. --- ..- --. .... -"), (true, "huh?"), (false, "What hath God wrought"), (false, "Not bad for a portrait painter, eh? Twenty years at the easel and nobody wanted my Gallery of the Louvre.")], "Friday 24 May 1844", app: "iTelegraph"),
       9: .latex("maxwell.tex", "James Clerk Maxwell, 1865", [
         "\\nabla \\cdot \\mathbf{E} = \\rho / \\varepsilon_0",
@@ -348,14 +579,6 @@ enum Artifacts {
         "\\nabla \\times \\mathbf{B} = \\mu_0 \\mathbf{J} + \\mu_0 \\varepsilon_0 \\partial_t \\mathbf{E}",
       ], ["∇ · E = ρ / ε_{0}", "∇ · B = 0", "∇ × E = −∂B / ∂t", "∇ × B = μ_{0}J + μ_{0}ε_{0} ∂E / ∂t"], "Light is a wave of electric and magnetic fields."),
       11: .telephoneSchematic,
-      3: .latex("carnot.tex", "Sadi Carnot, 1824", [
-        "\\eta_{max} = 1 - \\frac{T_c}{T_h}",
-      ], ["η_{max} = 1 − T_{c} / T_{h}"], "The most work any engine can get from heat, whatever it's made of."),
-      5: .latex("entropy.tex", "Rudolf Clausius, 1850–1865", [
-        "\\Delta U = Q - W",
-        "dS = \\frac{\\delta Q}{T}",
-        "\\Delta S \\ge 0",
-      ], ["ΔU = Q − W", "dS = δQ / T", "ΔS ≥ 0"], "The energy of the universe is constant; its entropy tends to a maximum."),
       10: .mail("James Clerk Maxwell", "A being who can see the molecules", "Dear Tait,\n\nSuppose a vessel of air divided in two by a partition with a small hole, and a being whose faculties are so sharpened that he can follow every molecule in its course. He opens the hole only for the swifter molecules going one way and the slower going the other.\n\nHe will thus, without expenditure of work, make one side hot and the other cold, in contradiction to the second law."),
       12: .latex("boltzmann.tex", "Ludwig Boltzmann, 1877", [
         "S = k \\log W",
@@ -366,7 +589,7 @@ enum Artifacts {
                              ("", "Every machine of every sort should be destroyed by the well-wisher of his species. Let there be no exceptions made, no quarter shown; let us at once go back to the primeval condition of the race. If it be urged that this is impossible under the present condition of human affairs, this at once proves that the mischief is already done, that our servitude has commenced in good earnest, that we have raised a race of beings whom it is beyond our power to destroy, and that we are not only enslaved but are absolutely acquiescent in our bondage.")]),
     ],
     23: [
-      2: .calculator("N₂ + 3H₂", "2NH₃", "bread from air: about half the nitrogen in your body was fixed this way"),
+      2: .calculator("N₂ + 3H₂", "2NH₃", "Haber-Bosch Calculator"),
       3: .news("The Times", [("28 July 1914", "Austria-Hungary declares war on Serbia; within a week, Europe is at war"),
                              ("1 July 1916", "The Somme: 57,000 British casualties on the first day"),
                              ("11 November 1918", "Armistice. About 20 million dead")]),
@@ -378,125 +601,86 @@ enum Artifacts {
         "E = mc^2",
         "G_{\\mu\\nu} + \\Lambda g_{\\mu\\nu} = \\frac{8\\pi G}{c^4} T_{\\mu\\nu}",
       ], ["E = mc^{2}", "G_{μν} + Λg_{μν} = (8πG / c^{4}) T_{μν}"], "Mass is energy; mass and energy curve spacetime."),
-      7: .photo("hubble", title: "Hubble Ultra Deep Field", date: "Light up to 13 billion years old", place: "Hubble Space Telescope"),
+      7: .photo("hubble", title: "Nearly every dot is a galaxy", date: "Hubble Ultra Deep Field · light up to 13 billion years old", place: "Hubble Space Telescope"),
       10: .photo("trinity", title: "Trinity", date: "16 July 1945, 5:29 am", place: "Jornada del Muerto, New Mexico"),
       13: .mail("Clair Patterson", "The age of the Earth", "Lead isotopes in meteorites give the age of the Earth and the Solar System:\n\n4.55 ± 0.07 billion years.\n\n(Also: there is far too much lead in everything, and it's coming from gasoline.)"),
       14: .voiceMemo("Sputnik 1"),
       9: .book("What Is Life? · Erwin Schrödinger, 1944", "6. Order, Disorder and Entropy", "A living organism continually increases its entropy … and thus tends to approach the dangerous state of maximum entropy, which is death. It can only keep aloof from it, i.e. alive, by continually drawing from its environment negative entropy.\n\nWhat an organism feeds upon is negative entropy. Or, to put it less paradoxically, the essential thing in metabolism is that the organism succeeds in freeing itself from all the entropy it cannot help producing while alive."),
-      12: .latex("information.tex", "Claude Shannon, 1948", [
-        "H = -\\sum_i p_i \\log_2 p_i",
-      ], ["H = −Σ p_{i} log_{2} p_{i}"], "Boltzmann's formula again, now measuring messages. The unit is the bit."),
+      12: .entropyDoc,  // (Boltzmann's document from the chapter before, still open: it turns into Shannon's)
     ],
     24: [
-      3: .photo("cmb", title: "The cosmic microwave background", date: "The oldest light: 380,000 years after the Big Bang", place: "WMAP, NASA"),
-      4: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
-      5: .latex("standard-model.tex", "Glashow, Weinberg, Salam, Gell-Mann, … 1960s–70s", [
-        "\\mathcal{L} = -\\tfrac14 F_{\\mu\\nu}F^{\\mu\\nu}",
-        "+ i\\bar\\psi \\gamma^\\mu D_\\mu \\psi + h.c.",
-        "+ \\bar\\psi_i y_{ij} \\psi_j \\phi + h.c.",
-        "+ |D_\\mu \\phi|^2 - V(\\phi)",
-      ], ["ℒ = −¼ F_{μν}F^{μν}", "+ iψ̄ γ^{μ}D_{μ}ψ + h.c.", "+ ψ̄_{i}y_{ij}ψ_{j}ϕ + h.c.", "+ |D_{μ}ϕ|^{2} − V(ϕ)"], "Forces, matter, and the Higgs, in four lines."),
-      7: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
-      8: .rover,
+      3: .messages("Houston", [(false, "Houston, Tranquility Base here. The Eagle has landed."), (true, "Roger, Tranquility. We copy you on the ground. You got a bunch of guys about to turn blue. We're breathing again. Thanks a lot.")], "Sunday 20 July 1969, 20:17 UTC"),
+      6: .safari("http://info.cern.ch/hypertext/WWW/TheProject.html"),
+      7: .rover,
       2: .mail("Fernando Corbató", "Why we call them daemons", "Our use of the word daemon was inspired by the Maxwell's daemon of physics and thermodynamics. (My background is physics.)\n\nMaxwell's daemon was an imaginary agent which helped sort molecules of different speeds and worked tirelessly in the background. We fancifully began to use the word daemon to describe background processes which worked tirelessly to perform system chores.\n\n(Project MAC, MIT, 1963, as he recalled it later.)"),
     ],
   ]
 
-  /// Desktop notifications for events without a window of their own: (app, symbol, message).
+  /// What's written in the windows that are drawn by hand (not from the table's own strings), by app,
+  /// so search finds it too. (Copied from the views: keep in step with them.)
+  static let windowText: [String: [String]] = [
+    "wallalert": ["The Great Wall has blocked some features of this horde", "The Great Wall has blocked some features of the Xiongnu on all northern and north-western frontiers.", "Name:", "Xiongnu", "Publisher:", "Modu Chanyu, steppe confederation", "Path:", "N:\\\\steppe\\\\ordos\\\\raid.exe", "Begun under Qin, 221 BCE, by joining older walls; rebuilt for 1,800 years. Allow the Xiongnu to communicate on these networks:", "Private networks, such as border markets and marriage alliances. The wall is already configured for this network type.", "Public networks, such as the Silk Road and the capital (not recommended because these networks often have silk and grain)", "What are the risks of allowing a horde through a wall?", "Allow access", "Cancel"],
+    "printqueue": ["Gutenberg Press", "Mainz · movable metal type · about 6 pages an hour", "Biblia Latina (42 lines per page).pdf", "1,286 pages · 2 volumes · paper and vellum", "Printing", "Completed", "J. Gutenberg", "Türkenkalender for 1455.pdf", "6 leaves · a warning about the Turks, in German", "Waiting", "Indulgence form (fill in name).pdf", "1 page · thousands of copies · for Pope Nicholas V", "Completed 1454", "the Church", "Donatus, Ars minor.pdf", "28 pages · Latin grammar for schoolboys", "Ink: oil-based, lampblack", "Before this: one Bible, one scribe, about three years"],
+    "wallet": ["Wallet", "Lydian stater", "Electrum (gold and silver) · Sardis", "KING ALYATTES", "•••• ~600 BCE", "⅓ stater = 4.7 g, stamped with a lion", "Paid: 1 stater · about a month's pay", "Hold near a merchant in Sardis to pay", "Silver by weight: the shekel", "Mesopotamia · from ~2500 BCE", "Cowrie shells", "China, India, Africa · from ~1200 BCE", "Spade and knife money", "Bronze · Zhou China · ~650 BCE", "Coming soon: Athens's silver owl (~510 BCE) · paper money, China (~1000 CE)"],
+    "shareddoc": ["We hold these truths to be", "sacred & undeniable", ", that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness.", "Franklin", "Adams", "Jefferson", "Declaration of Independence", "All changes saved · 4 July 1776", "Saving…", "Insert", "Format", "Tools", "Share", "Normal text", "Caslon", "Editing", "A Declaration by the Representatives of the UNITED STATES OF AMERICA, in General Congress assembled.", "Benjamin Franklin", "Replace: “sacred & undeniable” with “self-evident”", "✓ Accepted by Thomas Jefferson", "Suggestion"],
+    "schematic": ["Z 1.40", "X 127.00  Y 88.90", "grid 1.27", "ERC: 0 errors, 0 warnings", "Battery", "Liquid transmitter", "needle on a diaphragm, in acid water", "Receiver", "magnet + reed", "Bell's laboratory", "Mr. Watson's room", "“Mr. Watson—come here—I want to see you.”", "heard, every word: he came", "Title: The first telephone call", "A. G. Bell · 5 Exeter Place, Boston", "Date: 1876-03-10   Rev: 1   Sheet 1/1"],
+    "cad": ["Fully Defined", "Editing Assembly", "Span 12.29 m · Mass 274 kg · 12 hp", "Insert Components", "Linear Pattern", "Move Component", "Section View", "Measure", "Mass Properties", "Flow Simulation", "Assembly", "Layout", "Sketch", "Evaluate", "Simulation", "Flyer I  (Default)", "History", "Sensors", "Annotations", "Front Plane", "Top Plane", "Right Plane", "Origin", "Wing, upper <spruce, muslin>", "Wing, lower", "Strut ×18", "Elevator (canard)", "Rudder ×2", "Propeller ×2", "Engine, 4 cyl, 12 hp", "Pilot (prone)", "Mates", "12.29 m", "Kitty Hawk, 17 December 1903 · first flight: 12 s, 37 m"],
+    "rover": ["Search the history of the universe", "Go back to the Big Bang", "Start recording my own history", "Nothing. Good dog.", "Hi, I'm Rover! What would you like to do?"],
+    "activity": ["Steam engines (coal)", "Horses", "People", "Water wheels", "Windmills", "Memory", "Energy", "Network", "Process Name", "Energy Impact", "Steam", "1760 · Britain", "1840 · Britain: coal output up about fivefold"],
+  ]
+
+  /// Desktop notifications, for the few events that are best told as one: (app, symbol, message). Sparingly:
+  /// one that only restates its event isn't worth the interruption.
   static let notifications: [Int: [Int: (String, String, String)]] = [
     10: [1: ("Collision Alert", "exclamationmark.triangle.fill", "Mars-sized object Theia on course for impact.")],
     11: [4: ("Meteor Shower", "sparkles", "Heavy bombardment expected for the next few hundred million years."),
          5: ("Family Sharing", "person.2.fill", "Bacteria and Archaea now have separate accounts."),
-         9: ("Nitrogen", "leaf.fill", "Microbes can now pull nitrogen straight out of the air."),
-         12: ("Calendar", "calendar", "Today: the Archean eon ends. The Proterozoic begins."),
          15: ("Weather", "sun.max.fill", "UV index lowered: the new ozone layer is up.")],
-    12: [1: ("Maps", "map.fill", "New supercontinent: Columbia."),
-         5: ("Maps", "map.fill", "New supercontinent: Rodinia."),
-         7: ("Messages", "message.fill", "Fungi joined the conversation."),
-         8: ("Compass", "location.north.fill", "Earth's magnetic field just got stronger."),
-         9: ("Contacts", "person.crop.circle.badge.plus", "New contact: Animals (sponges, probably first)."),
-         13: ("Fitness", "figure.walk", "First animal to move with purpose: a burrowing worm."),
-         14: ("Security Update", "shield.fill", "Skeletons are now available.")],
+    12: [5: ("Messages", "message.fill", "Fungi joined the conversation."),
+         9: ("Fitness", "figure.walk", "First animal to move with purpose: a burrowing worm."),
+         10: ("Security Update", "shield.fill", "Skeletons are now available.")],
     13: [4: ("App Store", "square.grid.2x2.fill", "Hundreds of new sea creatures are available."),
          7: ("Security Update", "shield.fill", "Jaws are now available. Everything else: take note."),
-         8: ("Moving", "leaf.fill", "Plants got plumbing. They can grow tall now."),
-         9: ("Find My", "location.fill", "A millipede was found on land: the first animal ashore."),
-         11: ("Fitness", "figure.walk", "First steps? Four-legged footprints in a Polish lagoon."),
-         14: ("Storage", "internaldrive.fill", "Reef builders deleted. About half of sea species are gone."),
-         15: ("Fitness", "figure.walk", "Limbs unlocked: four of them."),
-         18: ("Maps", "map.fill", "New supercontinent: Pangaea. All the land is now one place."),
-         21: ("Family Sharing", "person.2.fill", "The egg-layers have split: future mammals this way, reptiles and birds that way."),
-         22: ("Weather", "cloud.sun.fill", "The coal forests are drying out."),
-         2: ("Contacts", "person.crop.circle.badge.plus", "New contact: the first animal with a backbone."),
-         5: ("Moving", "leaf.fill", "Plants have moved onto land (with help from fungi)."),
-         12: ("Air Quality", "aqi.low", "The first forests are pulling CO₂ out of the air."),
-         17: ("Air Quality", "aqi.high", "Oxygen 35%: insects can grow to 70 cm wingspans."),
-         19: ("Air Traffic", "airplane", "First flight on Earth: insects take off."),
-         20: ("Find My", "location.fill", "An egg was found on dry land.")],
-    14: [4: ("Maps", "map.fill", "Pangaea is breaking up. The Atlantic is opening."),
-         5: ("Xtinction", "person.fill.xmark", "~75% of species have deactivated their accounts."),
-         10: ("Photos", "camera.macro", "New in your garden: flowers."),
-         11: ("Contacts", "ladybug.fill", "Bees have evolved from wasps."),
+         8: ("Find My", "location.fill", "A millipede was found on land: the first animal ashore."),
+         12: ("Storage", "internaldrive.fill", "Reef builders deleted. About half of sea species are gone."),
+         13: ("Fitness", "figure.walk", "Limbs unlocked: four of them."),
+         15: ("Maps", "map.fill", "New supercontinent: Pangaea. All the land is now one place."),
+         16: ("Air Traffic", "airplane", "First flight on Earth: insects take off.")],
+    14: [5: ("Xtinction", "person.fill.xmark", "~75% of species have deactivated their accounts."),
          16: ("Xtinction", "envelope.fill", "@10km_rock: meet at Chicxulub? ☄️")],
-    15: [0: ("Contacts", "person.crop.circle.badge.plus", "New contact: Purgatorius, a squirrel-sized relative of yours."),
-         1: ("Real Estate", "house.fill", "Now vacant: every niche the dinosaurs held."),
-         8: ("Maps", "map.fill", "Apes are spreading across Africa and Eurasia."),
-         12: ("Weather", "sun.max.fill", "East Africa: drier, with grass. The trees are getting far apart."),
-         3: ("Air Traffic", "airplane", "Bats: flight evolves for the fourth and last time."),
-         4: ("Maps", "map.fill", "India has arrived in Asia. The Himalaya are rising.")],
-    16: [2: ("Fitness", "figure.walk", "Stand goal met: Ardi walks upright (and still climbs)."),
-         8: ("Contacts", "person.crop.circle.badge.plus", "New contact: Homo. That's our genus."),
-         14: ("Weather", "snowflake", "Ice ages now arrive every 100,000 years, not every 41,000."),
-         17: ("Family Sharing", "person.2.fill", "Our line and the Neanderthals' now have separate accounts."),
-         20: ("Home", "flame.fill", "Dinner is now cooked. Daily."),
-         7: ("Maps", "map.fill", "Panama: North and South America are now connected."),
-         15: ("Home", "flame.fill", "Controlled fire, first known use."),
-         16: ("Population", "person.3.fill", "Breeding population: about 1,300?")],
-    17: [4: ("Wardrobe", "tshirt.fill", "Clothing is now a thing. (We know because the lice moved in.)"),
-         5: ("Wallet", "sparkles", "First jewellery: shell beads. Status is now visible."),
-         13: ("Photos", "photo.fill", "New memory: a pig, painted on a cave wall in Sulawesi."),
-         23: ("Home", "cup.and.saucer.fill", "Pottery: you can now boil soup."),
-         27: ("Weather", "snowflake", "Cold snap: 1,200 years. Dress warmly."),
-         9: ("Volcano Alert", "exclamationmark.triangle.fill", "Toba supereruption, Sumatra."),
-         16: ("Xtinction", "person.fill.xmark", "Most big mammals of Australia and the Americas have deactivated their accounts."),
-         26: ("Home", "house.fill", "First villages, harvesting wild cereals.")],
-    18: [4: ("Home", "house.fill", "Jericho now has a wall and a tower."),
-         8: ("Hardware", "hammer.fill", "Copper: the first metal you can melt and pour."),
-         9: ("Wallet", "crown.fill", "Gold. Some graves now hold far more of it than others."),
-         10: ("Maps", "building.2.fill", "Uruk is now the world's first city."),
-         12: ("Transport", "circle.dashed", "New: the wheel.")],
+    15: [1: ("Real Estate", "house.fill", "Now vacant: every niche the dinosaurs held."),
+         3: ("Air Traffic", "airplane", "Bats: flight evolves for the fourth and last time.")],
+    16: [1: ("Fitness", "figure.walk", "Stand goal met: Ardi walks upright (and still climbs)."),
+         10: ("Population", "person.3.fill", "Breeding population: about 1,300?"),
+         12: ("Home", "flame.fill", "Dinner is now cooked. Daily.")],
+    17: [2: ("Wardrobe", "tshirt.fill", "Clothing is now a thing. (We know because the lice moved in.)"),
+         3: ("Wallet", "sparkles", "First jewellery: shell beads. Status is now visible."),
+         9: ("Photos", "photo.fill", "New memory: a pig, painted on a cave wall in Sulawesi."),
+         12: ("Terminal", "terminal.fill", "rm finished: most big mammals of Australia and the Americas removed. 2 could not be removed."),
+         17: ("Home", "cup.and.saucer.fill", "Pottery: you can now boil soup.")],
+    18: [7: ("Wallet", "crown.fill", "Gold. Some graves now hold far more of it than others."),
+         10: ("Transport", "circle.dashed", "New: the wheel.")],
     19: [0: ("Supply Chain", "shippingbox.fill", "Bronze needs tin. Nearest tin: Afghanistan."),
          5: ("Home", "drop.fill", "Indus cities: now with drains and indoor bathrooms."),
          7: ("News", "crown.fill", "Sargon of Akkad: the first emperor of anything."),
-         10: ("Transport", "car.fill", "Upgrade: the wheel now has spokes. And a horse."),
-         15: ("Hardware", "hammer.fill", "Iron: harder to work, but the ore is everywhere."),
-         2: ("News", "crown.fill", "Egypt unified under the First Dynasty."),
-         18: ("Supply Chain Alert", "exclamationmark.triangle.fill", "Bronze Age trade network is down.")],
-    20: [7: ("Maps", "mappin.and.ellipse", "New place: Rome. Founders, by tradition: two brothers and a wolf."),
-         9: ("Mail", "envelope.fill", "Persia's royal road: a letter crosses the empire in about a week."),
-         12: ("Maps", "map.fill", "Alexander has named about twenty cities Alexandria."),
-         15: ("Notes", "doc.fill", "New: paper. Cheaper than silk, lighter than bamboo."),
-         19: ("Population", "person.3.fill", "About one person in four lives under Rome; about another one in four under the Han."),
-         23: ("Calendar", "calendar", "Rome (western branch) has closed. The eastern branch stays open another 977 years."),
-         6: ("Calendar", "calendar", "Today: the first recorded Olympic Games."),
-         10: ("Athens", "checkmark.seal.fill", "Citizens can now vote.")],
-    21: [6: ("Home", "flame.fill", "Alchemists looking for an elixir of immortality have invented gunpowder."),
-         11: ("Mail", "envelope.fill", "Mongol post: 200 km a day by relay horse."),
-         12: ("Maps", "map.fill", "New Zealand reached. That was the last big one."),
-         21: ("Comments", "text.bubble.fill", "Wittenberg: 95 comments were posted on a church door."),
-         27: ("Hardware", "gearshape.fill", "Newcomen's engine burns coal to pump water out of coal mines."),
-         10: ("Compass", "location.north.fill", "Now pointing north."),
-         13: ("Health", "cross.case.fill", "Black Death: 30–50% of Europe has died.")],
-    22: [11: ("Home", "lightbulb.fill", "Living room light turned on. (Edison's bulb, 1879; Pearl Street Station, 1882)")],
+         8: ("Transport", "car.fill", "Upgrade: the wheel now has spokes. And a horse.")],
+    20: [4: ("Maps", "mappin.and.ellipse", "New place: Rome. Founders, by tradition: two brothers and a wolf."),
+         8: ("Maps", "map.fill", "Alexander has named about twenty cities Alexandria."),
+         14: ("Population", "person.3.fill", "About one person in four lives under Rome; about another one in four under the Han."),
+         17: ("Calendar", "calendar", "Rome (western branch) has closed. The eastern branch stays open another 977 years.")],
+    21: [5: ("Home", "flame.fill", "Alchemists looking for an elixir of immortality have invented gunpowder."),
+         7: ("Compass", "location.north.fill", "Now pointing north."),
+         10: ("Maps", "map.fill", "New Zealand reached. That was the last big one."),
+         18: ("Comments", "text.bubble.fill", "Wittenberg: 95 comments were posted on a church door."),
+         24: ("Hardware", "gearshape.fill", "Newcomen's engine burns coal to pump water out of coal mines.")],
+    22: [5: ("Storage", "internaldrive.fill", "New word: entropy. It can go up or stay the same. It never goes down."),
+         11: ("Home", "lightbulb.fill", "Living room light turned on. (Edison's bulb, 1879; Pearl Street Station, 1882)")],
     23: [5: ("Population", "person.3.fill", "2 billion people. The first billion took 300,000 years; this one, 123."),
-         4: ("Health", "cross.case.fill", "Influenza pandemic: tens of millions dead."),
-         6: ("Health", "cross.case.fill", "Penicillin: mold that kills bacteria."),
          11: ("Hardware", "cpu", "The transistor: one switch. Chips today hold billions.")],
-    24: [9: ("Photos", "photo.on.rectangle", "Duplicate found: 1 sheep."),
-         0: ("Health", "leaf.fill", "Wheat harvests in Mexico and India have more than doubled."),
-         4: ("Wi-Fi", "wifi", "Networks: UCLA, SRI, UCSB, Utah. First message sent: \"LO\". It crashed before \"LOGIN\"."),
-         6: ("Health", "checkmark.seal.fill", "Smallpox eradicated."),
-         1: ("Hardware", "thermometer.medium", "Erasing one bit gives off at least kT ln 2 of heat. The demon has to forget, so it can't win.")],
+    24: [1: ("Hardware", "thermometer.medium", "Erasing one bit gives off at least kT ln 2 of heat. The demon has to forget, so it can't win."),
+         3: ("Wi-Fi", "wifi", "Networks: UCLA, SRI, UCSB, Utah. First message sent: \"LO\". It crashed before \"LOGIN\"."),
+         5: ("Health", "checkmark.seal.fill", "Smallpox eradicated."),
+         8: ("Photos", "photo.on.rectangle", "Duplicate found: 1 sheep.")],
   ]
 }
 
@@ -543,7 +727,12 @@ struct ArtifactView: View {
     }
   }
 
-  static func continuous(_ a: Artifact) -> Bool { if case .xtinction = a { return true } else { return false } }
+  static func continuous(_ a: Artifact) -> Bool {
+    switch a {
+    case .xtinction, .primateGit: return true  // (the page scrolls on; the history grows)
+    default: return false
+    }
+  }
 
   @ViewBuilder
   static func content(_ artifact: Artifact, _ t: Double) -> some View {
@@ -555,14 +744,14 @@ struct ArtifactView: View {
     case .safari(let url): SafariApp(url: url, t: t)
     case let .weather(place, from, to, cold, note): WeatherApp(place: place, from: from, to: to, cold: cold, note: note, t: t)
     case let .maps(from, to, mode, eta): MapsApp(from: from, to: to, mode: mode, eta: eta, t: t)
-    case let .ledger(title, rows): LedgerApp(title: title, rows: rows, t: t)
+    case let .ledger(title, rows): SheetApp(title: title, rows: rows, t: t)
     case let .translate(source, language, result): TranslateApp(source: source, language: language, result: result, t: t)
     case let .contact(name, subtitle, fields, photo): ContactApp(name: name, subtitle: subtitle, fields: fields, photo: photo, t: t)
     case let .friendRequest(name, subtitle, fields, photo): FriendRequest(name: name, subtitle: subtitle, fields: fields, photo: photo, t: t)
     case let .findMy(name, place, seen): FindMyApp(name: name, place: place, seen: seen, t: t)
     case let .update(name, version, notes): UpdateApp(name: name, version: version, notes: notes, t: t)
     case let .trash(message, items): TrashApp(message: message, items: items, t: t)
-    case let .calculator(keys, result, note): CalculatorApp(keys: keys, result: result, note: note, t: t)
+    case let .calculator(keys, result, name): CalculatorApp(keys: keys, result: result, rounds: name.hasPrefix("Babylonian"), t: t)
     case let .textEdit(title, text): TextEditApp(title: title, text: text, t: t)
     case .activity: ActivityApp(t: t)
     case let .stocks(ticker, name, points, note): StocksApp(ticker: ticker, name: name, points: points, note: note, t: t)
@@ -581,6 +770,53 @@ struct ArtifactView: View {
     case let .code(file, language, code): CodeApp(file: file, language: language, code: code, t: t)
     case .flyerCAD: FlyerCAD(t: t)
     case .telephoneSchematic: TelephoneSchematic(t: t)
+    case .declarationDoc: DeclarationDoc(t: t)
+    case .revolutionGit: RevolutionGit(t: t)
+    case .primateGit(let stage): PrimateGit(stage: stage, t: t)
+    case .statusPage: BronzeStatus(t: t)
+    case .poll: AthensPoll(t: t)
+    case .thinkersChat: ThinkersChat(t: t)
+    case .pinboard: CaveBoard(t: t)
+    case .notebook: AlJabrNotebook(t: t)
+    case .fontBook: PhoenicianFont(t: t)
+    case .heliocentric: HeliocentricSettings(t: t)
+    case .exchange: ExchangeTransfer(t: t)
+    case .wallAlert: WallAlert(t: t)
+    case .printQueue: PrintQueue(t: t)
+    case .wallet: WalletApp(t: t)
+    case .sealSign: SealSignDoc(t: t)
+    case .homeListing: HomeListing(t: t)
+    case .originSearch: OriginSearch(t: t)
+    case .classified: Classified(t: t)
+    case .marketTerminal: MarketTerminal(t: t)
+    case .datingCard: DatingCard(t: t)
+    case .pullRequest: PullRequest(t: t)
+    case .tripReceipt: TripReceipt(t: t)
+    case .caravanOrder: CaravanOrder(t: t)
+    case .megafaunaTerminal: MegafaunaTerminal(t: t)
+    case .copperReview: CopperReview(t: t)
+    case .fireQuestion: FireQuestion(t: t)
+    case .templeGantt: TempleGantt(t: t)
+    case .cavePaint: CavePaint(t: t)
+    case .whatsNew: WhatsNew(t: t)
+    case .flatPack: FlatPack(t: t)
+    case .workAnniversary: WorkAnniversary(t: t)
+    case .airQuality: AirQuality(t: t)
+    case .stepCounter: StepCounter(t: t)
+    case .flightTracker: FlightTracker(t: t)
+    case .relativeMatch: RelativeMatch(t: t)
+    case .launchSlide: LaunchSlide(t: t)
+    case .farmingPaywall: FarmingPaywall(t: t)
+    case .glyphKeyboard: GlyphKeyboard(t: t)
+    case .oracleConsole: OracleConsole(t: t)
+    case .closedPlace: ClosedPlace(t: t)
+    case .revolutionShows: RevolutionShows(t: t)
+    case .cad: PyramidCAD(t: t)
+    case .captcha: AnimalCaptcha(t: t)
+    case .coalAir: CoalAir(t: t)
+    case .bridgeStatus: BridgeStatus(t: t)
+    case .entropyDoc: EntropyDoc(t: t)
+    case .farmGame(let stage): FarmGame(stage: stage, t: t)
     }
   }
 }
@@ -631,10 +867,11 @@ private struct PhotosApp: View {
       Sidebar {
         Text("Photos").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
         SidebarRow(symbol: "photo.on.rectangle", text: "Library")
-        SidebarRow(symbol: "sparkles", text: "Memories")
+        // (Each picture comes up as a memory, the way Photos resurfaces old ones with a title of its own.)
+        SidebarRow(symbol: "sparkles", text: "Memories", selected: true)
         SidebarRow(symbol: "mappin.and.ellipse", text: "Places")
         Text("Albums").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 8)
-        SidebarRow(symbol: "rectangle.stack", text: "Earth's history", selected: true)
+        SidebarRow(symbol: "rectangle.stack", text: "Earth's history")
       }
       ZStack(alignment: .bottomLeading) {
         GeometryReader { g in
@@ -643,8 +880,9 @@ private struct PhotosApp: View {
             .clipped()
         }
         VStack(alignment: .leading, spacing: 3) {
-          Text(title).font(.system(size: 16, weight: .semibold))
-          Label(date, systemImage: "calendar").font(.system(size: 11))
+          Text("MEMORY").font(.system(size: 9, weight: .bold)).kerning(1).foregroundStyle(.white.opacity(0.7))
+          Text(title).font(.system(size: 17, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+          Label(date, systemImage: "calendar").font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
           Label(place, systemImage: "mappin.and.ellipse").font(.system(size: 11))
           if let c = ProloguePhotos.credits[key] {
             Text("\(c.author.isEmpty ? "Wikimedia Commons" : c.author) · \(c.license)").font(.system(size: 9)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
@@ -800,20 +1038,7 @@ private struct SafariApp: View {
   var body: some View {
     let load = smooth(t, 0.05, 0.4)
     VStack(spacing: 0) {
-      HStack(spacing: 10) {
-        Image(systemName: "chevron.left").foregroundStyle(.secondary)
-        Image(systemName: "chevron.right").foregroundStyle(.secondary)
-        HStack {
-          Image(systemName: "lock.open").font(.system(size: 10)).foregroundStyle(.secondary)
-          Text(url).font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 5)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.25)))
-      }
-      .padding(10)
-      .background(Color(white: 0.18))
-      GeometryReader { g in Rectangle().fill(Color.blue).frame(width: g.size.width * load, height: 2).opacity(load < 1 ? 1 : 0) }.frame(height: 2)
+      BrowserBar(url: url, secure: false, load: load)
       VStack(alignment: .leading, spacing: 12) {
         Text("World Wide Web").font(.custom("Times New Roman", size: 30).bold())
         Text("The WorldWideWeb (W3) is a wide-area hypermedia information retrieval initiative aiming to give universal access to a large universe of documents.")
@@ -905,8 +1130,32 @@ private struct MapsApp: View {
       return [(0, 0), (20, 10)]
     }
   }
+  /// A journey on foot, as a fitness tracker would log it: who, what they called it, how far, how fast,
+  /// and what it earned. (Distances are along the route drawn; the pace is that over the time it took.)
+  struct Activity {
+    let athlete, title, distance, time, pace, award: String
+  }
+  static func activity(_ from: String, _ to: String) -> Activity? {
+    switch (from, to) {
+    case ("East Africa", "Java"):
+      return Activity(athlete: "Homo erectus", title: "Morning Walk (went a bit further than planned)", distance: "13,000 km", time: "200,000 yr",
+                      pace: "65 m / yr", award: "First hominin out of Africa")
+    case ("East Africa", "Asia"):
+      return Activity(athlete: "Homo sapiens", title: "Out, and not back", distance: "9,000 km", time: "10,000 yr",
+                      pace: "0.9 km / yr", award: "Beat Homo erectus on this segment by 190,000 years")
+    case ("Siberia", "the Americas"):
+      return Activity(athlete: "The first Americans", title: "Walk across a land bridge (closing soon)", distance: "11,000 km", time: "a few thousand yr",
+                      pace: "a few km / yr", award: "Local Legend: Beringia. The segment floods in 5,000 years")
+    default:
+      return nil
+    }
+  }
+  private static let strive = Color(red: 0.99, green: 0.32, blue: 0.0)
+
   var body: some View {
     let go = smooth(t, 0.1, 0.85)
+    let activity = mode == "Walking" ? Self.activity(from, to) : nil
+    let line: Color = activity != nil ? Self.strive : .blue
     ZStack(alignment: .bottom) {
       Canvas { ctx, size in
         ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.66, green: 0.81, blue: 0.93)))
@@ -949,14 +1198,14 @@ private struct MapsApp: View {
         }
         let sea = mode != "Walking" && mode != "Caravan"
         ctx.stroke(route, with: .color(.white), style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round))
-        ctx.stroke(route, with: .color(Color.blue.opacity(0.18)), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round, dash: sea ? [2, 9] : []))
-        ctx.stroke(route.trimmedPath(from: 0, to: go), with: .color(.blue), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
+        ctx.stroke(route, with: .color(line.opacity(0.18)), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round, dash: sea ? [2, 9] : []))
+        ctx.stroke(route.trimmedPath(from: 0, to: go), with: .color(line), style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
         let a = ps.first!, b = ps.last!
         ctx.fill(Path(ellipseIn: CGRect(x: a.x - 7, y: a.y - 7, width: 14, height: 14)), with: .color(.green))
         ctx.fill(Path(ellipseIn: CGRect(x: b.x - 7, y: b.y - 7, width: 14, height: 14)), with: .color(.red))
         if let tip = route.trimmedPath(from: 0, to: max(0.001, go)).currentPoint {
           ctx.fill(Path(ellipseIn: CGRect(x: tip.x - 9, y: tip.y - 9, width: 18, height: 18)), with: .color(.white))
-          ctx.fill(Path(ellipseIn: CGRect(x: tip.x - 6, y: tip.y - 6, width: 12, height: 12)), with: .color(.blue))
+          ctx.fill(Path(ellipseIn: CGRect(x: tip.x - 6, y: tip.y - 6, width: 12, height: 12)), with: .color(line))
         }
         func label(_ text: String, at p: CGPoint, below: Bool) {
           let t = ctx.resolve(Text(text).font(.system(size: 12, weight: .semibold)).foregroundColor(.black))
@@ -970,6 +1219,38 @@ private struct MapsApp: View {
         label(from, at: a, below: false)
         if !loop { label(to, at: b, below: b.y > a.y) }
       }
+      if let a = activity {
+        // The activity: who and what, then the numbers, then what it earned once it's done.
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 9) {
+            Image(systemName: "figure.walk").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+              .frame(width: 30, height: 30).background(Circle().fill(Self.strive))
+            VStack(alignment: .leading, spacing: 0) {
+              Text(a.athlete).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.4))
+              Text(a.title).font(.system(size: 14, weight: .bold)).foregroundStyle(.black).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 4)
+            Label(go < 1 ? "Recording" : "Kudos", systemImage: go < 1 ? "record.circle" : "hand.thumbsup.fill")
+              .font(.system(size: 10, weight: .semibold)).foregroundStyle(go < 1 ? Self.strive : .white)
+              .padding(.horizontal, 9).frame(height: 22)
+              .background(Capsule().fill(go < 1 ? Color.clear : Self.strive)).overlay(Capsule().stroke(Self.strive))
+          }
+          HStack(alignment: .top, spacing: 22) {
+            ForEach([("Distance", a.distance), ("Time", a.time), ("Pace", a.pace)], id: \.0) { stat in
+              VStack(alignment: .leading, spacing: 0) {
+                Text(stat.0).font(.system(size: 9)).foregroundStyle(Color(white: 0.45))
+                Text(stat.1).font(.system(size: 15, weight: .semibold)).foregroundStyle(.black)
+              }
+            }
+            Spacer(minLength: 0)
+          }
+          Label(a.award, systemImage: "trophy.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(Self.strive).lineLimit(1).minimumScaleFactor(0.8)
+            .opacity(smooth(t, 0.82, 0.92))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+        .padding(10)
+      } else {
       HStack(spacing: 12) {
         Image(systemName: mode == "Walking" ? "figure.walk" : mode == "Caravan" ? "shippingbox.fill" : mode == "Around the world" ? "globe" : "sailboat.fill")
           .font(.system(size: 20)).foregroundStyle(.white).frame(width: 40, height: 40).background(Circle().fill(.blue))
@@ -984,6 +1265,7 @@ private struct MapsApp: View {
       .padding(12)
       .background(RoundedRectangle(cornerRadius: 14).fill(Color(white: 0.15)))
       .padding(12)
+      }
     }
   }
 }
@@ -1036,21 +1318,7 @@ struct XtinctionApp: View {
   var body: some View {
     let load = stage == Self.posts.first!.stage || stage == Self.iceAge || messages ? smooth(t, 0.02, messages ? 0.1 : 0.2) : 1
     VStack(spacing: 0) {
-      // The browser.
-      HStack(spacing: 10) {
-        Image(systemName: "chevron.left").foregroundStyle(.secondary)
-        Image(systemName: "chevron.right").foregroundStyle(.secondary)
-        HStack(spacing: 5) {
-          Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.secondary)
-          Text(messages ? "xtinction.com/messages/10km_rock" : "xtinction.com/home")
-            .font(.system(size: 11)).foregroundStyle(.white).lineLimit(1)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color(white: 0.25)))
-        Image(systemName: "square.and.arrow.up").foregroundStyle(.secondary)
-      }
-      .font(.system(size: 12)).padding(8).background(Color(white: 0.18))
-      GeometryReader { g in Rectangle().fill(Color.blue).frame(width: g.size.width * load, height: 2).opacity(load < 1 ? 1 : 0) }.frame(height: 2)
+      BrowserBar(url: messages ? "xtinction.com/messages/10km_rock" : "xtinction.com/home", load: load)
       if messages {
         dm.background(Color.black)
       } else {
@@ -1887,6 +2155,762 @@ private struct TelephoneSchematic: View {
   }
 }
 
+/// The Declaration of Independence in a shared online document editor (a title bar with the people in
+/// it and a Share button, menus, a toolbar, a white page on gray): Jefferson types the famous sentence,
+/// Franklin selects "sacred & undeniable" and writes "self-evident" over it, Adams looks on. Each has a
+/// cursor in his own color with his name on it.
+private struct DeclarationDoc: View {
+  let t: Double
+
+  private static let jefferson = Color(red: 0.1, green: 0.45, blue: 0.9)
+  private static let franklin = Color(red: 0.1, green: 0.6, blue: 0.3)
+  private static let adams = Color(red: 0.85, green: 0.3, blue: 0.5)
+  private static let before = "We hold these truths to be "
+  private static let first = "sacred & undeniable"
+  private static let second = "self-evident"
+  private static let after = ", that all men are created equal, that they are endowed by their Creator with certain unalienable Rights, that among these are Life, Liberty and the pursuit of Happiness."
+
+  /// The sentence as it stands at `t`, with everyone's cursor in it.
+  private var sentence: AttributedString {
+    func plain(_ s: String) -> AttributedString {
+      var a = AttributedString(s)
+      a.font = .custom("Georgia", size: 15)
+      a.foregroundColor = .black
+      return a
+    }
+    func cursor(_ name: String, _ color: Color) -> AttributedString {
+      var bar = AttributedString("|")
+      bar.font = .custom("Georgia", size: 15).weight(.bold)
+      bar.foregroundColor = color
+      var flag = AttributedString(" \(name) ")
+      flag.font = .system(size: 8, weight: .semibold)
+      flag.foregroundColor = .white
+      flag.backgroundColor = color
+      flag.baselineOffset = 9
+      return bar + flag
+    }
+    // Jefferson types the whole sentence (as he first had it).
+    let draft = Self.before + Self.first + Self.after
+    let typed = Int((Double(draft.count) * min(1, max(0, (t - 0.03) / 0.52))).rounded())
+    let head = Self.before.count, phraseEnd = head + Self.first.count
+    // Franklin: selects the phrase, strikes it and types his own, then the old words go.
+    let selecting = t >= 0.4 && t < 0.5, replacing = t >= 0.5 && t < 0.64, replaced = t >= 0.64
+    let franklinTyped = replaced ? Self.second.count : replacing ? Int((Double(Self.second.count) * (t - 0.5) / 0.12).rounded()) : 0
+    var out = plain(String(draft.prefix(min(typed, head))))
+    if typed > head {
+      var phrase = plain(String(Self.first.prefix(min(typed, phraseEnd) - head)))
+      if selecting { phrase.backgroundColor = Self.franklin.opacity(0.3) }
+      if replacing {
+        phrase.strikethroughStyle = .single
+        phrase.foregroundColor = Color(white: 0.55)
+      }
+      if !replaced { out += phrase }
+      if franklinTyped > 0 {
+        var new = plain(String(Self.second.prefix(franklinTyped)))
+        if replacing { new.foregroundColor = Self.franklin }
+        out += new
+      }
+      if t >= 0.4 { out += cursor("Franklin", Self.franklin) }
+    }
+    if typed > phraseEnd {
+      let rest = String(Self.after.prefix(typed - phraseEnd))
+      // Adams reads along from "Life" once it's there.
+      if t >= 0.7, let life = rest.range(of: "Life") {
+        out += plain(String(rest[..<life.lowerBound])) + cursor("Adams", Self.adams) + plain(String(rest[life.lowerBound...]))
+      } else {
+        out += plain(rest)
+      }
+    }
+    out += cursor("Jefferson", Self.jefferson)
+    return out
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      // The title, the menus, who's here, Share.
+      HStack(spacing: 10) {
+        Image(systemName: "doc.text.fill").font(.system(size: 22)).foregroundStyle(Self.jefferson)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            Text("Declaration of Independence").font(.system(size: 14)).foregroundStyle(.black)
+            Image(systemName: "star").font(.system(size: 10)).foregroundStyle(Color(white: 0.4))
+            Text(t > 0.9 ? "All changes saved · 4 July 1776" : "Saving…").font(.system(size: 10)).foregroundStyle(Color(white: 0.45))
+          }
+          HStack(spacing: 10) {
+            ForEach(["File", "Edit", "View", "Insert", "Format", "Tools", "Help"], id: \.self) { m in
+              Text(m).font(.system(size: 11)).foregroundStyle(Color(white: 0.2))
+            }
+          }
+        }
+        Spacer()
+        HStack(spacing: -6) {
+          ForEach([("TJ", Self.jefferson, 0.0), ("BF", Self.franklin, 0.4), ("JA", Self.adams, 0.7), ("+2", Color(white: 0.55), 0.0)], id: \.0) { who, color, from in
+            Text(who).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+              .frame(width: 24, height: 24).background(Circle().fill(color)).overlay(Circle().stroke(.white, lineWidth: 1.5))
+              .opacity(t >= from ? 1 : 0.25)
+          }
+        }
+        Label("Share", systemImage: "lock.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+          .padding(.horizontal, 12).padding(.vertical, 6).background(Capsule().fill(Self.jefferson))
+      }
+      .padding(.horizontal, 12).frame(height: 48)
+      .background(Color.white)
+      // The toolbar.
+      HStack(spacing: 12) {
+        ForEach(["arrow.uturn.backward", "arrow.uturn.forward", "printer"], id: \.self) { Image(systemName: $0) }
+        Text("100%")
+        Text("Normal text")
+        Text("Caslon")
+        Text("11")
+        ForEach(["bold", "italic", "underline", "paintbrush.pointed", "link", "text.alignleft", "list.bullet"], id: \.self) { Image(systemName: $0) }
+        Spacer()
+        Label("Editing", systemImage: "pencil")
+      }
+      .font(.system(size: 11)).foregroundStyle(Color(white: 0.25))
+      .padding(.horizontal, 14).frame(height: 28)
+      .background(RoundedRectangle(cornerRadius: 14).fill(Color(red: 0.93, green: 0.95, blue: 0.98)).padding(.horizontal, 8))
+      .padding(.bottom, 6)
+      .background(Color.white)
+      // The page, and a comment in the margin.
+      HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+          Text("A Declaration by the Representatives of the UNITED STATES OF AMERICA, in General Congress assembled.")
+            .font(.custom("Georgia", size: 13).weight(.semibold)).foregroundStyle(.black).multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+          Text(sentence).lineSpacing(5).fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 30).padding(.vertical, 22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color.white)
+        .overlay(Rectangle().stroke(Color(white: 0.82)))
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 6) {
+            Text("BF").font(.system(size: 8, weight: .bold)).foregroundStyle(.white).frame(width: 18, height: 18).background(Circle().fill(Self.franklin))
+            Text("Benjamin Franklin").font(.system(size: 10, weight: .semibold)).foregroundStyle(.black)
+          }
+          Text("Replace: “sacred & undeniable” with “self-evident”").font(.system(size: 10)).foregroundStyle(Color(white: 0.2))
+            .fixedSize(horizontal: false, vertical: true)
+          Text(t >= 0.64 ? "✓ Accepted by Thomas Jefferson" : "Suggestion").font(.system(size: 9)).foregroundStyle(t >= 0.64 ? Self.franklin : Color(white: 0.5))
+        }
+        .padding(9)
+        .frame(width: 150, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white).shadow(color: .black.opacity(0.15), radius: 3, y: 1))
+        .padding(.top, 60)
+        .opacity(smooth(t, 0.46, 0.52))
+      }
+      .padding(.horizontal, 16).padding(.top, 12)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color(red: 0.94, green: 0.95, blue: 0.96))
+    }
+  }
+}
+
+/// The French Revolution as a commit graph, the way a plain repository browser draws one: newest at the
+/// top, a dot per commit on its branch's line, branches leaving and merging back, green boxes for
+/// branches and yellow for tags, the author at the right. The history grows from the Ancien Régime up
+/// to the Empire as the event goes on.
+/// A commit in a history drawn as a graph (`GitGraph`): which column it's in, its parents (indexes of
+/// earlier commits), and what's written beside it.
+fileprivate struct GitCommit {
+  let lane: Int
+  let parents: [Int]
+  let message: String
+  let author: String
+  var tag: String? = nil
+  var branch: String? = nil
+}
+
+/// A commit-graph viewer in the style of gitk: the first `shown` commits (oldest first), newest at the top.
+private struct GitGraph: View {
+  let commits: [GitCommit]
+  let shown: Int
+
+  private static let lanes: [Color] = [.red, Color(red: 0.85, green: 0, blue: 0.85), Color(red: 1, green: 0.55, blue: 0), Color(red: 0, green: 0.6, blue: 0.1)]
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 14) {
+        ForEach(["File", "Edit", "View", "Help"], id: \.self) { Text($0) }
+        Spacer()
+      }
+      .font(.system(size: 11)).foregroundStyle(.black)
+      .padding(.horizontal, 8).frame(height: 20)
+      .background(Color(white: 0.9))
+      .overlay(alignment: .bottom) { Rectangle().fill(Color(white: 0.6)).frame(height: 1) }
+      graph
+    }
+    .background(Color.white)
+  }
+
+  private var graph: some View {
+    Canvas { ctx, size in
+      let all = commits
+      // The history so far: it grows upward, newest at the top.
+      let shown = max(1, min(all.count, shown))
+      let row: CGFloat = min(21, (size.height - 6) / CGFloat(all.count))
+      let lane: CGFloat = 15
+      func y(_ k: Int) -> CGFloat { 4 + (CGFloat(shown - 1 - k) + 0.5) * row }
+      func x(_ l: Int) -> CGFloat { 13 + CGFloat(l) * lane }
+      let authorX = size.width - 150
+      // How far right the graph reaches on each row (the text starts after it).
+      var reach = all.map(\.lane)
+      for (c, commit) in all.enumerated() where c < shown {
+        for p in commit.parents {
+          let far = max(commit.lane, all[p].lane)
+          for k in p...c { reach[k] = max(reach[k], far) }
+        }
+      }
+      // The lines: a commit to each parent. Leaving a branch, straight down its own line and across at
+      // the end; a merge, across at once and then down the other's line.
+      for (c, commit) in all.enumerated() where c < shown {
+        for (n, p) in commit.parents.enumerated() {
+          let parent = all[p]
+          var path = Path()
+          path.move(to: CGPoint(x: x(commit.lane), y: y(c)))
+          if parent.lane == commit.lane {
+            path.addLine(to: CGPoint(x: x(parent.lane), y: y(p)))
+          } else if n == 0 {
+            path.addLine(to: CGPoint(x: x(commit.lane), y: y(p) - row))
+            path.addLine(to: CGPoint(x: x(parent.lane), y: y(p)))
+          } else {
+            path.addLine(to: CGPoint(x: x(parent.lane), y: y(c) + row))
+            path.addLine(to: CGPoint(x: x(parent.lane), y: y(p)))
+          }
+          let color = Self.lanes[max(commit.lane, parent.lane) % Self.lanes.count]
+          ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+        }
+      }
+      // The commits: dot, labels, message, author.
+      for (c, commit) in all.enumerated() where c < shown {
+        let head = c == shown - 1
+        let at = CGPoint(x: x(commit.lane), y: y(c))
+        let dot = CGRect(x: at.x - 4, y: at.y - 4, width: 8, height: 8)
+        ctx.fill(Path(ellipseIn: dot), with: .color(head ? .yellow : Color(red: 0, green: 0, blue: 0.9)))
+        ctx.stroke(Path(ellipseIn: dot), with: .color(.black), lineWidth: 1)
+        var textX = x(reach[c]) + 12
+        func box(_ s: String, _ color: Color) {
+          let label = ctx.resolve(Text(s).font(.system(size: 10, weight: .semibold)).foregroundColor(.black))
+          let w = label.measure(in: size).width
+          let r = CGRect(x: textX, y: at.y - 7.5, width: w + 8, height: 15)
+          ctx.fill(Path(r), with: .color(color))
+          ctx.stroke(Path(r), with: .color(.black), lineWidth: 1)
+          ctx.draw(label, at: CGPoint(x: r.minX + 4, y: at.y), anchor: .leading)
+          textX = r.maxX + 6
+        }
+        if let tag = commit.tag { box(tag, Color(red: 1, green: 1, blue: 0.2)) }
+        if let branch = commit.branch { box(branch, Color(red: 0.2, green: 0.9, blue: 0.2)) }
+        let message = ctx.resolve(Text(commit.message).font(.system(size: 11)).foregroundColor(head ? .white : .black))
+        if head {
+          let w = message.measure(in: size).width
+          ctx.fill(Path(CGRect(x: textX - 3, y: at.y - 8, width: min(w + 6, authorX - textX - 2), height: 16)), with: .color(Color(red: 0.2, green: 0.4, blue: 0.75)))
+        }
+        // (A long message stops short of the author column.)
+        var clipped = ctx
+        clipped.clip(to: Path(CGRect(x: 0, y: 0, width: authorX - 6, height: size.height)))
+        clipped.draw(message, at: CGPoint(x: textX, y: at.y), anchor: .leading)
+        ctx.draw(Text(commit.author).font(.system(size: 10)).foregroundColor(Color(white: 0.25)), at: CGPoint(x: authorX + 6, y: at.y), anchor: .leading)
+      }
+      ctx.fill(Path(CGRect(x: authorX, y: 0, width: 1, height: size.height)), with: .color(Color(white: 0.75)))
+    }
+    .background(Color.white)
+  }
+}
+
+private struct RevolutionGit: View {
+  let t: Double
+
+  /// Oldest first.
+  private static let commits: [GitCommit] = [
+    GitCommit(lane: 0, parents: [], message: "Initial commit: the Ancien Régime (absolute monarchy)", author: "House of Bourbon", tag: "ancien-régime"),
+    GitCommit(lane: 0, parents: [0], message: "Treasury empty: call the Estates-General (May 1789)", author: "Louis XVI"),
+    GitCommit(lane: 1, parents: [1], message: "Tennis Court Oath: we are the National Assembly", author: "Third Estate"),
+    GitCommit(lane: 1, parents: [2], message: "Storm the Bastille (14 July 1789)", author: "the Paris crowd"),
+    GitCommit(lane: 1, parents: [3], message: "Abolish feudalism; add Declaration of the Rights of Man", author: "National Assembly", branch: "national-assembly"),
+    GitCommit(lane: 0, parents: [1, 4], message: "Merge branch 'national-assembly': constitutional monarchy", author: "National Assembly", tag: "monarchy-1791"),
+    GitCommit(lane: 2, parents: [5], message: "Declare war on Austria (April 1792)", author: "Legislative Assembly"),
+    GitCommit(lane: 0, parents: [5], message: "Storm the Tuileries: suspend the king (10 Aug 1792)", author: "the sans-culottes"),
+    GitCommit(lane: 2, parents: [6], message: "Valmy: the invasion is stopped (20 Sept 1792)", author: "Kellermann"),
+    GitCommit(lane: 0, parents: [7], message: "Abolish the monarchy (22 Sept 1792)", author: "National Convention", tag: "first-republic"),
+    GitCommit(lane: 0, parents: [9], message: "Remove Louis XVI (21 Jan 1793)", author: "National Convention"),
+    GitCommit(lane: 1, parents: [10], message: "Committee of Public Safety: the Terror (1793–94)", author: "Robespierre", branch: "terror"),
+    GitCommit(lane: 0, parents: [10, 11], message: "Revert \"the Terror\": Thermidor (July 1794)", author: "the Convention"),
+    GitCommit(lane: 0, parents: [12], message: "Constitution of Year III: five Directors (1795)", author: "the Convention", tag: "directory"),
+    GitCommit(lane: 3, parents: [8], message: "Italian campaign (1796–97)", author: "Bonaparte"),
+    GitCommit(lane: 3, parents: [14], message: "Egypt (1798)", author: "Bonaparte", branch: "napoleon"),
+    GitCommit(lane: 0, parents: [13, 15], message: "Merge branch 'napoleon': 18 Brumaire, the Consulate (1799)", author: "Bonaparte", tag: "consulate"),
+    GitCommit(lane: 2, parents: [8], message: "Peace of Amiens (1802)", author: "First Consul", branch: "revolutionary-wars"),
+    GitCommit(lane: 0, parents: [16], message: "Add Civil Code (March 1804)", author: "First Consul"),
+    GitCommit(lane: 0, parents: [18], message: "Crown self Emperor (2 Dec 1804)", author: "Napoleon I", tag: "empire", branch: "france"),
+  ]
+
+
+  static let searchText = commits.flatMap { [$0.message, $0.author, $0.tag ?? "", $0.branch ?? ""] }.filter { !$0.isEmpty }
+
+  var body: some View {
+    let all = Self.commits
+    GitGraph(commits: all, shown: Int((Double(all.count) * min(1, t / 0.82)).rounded(.up)))
+  }
+}
+
+/// The primates' family tree as a repository's history: our own line is the trunk, and every other
+/// kind of primate is a branch forked from it, in the order they went their own way.
+private struct PrimateGit: View {
+  /// The event (of the age of mammals) it's shown at.
+  let stage: Int
+  let t: Double
+
+  /// Oldest first.
+  private static let commits: [GitCommit] = [
+    GitCommit(lane: 0, parents: [], message: "Initial commit: Purgatorius, squirrel-sized, up a tree (~66 Ma)", author: "a K–Pg survivor", tag: "primates"),
+    GitCommit(lane: 0, parents: [0], message: "Add grasping hands, nails for claws, eyes that face forward (~56 Ma)", author: "the first true primates"),
+    GitCommit(lane: 1, parents: [1], message: "Fork: keep the wet nose; add a comb made of teeth", author: "Strepsirrhini", branch: "lemurs-lorises"),
+    GitCommit(lane: 0, parents: [1], message: "Dry nose. Remove vitamin C synthesis (known issue: scurvy)", author: "Haplorhini", tag: "dry-noses"),
+    GitCommit(lane: 2, parents: [3], message: "Fork: eyes each as big as the brain; night shift", author: "Tarsiiformes", branch: "tarsiers"),
+    GitCommit(lane: 0, parents: [3], message: "Bigger brain; daytime; live in troops (~45–40 Ma)", author: "Anthropoidea", tag: "monkeys"),
+    GitCommit(lane: 3, parents: [5], message: "Fork: raft across the Atlantic to South America (~35 Ma)", author: "Platyrrhini", branch: "new-world-monkeys"),
+    GitCommit(lane: 0, parents: [5], message: "Full colour vision, to tell ripe fruit from unripe", author: "Catarrhini"),
+    GitCommit(lane: 1, parents: [7], message: "Fork: keep the tail (~30–25 Ma)", author: "Cercopithecoidea", branch: "old-world-monkeys"),
+    GitCommit(lane: 0, parents: [7], message: "Remove tail (~25 Ma)", author: "Hominoidea", tag: "apes"),
+    GitCommit(lane: 2, parents: [9], message: "Fork: Proconsul and kin, across Africa (~20 Ma; abandoned)", author: "Proconsulidae", branch: "proconsul"),
+    GitCommit(lane: 3, parents: [9], message: "Fork: very long arms; swing, and sing duets (~20–17 Ma)", author: "Hylobatidae", branch: "gibbons"),
+    GitCommit(lane: 0, parents: [9], message: "Bigger body, bigger brain, slower childhood", author: "Hominidae", tag: "great-apes"),
+    GitCommit(lane: 1, parents: [12], message: "Fork: stay in Asia, stay in the trees (~16–13 Ma)", author: "Ponginae", branch: "orangutans"),
+    GitCommit(lane: 2, parents: [13], message: "Fork: Gigantopithecus, 3 m tall, eats bamboo (abandoned ~300 ka)", author: "Ponginae", branch: "gigantopithecus"),
+    GitCommit(lane: 0, parents: [12], message: "The African apes (~10 Ma)", author: "Homininae"),
+    GitCommit(lane: 3, parents: [15], message: "Fork: the largest primate alive; mostly salad (~10–8 Ma)", author: "Gorillini", branch: "gorillas"),
+    GitCommit(lane: 0, parents: [15], message: "Last ancestor shared with the chimpanzees (~7–6 Ma)", author: "unknown"),
+    GitCommit(lane: 1, parents: [17], message: "Fork: chimpanzees (bonobos fork from these, ~2 Ma)", author: "Panini", branch: "chimps-bonobos"),
+    GitCommit(lane: 0, parents: [17], message: "WIP: stand up", author: "Hominini", tag: "hominins", branch: "main"),
+  ]
+
+  /// How many commits there are by the end of each event the graph is shown at.
+  static let stages: [Int: Int] = [0: 1, 5: 7, 7: 10, 8: 11, 9: 12, 10: 15, 11: 17, 12: 20]
+
+  /// The commits added at this stage.
+  static func searchText(_ stage: Int) -> [String] {
+    let to = stages[stage] ?? commits.count, from = stages.filter { $0.key < stage }.values.max() ?? 0
+    return commits[from..<to].flatMap { [$0.message, $0.author, $0.tag ?? "", $0.branch ?? ""] }.filter { !$0.isEmpty }
+  }
+
+  var body: some View {
+    let to = Self.stages[stage] ?? Self.commits.count
+    let from = Self.stages.filter { $0.key < stage }.values.max() ?? 0
+    GitGraph(commits: Self.commits, shown: from + Int((Double(to - from) * min(1, t / 0.7)).rounded(.up)))
+  }
+}
+
+/// The Great Wall as the alert a desktop firewall puts up when it has blocked a program: a colored band
+/// with a shield, who was blocked (the Xiongnu, the steppe confederation the Qin joined their walls up
+/// against), which networks to allow them on, a link about the risks, Allow access and Cancel.
+private struct WallAlert: View {
+  let t: Double
+  private static let band = LinearGradient(colors: [Color(red: 0.05, green: 0.33, blue: 0.42), Color(red: 0.1, green: 0.5, blue: 0.45)], startPoint: .leading, endPoint: .trailing)
+
+  private func check(_ on: Bool, _ dim: Bool, _ text: String) -> some View {
+    HStack(alignment: .top, spacing: 7) {
+      ZStack {
+        Rectangle().fill(dim ? Color(white: 0.92) : .white).frame(width: 12, height: 12).overlay(Rectangle().stroke(Color(white: dim ? 0.65 : 0.25)))
+        if on { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(dim ? Color(white: 0.55) : .black) }
+      }
+      .padding(.top, 2)
+      Text(text).font(.system(size: 11)).foregroundStyle(dim ? Color(white: 0.5) : .black).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 12) {
+        Image(systemName: "shield.lefthalf.filled").font(.system(size: 30)).foregroundStyle(.white, Color(red: 0.95, green: 0.75, blue: 0.2))
+          .symbolRenderingMode(.palette)
+        Text("The Great Wall has blocked some features of this horde").font(.system(size: 15)).foregroundStyle(.white)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 14).frame(height: 62)
+      .background(Self.band)
+      VStack(alignment: .leading, spacing: 9) {
+        Text("The Great Wall has blocked some features of the Xiongnu on all northern and north-western frontiers.")
+          .font(.system(size: 11)).foregroundStyle(.black).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 14) {
+          Image(systemName: "figure.equestrian.sports").font(.system(size: 28)).foregroundStyle(Color(red: 0.75, green: 0.35, blue: 0.1))
+            .frame(width: 44, height: 44)
+          Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 5) {
+            GridRow { Text("Name:"); Text("Xiongnu") }
+            GridRow { Text("Publisher:"); Text("Modu Chanyu, steppe confederation") }
+            GridRow { Text("Path:"); Text("N:\\steppe\\ordos\\raid.exe") }
+          }
+          .font(.system(size: 11)).foregroundStyle(.black)
+        }
+        .padding(.leading, 40)
+        .opacity(smooth(t, 0.05, 0.2))
+        Text("Begun under Qin, 221 BCE, by joining older walls; rebuilt for 1,800 years. Allow the Xiongnu to communicate on these networks:")
+          .font(.system(size: 11)).foregroundStyle(.black).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+          check(true, true, "Private networks, such as border markets and marriage alliances. The wall is already configured for this network type.")
+          check(t > 0.6, false, "Public networks, such as the Silk Road and the capital (not recommended because these networks often have silk and grain)")
+        }
+        .padding(.leading, 14)
+        Text("What are the risks of allowing a horde through a wall?").font(.system(size: 11)).underline().foregroundStyle(Color(red: 0, green: 0.3, blue: 0.75))
+          .padding(.top, 2)
+        Spacer(minLength: 0)
+        Rectangle().fill(Color(white: 0.85)).frame(height: 1)
+        HStack(spacing: 8) {
+          Spacer()
+          Label("Allow access", systemImage: "shield.lefthalf.filled").font(.system(size: 11)).foregroundStyle(.black)
+            .padding(.horizontal, 12).frame(height: 22).background(Color(white: 0.9)).overlay(Rectangle().stroke(Color(red: 0, green: 0.45, blue: 0.85), lineWidth: 1.5))
+          Text("Cancel").font(.system(size: 11)).foregroundStyle(.black)
+            .padding(.horizontal, 22).frame(height: 22).background(Color(white: 0.9)).overlay(Rectangle().stroke(Color(white: 0.65)))
+        }
+      }
+      .padding(.horizontal, 14).padding(.vertical, 10)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(Color.white)
+    }
+  }
+}
+
+/// A printer's queue window, for Gutenberg's press in Mainz: the printer and its status at the top, then
+/// the jobs. The Bible (1,286 pages, about 180 copies) is printing, its progress bar creeping along;
+/// the indulgences and the schoolbook are done; the next job waits.
+private struct PrintQueue: View {
+  let t: Double
+
+  var body: some View {
+    let done = smooth(t, 0.05, 0.95)
+    let copy = max(1, Int((done * 180).rounded()))
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 12) {
+        Image(systemName: "printer.fill").font(.system(size: 30)).foregroundStyle(Desk.text(0.75)).frame(width: 46)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Gutenberg Press").font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.text)
+          Text(done < 1 ? "Printing copy \(copy) of about 180" : "Idle").font(.system(size: 11)).foregroundStyle(.secondary)
+          Text("Mainz · movable metal type · about 6 pages an hour").font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        Spacer()
+        ForEach(["pause.fill", "gearshape"], id: \.self) { symbol in
+          Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(Desk.text(0.7))
+            .frame(width: 28, height: 24).background(RoundedRectangle(cornerRadius: 5).fill(Desk.text(0.1)))
+        }
+      }
+      .padding(14)
+      Divider()
+      job("Biblia Latina (42 lines per page).pdf", "1,286 pages · 2 volumes · paper and vellum", done < 1 ? "Printing" : "Completed", progress: done, by: "J. Gutenberg")
+      Divider().padding(.leading, 48)
+      job("Türkenkalender for 1455.pdf", "6 leaves · a warning about the Turks, in German", "Waiting", progress: nil, by: "J. Gutenberg")
+      Divider().padding(.leading, 48)
+      job("Indulgence form (fill in name).pdf", "1 page · thousands of copies · for Pope Nicholas V", "Completed 1454", progress: nil, by: "the Church")
+      Divider().padding(.leading, 48)
+      job("Donatus, Ars minor.pdf", "28 pages · Latin grammar for schoolboys", "Completed", progress: nil, by: "J. Gutenberg")
+      Spacer(minLength: 0)
+      HStack(spacing: 14) {
+        Label("Ink: oil-based, lampblack", systemImage: "drop.fill")
+        Spacer()
+        Text("Before this: one Bible, one scribe, about three years").foregroundStyle(.secondary).lineLimit(1)
+      }
+      .font(.system(size: 10)).foregroundStyle(Desk.text(0.7))
+      .padding(.horizontal, 14).frame(height: 26)
+      .background(Desk.gray(0.16))
+    }
+    .background(Desk.gray(0.12))
+  }
+
+  private func job(_ name: String, _ detail: String, _ status: String, progress: Double?, by: String) -> some View {
+    HStack(spacing: 10) {
+      Image(systemName: "doc.richtext").font(.system(size: 18)).foregroundStyle(Desk.text(0.6)).frame(width: 24)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(name).font(.system(size: 12, weight: .medium)).foregroundStyle(Desk.text).lineLimit(1)
+        Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+        if let progress {
+          ProgressView(value: progress).tint(.blue).frame(maxWidth: 260)
+        }
+      }
+      Spacer()
+      VStack(alignment: .trailing, spacing: 3) {
+        Text(status).font(.system(size: 11)).foregroundStyle(status == "Printing" ? Color.blue : Color.secondary)
+        Text(by).font(.system(size: 10)).foregroundStyle(.secondary)
+      }
+    }
+    .padding(.horizontal, 14).padding(.vertical, 8)
+  }
+}
+
+/// A wallet app with the first money in it: the Lydian electrum coin as the card in front, and the
+/// kinds of money that came before it stacked behind (their top edges showing).
+private struct WalletApp: View {
+  let t: Double
+
+  private func card(_ title: String, _ detail: String, _ colors: [Color], dark: Bool, symbol: String) -> some View {
+    HStack(alignment: .top) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.system(size: 13, weight: .semibold))
+        Text(detail).font(.system(size: 10)).opacity(0.8)
+      }
+      Spacer()
+      Image(systemName: symbol).font(.system(size: 15))
+    }
+    .foregroundStyle(dark ? Color.black.opacity(0.8) : .white)
+    .padding(.horizontal, 14).padding(.top, 10)
+    .frame(maxWidth: .infinity, minHeight: 150, alignment: .top)
+    .background(RoundedRectangle(cornerRadius: 12).fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)))
+    .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.25)))
+    .shadow(color: .black.opacity(0.35), radius: 4, y: -1)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Wallet").font(.system(size: 24, weight: .bold)).foregroundStyle(.white)
+        Spacer()
+        Image(systemName: "plus.circle.fill").font(.system(size: 22)).foregroundStyle(.white.opacity(0.85))
+      }
+      // The coin in front.
+      ZStack(alignment: .bottomLeading) {
+        card("Lydian stater", "Electrum (gold and silver) · Sardis", [Color(red: 0.95, green: 0.82, blue: 0.45), Color(red: 0.72, green: 0.55, blue: 0.2)], dark: true, symbol: "wave.3.right")
+        HStack(alignment: .bottom) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("KING ALYATTES").font(.system(size: 9, weight: .semibold)).opacity(0.7)
+            Text("•••• ~600 BCE").font(.system(size: 14, weight: .medium).monospacedDigit())
+            Text("⅓ stater = 4.7 g, stamped with a lion").font(.system(size: 10)).opacity(0.8)
+          }
+          Spacer()
+          PhotoImage(key: "lydian").frame(width: 58, height: 58).clipShape(Circle()).overlay(Circle().stroke(.black.opacity(0.3)))
+        }
+        .foregroundStyle(Color.black.opacity(0.8))
+        .padding(14)
+      }
+      .scaleEffect(0.96 + 0.04 * smooth(t, 0, 0.2), anchor: .top)
+      Text(t > 0.5 ? "Paid: 1 stater · about a month's pay" : "Hold near a merchant in Sardis to pay")
+        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity)
+      // What money was before: only their top edges show.
+      ZStack(alignment: .top) {
+        card("Silver by weight: the shekel", "Mesopotamia · from ~2500 BCE", [Color(white: 0.8), Color(white: 0.5)], dark: true, symbol: "scalemass.fill")
+        card("Cowrie shells", "China, India, Africa · from ~1200 BCE", [Color(red: 0.93, green: 0.88, blue: 0.78), Color(red: 0.75, green: 0.65, blue: 0.5)], dark: true, symbol: "seal.fill")
+          .offset(y: 44)
+        card("Spade and knife money", "Bronze · Zhou China · ~650 BCE", [Color(red: 0.25, green: 0.45, blue: 0.4), Color(red: 0.12, green: 0.25, blue: 0.22)], dark: false, symbol: "hammer.fill")
+          .offset(y: 88)
+      }
+      .frame(height: 150, alignment: .top)
+      .clipped()
+      Text("Coming soon: Athens's silver owl (~510 BCE) · paper money, China (~1000 CE)")
+        .font(.system(size: 9)).foregroundStyle(.white.opacity(0.45)).frame(maxWidth: .infinity)
+      Spacer(minLength: 0)
+    }
+    .padding(16)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .background(Color.black)
+  }
+}
+
+/// A farming game of the casual, click-to-harvest kind: a slanted grid of plots on bright grass, a row
+/// each of the Fertile Crescent's first crops growing from sprout to harvest, counters across the top,
+/// a strip of seeds along the bottom, and a bubble when the wheat is ready. At stage 1 a pen appears
+/// with the first herd animals.
+private struct FarmGame: View {
+  let stage: Int
+  let t: Double
+
+  private static let crops: [(name: String, grown: String)] = [("Wheat", "🌾"), ("Barley", "🌾"), ("Lentils", "🫘"), ("Peas", "🫛")]
+  private static let animals: [(name: String, icon: String)] = [("Sheep", "🐑"), ("Goat", "🐐"), ("Cattle", "🐄"), ("Pig", "🐖")]
+
+  /// How far along a plot is (0 bare soil … 3 ready), at stage 0; all ready once the animals come.
+  private func growth(_ i: Int, _ j: Int) -> Int {
+    if stage > 0 { return 3 }
+    let start = 0.05 + 0.1 * Double(j) + 0.03 * Double(i)
+    return max(0, min(3, Int((t - start) / 0.14) + (t > start ? 1 : 0) - 1))
+  }
+
+  var body: some View {
+    let ready = stage > 0 || growth(3, 0) == 3
+    ZStack {
+      field
+      // Counters.
+      VStack {
+        HStack(spacing: 8) {
+          pill("🪙", "not invented yet")
+          pill("⭐", stage > 0 ? "Level 3 · Herder" : ready ? "Level 2 · Farmer" : "Level 1 · Forager")
+          Spacer()
+          pill("👥", "5,000,000")
+          pill("📅", stage > 0 ? "~8500 BCE" : "~9500 BCE")
+        }
+        Spacer()
+        // Seeds, and at stage 1 the animals too.
+        HStack(spacing: 6) {
+          ForEach(Array(Self.crops.enumerated()), id: \.offset) { _, crop in tool(crop.grown, crop.name) }
+          if stage > 0 { ForEach(Array(Self.animals.enumerated()), id: \.offset) { _, a in tool(a.icon, a.name).opacity(smooth(t, 0.1, 0.3)) } }
+          Spacer()
+          Text("Known issue: you can't stop playing").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).fixedSize()
+            .padding(.trailing, 24)
+        }
+      }
+      .padding(10)
+      // The bubble.
+      if ready {
+        VStack(spacing: 5) {
+          Text(stage > 0 ? "New neighbors moved in!" : "Your wheat is ready!").font(.system(size: 12, weight: .heavy)).foregroundStyle(Color(red: 0.35, green: 0.2, blue: 0.05))
+          Text(stage > 0 ? "Sheep, goats, cattle and pigs" : "Harvest, and stay for next year?").font(.system(size: 10)).foregroundStyle(Color(red: 0.35, green: 0.2, blue: 0.05))
+          Text(stage > 0 ? "Feed" : "Harvest").font(.system(size: 11, weight: .heavy)).foregroundStyle(.white)
+            .padding(.horizontal, 16).padding(.vertical, 4)
+            .background(Capsule().fill(Color(red: 0.3, green: 0.7, blue: 0.15)).overlay(Capsule().stroke(.white, lineWidth: 1.5)))
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(red: 1, green: 0.95, blue: 0.75)).overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.6, green: 0.4, blue: 0.1), lineWidth: 2)))
+        .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
+        .position(x: 470, y: 120)
+        .scaleEffect(0.9 + 0.1 * smooth(t, stage > 0 ? 0.3 : 0.55, stage > 0 ? 0.4 : 0.65))
+      }
+    }
+  }
+
+  private func pill(_ icon: String, _ text: String) -> some View {
+    HStack(spacing: 4) {
+      Text(icon).font(.system(size: 12))
+      Text(text).font(.system(size: 10, weight: .heavy)).foregroundStyle(.white)
+    }
+    .padding(.horizontal, 8).padding(.vertical, 4)
+    .background(Capsule().fill(Color(red: 0.2, green: 0.4, blue: 0.75)).overlay(Capsule().stroke(.white.opacity(0.8), lineWidth: 1.5)))
+  }
+
+  private func tool(_ icon: String, _ name: String) -> some View {
+    VStack(spacing: 1) {
+      Text(icon).font(.system(size: 18))
+      Text(name).font(.system(size: 8, weight: .heavy)).foregroundStyle(Color(red: 0.35, green: 0.2, blue: 0.05))
+    }
+    .frame(width: 46, height: 40)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 1, green: 0.93, blue: 0.7)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(red: 0.6, green: 0.4, blue: 0.1), lineWidth: 1.5)))
+  }
+
+  private var field: some View {
+    Canvas { ctx, size in
+      // Grass, in two greens.
+      ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(Gradient(colors: [Color(red: 0.55, green: 0.82, blue: 0.3), Color(red: 0.4, green: 0.7, blue: 0.22)]),
+                                                                                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+      for k in 0..<40 {
+        let x = CGFloat((k * 97) % 600) / 600 * size.width, y = CGFloat((k * 53) % 430) / 430 * size.height
+        ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 14, height: 5)), with: .color(Color(red: 0.35, green: 0.65, blue: 0.2).opacity(0.5)))
+      }
+      // The plots: a slanted 4 × 4 grid, a crop to a row, back to front.
+      let hw: CGFloat = 46, hh: CGFloat = 23
+      let origin = CGPoint(x: size.width * (stage > 0 ? 0.36 : 0.44), y: size.height * 0.22)
+      func center(_ i: Int, _ j: Int) -> CGPoint { CGPoint(x: origin.x + CGFloat(i - j) * hw, y: origin.y + CGFloat(i + j) * hh) }
+      func diamond(_ c: CGPoint, _ inset: CGFloat = 3) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: c.x, y: c.y - hh + inset)); p.addLine(to: CGPoint(x: c.x + hw - inset * 2, y: c.y))
+        p.addLine(to: CGPoint(x: c.x, y: c.y + hh - inset)); p.addLine(to: CGPoint(x: c.x - hw + inset * 2, y: c.y))
+        p.closeSubpath()
+        return p
+      }
+      for j in 0..<4 {
+        for i in 0..<4 {
+          let c = center(i, j)
+          let g = growth(i, j)
+          ctx.fill(diamond(c), with: .color(Color(red: 0.5, green: 0.33, blue: 0.16)))
+          ctx.stroke(diamond(c), with: .color(Color(red: 0.36, green: 0.22, blue: 0.1)), lineWidth: 1.5)
+          // Furrows.
+          for f in [-0.4, 0.0, 0.4] {
+            var line = Path()
+            line.move(to: CGPoint(x: c.x - hw * 0.5 + CGFloat(f) * hw * 0.6, y: c.y - hh * 0.5 * (1 - CGFloat(f))))
+            line.addLine(to: CGPoint(x: c.x + hw * 0.5 + CGFloat(f) * hw * 0.6, y: c.y + hh * 0.5 * (1 + CGFloat(f))))
+            ctx.stroke(line, with: .color(Color(red: 0.36, green: 0.22, blue: 0.1).opacity(0.5)), lineWidth: 1)
+          }
+          guard g > 0 else { continue }
+          let icon = g == 1 ? "🌱" : g == 2 ? "🌿" : Self.crops[j].grown
+          for (dx, dy) in [(-14.0, 0.0), (10.0, -5.0), (0.0, 7.0)] {
+            ctx.draw(Text(icon).font(.system(size: g == 3 ? 19 : 15)), at: CGPoint(x: c.x + dx, y: c.y + dy - 8))
+          }
+        }
+        // The row's name, at its near end.
+        let end = center(0, j)
+        ctx.draw(Text(Self.crops[j].name).font(.system(size: 9, weight: .heavy)).foregroundColor(.white), at: CGPoint(x: end.x - hw * 0.62, y: end.y - hh * 0.62), anchor: .trailing)
+      }
+      // The farmer.
+      ctx.draw(Text("🧑‍🌾").font(.system(size: 30)), at: CGPoint(x: origin.x + 4.6 * hw, y: origin.y + 1.2 * hh))
+      // The pen, once there are animals.
+      if stage > 0 {
+        let pen = CGRect(x: size.width * 0.66, y: size.height * 0.5, width: 170, height: 110)
+        ctx.fill(Path(roundedRect: pen, cornerRadius: 10), with: .color(Color(red: 0.62, green: 0.85, blue: 0.4).opacity(smooth(t, 0, 0.2))))
+        var fence = Path(roundedRect: pen, cornerRadius: 10)
+        for k in 1..<8 { fence.move(to: CGPoint(x: pen.minX + CGFloat(k) * pen.width / 8, y: pen.minY - 5)); fence.addLine(to: CGPoint(x: pen.minX + CGFloat(k) * pen.width / 8, y: pen.minY + 6)) }
+        ctx.stroke(fence, with: .color(Color(red: 0.5, green: 0.33, blue: 0.16).opacity(smooth(t, 0, 0.2))), lineWidth: 3)
+        for (k, a) in Self.animals.enumerated() {
+          let shown = smooth(t, 0.12 + 0.12 * Double(k), 0.22 + 0.12 * Double(k))
+          guard shown > 0 else { continue }
+          let at = CGPoint(x: pen.minX + 36 + CGFloat(k % 2) * 84 + CGFloat(sin(t * 20 + Double(k))) * 4, y: pen.minY + 32 + CGFloat(k / 2) * 46)
+          var icon = ctx
+          icon.opacity = shown
+          icon.draw(Text(a.icon).font(.system(size: 30)), at: at)
+        }
+      }
+    }
+  }
+}
+
+/// A terminal in which the giant animals of the Ice Age are deleted: `rm -rfv --no-preserve-animals
+/// /dev/*`, a line per animal as it goes (where, and roughly when), the wolf refusing because it's in
+/// use as a dog, then the tally by continent. The lines come as the event goes on.
+private struct MegafaunaTerminal: View {
+  let t: Double
+
+  private enum Kind { case prompt, removed, error, output, comment }
+  private static let lines: [(Kind, String, String)] = [
+    (.prompt, "rm -rfv --no-preserve-animals /dev/*", ""),
+    (.removed, "/dev/diprotodon", "Australia, ~45 ka"),
+    (.removed, "/dev/giant_kangaroo", "Australia, ~45 ka"),
+    (.removed, "/dev/cave_bear", "Europe, ~24 ka"),
+    (.removed, "/dev/woolly_rhino", "Eurasia, ~14 ka"),
+    (.removed, "/dev/dire_wolf", "Americas, ~13 ka"),
+    (.removed, "/dev/mastodon", "North America, ~11 ka"),
+    (.removed, "/dev/ground_sloth", "Americas, ~11 ka"),
+    (.removed, "/dev/sabretooth", "Americas, ~10 ka"),
+    (.removed, "/dev/glyptodon", "South America, ~10 ka"),
+    (.removed, "/dev/mammoth", "~10 ka; Wrangel Island until ~4 ka"),
+    (.removed, "/dev/irish_elk", "Eurasia, ~7.7 ka"),
+    (.error, "rm: /dev/wolf: Resource busy (in use by 'dog', pid 1)", ""),
+    (.error, "rm: /dev/horse: removed from /americas only", ""),
+    (.prompt, "du --genera-lost /megafauna", ""),
+    (.output, "Australia 88%   S America 83%   N America 72%   Eurasia 36%   Africa 18%", ""),
+    (.prompt, "git blame", ""),
+    (.comment, "# disputed: the climate, sapiens, or both", ""),
+    (.prompt, "", ""),
+  ]
+
+  var body: some View {
+    let shown = max(1, Int((Double(Self.lines.count) * min(1, t / 0.85)).rounded(.up)))
+    VStack(alignment: .leading, spacing: 2.5) {
+      ForEach(Array(Self.lines.prefix(shown).enumerated()), id: \.offset) { k, line in
+        row(line.0, line.1, line.2, last: k == shown - 1)
+      }
+      Spacer(minLength: 0)
+    }
+    .font(.system(size: 11.5, design: .monospaced))
+    .padding(12)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color(red: 0.07, green: 0.08, blue: 0.1))
+  }
+
+  @ViewBuilder
+  private func row(_ kind: Kind, _ text: String, _ note: String, last: Bool) -> some View {
+    switch kind {
+    case .prompt:
+      (Text("sapiens@earth").foregroundColor(Color(red: 0.45, green: 0.85, blue: 0.45)) + Text(" ~ % ").foregroundColor(Color(white: 0.6))
+        + Text(text).foregroundColor(.white) + Text(last ? "█" : "").foregroundColor(Color(white: 0.8)))
+        .padding(.top, text.isEmpty || text.hasPrefix("rm") ? 0 : 6)
+    case .removed:
+      HStack(spacing: 0) {
+        (Text("removed ").foregroundColor(Color(red: 0.95, green: 0.4, blue: 0.35)) + Text("'\(text)'").foregroundColor(Color(white: 0.85)))
+          .frame(width: 250, alignment: .leading)
+        Text("# " + note).foregroundColor(Color(white: 0.45))
+      }
+    case .error:
+      Text(text).foregroundColor(Color(red: 0.95, green: 0.8, blue: 0.35))
+    case .output:
+      Text(text).foregroundColor(Color(white: 0.85))
+    case .comment:
+      Text(text).foregroundColor(Color(white: 0.5))
+    }
+  }
+}
+
 private struct FindMyApp: View {
   let name, place, seen: String
   let t: Double
@@ -2139,7 +3163,10 @@ private struct NewsApp: View {
 }
 
 private struct CalculatorApp: View {
-  let keys, result, note: String
+  let keys, result: String
+  /// The keys start square and round into circles once = is pressed (the Babylonian one: its sixties
+  /// are why a circle has 360 degrees).
+  var rounds = false
   let t: Double
   var body: some View {
     let typed = String(Array(keys).prefix(Int(Double(keys.count) * smooth(t, 0.05, 0.5) + 0.5)))
@@ -2147,7 +3174,6 @@ private struct CalculatorApp: View {
     VStack(spacing: 8) {
       Text(done ? result : (typed.isEmpty ? "0" : typed)).font(.system(size: 44, weight: .light)).monospacedDigit().foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .trailing).lineLimit(1).minimumScaleFactor(0.4)
-      Text(done ? note : " ").font(.system(size: 11)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .trailing)
       let rows = [["AC", "±", "%", "÷"], ["7", "8", "9", "×"], ["4", "5", "6", "−"], ["1", "2", "3", "+"], ["0", ".", "⌫", "="]]
       ForEach(0..<rows.count, id: \.self) { r in
         HStack(spacing: 8) {
@@ -2155,7 +3181,7 @@ private struct CalculatorApp: View {
             let pressed = (k == "=" && t > 0.55 && t < 0.62) || (typed.last.map(String.init) == k && !done)
             Text(k).font(.system(size: 18, weight: .medium)).foregroundStyle(.white)
               .frame(width: 48, height: 40)
-              .background(Circle().fill(["÷", "×", "−", "+", "="].contains(k) ? Color.orange.opacity(pressed ? 0.6 : 1) : Color(white: pressed ? 0.55 : 0.3)))
+              .background(RoundedRectangle(cornerRadius: rounds ? 3 + 17 * smooth(t, 0.62, 0.92) : 20, style: .continuous).frame(width: 40, height: 40).foregroundStyle(["÷", "×", "−", "+", "="].contains(k) ? Color.orange.opacity(pressed ? 0.6 : 1) : Color(white: pressed ? 0.55 : 0.3)))
           }
         }
       }
@@ -2428,6 +3454,9 @@ private struct CodeApp: View {
 
   var body: some View {
     let typed = String(code.prefix(Int(Double(code.count) * smooth(t, 0.03, 0.85))))
+    // The folder the file is in (its path's first part), and the file beside it.
+    let folder: (name: String, other: String) = file.hasPrefix("luca/") ? ("luca", "CHANGELOG (empty)")
+      : file.hasPrefix("diamond-sutra/") ? ("diamond-sutra", "sutra.txt") : ("babylon", "ur-nammu.law")
     let all = typed.components(separatedBy: "\n")
     // Scrolled to keep the line being typed in view.
     let first = max(0, all.count - 26)
@@ -2435,10 +3464,10 @@ private struct CodeApp: View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 6) {
         Text("EXPLORER").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(white: 0.55))
-        Label("babylon", systemImage: "chevron.down").font(.system(size: 11)).foregroundStyle(Color(white: 0.75))
-        Label(file, systemImage: "doc.text").font(.system(size: 11)).foregroundStyle(.white)
+        Label(folder.name, systemImage: "chevron.down").font(.system(size: 11)).foregroundStyle(Color(white: 0.75))
+        Label(file.components(separatedBy: "/").last ?? file, systemImage: "doc.text").font(.system(size: 11)).foregroundStyle(.white)
           .padding(.vertical, 3).padding(.horizontal, 4).background(RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.1)))
-        Label("ur-nammu.law", systemImage: "doc.text").font(.system(size: 11)).foregroundStyle(Color(white: 0.6))
+        Label(folder.other, systemImage: "doc.text").font(.system(size: 11)).foregroundStyle(Color(white: 0.6))
         Spacer()
       }
       .padding(10)
@@ -2488,7 +3517,7 @@ private struct CodeApp: View {
 }
 
 /// Math with _{…} subscripts and ^{…} superscripts, typeset in a serif italic.
-private func math(_ s: String, size: CGFloat) -> Text {
+func math(_ s: String, size: CGFloat) -> Text {
   var out = Text("")
   var rest = Substring(s)
   while let i = rest.firstIndex(where: { $0 == "_" || $0 == "^" }) {
@@ -2627,6 +3656,7 @@ private struct MailApp: View {
     switch from {
     case "James Clerk Maxwell": return ("1867", [("William Thomson", "I shall call him a demon"), ("P. G. Tait", "Re: Re: quaternions")])
     case "Fernando Corbató": return ("1963", [("Operations", "The 7094 is down for maintenance at 2 am"), ("ARPA", "Re: Project MAC funding")])
+    case "Imperator Caesar Augustus": return ("27 BCE", [("The Senate", "Re: Re: titles (how about “Augustus”?)"), ("Livia", "Dinner. And do stop saying “restored”")])
     default: return ("1956", [("Caltech", "Lab budget"), ("Ethyl Corp.", "Re: your lead claims")])
     }
   }

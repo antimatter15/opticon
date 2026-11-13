@@ -346,5 +346,29 @@
   "author": "Generated with OpenAI gpt-image-2 for Opticon",
   "license": "Generated",
   "url": "https://openai.com"
+ },
+ "cave-lions": {
+  "title": "File:Lions painting, Chauvet Cave (museum replica).jpg",
+  "author": "HTO",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Lions_painting,_Chauvet_Cave_(museum_replica).jpg"
+ },
+ "cave-rhino": {
+  "title": "File:Rhinocéros grotte Chauvet.jpg",
+  "author": "Inocybe at French Wikipedia",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Rhinoc%C3%A9ros_grotte_Chauvet.jpg"
+ },
+ "cave-owl": {
+  "title": "File:Owl engraving, Chauvet Cave (museum replica).jpg",
+  "author": "HTO",
+  "license": "Public domain",
+  "url": "https://commons.wikimedia.org/wiki/File:Owl_engraving,_Chauvet_Cave_(museum_replica).jpg"
+ },
+ "cave-hand": {
+  "title": "File:06 MainNégativeFineEtPetite.jpg",
+  "author": "Claude Valette",
+  "license": "CC BY-SA 4.0",
+  "url": "https://commons.wikimedia.org/wiki/File:06_MainN%C3%A9gativeFineEtPetite.jpg"
  }
 }

@@ -18,7 +18,9 @@ extension CosmicPrologue {
       for e in c.events { positions.append(at + e.weight * unit * 0.5); at += e.weight * unit }
       for k in c.events.indices.reversed() {
         var texts = ["\(c.events[k].when): \(c.events[k].text)"]
-        if let a = Artifacts.table[i]?[k] { texts += strings(in: a) }
+        if let a = Artifacts.table[i]?[k] { texts += strings(in: a) + a.searchText }
+        if let d = EarlyDialog.table[i]?[k] { texts += d.searchText }
+        if i == 0 { texts += BIOSBoot.searchText }
         if let n = Artifacts.notifications[i]?[k] { texts.append("\(n.0): \(n.2)") }
         if i == 14 {
           texts += XtinctionApp.posts.filter { $0.stage == k }.map { "\($0.name) \($0.handle): \($0.text)" }

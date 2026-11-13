@@ -137,7 +137,7 @@ enum CosmicPrologue {
         We learned to fly, to make fertilizer out of air and to cure infections with mold, and found that the universe is expanding. Two world wars and a pandemic killed on a scale never seen before; then we split the atom, dated the Earth and put a satellite in orbit. Schrödinger asked how life keeps its order, and Shannon measured information in bits.
         """),
       c(24, computerAge, Color(red: 0.7, green: 0.5, blue: 1), .events([Color(red: 0.08, green: 0.04, blue: 0.16), Color(red: 0.25, green: 0.15, blue: 0.4)]), symbol: "cpu", charts: true, """
-        Transistors shrank onto chips of silicon, doubling and doubling again. Computers learned to be shared, with daemons (named for Maxwell's demon) working in the background. Crops fed billions more, we walked on the Moon and heard the echo of the Big Bang, eradicated smallpox, wired up the planet and, finally, built the web.
+        Transistors shrank onto chips of silicon, doubling and doubling again. Computers learned to be shared, with daemons (named for Maxwell's demon) working in the background. Crops fed billions more, we walked on the Moon, eradicated smallpox, wired up the planet and, finally, built the web.
         """),
       Chapter(title: "Not recorded", color: .clear, scene: .gap, fixedLength: 3),
       Chapter(title: "Opticon is set up", color: .accentColor, scene: .today, fixedLength: 5),
@@ -262,6 +262,18 @@ enum CosmicPrologue {
   }
 
   static let computerAge = "The computer age"
+  /// The chapter the Earth forms in: before it, the desktop has no apps yet, only dialogs.
+  static let firstEarthChapter = 10
+  /// The Sun as the battery, at prologue position `p`: the share of its roughly 10-billion-year
+  /// hydrogen-burning life still ahead (it lit about 4.6 billion years ago: 54% today), and how long
+  /// that is. nil before the Sun.
+  static func sunBattery(at p: Double) -> (percent: Int, left: String)? {
+    let born = 4.6e9, life = 10e9
+    let ago = yearsAgo(at: p)
+    guard ago <= born else { return nil }
+    let remaining = life - (born - ago)
+    return (Int((remaining / life * 100).rounded()), String(format: "%.1f billion years until empty", remaining / 1e9))
+  }
   /// "2,300", "1.2 million", "134 billion".
   static func count(_ x: Double) -> String {
     func short(_ v: Double, _ unit: String) -> String { (v >= 100 ? String(format: "%.0f", v) : String(format: "%.1f", v).replacingOccurrences(of: ".0", with: "")) + " " + unit }
@@ -427,7 +439,7 @@ enum CosmicPrologue {
     if has(["fungi"]) { return "allergens" }
     if has(["oxygen", "ozone", "atmosphere", "greenhouse"]) { return "wind" }
     if has(["ocean", "water"]) { return "drop.fill" }
-    if has(["continent", "pangaea", "rodinia", "columbia", "tectonics", "isthmus", "himalaya", "rocks", "crust", "mineral", "zircon", "core"]) { return "mountain.2.fill" }
+    if has(["continent", "pangaea", "rodinia", "columbia", "tectonics", "isthmus", "himalaya", "rocks", "crust", "mineral", "core"]) { return "mountain.2.fill" }
     if has(["warming", "interglacial", "holocene", "climate"]) { return "thermometer.sun.fill" }
     if has(["cell", "bacteri", "archae", "luca", "life", "eukaryote", "mitochond", "stromatolite", "fossils", "sex", "skeletons", "biota", "animals", "sponges", "nitrogen"]) { return "circle.hexagongrid.fill" }
     return fallback
@@ -489,6 +501,8 @@ private enum WinContent {
   case weather11(Int, Double)
   case map(Int, Int, Double)
   case gadget(Int, Int, Double)
+  /// A dialog of the early universe, and how far through its event.
+  case dialog(EarlyDialog, Double)
 }
 
 enum ChartKind { case population, mammals, elements, climate, compute }
@@ -530,6 +544,8 @@ private struct SceneFrame {
   var today = 0.0
   var windows: [Win] = []
   var bang: Double?
+  /// The start-up screen before the Big Bang (how far through that chapter).
+  var bios: Double?
   var fog = 0.0
   var photons: Double?
   var bubbles: [(CGPoint, CGFloat)] = []
@@ -587,6 +603,8 @@ private struct Stage {
   static let trackerHeight: CGFloat = 92
   /// The compute tracker (the computer age): a strip just above the world population.
   var compute: CGRect { CGRect(x: column, y: population.minY - 10 - Self.trackerHeight, width: Self.notesWidth, height: Self.trackerHeight) }
+  /// Where a dialog comes up: the middle of the scene, a little above center (as dialogs sit on a Mac).
+  var popup: CGPoint { CGPoint(x: area.midX, y: area.minY + area.height * 0.44) }
   func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: area.minX + x * area.width, y: area.minY + y * area.height) }
   var center: CGPoint { p(0.5, 0.5) }
 }
@@ -597,6 +615,15 @@ private enum Scenes {
   static func frame(_ i: Int, _ u: Double, _ p: Double, _ s: Stage) -> SceneFrame {
     let chapter = CosmicPrologue.chapters[i]
     var f = scene(i, u, p, s)
+    // Before there's an Earth, where the story is told by dialogs: what would slide in as a notification
+    // comes up as one of those instead, in the middle of the scene. (Later chapters keep their
+    // notifications.)
+    if i < CosmicPrologue.firstEarthChapter, let n = f.note {
+      let d = EarlyDialog(note: n.title, symbol: n.symbol, tint: NoteBanner.colors(n.title)[0], text: n.body)
+      f.windows.append(Win(id: "note-\(n.title)", title: d.app, center: s.popup, size: d.size, content: .dialog(d, 1),
+                           opacity: n.shown, scale: 0.94 + 0.06 * n.shown, topmost: true))
+      f.note = nil
+    }
     // Not during the Big Bang itself (just the dot in the dark), nor on the welcome card.
     guard i > 0, !chapter.events.isEmpty else { return f }
     let (k, lu) = CosmicPrologue.event(in: i, at: p)
@@ -613,6 +640,13 @@ private enum Scenes {
     r.size.height = h
     f.windows.append(Win(id: "notes", title: "Notes", center: CGPoint(x: r.midX, y: r.midY), size: r.size,
                          content: .notes(i, k, lu), paper: true))
+    // The early universe's dialogs: at the bottom of the scene, over whatever is going on in it.
+    if let d = EarlyDialog.table[i]?[k] {
+      let open = smooth(lu, d.at, d.at + 0.08) * (1 - smooth(lu, 0.9, 0.98))
+      let size = d.size
+      f.windows.append(Win(id: "dialog-\(i)-\(k)", title: d.app, center: s.popup,
+                           size: size, content: .dialog(d, lu), opacity: open, scale: 0.94 + 0.06 * open, topmost: true))
+    }
     let m = s.monitor
     f.windows.append(Win(id: "monitor", title: "Negentropy Monitor", center: CGPoint(x: m.midX, y: m.midY), size: m.size,
                          content: .monitor(p), topmost: true))
@@ -677,10 +711,6 @@ private enum Scenes {
                            // (Inflation: everything swells, and is gone before it's too big to read.)
                            opacity: split * (1 - smooth(inflate, 0.45, 0.85)), scale: 1 + 2.4 * inflate * inflate))
     }
-    if u >= forcesEnd && u < inflationEnd {
-      f.note = Note(title: "Space", body: "Expanded by a factor of 10²⁶ in 10⁻³² seconds.", symbol: "arrow.up.left.and.arrow.down.right",
-                    shown: smooth(u, forcesEnd + 0.03, forcesEnd + 0.07) * (1 - smooth(u, inflationEnd - 0.04, inflationEnd)))
-    }
     // Matter and antimatter pairs meet and vanish in flashes; one in a billion is left over.
     if u >= inflationEnd {
       let lu = (u - inflationEnd) / (antimatterEnd - inflationEnd)
@@ -696,9 +726,6 @@ private enum Scenes {
                                content: .particle("q̄", .purple), opacity: 1 - gone))
         }
         if meet > 0.85 && meet < 1 && k != 4 { f.rings.append((c, CGFloat(20 + 160 * (meet - 0.85) / 0.15), 1 - (meet - 0.85) / 0.15)) }
-      }
-      if lu > 0.75 {
-        f.note = Note(title: "Matter", body: "1 of every billion particles survived. That's everything.", symbol: "checkmark.circle.fill", shown: smooth(lu, 0.75, 0.85))
       }
     }
     return f
@@ -750,11 +777,30 @@ private enum Scenes {
     21: "wall-middle", 22: "wall-industrial", 23: "wall-city", 24: "wall-wafer",
   ]
 
-  static func hasClimate(_ i: Int) -> Bool { i >= 13 && i <= CosmicPrologue.lastHistoryChapter }
+  /// (The Climate panel, CO₂ and temperature under the globe, isn't shown any more: that space is the
+  /// apps' now.)
+  static func hasClimate(_ i: Int) -> Bool { false }
 
   /// Chapters that share one desktop: their windows carry on from one to the next and close
   /// together at the end. (The Earth and Moon runs straight into Microbial Earth.)
   static func section(_ i: Int) -> [Int] { i == 10 || i == 11 ? [10, 11] : [i] }
+
+  /// The chapter whose TeX window (Boltzmann's) stays open into the next one.
+  static let carriedFrom = 22
+  /// Where that window was in its own chapter (laying that chapter out first, if it hasn't been).
+  static func carriedPlace(_ s: Stage) -> CGRect? {
+    let key = "\([carriedFrom])-\(Int(s.size.width))x\(Int(s.size.height))"
+    placeLock.lock()
+    var place = placeCache[key]?["latex"]
+    let known = placeCache[key] != nil
+    placeLock.unlock()
+    if !known {
+      var scratch = SceneFrame()
+      addArtifact(&scratch, carriedFrom, CosmicPrologue.chapters[carriedFrom].events.count - 1, 0.5, s)
+      placeLock.lock(); place = placeCache[key]?["latex"]; placeLock.unlock()
+    }
+    return place
+  }
 
   private static var placeCache: [String: [String: CGRect]] = [:]
   private static let placeLock = NSLock()
@@ -783,6 +829,8 @@ private enum Scenes {
     defer {
       if closing > 0 {
         for n in start..<f.windows.count {
+          // (Boltzmann's document stays open into the next chapter, where it becomes Shannon's.)
+          if i == Self.carriedFrom, f.windows[n].id == "app-latex" { continue }
           f.windows[n].opacity *= 1 - closing
           f.windows[n].scale *= 1 - 0.12 * closing
         }
@@ -791,6 +839,9 @@ private enum Scenes {
     typealias Use = (chapter: Int, event: Int, artifact: Artifact)
     // Every use of an app in the section, in order, and which have happened by now.
     let uses: [Use] = chapters.flatMap { c in (Artifacts.table[c] ?? [:]).keys.sorted().map { (c, $0, Artifacts.table[c]![$0]!) } }
+      .filter { $0.artifact.app != Artifact.carriedApp }
+    // The document carried over from the chapter before: where it was there.
+    let carried = i == Self.carriedFrom + 1 ? Self.carriedPlace(s) : nil
     func happened(_ u: Use) -> Bool { u.chapter < i || (u.chapter == i && u.event <= k) }
     let early = chapters == [10, 11]
     let modal: Set<String> = ["trash"]  // dramatic one-offs: centered over everything, then gone
@@ -834,6 +885,7 @@ private enum Scenes {
     let room = s.area
     let places = Self.places(section: chapters, stage: s) {
       var fixed: [CGRect] = [s.map]
+      if let carried { fixed.append(carried) }
       let climate = chapters.contains(where: Scenes.hasClimate)
       if climate { fixed.append(s.climate) }
       if chapters.contains(where: { Diorama.gadget($0) != nil }) { fixed.append(climate ? s.lowerGadget : s.gadget) }
@@ -904,6 +956,19 @@ private enum Scenes {
       if current { onTop.append(win); f.front.insert(id) } else { f.windows.append(win) }
       // The cursor rests near the window's lower-right corner, clear of what it shows.
       if current { cursorTo = CGPoint(x: center.x + size.width * scale * 0.42, y: center.y + size.height * scale * 0.4) }
+      // In the settings pane for the centre of the universe, it goes over to "Sun" and clicks it (which
+      // is when the setting changes).
+      if current, case .artifact(.heliocentric, _, _) = content, let rest = cursorTo {
+        let radio = CGPoint(x: center.x + size.width * scale * HeliocentricSettings.sunRadio.x, y: center.y + size.height * scale * HeliocentricSettings.sunRadio.y)
+        cursorTo = mix(rest, radio, smooth(lu, 0.3, 0.46))
+        let click = (lu - HeliocentricSettings.clickAt) / 0.08
+        if click > 0, click < 1 { f.rings.append((radio, CGFloat(5 + 20 * click), 1 - click)) }
+      }
+      // On the dating card, it takes hold of the card and swipes it to the right, then lets go.
+      if current, case .artifact(.datingCard, _, _) = content, let rest = cursorTo {
+        let hold = CGPoint(x: center.x + min(size.width * 0.44, 460 * DatingCard.swipe(lu) * 0.6) * scale, y: center.y - size.height * scale * 0.05)
+        cursorTo = mix(rest, hold, smooth(lu, 0.22, 0.36) * (1 - smooth(lu, 0.6, 0.7)))
+      }
     }
     var onTop: [Win] = []
     for app in before.filter({ !after.contains($0) }) + after {
@@ -948,6 +1013,18 @@ private enum Scenes {
         put("maps-\(slot)", latest.artifact.title, size, .artifact(latest.artifact, current ? lu : 1, current ? previous?.artifact : nil),
             in: r, opacity: opening ? glide : 1, current: current)
         if let p = previousUse, mine.contains(where: { $0.chapter == p.chapter && $0.event == p.event }) { cursorFrom = CGPoint(x: r.midX, y: r.midY) }
+      }
+    }
+    // Boltzmann's document, left open from the chapter before: as he left it, until the event that
+    // turns it into Shannon's (the window's title changes when the file's name has).
+    if let carried, let turn = Artifacts.table[i]?.first(where: { $0.value.app == Artifact.carriedApp })?.key,
+       let old = Artifacts.table[Self.carriedFrom]?.values.first(where: { if case .latex(EntropyDoc.boltzmann.file, _, _, _, _) = $0 { return true } else { return false } }) {
+      let new = Artifact.entropyDoc
+      if k < turn {
+        put("app-\(Artifact.carriedApp)", old.title, old.size, .artifact(old, 1, nil), in: carried, opacity: 1, current: false)
+      } else {
+        let current = k == turn
+        put("app-\(Artifact.carriedApp)", current && lu < EntropyDoc.renamed ? old.title : new.title, new.size, .artifact(new, current ? lu : 1, nil), in: carried, opacity: 1, current: current)
       }
     }
     f.windows += onTop
@@ -1023,12 +1100,16 @@ private enum Scenes {
     return f
   }
 
-  // 0. A dot appears in the dark and blows up into everything.
+  // 0. The universe starts up like a PC: its BIOS counts memory and checks its parts on a black screen.
+  // Then a dot appears in the dark and blows up into everything.
   static func bigBang(_ u: Double, _ s: Stage) -> SceneFrame {
     var f = SceneFrame()
-    f.bang = u
-    f.plasma = smooth(u, 0.82, 1)
-    f.menu = smooth(u, 0.88, 1)
+    f.bios = u
+    // (The dot waits for the last line, "Booting…".)
+    let b = max(0, (u - 0.4) / 0.6)
+    if b > 0 { f.bang = b }
+    f.plasma = smooth(b, 0.82, 1)
+    f.menu = smooth(b, 0.88, 1)
     return f
   }
 
@@ -1154,8 +1235,6 @@ private enum Scenes {
     // (Foggy, but not so thick that the windows can't be read.)
     f.fog = 0.5 * (1 - smooth(u, 0.55, 0.8))
     f.photons = u
-    let n = smooth(u, 0.8, 0.86)
-    if n > 0 { f.note = Note(title: "Universe", body: "The fog has cleared. Light can travel freely now.", symbol: "sun.max.fill", shown: n) }
     return f
   }
 
@@ -1281,8 +1360,6 @@ private enum Scenes {
     let diag = hypot(s.size.width, s.size.height)
     f.bubbleFog = 0.9 * (1 - smooth(u, 0.86, 0.96))
     f.bubbles = galaxySpots.enumerated().map { k, g in (s.p(g.0, g.1), CGFloat(smooth(u, 0.08 + 0.05 * Double(k), 0.9) * diag * 0.55)) }
-    let n = smooth(u, 0.82, 0.88)
-    if n > 0 { f.note = Note(title: "Universe", body: "Reionization complete. The fog has lifted for good.", symbol: "sparkles", shown: n) }
     return f
   }
 
@@ -1471,24 +1548,25 @@ struct CosmicScene: View {
       let stage = Stage(size: geo.size)
       let (i, u) = CosmicPrologue.locate(position)
       let clock = CosmicPrologue.clock(at: position)
+      let sun = CosmicPrologue.sunBattery(at: position)
       ZStack {
         Color.black
         if CosmicPrologue.chapters[i].isGap {
           // The last of history gives way to today's desktop.
           let last = CosmicPrologue.lastHistoryChapter
-          SceneLayer(frame: Scenes.frame(last, 1, CosmicPrologue.starts[last + 1] - 0.001, stage), stage: stage, clock: clock)
+          SceneLayer(frame: Scenes.frame(last, 1, CosmicPrologue.starts[last + 1] - 0.001, stage), stage: stage, clock: clock, sun: sun)
             .opacity(1 - smooth(u, 0.1, 0.6))
-          SceneLayer(frame: Scenes.today(stage), stage: stage, clock: clock)
+          SceneLayer(frame: Scenes.today(stage), stage: stage, clock: clock, sun: sun)
             .opacity(smooth(u, 0.4, 1))
         } else {
-          SceneLayer(frame: Scenes.frame(i, u, position, stage), stage: stage, clock: clock)
+          SceneLayer(frame: Scenes.frame(i, u, position, stage), stage: stage, clock: clock, sun: sun)
           // A quick crossfade from the end of the chapter before.
           // (Long enough to read as a scene change, not a flash.)
           // (Shorter than a chapter's first event, which mustn't be lost under the last chapter.)
           let fade = min(0.15, 1.6 / CosmicPrologue.chapters[i].length)
           // (Not from the Earth and Moon: its globe carries straight on into the next chapter.)
           if i > 0, u < fade, !CosmicPrologue.chapters[i - 1].isGap, !CosmicPrologue.chapters[i - 1].isEarth {
-            SceneLayer(frame: Scenes.frame(i - 1, 1, CosmicPrologue.starts[i] - 0.001, stage), stage: stage, clock: clock)
+            SceneLayer(frame: Scenes.frame(i - 1, 1, CosmicPrologue.starts[i] - 0.001, stage), stage: stage, clock: clock, sun: sun)
               .opacity(1 - u / fade)
           }
         }
@@ -1504,6 +1582,7 @@ private struct SceneLayer: View {
   let frame: SceneFrame
   let stage: Stage
   let clock: String
+  var sun: (percent: Int, left: String)? = nil
 
   var body: some View {
     ZStack(alignment: .topLeading) {
@@ -1558,6 +1637,7 @@ private struct SceneLayer: View {
         Circle().stroke(Color.white.opacity(0.7 * r.2), lineWidth: 6).blur(radius: 3)
           .frame(width: 2 * r.1, height: 2 * r.1).position(r.0)
       }
+      if let u = frame.bios { BIOSBoot(u: u, size: stage.size) }
       if let b = frame.bang { BigBangDot(u: b, size: stage.size) }
       if let impact = frame.impact { ImpactStreak(u: impact, stage: stage) }
       if frame.frost > 0 {
@@ -1572,7 +1652,7 @@ private struct SceneLayer: View {
         DesktopWindow(win: w).position(w.center)
       }
       if let n = frame.note { NoteBanner(note: n).position(x: stage.size.width - 28 - 180 + (1 - n.shown) * 420, y: 86) }
-      FakeMenuBar(app: frame.app, clock: clock, width: stage.size.width).opacity(frame.menu)
+      FakeMenuBar(app: frame.app, clock: clock, width: stage.size.width, sun: sun).opacity(frame.menu)
       if let c = frame.cursor { FakeCursor(wait: frame.waitCursor).position(x: c.x + 8, y: c.y + 10) }
     }
     .frame(width: stage.size.width, height: stage.size.height)
@@ -1632,6 +1712,8 @@ private struct FakeMenuBar: View {
   let app: String
   let clock: String
   let width: CGFloat
+  /// The battery: how much of the Sun's hydrogen-burning life is left (nil before there's a Sun).
+  var sun: (percent: Int, left: String)? = nil
 
   var body: some View {
     HStack(spacing: 18) {
@@ -1639,6 +1721,15 @@ private struct FakeMenuBar: View {
       Text(app).font(.system(size: 13, weight: .bold))
       ForEach(["File", "Edit", "Spacetime", "Window", "Help"], id: \.self) { Text($0).font(.system(size: 13)) }
       Spacer()
+      if let sun {
+        HStack(spacing: 5) {
+          Text(sun.left).font(.system(size: 11)).opacity(0.7)
+          Image(systemName: "sun.max.fill").font(.system(size: 11)).foregroundStyle(.yellow)
+          Text("\(sun.percent)%").font(.system(size: 12).monospacedDigit())
+          Image(systemName: sun.percent > 87 ? "battery.100" : sun.percent > 62 ? "battery.75" : "battery.50").font(.system(size: 15))
+        }
+        .help("Energy: the Sun")
+      }
       Image(systemName: "wifi").font(.system(size: 12))
       Text(clock).font(.system(size: 13).monospacedDigit())
     }
@@ -1708,6 +1799,9 @@ private struct NoteBanner: View {
     .frame(width: 360)
     .background(RoundedRectangle(cornerRadius: 16).fill(Desk.gray(0.16).opacity(0.95)))
     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Desk.text(0.1)))
+    // (As one layer: the whole thing casts the shadow. Drawn to an image, each part inside would
+    // otherwise cast its own.)
+    .compositingGroup()
     .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
     .foregroundStyle(Desk.text)
     .opacity(note.shown)
@@ -1757,6 +1851,9 @@ private struct DesktopWindow: View {
       RoundedRectangle(cornerRadius: 10)
         .strokeBorder(win.dashed ? Color.white.opacity(0.35) : Desk.text(0.14), style: StrokeStyle(lineWidth: 1, dash: win.dashed ? [5, 4] : []))
     )
+    // (As one layer: the whole thing casts the shadow. Drawn to an image, each part inside would
+    // otherwise cast its own.)
+    .compositingGroup()
     .shadow(color: win.glow ?? .black.opacity(0.45), radius: win.glow == nil ? 10 : 24, y: win.glow == nil ? 5 : 0)
     .frame(width: win.size.width, height: win.size.height)
     .scaleEffect(win.scale)
@@ -1845,6 +1942,8 @@ private struct WindowContentView: View {
       DioramaMap(chapter: chapter, event: event, lu: lu)
     case .gadget(let chapter, let event, let lu):
       DioramaGadget(chapter: chapter, event: event, lu: lu)
+    case let .dialog(d, t):
+      EarlyDialogView(dialog: d, t: t)
     case .notes(let chapter, let event, _):
       NotesContent(chapter: chapter, current: event)
     case .monitor(let p):
@@ -2419,6 +2518,9 @@ struct PrologueWelcomeCard: View {
     .frame(width: 600)
     .background(RoundedRectangle(cornerRadius: 20).fill(Color(white: 0.09).opacity(0.94)))
     .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.white.opacity(0.1)))
+    // (As one layer: the whole thing casts the shadow. Drawn to an image, each part inside would
+    // otherwise cast its own.)
+    .compositingGroup()
     .shadow(color: .black.opacity(0.5), radius: 30, y: 10)
   }
 

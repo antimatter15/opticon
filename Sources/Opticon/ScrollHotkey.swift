@@ -44,7 +44,8 @@ final class ScrollHotkey {
     monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
       MainActor.assumeIsolated {
         guard let self, Self.matches(e.modifierFlags) else { return }
-        _ = self.onTrigger(playbackDelta(dy: e.scrollingDeltaY, dx: e.scrollingDeltaX, precise: e.hasPreciseScrollingDeltas))
+        _ = self.onTrigger(ScrollAxisLock.shared.delta(dy: e.scrollingDeltaY, dx: e.scrollingDeltaX, precise: e.hasPreciseScrollingDeltas,
+                                                       began: e.phase == .began))
       }
     }
   }
@@ -95,7 +96,7 @@ final class ScrollHotkey {
 
   /// On the main thread: what to do with a scroll the tap asked about. True to swallow it.
   fileprivate func decide(gesture: Bool, dy: CGFloat, dx: CGFloat, precise: Bool) -> Bool {
-    let delta = playbackDelta(dy: dy, dx: dx, precise: precise)
+    let delta = ScrollAxisLock.shared.delta(dy: dy, dx: dx, precise: precise)
     return gesture ? onTrigger(delta) : onOtherScroll(delta)
   }
 
