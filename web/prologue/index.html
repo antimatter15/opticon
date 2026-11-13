@@ -2,7 +2,9 @@
 <!-- The history of the universe before your first recording, as the Opticon app shows it.
      index.html                          the landing page for Opticon, then the whole thing from the Big Bang: desktop, timeline, search bar
      index.html?c=13&e=0&lu=0.6          opened at a moment (chapter, event, how far through it), or ?p=<position>
-     index.html?bare=1&c=13&e=0&lu=0.6   the desktop alone (what CosmicScene draws), for comparing with the app
+     index.html?bare=1&c=13&e=0&lu=0.6   the desktop alone, drawn once (for pictures of it)
+     index.html?embed=1&p=<position>     the desktop alone, as the Opticon app shows it inside Playback: the app draws its own
+                                         timeline and search bar over it and drives the page through window.OpticonEmbed
      &scheme=light|dark                  instead of following the system -->
 <meta charset="utf-8">
 <title>Opticon: everything your Mac has shown you, kept</title>
@@ -20,7 +22,8 @@
 <script>
 (async function () {
   const q = P.query;
-  const given = q.get('p') !== null || q.get('c') !== null || q.get('bare') || q.get('q');
+  const embedded = !!q.get('embed');
+  const given = q.get('p') !== null || q.get('c') !== null || q.get('bare') || q.get('q') || embedded;
   // Opened at the top (the landing page): only what the first screen needs is fetched before it's drawn, and the
   // rest (the history's windows, the globe's coastlines) after. Opened at a moment: everything first, as before.
   await (given ? P.loaded : P.critical);
@@ -36,7 +39,27 @@
     window.onresize = draw;
   } else {
     // The whole history: P.app.start (timeline.js) owns the page from here.
-    await P.app.start(root, { position, query: q.get('q') });
+    await P.app.start(root, { position: embedded && position === null ? P.CP.epoch : position, query: q.get('q'), embedded });
+    if (embedded) {
+      // What the app calls (PrologueWeb.swift). Positions are axis units; rectangles are [x, y, w, h], 0 to 1 of the page.
+      const A = P.app;
+      window.OpticonEmbed = {
+        /// Shows the history at `p`, now.
+        show: (p) => { A.setPosition(p); A.flush(); return true; },
+        /// Shows it at `p` and resolves once every picture it draws has loaded and been drawn (for a picture of it).
+        settle: async (p) => {
+          A.setPosition(p); A.flush();
+          for (let i = 0; i < 3; i++) { await P.assetsReady(); A.refresh(); A.flush(); }
+          // (Until it's been painted. A page nobody is looking at gets no animation frames: don't wait for one for long.)
+          await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 80); });
+          return true;
+        },
+        /// The history's search: [{frameIndex, app, snippet, prologue, when}], newest first.
+        search: (query) => (A.isSearchable(query) ? A.search(query) : []),
+        /// Where the query's words are on the desktop as it's showing.
+        highlights: (query) => { A.flush(); return A.isSearchable(query) ? A.locateHighlights(A.queryTerms(query)) : []; },
+      };
+    }
     if (!given) {
       await P.loaded;
       await Promise.all(P.waits || []);

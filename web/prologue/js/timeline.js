@@ -1378,6 +1378,8 @@
         P.assetsReady().then(() => { sceneStale = true; invalidate(); });
       }
     }
+    // Embedded in the app: the desktop alone (the timeline, the search bar and the welcome card are the app's own).
+    if (S.embedded) return;
     const fresh = shell(S, performance.now(), Date.now());
     shellNode = shellNode && shellNode.isConnected ? P.morph(shellNode, fresh) : (root.appendChild(fresh), fresh);
     // What morphing can't carry: the field's text and focus, and where the list is scrolled to.
@@ -1646,9 +1648,10 @@
     const given = !(opts.position === null || opts.position === undefined || !isFinite(opts.position));
     S.p = given ? Math.min(CP.end, Math.max(0, opts.position)) : 0;
     // Opened without a moment: the landing page, then the history from its beginning. (?land=<points> for a picture.)
-    S.noLanding = given;
-    S.land = given ? landHeight() : 0;
-    if (!given && q && q.get('land')) setLand(+q.get('land'));
+    S.embedded = !!opts.embedded;
+    S.noLanding = given || S.embedded;
+    S.land = S.noLanding ? landHeight() : 0;
+    if (!S.noLanding && q && q.get('land')) setLand(+q.get('land'));
     // For pictures of a state (not part of the app): ?span= &hover=x &clip=a,b &select=x,y,w,h &corner= &click=x,y &pick=i
     const numbers = (name) => (q && q.get(name) ? q.get(name).split(',').map(Number) : null);
     if (numbers('span')) S.span = numbers('span')[0];
@@ -1660,6 +1663,9 @@
     if (numbers('select')) { const s = numbers('select'); dragSelection([s[0], s[1]], [s[0] + s[2], s[1] + s[3]]); if (q.get('corner')) S.selectionCorner = q.get('corner'); }
     if (numbers('click')) { clickedScreen(...numbers('click')); S.clickHint.at -= 1000; S.clickHint.until += 3600e3; }
 
+    // (Embedded in the app, the app takes every event: only the window's size is followed.)
+    if (S.embedded) window.addEventListener('resize', resize);
+    else {
     root.addEventListener('pointerdown', pointerDown);
     window.addEventListener('pointermove', pointerMove);
     window.addEventListener('pointerup', pointerUp);
@@ -1677,6 +1683,7 @@
     root.addEventListener('focusin', focusChange);
     root.addEventListener('focusout', focusChange);
     window.addEventListener('resize', resize);
+    }
 
     flush();
     await P.assetsReady();

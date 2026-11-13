@@ -123,13 +123,11 @@ enum ClipExporter {
     return max(1, Int(seconds * Double(historyFPS)))
   }
 
-  /// The history's scene at one moment, drawn at `size` points and `scale` pixels per point.
+  /// The history's scene at one moment, drawn at `size` points and `scale` pixels per point (by its page, off
+  /// screen: see PrologueWeb.swift).
   @MainActor
-  static func historyImage(at position: Double, size: CGSize, scale: CGFloat) -> CGImage? {
-    let renderer = ImageRenderer(content: CosmicScene(position: position).frame(width: size.width, height: size.height)
-      .environment(\.colorScheme, .dark))
-    renderer.scale = scale
-    return renderer.cgImage
+  static func historyImage(at position: Double, size: CGSize, scale: CGFloat) async -> CGImage? {
+    await PrologueWebPage.image(at: position, size: size, scale: scale)
   }
 
   /// Draws the history from `range.lowerBound` to `range.upperBound` (at `size`, cropped to `crop`)
@@ -140,6 +138,8 @@ enum ClipExporter {
                             render: ((Double) async -> CGImage?)? = nil,
                             progress: @escaping (Double) -> Void) async throws {
     let n = frames ?? historyFrameCount(range, maxSeconds: maxSeconds)
+    // (The page the frames are drawn on is only kept while the video is being made.)
+    defer { if render == nil { PrologueWebPage.releaseOffscreen() } }
     // At most ~1920 wide (the scene is drawn, so it's sharp at any size).
     let scale = min(2, 1920 / max(1, size.width))
     var px = CGRect(origin: .zero, size: CGSize(width: size.width * scale, height: size.height * scale))
@@ -174,7 +174,7 @@ enum ClipExporter {
       if let render {
         drawn = await render(p)
       } else {
-        drawn = historyImage(at: p, size: size, scale: scale)
+        drawn = await historyImage(at: p, size: size, scale: scale)
       }
       guard let full = drawn else { continue }
       // (A renderer may draw at another scale: crop in its pixels.)

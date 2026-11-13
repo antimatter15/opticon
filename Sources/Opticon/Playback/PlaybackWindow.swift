@@ -793,16 +793,24 @@ final class PlaybackModel: ObservableObject {
     searchTask?.cancel()
     let q = query.trimmingCharacters(in: .whitespaces)
     // Single letters match nearly everything: wait for something more specific.
-    // The two are searched apart: in the history before your recordings, only the history (instantly:
-    // it's all in memory); in the recordings, only the recordings.
-    let history = prologue != nil && TextDatabase.isSearchable(q) ? CosmicPrologue.search(q) : []
+    // The two are searched apart: in the history before your recordings, only the history (by the history's
+    // own page, which has all of it in memory); in the recordings, only the recordings.
     guard !q.isEmpty, TextDatabase.isSearchable(q), prologue == nil, let db = database else {
-      hits = history
+      let inHistory = prologue != nil && TextDatabase.isSearchable(q)
+      if !inHistory { hits = [] }  // (in the history, the last results stay up until the new ones are in)
       matchRanges = []
       makeRoom(forMatches: [], in: .zero)
       selectedHit = nil
       searching = false
       refreshOverlay()
+      guard inHistory else { return }
+      searchTask = Task { [weak self] in
+        let found = await PrologueWebPage.shared.search(q)
+        guard let self, !Task.isCancelled, self.prologue != nil, self.query.trimmingCharacters(in: .whitespaces) == q else { return }
+        self.hits = found
+        self.selectedHit = nil
+        self.refreshOverlay()
+      }
       return
     }
     searching = true
@@ -1163,7 +1171,7 @@ final class PlaybackModel: ObservableObject {
   /// The size the history's scene is drawn at (the screen), for copying from it.
   var prologueSceneSize: CGSize = .zero
 
-  /// Search matches on the history's scene (normalized, top-left), found by reading the text off it
+  /// Search matches on the history's scene (normalized, top-left), found by its page in what it has drawn
   /// once it stops moving: the same yellow boxes as on a recording.
   @Published private(set) var prologueHighlights: [CGRect] = []
   private var prologueHighlightTask: Task<Void, Never>?
@@ -1178,21 +1186,34 @@ final class PlaybackModel: ObservableObject {
     let q = query
     prologueHighlightTask = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 300_000_000)
-      // (Only once the scene on screen has said how big it is: a guess would lay it out differently.)
-      guard let self, !Task.isCancelled, self.prologue == p, self.query == q, self.prologueSceneSize.width > 0,
-        let img = self.prologueImage()
-      else { return }
-      let found = await VisionWorker.shared.run(key: "prologue-highlight") { HighlightLocator.locate(in: img, terms: terms) }
-      guard let found, !Task.isCancelled, self.prologue == p, self.query == q else { return }
+      guard let self, !Task.isCancelled, self.prologue == p, self.query == q else { return }
+      PrologueWebPage.shared.show(p)
+      let found = await PrologueWebPage.shared.highlights(q)
+      guard !Task.isCancelled, self.prologue == p, self.query == q else { return }
       self.prologueHighlights = found
     }
   }
 
-  /// The history's scene at the moment shown, rendered at the screen's resolution, for copying a
-  /// selection from (as an image, or its text read off it like a recording's).
+  /// The history's scene at the moment shown, at the screen's resolution, for copying a selection from (as
+  /// an image, or its text read off it like a recording's): a picture of its page, taken when a selection is
+  /// drawn (`takeProloguePicture`), since taking one takes a moment.
   private func prologueImage() -> CGImage? {
-    guard let p = prologue else { return nil }
-    return ClipExporter.historyImage(at: p, size: prologueRenderSize, scale: PlaybackController.screen?.backingScaleFactor ?? 2)
+    guard let p = prologue, let shot = prologuePicture, shot.position == p else { return nil }
+    return shot.image
+  }
+  private var prologuePicture: (position: Double, image: CGImage)?
+  private var prologuePictureTask: Task<Void, Never>?
+
+  /// Takes the picture `prologueImage` hands out, of the history as it's showing.
+  func takeProloguePicture() {
+    guard let p = prologue, prologuePicture?.position != p else { return }
+    prologuePictureTask?.cancel()
+    prologuePictureTask = Task { [weak self] in
+      PrologueWebPage.shared.show(p)
+      let image = await PrologueWebPage.shared.snapshot(scale: PlaybackController.screen?.backingScaleFactor ?? 2)
+      guard let self, !Task.isCancelled, let image, self.prologue == p else { return }
+      self.prologuePicture = (p, image)
+    }
   }
 
   /// The size the history's scene is drawn at: as on screen, or the screen's before it has been shown.
@@ -1423,6 +1444,7 @@ final class PlaybackModel: ObservableObject {
   /// The drag ended: a tiny box (on a picture this size) is almost certainly an accident.
   func endDragSelection(pictureSize: CGSize) {
     if let s = selection, s.width * pictureSize.width < 6 || s.height * pictureSize.height < 6 { selection = nil }
+    if selection != nil, prologue != nil { takeProloguePicture() }
   }
 
   /// Puts the delete card away without deleting.
@@ -5212,6 +5234,12 @@ private struct TimeLabels: View {
   private static let hourFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h a"; return f }()
   private static let minuteFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm"; return f }()
   private static let dayFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "EEE MMM d"; return f }()
+}
+
+/// 0 below `a`, 1 above `b`, eased in between.
+func smooth(_ x: Double, _ a: Double, _ b: Double) -> Double {
+  let t = min(max((x - a) / (b - a), 0), 1)
+  return t * t * (3 - 2 * t)
 }
 
 /// Positive = back in time. Vertical: scroll down goes back, up goes forward. A horizontal

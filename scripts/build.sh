@@ -44,8 +44,15 @@ cp "$BIN/OpticonMicHelper" "$APP/Contents/MacOS/OpticonMicHelper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp -R Resources/Diarization "$APP/Contents/Resources/Diarization"
-cp Resources/paleo-coastlines.bin "$APP/Contents/Resources/paleo-coastlines.bin"
 cp -R Resources/Prologue "$APP/Contents/Resources/Prologue"
+# The history before the first recording: web/prologue, the same files as the website, shown in a web view
+# (Sources/Opticon/Prologue/PrologueWeb.swift). Without the files for working on it, with only the symbols it
+# draws (web/prologue/sym-used.txt: scripts/web-symbols.py writes it; run that after changing what's drawn), and its pictures (img) pointing at the folder copied above.
+WEB="$APP/Contents/Resources/PrologueWeb"
+rsync -a --exclude README.md --exclude artifact.html --exclude .DS_Store --exclude sym-used.txt --exclude '/sym/' --exclude '/img' web/prologue/ "$WEB/"
+mkdir -p "$WEB/sym"
+rsync -a --files-from=web/prologue/sym-used.txt web/prologue/sym/ "$WEB/sym/"
+ln -s ../Prologue "$WEB/img"
 # Sparkle (updates). Opticon isn't sandboxed, so its XPC services aren't needed.
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$SPARKLE/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"

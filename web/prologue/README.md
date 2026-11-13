@@ -1,10 +1,31 @@
-# The history of the universe, for the web
+# The history of the universe
 
-A port of the Opticon app's "cosmic prologue" (`Sources/Opticon/Prologue/*.swift`) to plain HTML, CSS and
-JavaScript. The goal is that it looks and behaves exactly as the app's does. The Swift is the specification:
-when in doubt, read it and do what it does, with the same numbers.
+Opticon's "cosmic prologue": the history of everything before your first recording, played out on a make-believe
+desktop, in plain HTML, CSS and JavaScript. This folder is the one implementation of it. It is used twice:
 
-Open `index.html` in Safari (WebKit is the target: it has the same system fonts the app draws with).
+- **The website** (`index.html`, published by `scripts/web-deploy.sh`): the landing page, then the whole history
+  with a timeline and search bar of its own (`js/timeline.js`).
+- **The app** (`index.html?embed=1`, in a web view: `Sources/Opticon/Prologue/PrologueWeb.swift`). The page
+  draws the desktop and nothing else, and takes no input. Playback's timeline, search bar, welcome card and
+  region selection are the app's own, drawn natively over it, and ask this code for what they need:
+  - the page, through `window.OpticonEmbed` (defined in `index.html`): `show(p)`, `settle(p)` (for a picture
+    or a video frame), `search(query)` (the search bar's results), `highlights(query)` (where the matches are);
+  - `data/prologue-data.js` and `js/core.js`, run on their own in JavaScriptCore
+    (`Sources/Opticon/Prologue/PrologueModel.swift`), for the chapters and the text of a moment. So `core.js`
+    must keep running without a DOM (as `scripts/web-parity.js` also runs it).
+
+  `scripts/build.sh` copies this folder into the app (Contents/Resources/PrologueWeb) with only the symbols in
+  `sym-used.txt`: run `scripts/web-symbols.py` after changing which symbols are drawn.
+
+A new SF Symbol: `swift scripts/web-symbol-export.swift <name>` (its pictures, in `sym/`, and its size, in
+`data/symbols.js`), then `scripts/web-symbols.py`, then `git add -f` its files named in `sym-used.txt` (the rest
+of `sym/` is ignored).
+
+It began as a port of Swift views that the app used to draw the history with. Those are gone; names like
+`CosmicPrologue.swift` in the comments say which part of them a piece of code came from. Their pictures remain
+in `build/web-ref/` (see "Checking against the old app" below) as a record of how everything should look.
+
+Open `index.html` in Safari (WebKit is the target: it is what the app shows it with, and has the system fonts).
 
 ## Layout
 
@@ -12,7 +33,8 @@ Open `index.html` in Safari (WebKit is the target: it has the same system fonts 
 | --- | --- |
 | `js/ui.js` | Shared building blocks (below). Not a port of anything. |
 | `js/load.js` | Loads the files below in order. |
-| `data/*.js` | Generated from the app (`WebExportTests`): chapters, events, every window, symbols, line heights. Don't edit. |
+| `data/prologue-data.js` | The history itself: chapters, events, what every window says. First exported from the app's Swift; now edited here. |
+| `data/symbols.js`, `data/lineheights.js`, `data/land.js` | Measurements and shapes exported once from the app and the system (symbol sizes, SwiftUI's line heights, coastlines). |
 | `sym/` | Every SF Symbol the app names, as a mask per weight (generated). |
 | `img/` | Link to `Resources/Prologue` (the pictures). |
 | `js/core.js` | `CosmicPrologue` (the model: where a position is, clocks, text) and `CosmicHistory`'s functions |
@@ -96,42 +118,27 @@ Swift range someone else is porting, port your own private copy rather than wait
   produce the same strings (`toLocaleString('en-US')` for grouping).
 - **Emoji and special characters** in strings: copy them exactly from the Swift.
 
-## Checking against the app
+## Checking against the old app
 
-Pictures of the app's own drawing are in `build/web-ref/` (dark appearance, 2 pixels per point):
+Pictures of the Swift views' drawing, from before they were removed, are in `build/web-ref/` if you have them
+(dark appearance, 2 pixels per point; they are not in the repository, and can't be made again):
 
 - `art/<chapter>-<event>@<t>.png`: every artifact window alone, at t = 0.10, 0.35, 0.60, 0.90
 - `scene/<chapter>-<event>@0.60.png`: the whole desktop (no timeline), 1440 x 900, for every event
 - `setup/<chapter>-<event>@<t>.png`: the Setup Assistant's window, chapters 1 to 9
 - `ui/<chapter>-00@0.50.png`: the desktop with the timeline and search bar
 
-`scripts/web-compare.py` takes the same picture of the web version (with WebKit, `build/webshot`) and puts
-them side by side: app | web | difference, in `build/web-cmp/…`, with the mean difference and the share of
-pixels that differ.
+`scripts/web-compare.py` takes the same picture of this version (with WebKit, `build/webshot`) and puts them
+side by side: old app | web | difference, in `build/web-cmp/…`, with the mean difference and the share of pixels
+that differ. It is a check that a change here didn't disturb something else; for anything new, the picture
+`build/webshot` takes is what there is to look at.
 
 ```sh
 scripts/web-compare.py 18 12            # one artifact at all four moments
-scripts/web-compare.py 18 12 0.35       # … at one moment
 scripts/web-compare.py --all 0.9        # every artifact, worst first
 scripts/web-compare.py --scene 13 0 0.6 # a whole desktop
 scripts/web-compare.py --setup 3 0 0.6  # a Setup Assistant page
-scripts/web-compare.py --ui 13 0 0.5    # desktop + timeline + search bar
-scripts/web-compare.py --view NAME '[args]' W H reference.png   # any P.views entry against any picture
 ```
 
-Look at the side-by-side picture (it is the only real check), then fix and repeat. A well-ported window has
-a mean difference under about 2 and nothing visibly out of place: same text wrapping, same positions to the
-pixel, same colours. Sub-pixel fuzz around glyph edges is expected; a shifted line, a different wrap, a
-missing shadow or a wrong colour is not. Check every moment (0.10, 0.35, 0.60, 0.90): the animation between
-states is part of the port. Page errors (a missing symbol or picture, an exception) are printed by the tool.
-
-More reference pictures, if you need a moment that isn't there (this builds the app's tests; it is slow, and
-only one build can run at a time, so ask for several moments in one go):
-
-```sh
-OPTICON_WEB_EXPORT=1 OPTICON_ART_ONLY="18:12,19:3" OPTICON_ART_T="0.02,0.5" swift test --filter WebExportTests/testRenderReference
-OPTICON_WEB_EXPORT=1 OPTICON_SCENE_ONLY="13:0:0.2,19:6:0.9" swift test --filter WebExportTests/testRenderScenes
-OPTICON_WEB_EXPORT=1 OPTICON_UI_ONLY="13:0:0.5" swift test --filter WebExportTests/testRenderUI
-```
-
-Regenerating the data after the Swift changes: `OPTICON_WEB_EXPORT=1 swift test --filter "WebExportTests/testExportData|WebExportTests/testExportSymbols"`.
+The app's side is checked by `swift test --filter CosmicPrologueTests` (the model through core.js, search and
+highlights through the page, pictures and video of it, and Playback showing it).

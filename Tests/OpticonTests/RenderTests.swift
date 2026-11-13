@@ -392,8 +392,8 @@ final class RenderTests: XCTestCase {
     }
   }
 
-  /// The whole history, Big Bang to the welcome card, as one video of Playback (the scene with its
-  /// timeline along the bottom): build/Opticon-history.mp4. OPTICON_EXPORT_PART="i/n" exports only
+  /// The whole history, Big Bang to the welcome card, as one video of Playback (the app's own parts, with its
+  /// timeline along the bottom; the desktop is a web view, which this way of drawing leaves black): build/Opticon-history.mp4. OPTICON_EXPORT_PART="i/n" exports only
   /// the i-th of n equal parts (to build/Opticon-history-part-i.mp4), to run several at once and join.
   @MainActor
   func testExportPrologueVideo() async throws {
@@ -443,27 +443,10 @@ final class RenderTests: XCTestCase {
     }
   }
 
-  /// Every window of the history on its own, at its own size: build/shots/art/<chapter>-<event>.png.
-  /// OPTICON_ART_T sets how far through its event (0…1, default 0.9); OPTICON_ART_ONLY="18:12,19:3" picks some.
-  @MainActor
-  func testRenderArtifacts() throws {
-    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
-    _ = NSApplication.shared
-    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots/art")
-    let t = ProcessInfo.processInfo.environment["OPTICON_ART_T"].flatMap(Double.init) ?? 0.9
-    let only = ProcessInfo.processInfo.environment["OPTICON_ART_ONLY"].map { Set($0.split(separator: ",").map(String.init)) }
-    for (chapter, events) in Artifacts.table.sorted(by: { $0.key < $1.key }) {
-      for (k, artifact) in events.sorted(by: { $0.key < $1.key }) {
-        if let only, !only.contains("\(chapter):\(k)") { continue }
-        try snapshot(ArtifactView(artifact: artifact, t: t).frame(width: artifact.size.width, height: artifact.size.height),
-                     size: NSSize(width: artifact.size.width, height: artifact.size.height),
-                     to: out.appendingPathComponent(String(format: "%02d-%02d.png", chapter, k)), light: false)
-      }
-    }
-  }
-
   /// The history of everything before the first recording: the middle of each chapter, the gap,
-  /// and the welcome card, to build/shots/prologue-*.png.
+  /// and the welcome card, to build/shots/prologue-*.png. (The app's own parts: the timeline, the search bar,
+  /// the card. The desktop behind them is a web view, which this way of taking a picture leaves black: for
+  /// pictures of it see scripts/web-compare.py and build/webshot.)
   @MainActor
   func testRenderPrologue() async throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
