@@ -446,6 +446,9 @@ struct AgentAnswerView: View {
         } else {
           out.append(.moments(i, [(t, r, c)]))
         }
+      } else if case .text(let text) = b, case .block(let first, .text(let before))? = out.last {
+        // (Text straight after text is one piece of text: a selection can then run from one into the other.)
+        out[out.count - 1] = .block(first, .text(before + "\n\n" + text))
       } else {
         out.append(.block(i, b))
       }
@@ -568,30 +571,90 @@ struct MarkdownText: View {
     return out
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      ForEach(Array(Self.blocks(source).enumerated()), id: \.offset) { _, block in
-        switch block {
-        case .paragraph(let t):
-          Text(AgentAnswerView.markdown(t)).font(.system(size: 13))
-            .fixedSize(horizontal: false, vertical: true)
-        case .heading(let t, let level):
-          Text(AgentAnswerView.markdown(t)).font(.system(size: level <= 1 ? 15 : level == 2 ? 14 : 13, weight: .semibold))
-            .padding(.top, 2)
-            .fixedSize(horizontal: false, vertical: true)
-        case .item(let marker, let depth, let t):
-          HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(marker).font(.system(size: 13).monospacedDigit()).foregroundStyle(.secondary)
-              .frame(minWidth: 10, alignment: .trailing)
-            Text(AgentAnswerView.markdown(t)).font(.system(size: 13))
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
-          .padding(.leading, CGFloat(depth) * 14)
-        }
+  /// The blocks as one piece of text: a selection can then run from one paragraph or list item into the next
+  /// (separate Text views each keep their own). Paragraphs are 6 points apart; a list item's marker hangs to the
+  /// left of its text, 14 points further in for each level it's nested.
+  static func attributed(_ source: String) -> NSAttributedString {
+    let out = NSMutableAttributedString()
+    let blocks = Self.blocks(source)
+    func inline(_ text: String, size: CGFloat, weight: NSFont.Weight) -> NSMutableAttributedString {
+      let styled = NSMutableAttributedString()
+      for run in AgentAnswerView.markdown(text).runs {
+        let intent = run.inlinePresentationIntent ?? []
+        var font = intent.contains(.code) ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: weight)
+          : NSFont.systemFont(ofSize: size, weight: intent.contains(.stronglyEmphasized) ? .semibold : weight)
+        if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+        if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        if let link = run.link { attributes[.link] = link }
+        // (A line break inside a paragraph stays inside it: a paragraph's spacing and indent are its whole text's.)
+        let piece = String(AgentAnswerView.markdown(text)[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
+        styled.append(NSAttributedString(string: piece, attributes: attributes))
       }
+      return styled
     }
-    .textSelection(.enabled)
+    for (n, block) in blocks.enumerated() {
+      let style = NSMutableParagraphStyle()
+      style.paragraphSpacing = n == blocks.count - 1 ? 0 : 6
+      let piece: NSMutableAttributedString
+      switch block {
+      case .paragraph(let t):
+        piece = inline(t, size: 13, weight: .regular)
+      case .heading(let t, let level):
+        piece = inline(t, size: level <= 1 ? 15 : level == 2 ? 14 : 13, weight: .semibold)
+        style.paragraphSpacingBefore = n == 0 ? 0 : 2
+      case .item(let marker, let depth, let t):
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        let width = max(10, ceil((marker as NSString).size(withAttributes: [.font: font]).width))
+        let left = CGFloat(depth) * 14
+        // The marker ends at a right-aligned stop and the text begins at the next, where its other lines begin too.
+        style.tabStops = [NSTextTab(textAlignment: .right, location: left + width), NSTextTab(textAlignment: .left, location: left + width + 6)]
+        style.headIndent = left + width + 6
+        piece = NSMutableAttributedString(string: "\t" + marker + "\t", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+        piece.append(inline(t, size: 13, weight: .regular))
+      }
+      piece.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: piece.length))
+      out.append(piece)
+      if n < blocks.count - 1 { out.append(NSAttributedString(string: "\n", attributes: piece.attributes(at: max(0, piece.length - 1), effectiveRange: nil))) }
+    }
+    return out
+  }
+
+  var body: some View {
+    SelectableText(text: Self.attributed(source))
+      .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+/// Styled text in a text view that isn't edited or scrolled: all of it can be selected at once, links can be
+/// clicked, and it's as tall as its text at the width it's given.
+private struct SelectableText: NSViewRepresentable {
+  let text: NSAttributedString
+
+  func makeNSView(context: Context) -> NSTextView {
+    let view = NSTextView(usingTextLayoutManager: false)
+    view.isEditable = false
+    view.isSelectable = true
+    view.drawsBackground = false
+    view.textContainerInset = .zero
+    view.textContainer?.lineFragmentPadding = 0
+    view.textContainer?.widthTracksTextView = true
+    view.isVerticallyResizable = false
+    view.isHorizontallyResizable = false
+    view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+    view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    view.textStorage?.setAttributedString(text)
+    return view
+  }
+
+  func updateNSView(_ view: NSTextView, context: Context) {
+    if !view.attributedString().isEqual(to: text) { view.textStorage?.setAttributedString(text) }
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+    guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+    let box = text.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
+    return CGSize(width: width, height: ceil(box.height))
   }
 }
 
@@ -1037,19 +1100,10 @@ struct MonitorRecordCard: View {
       }
       ScrollView {
         // One record, in order, each line with its time: the request, what the agent did, and every run of the check.
-        LazyVStack(alignment: .leading, spacing: 4) {
-          ForEach(entries) { entry in
-            switch entry {
-            case .prompt: promptRow
-            case .step(let step): stepRow(step)
-            case .check(let check): checkRow(check)
-            case .quiet(let from, let to, let count): quietRow(from: from, to: to, count: count)
-            }
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        // (As one piece of text, so a selection can run over as many of its lines as wanted.)
+        SelectableText(text: record)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 16).padding(.vertical, 12)
       }
       .defaultScrollAnchor(.bottom)
       if m != nil {
@@ -1154,60 +1208,66 @@ struct MonitorRecordCard: View {
     return f
   }()
 
-  /// "Nothing to report" for a run of quiet checks: from when to when, and how many there were.
-  private func quietRow(from: TimeInterval, to: TimeInterval, count: Int) -> some View {
-    let a = Date(timeIntervalSince1970: from), b = Date(timeIntervalSince1970: to)
-    return HStack(alignment: .firstTextBaseline, spacing: 7) {
-      stamp(a)
-      Image(systemName: "checkmark.circle").font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.3)).frame(width: 14)
-      Text(count == 1 ? "Check: nothing to report"
-           : "\(count) checks until \(Calendar.current.isDate(a, inSameDayAs: b) ? Self.clock.string(from: b) : Self.checkTime.string(from: b)): nothing to report")
-        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.45))
+  /// The record as text: a line an entry, each with its time, a symbol for what kind of thing it was, and what it
+  /// says (which wraps under itself, clear of the time and the symbol).
+  private var record: NSAttributedString {
+    let out = NSMutableAttributedString()
+    let style = NSMutableParagraphStyle()
+    style.tabStops = [NSTextTab(textAlignment: .left, location: 125), NSTextTab(textAlignment: .left, location: 146)]
+    style.headIndent = 146
+    style.paragraphSpacing = 4
+    func line(_ time: Date?, _ symbol: String, _ tint: NSColor, _ text: String, font: NSFont = .systemFont(ofSize: 12), color: NSColor) {
+      if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+      let row = NSMutableAttributedString(string: (time.map(Self.checkTime.string(from:)) ?? "") + "\t",
+                                          attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: NSColor.white.withAlphaComponent(0.4)])
+      if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular).applying(.init(paletteColors: [tint]))) {
+        let mark = NSTextAttachment()
+        mark.image = image
+        row.append(NSAttributedString(attachment: mark))
+      }
+      // (A line break inside an entry stays inside its paragraph, which is what's indented.)
+      row.append(NSAttributedString(string: "\t" + text.replacingOccurrences(of: "\n", with: "\u{2028}"), attributes: [.font: font, .foregroundColor: color]))
+      row.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: row.length))
+      out.append(row)
     }
-  }
-
-  private func stamp(_ time: Date?) -> some View {
-    Text(time.map(Self.checkTime.string(from:)) ?? "")
-      .font(.system(size: 10).monospacedDigit()).foregroundStyle(.white.opacity(0.4)).frame(width: 118, alignment: .leading)
-  }
-
-  /// The request that set the monitor up, and when it was made.
-  private var promptRow: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 7) {
-      stamp(task.asked)
-      Image(systemName: "person.fill").font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.6)).frame(width: 14)
-      Text(task.prompt).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.95))
-        .fixedSize(horizontal: false, vertical: true)
+    let white = { (a: CGFloat) in NSColor.white.withAlphaComponent(a) }
+    for entry in entries {
+      switch entry {
+      case .prompt:
+        // The request that set the task going, and when it was made.
+        line(task.asked, "person.fill", white(0.6), task.prompt, font: .systemFont(ofSize: 12, weight: .medium), color: white(0.95))
+      case .step(let step):
+        // One thing the agent did. (A command is shown by its first eight lines.)
+        let report = AgentTask.isReportStep(step.text)
+        var text = step.text
+        if step.kind == .tool {
+          let lines = text.components(separatedBy: "\n")
+          if lines.count > 8 { text = lines.prefix(8).joined(separator: "\n") + "…" }
+          if text.count > 900 { text = String(text.prefix(900)) + "…" }
+        }
+        line(step.time, report ? "bell.fill" : step.kind == .tool ? "terminal" : step.kind == .thinking ? "brain" : step.kind == .text ? "text.bubble" : "info.circle",
+             report ? .systemYellow : white(0.4), text,
+             font: step.kind == .tool ? .monospacedSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12),
+             color: report ? NSColor.systemYellow.withAlphaComponent(0.95) : step.kind == .thinking ? white(0.5) : white(0.8))
+      case .check(let check):
+        // One run of the check script: quiet, or what it reported (which woke the agent), or how it failed.
+        let notified = (check.notified ?? []).map { "Check notified you: " + $0 } + (check.reports ?? []).map { "Check posted a report: " + $0 }
+        let quiet = check.report == nil && notified.isEmpty
+        line(Date(timeIntervalSince1970: check.time), quiet ? "checkmark.circle" : check.status != 0 ? "exclamationmark.triangle.fill" : "bell.fill",
+             quiet ? white(0.3) : check.status == 0 ? .systemYellow : .systemOrange,
+             quiet ? "Check: nothing to report" : (notified + (check.report.map { ["Check reported: " + $0] } ?? [])).joined(separator: "\n"),
+             color: quiet ? white(0.45) : check.status == 0 ? NSColor.systemYellow.withAlphaComponent(0.95) : .systemOrange)
+      case .quiet(let from, let to, let count):
+        // "Nothing to report" for a run of quiet checks: from when to when, and how many there were.
+        let a = Date(timeIntervalSince1970: from), b = Date(timeIntervalSince1970: to)
+        line(a, "checkmark.circle", white(0.3),
+             count == 1 ? "Check: nothing to report"
+             : "\(count) checks until \(Calendar.current.isDate(a, inSameDayAs: b) ? Self.clock.string(from: b) : Self.checkTime.string(from: b)): nothing to report",
+             color: white(0.45))
+      }
     }
-  }
-
-  /// One thing the agent did, and when.
-  private func stepRow(_ step: AgentTask.Step) -> some View {
-    let report = AgentTask.isReportStep(step.text)
-    return HStack(alignment: .firstTextBaseline, spacing: 7) {
-      stamp(step.time)
-      Image(systemName: report ? "bell.fill" : step.kind == .tool ? "terminal" : step.kind == .thinking ? "brain" : step.kind == .text ? "text.bubble" : "info.circle")
-        .font(.system(size: 10)).foregroundStyle(report ? Color.yellow : Color.white.opacity(0.4)).frame(width: 14)
-      Text(step.text).font(.system(size: 12, design: step.kind == .tool ? .monospaced : .default))
-        .foregroundStyle(report ? Color.yellow.opacity(0.95) : step.kind == .thinking ? Color.white.opacity(0.5) : Color.white.opacity(0.8))
-        .lineLimit(step.kind == .tool ? 8 : nil).fixedSize(horizontal: false, vertical: true)
-    }
-  }
-
-  /// One run of the check script: quiet, or what it reported (which woke the agent), or how it failed.
-  private func checkRow(_ check: MonitorLog.Entry) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 7) {
-      stamp(Date(timeIntervalSince1970: check.time))
-      let notified = (check.notified ?? []).map { "Check notified you: " + $0 } + (check.reports ?? []).map { "Check posted a report: " + $0 }
-      let quiet = check.report == nil && notified.isEmpty
-      Image(systemName: quiet ? "checkmark.circle" : check.status != 0 ? "exclamationmark.triangle.fill" : "bell.fill")
-        .font(.system(size: 10)).foregroundStyle(quiet ? Color.white.opacity(0.3) : check.status == 0 ? Color.yellow : Color.orange).frame(width: 14)
-      // What it sent the user itself, and what it handed to the agent.
-      Text(quiet ? "Check: nothing to report" : (notified + (check.report.map { ["Check reported: " + $0] } ?? [])).joined(separator: "\n"))
-        .font(.system(size: 12))
-        .foregroundStyle(quiet ? Color.white.opacity(0.45) : check.status == 0 ? Color.yellow.opacity(0.95) : Color.orange)
-        .fixedSize(horizontal: false, vertical: true)
-    }
+    return out
   }
 }
 

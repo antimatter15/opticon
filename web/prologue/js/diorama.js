@@ -280,9 +280,6 @@
     ],
     // The computer age.
     23: [
-      [dot("sonora", "Sonora"), dot("punjab", "Punjab")],
-      [dot("yorktown", "Landauer, IBM Research")],
-      [dot("mit", "Project MAC, MIT")],
       [dot("sanFrancisco", "Engelbart, San Francisco")],
       [dot("capeCanaveral", "Cape Canaveral"), route(["ucla", "sri"], 'cyan')],
       [dot("cern", "CERN")],
