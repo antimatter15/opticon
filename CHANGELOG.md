@@ -3,6 +3,28 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.2 — 2026-11-14
+
+- **The history is one page, in the app and on the web:** the app shows the same history as
+  opticon.observer, drawn once. The app is 13 MB smaller for it.
+- **Apollo 11 on the globe:** the view draws back until the Moon fits (to scale), follows the flight out along
+  its real coast, closes in on the Moon for the Eagle's landing, and comes home to the Pacific. Houston gets
+  the news by text, and a photo. Méliès's *A Trip to the Moon* is open beside it, as Cinématok.
+- **Optics, and eyes:** the trilobite asks for access to the camera, Displays switches from two cones to
+  three, Galileo's Telescope zooms in on Jupiter's moons, and the Mona Lisa's eyes follow the cursor
+  (xeyes | xmona).
+- New in the history: the Mother of all Demos with Engelbart talking in its corner and the first mouse for a
+  cursor, Bentham's Panopticon in SketchUp, a login to the EUNUCHS system for Zheng He's fleets, Pangaea
+  breaking up by text message, the Moon as a class action settlement, Tardygram, Discordance, a tabloid
+  Press, a Wi-Fi menu for ARPANET, and an ice age that takes over the display.
+- The Dark Ages, the first stars and reionization are one chapter. The Big Bang comes up over the start-up
+  screen while it is still being written.
+- Chapters dissolve into one another without windows showing twice or the background dimming. A window
+  that's used again later in its chapter stays open, and the plague's popups stay as long as their warning.
+- **Playback:** ⌘C on a selection waits for the frame instead of doing nothing when pressed too soon. The
+  time labels share their strip with the date row, and fade where the tooltip passes over them.
+- Fewer Photos windows in the history, and no Babylonian calculator.
+
 ## 0.5.1 — 2026-11-13
 
 - **Daemons:** what monitors are now called, after Maxwell's demon (the being that watches every molecule,

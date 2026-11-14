@@ -491,7 +491,7 @@
       const start = line.at !== undefined ? line.at : 0.1 + Math.min(0.4, 0.68 / Math.max(1, lines.length - 1)) * k;
       const typing = t > start && t < start + 0.15, shown = t >= start + 0.15;
       if (!(typing || shown)) return;
-      const bubble = div({ padding: '8px 12px', borderRadius: 16, background: line.mine ? P.sys('blue') : P.Desk.gray(0.28), color: P.Desk.text(), flex: '0 1 auto', minWidth: 0,
+      const bubble = div({ padding: '8px 12px', borderRadius: 16, background: line.mine ? P.sys('blue') : P.Desk.gray(0.28), color: line.mine ? '#fff' : P.Desk.text(), flex: '0 1 auto', minWidth: 0,   // (white on the blue, whichever appearance)
         transform: shown ? null : 'scale(0.9)', transformOrigin: line.mine ? 'right center' : 'left center' },
         shown ? (() => { const w = wrapped(line.text || '', 302, 14); return T(w.text, { size: 14, style: { width: w.width } }); })() : T('• • •', { size: 14, weight: 'bold', opacity: 0.6 }));
       const picture = line.photo && shown ? P.Img(line.photo, { style: { width: 190, height: 196, borderRadius: 16, flex: 'none' } }) : null;
@@ -504,7 +504,7 @@
     return V({ spacing: 0, style: Object.assign({ background: P.Desk.gray(0.1) }, full) },
       V({ spacing: 4, style: { padding: '10px 0', alignSelf: 'stretch', background: P.Desk.gray(0.17) } },
         div({ width: 40, height: 40, borderRadius: 20, background: `linear-gradient(180deg, ${P.white(0.6)}, ${P.white(0.4)})`, display: 'flex', alignItems: 'center', justifyContent: 'center' },
-          T(prefix(who, 1), { size: 18, weight: 'semibold', color: P.Desk.text() })),
+          T(prefix(who, 1), { size: 18, weight: 'semibold', color: '#fff' })),
         T(who, { size: 12, weight: 'semibold', color: P.Desk.text() })),
       V({ spacing: 10, style: { padding: 12, alignSelf: 'stretch', flex: '1 1 0', minHeight: 0 } },
         // The conversation, from the top while it fits; once it's taller than the room above the input bar,

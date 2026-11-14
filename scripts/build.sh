@@ -49,7 +49,7 @@ cp -R Resources/Prologue "$APP/Contents/Resources/Prologue"
 # (Sources/Opticon/Prologue/PrologueWeb.swift). Without the files for working on it, with only the symbols it
 # draws (web/prologue/sym-used.txt: scripts/web-symbols.py writes it; run that after changing what's drawn), and its pictures (img) pointing at the folder copied above.
 WEB="$APP/Contents/Resources/PrologueWeb"
-rsync -a --exclude README.md --exclude artifact.html --exclude .DS_Store --exclude sym-used.txt --exclude '/sym/' --exclude '/img' web/prologue/ "$WEB/"
+rsync -a --exclude README.md --exclude artifact.html --exclude .DS_Store --exclude sym-used.txt --exclude '/sym/' --exclude '/img' --exclude '/og.jpg' --exclude '/favicon.*' --exclude '/apple-touch-icon.png' web/prologue/ "$WEB/"
 mkdir -p "$WEB/sym"
 rsync -a --files-from=web/prologue/sym-used.txt web/prologue/sym/ "$WEB/sym/"
 ln -s ../Prologue "$WEB/img"
