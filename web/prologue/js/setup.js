@@ -90,19 +90,23 @@
     ],
   };
 
+  // One page for the Dark Ages, the first stars and reionization: the look goes Dark, then Light, then Glass.
+  // Each option's note is what it says at each of those three stages; the caption under them likewise.
   const Look = {
     options: [
-      { name: 'Light', note: 'Unavailable: no light sources found', lit: 'Now available: the first stars are on' },
-      { name: 'Dark', note: 'Nothing shines for the next 100 million years', lit: 'Still most of the universe' },
-      { name: 'Auto', note: 'Switches to Light when there are stars', lit: 'Switches back to Dark when the last star goes out' },
+      { name: 'Dark', notes: ['Nothing shines for the next 100 million years', 'Still most of the universe', 'Still most of the universe'] },
+      { name: 'Light', notes: ['Unavailable: no light sources found', 'Now available: the first stars are on', 'Stars, and now whole galaxies of them'] },
+      { name: 'Glass', notes: ['Unavailable: space is fogged with hydrogen', 'Unavailable: space is fogged with hydrogen', 'Now available: starlight has cleared the fog'] },
     ],
-    caption: 'Dark matter (five times the ordinary kind) keeps running in the background, pulling the gas into clumps.',
-    stars: "The first stars are pure hydrogen and helium, tens to hundreds of times the Sun's mass, and gone in a few million years. Their explosions make the first heavy elements.",
-    dawn: 0.56,
+    captions: [
+      'Dark matter (five times the ordinary kind) keeps running in the background, pulling the gas into clumps.',
+      "The first stars are pure hydrogen and helium, tens to hundreds of times the Sun's mass, and gone in a few million years. Their explosions make the first heavy elements.",
+      'Starlight strips the electrons back off the hydrogen between the galaxies. Space turns clear, this time for good, and light can cross the universe.',
+    ],
+    // (Where the page's second and third events start: it runs through three.)
+    dawn: 1 / 3, clear: 2 / 3,
   };
-  Look.strings = Look.options.flatMap((o) => [o.name, o.note, o.lit]).concat([Look.caption, Look.stars]);
-
-  const Transparency = { toggle: 'Reduce transparency' };
+  Look.strings = Look.options.flatMap((o) => [o.name].concat(o.notes.filter((n, k) => o.notes.indexOf(n) === k))).concat(Look.captions);
 
   const Location = { strings: ['Milky Way', 'Oldest stars forming now. Some of them are still shining.', 'Accuracy: within 50,000 light-years'] };
 
@@ -185,31 +189,28 @@
       { link: "This picture can't be retaken", extra: Picture.details.map((d) => `${d[0]}: ${d[1]}`) }),
     page('look', 4, 0, 'circle.lefthalf.filled', 'Choose Your Look',
       'Select an appearance for your universe.', { extra: Look.strings }),
-    page('transparency', 6, 0, 'eye.fill', 'Transparency',
-      'Starlight is stripping the electrons back off the hydrogen between the galaxies. Space is turning clear, this time for good.',
-      { extra: [Transparency.toggle] }),
-    page('location', 7, 0, 'location.fill', 'Enable Location Services',
+    page('location', 5, 0, 'location.fill', 'Enable Location Services',
       'Allow your universe to work out where you are. A street address will be available in about 13 billion years.',
       { link: 'About Location Services & Privacy…', extra: Location.strings }),
-    page('merge', 7, 1, 'square.and.arrow.down.on.square.fill', 'Migration Assistant',
+    page('merge', 5, 1, 'square.and.arrow.down.on.square.fill', 'Migration Assistant',
       'Transfer the stars of another galaxy to this one.', { next: 'Merge', extra: Merge.strings }),
-    page('update', 8, 0, 'gearshape.2.fill', 'Software Update',
+    page('update', 6, 0, 'gearshape.2.fill', 'Software Update',
       'Elements 2.0 is available for your universe. It is made inside stars and delivered when they die.',
       { tint: P.white(0.5), next: 'Install', extra: Update.notes.map((n) => `${n[0]}: ${n[1]}`) }),
-    page('storage', 8, 1, 'internaldrive.fill', 'Storage',
+    page('storage', 6, 1, 'internaldrive.fill', 'Storage',
       'Your universe is almost full of System Data.', { tint: P.white(0.5), link: 'Manage…', extra: Storage.parts.map((p) => `${p.name} ${p.note}`).concat([Storage.caption]) }),
-    page('star', 9, 0, 'sun.max.fill', 'Select Your Star',
+    page('star', 7, 0, 'sun.max.fill', 'Select Your Star',
       'A cloud of gas and dust left by nine billion years of earlier stars is ready to collapse.',
       { tint: P.sys('orange'), extra: Stars.rows.map((r) => `${r.name}: ${r.life}`).concat([Stars.caption]) }),
-    page('family', 9, 2, 'person.2.fill', 'Set Up Family Sharing',
+    page('family', 7, 2, 'person.2.fill', 'Set Up Family Sharing',
       'Jupiter joined first, within a few million years, and is the organizer. It divides the family in two.',
       { extra: Family.planets.map((p) => p.name).concat(Family.strings) }),
-    page('finishing', 9, 3, 'globe.americas.fill', 'Setting Up Your Planet…',
+    page('finishing', 7, 3, 'globe.americas.fill', 'Setting Up Your Planet…',
       "This may take a hundred million years. Don't turn off your star.", { from: 0.35, back: '', next: '' }),
   ];
 
-  const chapters = [1, 9];
-  Object.assign(chapters, { lower: 1, upper: 9, lowerBound: 1, upperBound: 9, contains: (i) => i >= 1 && i <= 9 });
+  const chapters = [1, 7];
+  Object.assign(chapters, { lower: 1, upper: 7, lowerBound: 1, upperBound: 7, contains: (i) => i >= 1 && i <= 7 });
 
   /// How many events come before (chapter, event) in the chapters it runs through.
   const ordinal = (chapter, event) => {
@@ -426,31 +427,24 @@
   };
 
   widgets.look = (t) => {
-    const lit = t >= Look.dawn;
-    const chosen = t < 0.08 ? -1 : lit ? 0 : 1;
+    const stage = t >= Look.clear ? 2 : t >= Look.dawn ? 1 : 0;
+    const chosen = t < 0.03 ? -1 : stage;
+    // The picture in each card: a dark desktop, a light one, and a clear pane with what's behind showing through.
+    const fill = [P.white(0.1), P.white(0.92), 'radial-gradient(circle at 22% 30%, #f0b070 0 5%, transparent 9%), radial-gradient(circle at 78% 24%, #9cc4ff 0 4%, transparent 8%), radial-gradient(circle at 62% 78%, #ffe2b0 0 5%, transparent 10%), radial-gradient(circle at 30% 80%, #b7a0ff 0 3%, transparent 7%), linear-gradient(135deg, #1c2440, #0b0d18)'];
+    const pane = [P.white(0.22), '#fff', 'linear-gradient(135deg, rgba(255,255,255,0.34), rgba(255,255,255,0.12))'];
+    const from = [0, Look.dawn, Look.clear][stage], to = [Look.dawn, Look.clear, 1][stage];
+    const shown = smooth(t, from + 0.01, from + 0.04) * (stage < 2 ? 1 - smooth(t, to - 0.03, to) : 1);
     return V({ spacing: 12 },
-      H({ align: 'top', spacing: 16 }, [0, 1, 2].map((k) => V({ spacing: 5 },
-        SetupCard(k === chosen, fade(center({ position: 'relative', width: 150, height: 92, background: k === 2 ? `linear-gradient(90deg, ${P.white(0.92)} 50%, ${P.white(0.1)} 50%)` : P.white(k === 0 ? 0.92 : 0.1) },
-          div({ width: 84, height: 50, borderRadius: 4, background: P.white(k === 0 ? 1 : k === 1 ? 0.22 : 0.5), boxShadow: '0 1px 6px rgba(0,0,0,0.3)' }),
-          k === 0 && !lit ? Sym('nosign', { size: 30, color: P.white(0.45), style: { position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)' } }) : null), k === 0 && !lit ? 0.6 : 1)),
-        T(Look.options[k].name, { size: 12, weight: k === chosen ? 'semibold' : 'regular' }),
-        center({ width: 150 }, T(lit ? Look.options[k].lit : Look.options[k].note, { size: 10, color: Desk.text(0.55), align: 'center' }))))),
-      setupCaption(lit ? Look.stars : Look.caption, smooth(t, 0.16, 0.24) * (lit ? smooth(t, Look.dawn, Look.dawn + 0.06) : 1 - smooth(t, Look.dawn - 0.05, Look.dawn))));
-  };
-
-  widgets.transparency = (t) => {
-    const off = smooth(t, 0.06, 0.1), fill = smooth(t, 0.1, 0.5);
-    return V({ spacing: 14 },
-      H({ style: { position: 'relative', width: 400, height: 40, padding: '0 12px', borderRadius: 8, background: Desk.gray(0.05) } },
-        T(Transparency.toggle, { size: 13 }),
-        Spacer(),
-        div({ display: 'flex', alignItems: 'center', justifyContent: off > 0.5 ? 'flex-start' : 'flex-end', flex: 'none', width: 38, height: 22, padding: 2, borderRadius: 11, background: off > 0.5 ? Desk.text(0.2) : blue() },
-          div({ width: 18, height: 18, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,0.25)' })),
-        border(Desk.text(0.14), 1, 8)),
-      fade(V({ spacing: 5, style: { width: 400 } },
-        SetupBar(fill, 400),
-        T(fill < 1 ? `Clearing the fog… about ${Math.round((850 * (1 - fill)) / 10) * 10} million years remaining` : 'Clear. Light can now cross the universe.',
-          { size: 11.5, digits: true, color: Desk.text(0.65) })), smooth(t, 0.08, 0.12)));
+      H({ align: 'top', spacing: 16 }, [0, 1, 2].map((k) => {
+        const off = k > stage;
+        return V({ spacing: 5 },
+          SetupCard(k === chosen, fade(center({ position: 'relative', width: 150, height: 92, background: fill[k] },
+            div({ width: 84, height: 50, borderRadius: k === 2 ? 9 : 4, background: pane[k], boxShadow: '0 1px 6px rgba(0,0,0,0.3)', border: k === 2 ? '1px solid rgba(255,255,255,0.45)' : 'none', boxSizing: 'border-box' }),
+            off ? Sym('nosign', { size: 30, color: P.white(k === 1 ? 0.45 : 0.6), style: { position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)' } }) : null), off ? 0.6 : 1)),
+          T(Look.options[k].name, { size: 12, weight: k === chosen ? 'semibold' : 'regular' }),
+          center({ width: 150 }, T(Look.options[k].notes[stage], { size: 10, color: Desk.text(0.55), align: 'center' })));
+      })),
+      setupCaption(Look.captions[stage], shown));
   };
 
   /// A galaxy of dots: a bright middle and two arms.

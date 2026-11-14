@@ -340,71 +340,69 @@
 
   // ---- MoonClaim
   const MoonClaim = {
-    insurer: 'Giant Impact Mutual', tagline: 'Planetary cover since 4.6 billion years ago',
-    fields: [
-      ['Policyholder', 'Proto-Earth (rocky planet, still under construction)'],
-      ['Date of loss', 'About 4.5 billion years ago, 60 to 100 million years into the policy'],
-      ['Type of loss', 'Collision with a Mars-sized object'],
-      ['Other party', "Theia. About a tenth of the policyholder's mass. Destroyed; no forwarding address"],
-      ['What happened', 'It had been sharing my orbit. It hit at an angle, at about 9 km a second.'],
-      ['Witnesses', 'None. Police report: none (no police)'],
-    ],
-    damage: [
-      ['Surface', 'Total loss. Melted to a magma ocean'],
-      ['Mantle', 'Part of it is now in orbit, as a ring of debris'],
-      ['Core', "Larger: the other party's iron sank into it"],
-      ['Length of day', 'Now about 5 hours'],
-    ],
+    banner: 'If you or a loved one are a rocky planet injured by a head-on collision with a Mars-sized object, you may be entitled to a Moon from a class action settlement.',
+    notice: 'Reminder Notice',
+    records: 'Records show you are a class member and have not yet submitted a claim.',
+    deadline: 'Submit your claim by the end of the Hadean.',
+    button: 'Submit Your Claim',
+    ids: 'Here is your Unique ID and PIN information to submit your claim:',
+    id: 'PLANET-3',
+    eligible: 'You may be eligible for a payment from a 1 Moon settlement in a class action lawsuit, Rocky Planets v. Theia, over a collision with a Mars-sized object that had been sharing your orbit. It hit about 4.5 billion years ago, at about 9 km a second.',
+    who: 'Who Is Included in the Settlement Class?',
+    included: 'The “Proto-Earth Settlement Class” consists of all rocky planets, still under construction, whose surface was melted to a magma ocean, part of whose mantle is now in orbit as a ring of debris, and whose day is now about 5 hours. Theia denies wrongdoing, and no longer exists.',
+    received: 'Claim received',
+    thanks: 'Thank you. No further action is needed. Your payment has been issued:',
     settlement: '1 Moon',
     terms: 'Assembled from the debris and delivered into orbit a few Earth radii away. Includes tides and a steadier tilt. It will drift off at 3.8 cm a year; this is not covered.',
-    stamp: 'TOTAL LOSS',
   };
-  MoonClaim.searchText = [MoonClaim.insurer, MoonClaim.tagline, 'Claim #1', 'Damage assessed', 'Settlement', MoonClaim.settlement, MoonClaim.terms, MoonClaim.stamp]
-    .concat(MoonClaim.fields.concat(MoonClaim.damage).map((f) => f[0] + ': ' + f[1]));
+  MoonClaim.searchText = [MoonClaim.banner, MoonClaim.notice, MoonClaim.records, MoonClaim.deadline, MoonClaim.button, MoonClaim.ids, 'UniqueID', 'PIN', MoonClaim.id, MoonClaim.eligible, MoonClaim.who,
+    MoonClaim.included, MoonClaim.received, MoonClaim.thanks, 'Payment', MoonClaim.settlement, MoonClaim.terms];
   P.x.MoonClaim = MoonClaim;
-  const stampRed = 'rgb(207,38,31)';
-  const claimNavy = P.rgb(0.07, 0.2, 0.42);
+  /// When the claim is submitted (scenes.js has the cursor press the button then), as a share of the event.
+  MoonClaim.submitAt = 0.6;
+  // A class action settlement notice, as they come by e-mail: the banner, the reminder and its button, the ID and
+  // (blacked out) PIN, the small print. Pressing the button turns the reminder into the payment: one Moon.
   P.artifacts.moonClaim = (a, t) => {
     const W = a.size[0];
-    const ink = P.white(0.12);
-    const row = (f, opacity) => H({ align: 'top', spacing: 0, style: { opacity, maxWidth: '100%' } },
-      T(f[0], { size: 10.5, weight: semibold, color: P.white(0.42), style: { width: 98, flex: 'none' } }),
-      T(pushOut(f[1], W - 28 - 98, 11.5), { size: 11.5, style: { flex: '0 1 auto' } }));
-    const crater = (d, x, y, o) => div({ position: 'absolute', left: 21 + x - d / 2, top: 21 + y - d / 2, width: d, height: d, borderRadius: '50%', background: P.white(0.5, o) });
+    const ink = P.white(0.12), blue = P.rgb(0.1, 0.16, 0.84), link = P.rgb(0.08, 0.18, 0.7), yellow = P.rgb(0.98, 0.84, 0.16);
     const green = (o = 1) => P.rgb(0.1, 0.5, 0.2, o);
-    const termsW = wrapWidth(MoonClaim.terms, W - 28 - 18 - 42 - 12, 10.5, 'regular', 'default', false, true);   // (the broken line keeps its space: the box is that much wider in the app's picture)
-    const on = P.smooth(t, 0.62, 0.68), red = P.rgb(0.8, 0.1, 0.1, 0.8);
-    return V({ align: 'leading', spacing: 0, style: Object.assign({ background: '#fff', color: ink, position: 'relative', overflow: 'hidden' }, smooth) },
-      H({ spacing: 8, style: { alignSelf: 'stretch', height: 44, padding: '0 14px', background: claimNavy } },
-        Sym('shield.lefthalf.filled', { size: 20, color: '#fff' }),
-        V({ align: 'leading', spacing: 0 },
-          T(MoonClaim.insurer, { size: 14, weight: 'bold', color: '#fff', style: { top: 0 } }),
-          T(MoonClaim.tagline, { size: 9.5, color: P.white(1, 0.75) })),
-        Spacer(),
-        C('Claim #1', { size: 12, weight: semibold, digits: true, color: '#fff', style: down })),
-      V({ align: 'leading', spacing: 5, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, padding: '10px 14px 8px' } },
-        MoonClaim.fields.map((f, k) => row(f, P.smooth(t, 0.03 + 0.06 * k, 0.08 + 0.06 * k))),
-        T('Damage assessed', { size: 11, weight: 'bold', color: claimNavy, opacity: P.smooth(t, 0.4, 0.45), style: { marginTop: 5, top: 0 } }),
-        MoonClaim.damage.map((f, k) => row(f, P.smooth(t, 0.43 + 0.05 * k, 0.48 + 0.05 * k))),
-        H({ align: 'top', spacing: 12, style: { position: 'relative', padding: 9, marginTop: 7, borderRadius: 7, background: P.rgb(0.93, 0.96, 0.93), opacity: P.smooth(t, 0.72, 0.8) } },
-          div({ position: 'absolute', inset: -0.5, borderRadius: 7.5, border: '1px solid ' + green(0.5), pointerEvents: 'none' }),
-          div({ position: 'relative', width: 42, height: 42, flex: 'none' },
-            div({ position: 'absolute', inset: 0, borderRadius: '50%', background: `radial-gradient(circle 30px at 35% 30%, ${P.white(0.95)} ${100 / 30}%, ${P.white(0.6)} 100%)` }),
-            crater(9, -6, -5, 0.5), crater(6, 8, 6, 0.5), crater(5, 3, -11, 0.4)),
-          V({ align: 'leading', spacing: 2 },
-            P.el('div', { class: 't', style: Object.assign(P.font(12, 'bold'), { whiteSpace: 'pre', position: 'relative', top: 0 }) }, 'Settlement: ', P.el('span', { style: { color: green() } }, MoonClaim.settlement)),
-            T(MoonClaim.terms, { size: 10.5, color: P.white(0.3), style: { width: termsW, flex: 'none' } }))),
-        Spacer()),
-      // The adjuster's stamp.
-      // (Drawn solid inside a group at 0.8: the heavy monospaced face isn't to be had on the web, so the bold one is
-      // thickened with a stroke of its own colour; and the app's rotated, translucent red comes out a touch warmer.)
-      // (Drawn solid inside a group at 0.8: the heavy monospaced face isn't to be had on the web, so the bold one is
-      // thickened with a stroke of its own colour; and the app's rotated, translucent red comes out a touch warmer.)
-      // (Drawn solid inside a group at 0.8: the heavy monospaced face isn't to be had on the web, so the bold one is
-      // thickened with a stroke of its own colour; and the app's rotated, translucent red comes out a touch warmer.)
-      div({ position: 'absolute', top: 214, right: 20, opacity: on * 0.8, transform: `translate(-0.25px, 0) scale(${1 + 0.6 * (1 - on)}) rotate(-12deg)` },
-        div({ padding: '3px 9px' }, L(MoonClaim.stamp, { size: 21, weight: heavy, design: 'monospaced', color: stampRed })),
-        div({ position: 'absolute', inset: -1.5, borderRadius: 5.5, border: '3px solid ' + stampRed })));
+    const mid = (text, o = {}) => T(text, Object.assign({ size: 11, align: 'center' }, o, { style: Object.assign({ maxWidth: 330, textAlign: 'center' }, o.style) }));
+    const crater = (d, x, y, o) => div({ position: 'absolute', left: 21 + x - d / 2, top: 21 + y - d / 2, width: d, height: d, borderRadius: '50%', background: P.white(0.5, o) });
+    const at = MoonClaim.submitAt, pressed = t >= at - 0.02 && t < at, done = P.smooth(t, at, at + 0.06);
+    const cell = (kid, o = {}) => div(Object.assign({ padding: '3px 8px', border: '1px solid ' + P.white(0.35), width: 66, flex: 'none', height: 21, boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'center', marginLeft: -1, marginTop: -1 }, o), kid);
+    // The reminder: what's asked for, the button, and what to fill in.
+    const reminder = V({ spacing: 0, style: { position: 'absolute', left: 0, right: 0, top: 0, opacity: 1 - done, alignItems: 'center' } },
+      mid(MoonClaim.notice, { weight: 'bold', underline: true, opacity: P.smooth(t, 0.06, 0.12) }),
+      mid(MoonClaim.records, { weight: 'bold', opacity: P.smooth(t, 0.1, 0.16), style: { maxWidth: 300, marginTop: 9 } }),
+      mid(MoonClaim.deadline, { size: 12, weight: 'bold', color: link, opacity: P.smooth(t, 0.16, 0.22), style: { marginTop: 7 } }),
+      div({ marginTop: 10, padding: '8px 18px', borderRadius: 3, background: yellow, filter: pressed ? 'brightness(0.85)' : null, opacity: P.smooth(t, 0.2, 0.26), flex: 'none' }, T(MoonClaim.button, { size: 11.5, weight: 'bold', color: P.white(0.1), nowrap: true })),
+      mid(MoonClaim.ids, { size: 10.5, opacity: P.smooth(t, 0.28, 0.34), style: { marginTop: 12, maxWidth: 400 } }),
+      V({ spacing: 0, style: { marginTop: 8, opacity: P.smooth(t, 0.32, 0.38), flex: 'none' } },
+        H({ spacing: 0 }, cell(T('UniqueID', { size: 9.5, weight: 'bold', nowrap: true })), cell(T('PIN', { size: 9.5, weight: 'bold', nowrap: true }))),
+        H({ spacing: 0 }, cell(T(MoonClaim.id, { size: 9.5, digits: true, nowrap: true })), cell(div({ width: 40, height: 11, background: '#000', borderRadius: 2, transform: 'rotate(-2deg)' })))));
+    // The payment.
+    const payment = V({ spacing: 0, style: { position: 'absolute', left: 0, right: 0, top: 0, opacity: done, alignItems: 'center' } },
+      H({ spacing: 6 }, Sym('checkmark.circle.fill', { size: 15, color: green() }), T(MoonClaim.received, { size: 14, weight: 'bold', color: green(), nowrap: true })),
+      mid(MoonClaim.thanks, { style: { marginTop: 8, maxWidth: 380 } }),
+      H({ align: 'top', spacing: 12, style: { position: 'relative', padding: 10, marginTop: 12, width: 400, boxSizing: 'border-box', borderRadius: 7, background: P.rgb(0.93, 0.96, 0.93), flex: 'none',
+        opacity: P.smooth(t, at + 0.1, at + 0.18), transform: `scale(${0.96 + 0.04 * P.smooth(t, at + 0.1, at + 0.18)})` } },
+        div({ position: 'absolute', inset: -0.5, borderRadius: 7.5, border: '1px solid ' + green(0.5), pointerEvents: 'none' }),
+        div({ position: 'relative', width: 42, height: 42, flex: 'none' },
+          div({ position: 'absolute', inset: 0, borderRadius: '50%', background: `radial-gradient(circle 30px at 35% 30%, ${P.white(0.95)} ${100 / 30}%, ${P.white(0.6)} 100%)` }),
+          crater(9, -6, -5, 0.5), crater(6, 8, 6, 0.5), crater(5, 3, -11, 0.4)),
+        V({ align: 'leading', spacing: 2, style: { flex: '1 1 0', minWidth: 0 } },
+          P.el('div', { class: 't', style: Object.assign(P.font(12, 'bold'), { whiteSpace: 'pre', position: 'relative', top: 0 }) }, 'Payment: ', P.el('span', { style: { color: green() } }, MoonClaim.settlement)),
+          T(MoonClaim.terms, { size: 10.5, color: P.white(0.3) }))));
+    return V({ align: 'leading', spacing: 0, style: Object.assign({ background: '#fff', color: ink, position: 'relative', overflow: 'hidden', alignItems: 'stretch' }, smooth) },
+      div({ padding: '13px 30px', background: blue, flex: 'none', display: 'flex', justifyContent: 'center' },
+        T(MoonClaim.banner, { size: 14.5, weight: 'bold', color: '#fff', align: 'center', style: { textAlign: 'center', maxWidth: 470 } })),
+      div({ position: 'relative', height: 190, margin: '14px 0 0', flex: 'none' }, reminder, payment),
+      div({ height: 1, margin: '0 24px', background: P.rgb(0.6, 0.7, 0.9), flex: 'none', opacity: P.smooth(t, 0.36, 0.42) }),
+      V({ align: 'leading', spacing: 7, style: { padding: '10px 28px 0', opacity: P.smooth(t, 0.38, 0.46) } },
+        T(MoonClaim.eligible, { size: 10.5 }),
+        T(MoonClaim.who, { size: 12, weight: 'bold', color: link, align: 'center', style: { alignSelf: 'center', textAlign: 'center' } }),
+        T(MoonClaim.included, { size: 10.5 })),
+      Spacer());
   };
 
   // ---- Gatekeeper

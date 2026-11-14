@@ -124,11 +124,11 @@
   // ---- small things from other files (private copies; the owner's is used when it's there)
   const carriedApp = 'latex-carried';
   const weatherSize = () => sz(P.x.weatherSize || [360, 440]);
-  const setupLower = () => (P.Setup && P.Setup.chapters ? P.Setup.chapters[0] : 1), setupUpper = () => (P.Setup && P.Setup.chapters ? P.Setup.chapters[1] : 9);
+  const setupLower = () => (P.Setup && P.Setup.chapters ? P.Setup.chapters[0] : 1), setupUpper = () => (P.Setup && P.Setup.chapters ? P.Setup.chapters[1] : 7);
   const inSetup = (i) => i >= setupLower() && i <= setupUpper();
   const Diorama = {
-    hasMap: (i) => (P.Diorama && P.Diorama.hasMap ? P.Diorama.hasMap(i) : i >= 11),
-    geologic: (i) => (P.Diorama && P.Diorama.geologic ? P.Diorama.geologic(i) : i <= 15),
+    hasMap: (i) => (P.Diorama && P.Diorama.hasMap ? P.Diorama.hasMap(i) : i >= 9),
+    geologic: (i) => (P.Diorama && P.Diorama.geologic ? P.Diorama.geologic(i) : i <= 13),
     gadget: (i) => { const g = P.Diorama && P.Diorama.gadget ? P.Diorama.gadget(i) : null; return g === undefined ? null : g; },
   };
   const confirmButton = pt(-0.16, 0.036);  // FriendRequest's Confirm, from the window's middle, as shares of its size
@@ -167,7 +167,7 @@
     return { app, symbol, tint, title, message, buttons: ['OK'], progress: 'none', photo: null, at: 0.12, details: [] };
   };
   const dialogTable = () => (P.x.EarlyDialog && P.x.EarlyDialog.table) || {
-    17: { 16: { app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
+    15: { 16: { app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
       message: 'Earth needs to warm up before you can farm it.', buttons: ['Keep foraging'], progress: 'none', photo: null, at: 0.12, details: [], shade: true } },
   };
 
@@ -188,7 +188,7 @@
     }
     if (!(i > 0 && chapter.events.length)) return f;
     const { index: k, u: lu } = CP().event(i, p);
-    const mammals = i >= 15 && i <= CP().lastHistoryChapter;
+    const mammals = i >= 13 && i <= CP().lastHistoryChapter;
     const compute = chapter.title === CP().computerAge;
     const r = s.notes((chapter.charts ? 1 : 0) + (mammals ? 1 : 0), compute);
     const NC = P.x.NotesContent;
@@ -250,9 +250,10 @@
     const open = (first ? smooth(u, 0, 0.04) : 1) * (last ? 1 - smooth(u, 0.975, 1) : 1);
     f.windows.push(Win({ id: 'setup', title: 'Setup Assistant', center: c, size, content: C('setup', i, k, lu),
       opacity: open, scale: scale * (0.96 + 0.04 * open), topmost: true, bare: true, over }));
-    if (i > 6 || (i === 6 && k >= 1)) {
+    // (From the earliest galaxies seen, the last event of the chapter the first stars are in.)
+    if (i > 4 || (i === 4 && k >= 2)) {
       f.wallpaper = 'wall-jwst';
-      f.gradientAlpha = i === 6 ? smooth(lu, 0.3, 0.55) : 1;
+      f.gradientAlpha = i === 4 ? smooth(lu, 0.5, 0.8) : 1;
     }
     const n = notification(i, k);
     if (n) f.note = Note({ title: n[0], body: n[2], symbol: n[1], shown: smooth(lu, 0.08, 0.2) * (1 - smooth(lu, 0.85, 0.97)) });
@@ -264,6 +265,26 @@
     }
   };
 
+  // A chapter whose scene is several, one after another: the event (and how far into it) each one starts at.
+  const PARTS = { firstLight: [['darkAges', 0, 0], ['firstStars', 1, 0], ['reionization', 2, 0]] };
+  /// The scenes of chapter `i` in turn, as [{scene, start, length}] in positions; null if it has just the one.
+  Scenes.parts = (i) => {
+    const chapter = CP().chapters[i], list = PARTS[chapter.scene.case];
+    if (!list) return null;
+    const end = CP().starts[i] + chapter.length;
+    return list.map(([scene, from, lu], n) => {
+      const start = CP().position(i, from, lu), next = n + 1 < list.length ? CP().position(i, list[n + 1][1], list[n + 1][2]) : end;
+      return { scene, start, length: next - start };
+    });
+  };
+  /// The one playing at position `p`, and how far through it: {scene, u, index, start, length}.
+  Scenes.partAt = (i, p) => {
+    const parts = Scenes.parts(i);
+    let n = 0;
+    for (let k = 1; k < parts.length; k++) if (p >= parts[k].start) n = k;
+    return Object.assign({ index: n, u: Math.min(1, Math.max(0, (p - parts[n].start) / parts[n].length)) }, parts[n]);
+  };
+
   Scenes.backdrop = (i, u, p, s) => {
     switch (CP().chapters[i].scene.case) {
       case 'bigBang': return theirs('bigBang', u, s);
@@ -273,6 +294,7 @@
       case 'darkAges': return theirs('darkAges', u, s);
       case 'firstStars': return theirs('firstStars', u, s);
       case 'reionization': return theirs('reionization', u, s);
+      case 'firstLight': { const part = Scenes.partAt(i, p); return theirs(part.scene, part.u, s); }
       case 'milkyWay': return theirs('milkyWay', u, s);
       case 'recycling': return theirs('recycling', u, s);
       case 'sun': return theirs('sun', u, s);
@@ -359,17 +381,33 @@
     return f;
   };
 
+  // The film of 1902 (Cinématok) stays open, in a place of its own left of the globe, from the event it opens at to the
+  // end of Apollo 11, where it plays again beside the real flight: {artifact, from: [chapter, event], to: [chapter, event]}.
+  let filmFound;
+  Scenes.film = () => {
+    if (filmFound !== undefined) return filmFound;
+    filmFound = null;
+    const to = P.x.Apollo ? P.x.Apollo.event() : null;
+    for (const c of Object.keys(D().artifacts).map(Number).sort((a, b) => a - b)) for (const e of Object.keys(D().artifacts[c]).map(Number).sort((a, b) => a - b)) {
+      if (!filmFound && D().artifacts[c][e].case === 'cinematok') filmFound = { artifact: D().artifacts[c][e], from: [c, e], to: to && (to[0] > c || (to[0] === c && to[1] >= e)) ? to : [c, e] };
+    }
+    return filmFound;
+  };
+  Scenes.filmPlace = (s, film) => {
+    const fit = Math.min(0.76, (s.area.maxY - s.map.minY) / film.size[1]), w = film.size[0] * fit, h = film.size[1] * fit;
+    return R(s.map.minX - 12 - w, s.map.minY, w, h);
+  };
   Scenes.wallpapers = {
-    11: 'wall-microbial', 12: 'wall-cells', 13: 'wall-paleozoic', 14: 'wall-mesozoic', 15: 'wall-mammals',
-    16: 'wall-hominins', 17: 'wall-sapiens', 18: 'wall-farming', 19: 'wall-bronze', 20: 'wall-antiquity',
-    21: 'wall-middle', 22: 'creation-adam', 23: 'wall-industrial', 24: 'wall-city', 25: 'wall-wafer',
+    9: 'wall-microbial', 10: 'wall-cells', 11: 'wall-paleozoic', 12: 'wall-mesozoic', 13: 'wall-mammals',
+    14: 'wall-hominins', 15: 'wall-sapiens', 16: 'wall-farming', 17: 'wall-bronze', 18: 'wall-antiquity',
+    19: 'wall-middle', 20: 'creation-adam', 21: 'wall-industrial', 22: 'wall-city', 23: 'wall-wafer',
   };
   Scenes.hasClimate = (i) => false;
-  const deskFrom = 12, deskTo = () => CP().lastHistoryChapter;
+  const deskFrom = 10, deskTo = () => CP().lastHistoryChapter;
   Object.defineProperty(Scenes, 'oneDesk', { get: () => { const a = [deskFrom, deskTo()]; return Object.assign(a, { lowerBound: a[0], upperBound: a[1], contains: (i) => i >= a[0] && i <= a[1] }); }, configurable: true });
   let deskSection = null;
   Scenes.section = (i) => {
-    if (i === 10 || i === 11) return [10, 11];
+    if (i === 8 || i === 9) return [8, 9];
     if (i >= deskFrom && i <= deskTo()) {
       if (!deskSection) { deskSection = []; for (let c = deskFrom; c <= deskTo(); c++) deskSection.push(c); }
       return deskSection;
@@ -377,7 +415,7 @@
     return [i];
   };
   Scenes.carriesOn = (i) => i > 0 && Scenes.section(i).includes(i - 1) && !CP().chapters[i - 1].isEarth;
-  Scenes.carriedFrom = 23;
+  Scenes.carriedFrom = 21;
   /// Where the carried window (Boltzmann's TeX document) was in its own chapter.
   Scenes.carriedPlace = (s) => layout(Scenes.section(Scenes.carriedFrom), s).places.latex || null;
 
@@ -386,7 +424,7 @@
   // the section and the size, so the answers are the same whatever order moments are visited in.
   const layouts = new Map();
   const placeCache = new Map();
-  const modal = new Set(['trash', 'gatekeeper']);
+  const modal = new Set(['trash', 'gatekeeper', 'permission']);
   const layout = (chapters, s) => {
     // (Swift keeps the places by the size in whole points; the rest is worked out afresh from the size itself.)
     const placesKey = chapters.join(',') + '-' + Math.trunc(s.size.width) + 'x' + Math.trunc(s.size.height);
@@ -403,9 +441,9 @@
     const uses = [];
     for (const c of chapters) {
       const t = table(c);
-      for (const e of Object.keys(t).map(Number).sort((a, b) => a - b)) if (t[e].app !== carriedApp) uses.push({ chapter: c, event: e, artifact: t[e] });
+      for (const e of Object.keys(t).map(Number).sort((a, b) => a - b)) if (t[e].app !== carriedApp && t[e].case !== 'cinematok') uses.push({ chapter: c, event: e, artifact: t[e] });   // (the film has a place of its own: Scenes.film)
     }
-    const early = chapters.length === 2 && chapters[0] === 10 && chapters[1] === 11;
+    const early = chapters.length === 2 && chapters[0] === 8 && chapters[1] === 9;
     const journeys = uses.filter((u) => u.artifact.app === 'maps');
     const before = {};
     { let sum = 0; for (const c of chapters) { before[c] = sum; sum += counts[c]; } }
@@ -514,6 +552,7 @@
     // Each app's place: picked when it first opens in the section and kept from then on.
     if (placeCache.has(placesKey)) { L.places = placeCache.get(placesKey); return L; }
     const fixed = [s.map];
+    { const film = Scenes.film(); if (film && chapters.some((c) => c >= film.from[0] && c <= film.to[0])) fixed.push(Scenes.filmPlace(s, film.artifact)); }
     const climate = chapters.some((c) => Scenes.hasClimate(c));
     if (climate) fixed.push(s.climate);
     if (chapters.some((c) => Diorama.gadget(c) !== null)) fixed.push(climate ? s.lowerGadget : s.gadget);
@@ -623,6 +662,25 @@
         const click = (lu - 0.45) / 0.08;
         if (click > 0 && click < 1) f.rings.push([button, 5 + 20 * click, 1 - click]);
       }
+      // The settlement notice: the cursor goes to Submit Your Claim and presses it (the notice turns into the payment at 0.6).
+      if (current && a.case === 'moonClaim' && cursorTo) {
+        const button = pt(center.x, center.y - size[1] * scale * 0.02);
+        cursorTo = mixP(cursorTo, button, smooth(lu, 0.42, 0.56));
+        const click = (lu - 0.58) / 0.08;
+        if (click > 0 && click < 1) f.rings.push([button, 5 + 20 * click, 1 - click]);
+      }
+      // xeyes: the cursor wanders about (and out of) the window, for the eyes in it to follow.
+      if (current && a.case === 'xeyes' && P.x.XEyes) {
+        const q = P.x.XEyes.cursor(lu, size);
+        cursorTo = pt(center.x + (q.x - size[0] / 2) * scale, center.y + (q.y + 22 - size[1] / 2) * scale);
+      }
+      // Displays: the cursor goes to Trichromat and picks it (the plate changes at 0.5).
+      if (current && a.case === 'colorVision' && cursorTo) {
+        const radio = pt(center.x + size[0] * scale * 0.114, center.y + size[1] * scale * 0.063);   // (Trichromat's picture, among the kinds of eye)
+        cursorTo = mixP(cursorTo, radio, smooth(lu, 0.3, 0.46));
+        const click = (lu - 0.48) / 0.08;
+        if (click > 0 && click < 1) f.rings.push([radio, 5 + 20 * click, 1 - click]);
+      }
       if (current && a.case === 'datingCard' && cursorTo) {
         const rest = cursorTo;
         const hold = pt(center.x + Math.min(size[0] * 0.44, 460 * swipe(lu) * 0.6) * scale, center.y - size[1] * scale * 0.05);
@@ -645,12 +703,12 @@
       if (previousUse && previousUse.artifact.app === app) cursorFrom = pt(r.midX, r.midY);
     }
     // The early Earth's weather, just below the globe.
-    if (early && (i === 11 || k >= 2)) {
+    if (early && (i === 9 || k >= 2)) {
       const size = weatherSize();
       const wt = s.map.maxY + 14;
       const fit = Math.min(s.map.width / size.width, (s.area.maxY - wt) / size.height, 1);
-      const event = i === 11 ? k : k - 5;
-      const open = i === 10 && k === 2 ? smooth(lu, 0.5, 0.6) : 1;
+      const event = i === 9 ? k : k - 5;
+      const open = i === 8 && k === 2 ? smooth(lu, 0.5, 0.6) : 1;
       f.windows.push(Win({ id: 'weather-early', title: 'Weather', center: pt(s.map.midX, wt + (size.height * fit) / 2), size,
         content: C('weather11', event, lu), opacity: open, scale: fit * (0.94 + 0.06 * open) }));
     }
@@ -693,6 +751,25 @@
           const renamed = P.x.EntropyDoc && P.x.EntropyDoc.renamed !== undefined ? P.x.EntropyDoc.renamed : 0.88;
           put('app-' + carriedApp, current && lu < renamed ? old.title : fresh.title, fresh.size, C('artifact', fresh, current ? lu : 1, null), carried, 1, current, ordinal(i, turn));
         }
+      }
+    }
+    // The film of 1902, open from its own event to the end of Apollo 11 (Scenes.film): it plays once, when it opens, and
+    // stays as it ended, so Méliès's rocket in the Moon's eye is beside the globe while it follows the real flight (diorama.js).
+    const film = Scenes.film();
+    const since = (a) => i > a[0] || (i === a[0] && k >= a[1]), until = (a) => i < a[0] || (i === a[0] && k <= a[1]);
+    if (film && since(film.from) && until(film.to)) {
+      const first = i === film.from[0] && k === film.from[1];
+      const r = Scenes.filmPlace(s, film.artifact), fit = r.width / film.artifact.size[0];
+      if (fit >= 0.4 && r.minX >= area.minX - 1) {
+        const open = (first ? smooth(lu, 0, 0.06) : 1) * (i === film.to[0] && k === film.to[1] ? 1 - smooth(lu, 0.95, 1) : 1);
+        // It plays once, when it opens, and from then on is stopped at its end: the rocket in the Moon's eye.
+        const t = first ? lu : 1;
+        const shown = first ? film.artifact : Object.assign({}, film.artifact, { again: true });
+        const win = Win({ id: 'app-cinematok', title: film.artifact.title, center: pt(r.midX, r.midY), size: sz(film.artifact.size),
+          content: C('artifact', shown, t, null), opacity: open, scale: fit * (0.94 + 0.06 * open) });
+        // (In front while it plays; otherwise stacked with the rest, by when it was last used.)
+        if (first) { top.push(win); f.front.add('app-cinematok'); } else idle.push({ rank: chapters.includes(film.from[0]) ? ordinal(film.from[0], film.from[1]) : -1, win });
+        if (first) cursorTo = pt(r.midX + r.width * 0.3, r.midY + r.height * 0.1);
       }
     }
     idle.map((x, n) => [x, n]).sort((a, b) => (a[0].rank !== b[0].rank ? (a[0].rank < b[0].rank ? -1 : 1) : a[1] - b[1])).forEach((x) => f.windows.push(x[0].win));
@@ -756,22 +833,28 @@
       f.windows.push(Win({ id: `modal-${i}-${k}`, title: a.title, center: pt(r.midX, r.midY), size: sz(a.size),
         content: C('artifact', a, lu, null), opacity: open, scale: scale * (0.94 + 0.06 * open), topmost: true }));
       cursorTo = a.app === 'gatekeeper' ? pt(r.midX + 30 * scale, r.midY + a.size[1] * scale * 0.24)
+        : a.app === 'permission' ? mixP(pt(r.midX + a.size[0] * scale * 0.34, r.midY + a.size[1] * scale * 0.2), pt(r.midX + a.size[0] * scale * 0.22, r.midY + a.size[1] * scale * 0.385), smooth(lu, 0.36, 0.52))   // (to OK)
         : pt(r.midX + a.size[0] * scale * 0.15, r.midY + a.size[1] * scale * 0.1);
     }
-    // The Black Death's warning breeds more popups.
-    if (here && here.case === 'plaguePopup') {
-      const count = plagueAll().length;
+    // The Black Death's warning breeds more popups. They stay for as long as the warning's own window does, and go
+    // when it goes: in front of everything while they're appearing, stacked just over it afterwards.
+    const plague = uses.find((u) => u.artifact.case === 'plaguePopup');
+    const warning = f.windows.find((w) => w.id === 'app-scareware');
+    if (plague && warning && happened(plague)) {
+      const appearing = !!here && here.case === 'plaguePopup';
+      const count = plagueAll().length, minis = [];
       for (let n = 0; n < count; n++) {
         const at = 0.2 + (0.6 * n) / count;
-        if (!(lu > at)) break;
+        if (appearing && !(lu > at)) break;
         const mini = artifact('plagueMini', [n]);
-        const main = f.windows.find((w) => w.id === 'app-scareware');
-        const middle = main ? main.center : pt(area.midX, area.midY), spread = main ? main.size : { width: 520, height: 236 };
+        const middle = warning.center, spread = warning.size;
         const fx = ((n * 53 + 17) % 100) / 100 - 0.5, fy = ((n * 71 + 29) % 100) / 100 - 0.5;
-        const open = smooth(lu, at, at + 0.03) * (1 - smooth(lu, 0.95, 1));
-        f.windows.push(Win({ id: 'plague-' + n, title: mini.title, center: pt(middle.x + spread.width * 0.9 * fx, Math.max(area.minY + 44, middle.y + (spread.height + 120) * 0.9 * fy)),
-          size: sz(mini.size), content: C('artifact', mini, lu, null), opacity: open, scale: 0.85 + 0.15 * open, topmost: true }));
+        const open = (appearing ? smooth(lu, at, at + 0.03) : 1) * warning.opacity;
+        minis.push(Win({ id: 'plague-' + n, title: mini.title, center: pt(middle.x + spread.width * 0.9 * fx, Math.max(area.minY + 44, middle.y + (spread.height + 120) * 0.9 * fy)),
+          size: sz(mini.size), content: C('artifact', mini, appearing ? lu : 1, null), opacity: open, scale: 0.85 + 0.15 * open, topmost: appearing }));
       }
+      if (appearing) f.windows.push(...minis);
+      else f.windows.splice(f.windows.indexOf(warning) + 1, 0, ...minis);
     }
     // The cursor goes over to the app being used.
     if (cursorTo && closing === 0) {
@@ -1332,7 +1415,10 @@
       kids.push(div({ position: 'absolute', left: c.x - rad - 3, top: c.y - rad - 3, width: 2 * rad + 6, height: 2 * rad + 6, borderRadius: '50%',
         border: `6px solid ${P.white(1, 0.7 * a)}`, filter: 'blur(3px)' }));
     }
-    if (frame.bios !== null && frame.bios !== undefined) { const n = V('biosBoot', frame.bios, W, H); Object.assign(n.style, { position: 'absolute', left: '0px', top: '0px' }); kids.push(n); }
+    if (frame.bios !== null && frame.bios !== undefined) { const n = V('biosBoot', frame.bios, W, H); Object.assign(n.style, { position: 'absolute', left: '0px', top: '0px' });
+      // (Under the Big Bang, which grows over it; gone once that has covered the whole screen.)
+      if (frame.bang !== null && frame.bang !== undefined) n.style.opacity = String(1 - smooth(frame.bang, 0.76, 0.82));
+      kids.push(n); }
     if (frame.bang !== null && frame.bang !== undefined) kids.push(BigBangDot(frame.bang, stage.size));
     if (frame.impact !== null && frame.impact !== undefined) { const n = X('ImpactStreak', frame.impact, stage); Object.assign(n.style, { position: 'absolute', left: '0px', top: '0px' }); kids.push(n); }
     if (frame.frost > 0) kids.push(full({ opacity: frame.frost, background: diagonal([P.rgb(0.85, 0.93, 1), P.white(1), P.rgb(0.75, 0.88, 1)], W, H) }));
@@ -1361,8 +1447,12 @@
     const sun = CP().sunBattery(position);
     const chapters = CP().chapters, starts = CP().starts;
     const layers = [];
-    const layer = (frame, opacity) => {
+    const layer = (frame, opacity, whole) => {
       if (!(opacity > 0)) return;
+      // (`whole`: faded as one picture, not thing by thing. A layer's things lie over one another, its black ground
+      // under them all: each at half strength over another scene darkens it, where the layer at half strength is
+      // just half way between the two. Two scenes with the same background then dissolve without a flicker.)
+      if (whole) { const node = SceneLayer(frame, stage, clock, sun, 1); if (opacity < 1) node.style.opacity = String(opacity); layers.push(node); return; }
       layers.push(SceneLayer(frame, stage, clock, sun, Math.min(1, opacity)));
     };
     if (chapters[i].isGap) {
@@ -1370,10 +1460,29 @@
       layer(Scenes.frame(last, 1, starts[last + 1] - 0.001, stage), 1 - smooth(u, 0.1, 0.6));
       layer(Scenes.today(stage), smooth(u, 0.4, 1));
     } else {
-      layer(Scenes.frame(i, u, position, stage), 1);
+      const now = Scenes.frame(i, u, position, stage);
+      // One scene dissolves into the next: the chapter before into this one, or within a chapter of several scenes
+      // (Scenes.parts), the scene before into this. Only what's behind the windows does, and the windows that are
+      // in one and not the other: a window that's in both (the Setup Assistant, the notes) stays as it is now, whole,
+      // where a dissolve would show it twice over, see-through, at two different moments.
+      const dissolve = (before, k) => {
+        const was = new Set(before.windows.map((w) => w.id)), is = new Set(now.windows.map((w) => w.id));
+        const only = (windows, cursor) => Object.assign(SceneFrame(), { black: 0, menu: 0, windows }, cursor ? { cursor: now.cursor, waitCursor: now.waitCursor, cursorPicture: now.cursorPicture } : {});
+        layer(Object.assign({}, before, { windows: [], cursor: null }), 1);
+        layer(Object.assign({}, now, { windows: now.windows.filter((w) => !was.has(w.id)), cursor: null }), k, true);
+        layer(only(before.windows.filter((w) => !is.has(w.id)), false), 1 - k, true);
+        layer(only(now.windows.filter((w) => was.has(w.id)), true), 1);
+      };
       const fade = Math.min(0.15, 1.6 / chapters[i].length);
+      const part = Scenes.parts(i) ? Scenes.partAt(i, position) : null;
+      const within = part && part.index > 0 ? Math.min(0.15 * part.length, 1.6) : 0;
       if (i > 0 && u < fade && !chapters[i - 1].isGap && !chapters[i - 1].isEarth && !Scenes.carriesOn(i)) {
-        layer(Scenes.frame(i - 1, 1, starts[i] - 0.001, stage), 1 - u / fade);
+        dissolve(Scenes.frame(i - 1, 1, starts[i] - 0.001, stage), u / fade);
+      } else if (within > 0 && position - part.start < within) {
+        const at = part.start - 0.001;
+        dissolve(Scenes.frame(i, CP().locate(at).u, at, stage), (position - part.start) / within);
+      } else {
+        layer(now, 1);
       }
     }
     return P.el('div', { class: 'cosmic-scene', 'aria-label': chapters[i].title, style: { position: 'relative', width, height, overflow: 'hidden', background: '#000' } }, ...layers);

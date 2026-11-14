@@ -24,19 +24,19 @@ final class CosmicPrologueTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(t, last, "at \(p): \(CosmicPrologue.yearText(at: p, epochDate: Date()))")
       last = t
     }
-    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[23], epochDate: Date()), "1760")
+    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[21], epochDate: Date()), "1760")
     XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[CosmicPrologue.chapters.count - 3], epochDate: Date()), "1960")
     XCTAssertEqual(CosmicPrologue.mark(0), "Big Bang")
-    XCTAssertEqual(CosmicPrologue.mark(23), "1760")
+    XCTAssertEqual(CosmicPrologue.mark(21), "1760")
     // The first recording's date, at the last stop.
     let day = Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 12))!
     XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.epoch, epochDate: day), "March 9, 2026")
     // An event is where its position says it is.
-    let p = CosmicPrologue.position(chapter: 13, event: 2, lu: 0.25)
-    XCTAssertEqual(CosmicPrologue.locate(p).index, 13)
-    XCTAssertEqual(CosmicPrologue.event(in: 13, at: p).index, 2)
-    XCTAssertEqual(CosmicPrologue.event(in: 13, at: p).u, 0.25, accuracy: 1e-9)
-    XCTAssertTrue(CosmicPrologue.chapters[13].events[1].text.contains("Trilobites"))
+    let p = CosmicPrologue.position(chapter: 11, event: 2, lu: 0.25)
+    XCTAssertEqual(CosmicPrologue.locate(p).index, 11)
+    XCTAssertEqual(CosmicPrologue.event(in: 11, at: p).index, 2)
+    XCTAssertEqual(CosmicPrologue.event(in: 11, at: p).u, 0.25, accuracy: 1e-9)
+    XCTAssertTrue(CosmicPrologue.chapters[11].events[1].text.contains("Trilobites"))
   }
 
   @MainActor
@@ -73,7 +73,7 @@ final class CosmicPrologueTests: XCTestCase {
     let none = await page.search("zzqxnotathing")
     XCTAssertTrue(none.isEmpty)
     // What's written in the windows drawn by hand, and in the Setup Assistant and start-up screen.
-    for q in ["Ugarit", "Gigantopithecus", "smallpox", "Tennis Court Oath", "Permanently closed", "Father Geng", "Giant Impact Mutual"] {
+    for q in ["Ugarit", "Gigantopithecus", "smallpox", "Tennis Court Oath", "Permanently closed", "Father Geng", "class action settlement"] {
       let hits = await page.search(q)
       XCTAssertFalse(hits.isEmpty, q)
     }
@@ -83,11 +83,11 @@ final class CosmicPrologueTests: XCTestCase {
   @MainActor
   func testSearchMatchesAreFoundOnTheDesktop() async throws {
     let page = PrologueWebPage(offscreenSize: CGSize(width: 1440, height: 900))
-    let hits = await page.search("Giant Impact Mutual")
+    let hits = await page.search("Who Is Included in the Settlement Class")
     let hit = try XCTUnwrap(hits.first)
     let p = try XCTUnwrap(hit.prologue)
     _ = await page.call("settle", [p])
-    let boxes = await page.highlights("Giant Impact Mutual")
+    let boxes = await page.highlights("Who Is Included in the Settlement Class")
     XCTAssertFalse(boxes.isEmpty)
     for b in boxes {
       XCTAssertTrue(CGRect(x: -0.01, y: -0.01, width: 1.02, height: 1.02).contains(b), "\(b)")
@@ -98,7 +98,7 @@ final class CosmicPrologueTests: XCTestCase {
   /// A selection in the history copies like one in a recording: the scene is drawn, and its text reads.
   @MainActor
   func testHistoryRendersAndItsTextReads() async throws {
-    let p = CosmicPrologue.position(chapter: 23, event: 3, lu: 0.9)
+    let p = CosmicPrologue.position(chapter: 21, event: 3, lu: 0.9)
     let image = await ClipExporter.historyImage(at: p, size: CGSize(width: 1440, height: 900), scale: 2)
     let img = try XCTUnwrap(image)
     XCTAssertEqual(img.width, 2880)
@@ -113,7 +113,7 @@ final class CosmicPrologueTests: XCTestCase {
   @MainActor
   func testPlaybackShowsTheHistorysPage() async throws {
     let model = PlaybackModel()
-    let p = CosmicPrologue.position(chapter: 23, event: 3, lu: 0.9)
+    let p = CosmicPrologue.position(chapter: 21, event: 3, lu: 0.9)
     model.setPrologue(p)
     let size = NSSize(width: 1440, height: 900)
     let host = NSHostingView(rootView: PlaybackView(model: model, close: {}))
@@ -129,7 +129,7 @@ final class CosmicPrologueTests: XCTestCase {
     XCTAssertEqual(page.view.frame.size.width, 1440, accuracy: 1)
     XCTAssertEqual(page.view.frame.size.height, 900, accuracy: 1)
     // Moving through time moves the page.
-    let q = CosmicPrologue.position(chapter: 13, event: 1, lu: 0.5)
+    let q = CosmicPrologue.position(chapter: 11, event: 1, lu: 0.5)
     model.setPrologue(q)
     try await Task.sleep(nanoseconds: 500_000_000)
     let at = try await page.view.callAsyncJavaScript("return P.app.position;", arguments: [:], in: nil, contentWorld: .page) as? Double
@@ -147,7 +147,7 @@ final class CosmicPrologueTests: XCTestCase {
   @MainActor
   func testSymbolsAreDrawn() async throws {
     let page = PrologueWebPage(offscreenSize: CGSize(width: 1440, height: 900))
-    _ = await page.call("settle", [CosmicPrologue.position(chapter: 23, event: 3, lu: 0.9)])
+    _ = await page.call("settle", [CosmicPrologue.position(chapter: 21, event: 3, lu: 0.9)])
     let found = try await page.view.callAsyncJavaScript("""
       const out = [];
       for (const n of document.querySelectorAll('.sym')) {

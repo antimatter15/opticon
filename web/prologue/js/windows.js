@@ -335,7 +335,8 @@
     const line = (text, y, shown) => P.el('div', { style: { position: 'absolute', left: px(padX), top: px(y) + ascent - 100, height: 100, display: 'flex', alignItems: 'baseline', opacity: shown ? 1 : 0 } },
       P.el('div', { style: { width: 0, height: 100 } }),
       P.el('div', { class: 't', style: { font: `400 ${size}px ${P.family('monospaced')}`, lineHeight: lh + 'px', whiteSpace: 'pre' } }, text));
-    return div({ position: 'relative', color: P.white(0.72), width, height, opacity: 1 - smooth(u, 0.6, 0.72), overflow: 'hidden' },
+    // (It doesn't fade: the Big Bang comes up over it. scenes.js takes it away once it's covered.)
+    return div({ position: 'relative', color: P.white(0.72), width, height, overflow: 'hidden' },
       BIOSBoot.lines.map(([text, at], k) => line(text === 'Memory Test :' ? `Memory Test :  10^${counted} particles` + (counted === 80 ? ' OK' : '') : text === '' ? ' ' : text, padY + k * pitch, u >= at)),
       line('Press DEL to enter SETUP, ESC to skip inflation', height - padY - lh - pitch, u >= 0.01),
       line('13.787-Ga-LCDM-H0=67.4-00', height - padY - lh, u >= 0.01));
@@ -383,7 +384,7 @@
   /// Chapter → event → its dialog.
   EarlyDialog.table = {
     // (Not a window: `shade` has it take over the whole display, as a phone that's too hot does. See scenes.js.)
-    17: { 16: EarlyDialog.make({ app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
+    15: { 16: EarlyDialog.make({ app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
       message: 'Earth needs to warm up before you can farm it.', buttons: ['Keep foraging'], shade: true }) },
   };
 

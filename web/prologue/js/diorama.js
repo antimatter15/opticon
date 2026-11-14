@@ -20,7 +20,7 @@
 
   // (Generated from CosmicDiorama.swift by build/diorama/gen-tables.py.)
   const acts = {
-    11: [
+    9: [
       [],
       [],
       [],
@@ -38,7 +38,7 @@
       [iceCaps()],
       [],
     ],
-    12: [
+    10: [
       [],
       [],
       [],
@@ -51,7 +51,8 @@
       [],
       [],
     ],
-    13: [
+    11: [
+      [],
       [],
       [],
       [],
@@ -74,7 +75,7 @@
       [],
       [],
     ],
-    14: [
+    12: [
       [],
       [],
       [],
@@ -93,13 +94,14 @@
       [],
       [impact()],  // the asteroid, at Chicxulub
     ],
-    15: [
+    13: [
       [tree("primates")],
       [],
       [],
       [],
       [collide("India")],
       [tree("monkeys & apes")],
+      [],
       [iceCaps()],
       [tree("apes ⟷ Old World monkeys")],
       [],
@@ -109,7 +111,7 @@
       [],
       [tree("chimpanzees ⟷ humans")],
     ],
-    16: [
+    14: [
       [brain(360)],
       [brain(350)],
       [brain(450)],
@@ -124,7 +126,7 @@
       [tree("Neanderthals & Denisovans"), spread("europe", 0.06, 'purple', "Neanderthal ancestors")],
       [],
     ],
-    17: [
+    15: [
       [brain(1350), dot("morocco", "Jebel Irhoud")],
       [],
       [],
@@ -146,7 +148,7 @@
       [],
       [route(["siberia", "beringia", "alaska", "newmexico", "mexico", "peru", "chile"], 'yellow')],
     ],
-    18: [
+    16: [
       [],
       [],
       [spread("mesopotamia", 0.05, 'yellow', "Fertile Crescent")],
@@ -161,7 +163,7 @@
       [],
       [dot("alps", "Ötzi")],
     ],
-    19: [
+    17: [
       [route(["afghanistan", "mesopotamia", "egypt"], [0.8, 0.55, 0.25]), route(["cornwall", "france", "greece", "turkey"], [0.8, 0.55, 0.25])],
       [],
       [spread("egypt", 0.04, 'yellow', "Egypt")],
@@ -179,7 +181,7 @@
       [dot("mexico", "Olmec")],
       [],
     ],
-    20: [
+    18: [
       [],
       [],
       [],
@@ -199,7 +201,7 @@
       [dot("mesoamerica", "Maya")],
       [],
     ],
-    21: [
+    19: [
       [],
       [dot("constantinople", "Constantinople")],
       [spread("mecca", 0.12, 'green', "Islam")],
@@ -221,7 +223,7 @@
       [spread("mexico", 0.05, 'orange', "Aztec"), spread("peru", 0.06, 'yellow', "Inca")],
     ],
     // Renaissance to the early modern world.
-    22: [
+    20: [
       [dot("florence", "Brunelleschi, Florence")],
       [],
       [route(["spain", "caribbean"], 'yellow')],
@@ -240,10 +242,11 @@
       [],
     ],
     // The industrial revolution: where each thing happened.
-    23: [
+    21: [
       [dot("manchester", "Manchester")],
       [dot("glasgow", "Watt, Glasgow"), dot("philadelphia", "Philadelphia")],
       [dot("paris", "Paris")],
+      [dot("london", "Bentham, London")],
       [route(["paris", "neworleans"], 'green'), dot("neworleans", "New Orleans")],
       [dot("paris", "Carnot, Paris")],
       [route(["washington", "baltimore"], 'yellow'), dot("washington", "Washington")],
@@ -257,7 +260,7 @@
       [dot("graz", "Boltzmann, Graz")],
     ],
     // Flight, war and the atom.
-    24: [
+    22: [
       [dot("paris", "Méliès, Montreuil")],
       [dot("kittyHawk", "Kitty Hawk")],
       [dot("bern", "Einstein, Bern")],
@@ -276,7 +279,7 @@
       [dot("baikonur", "Baikonur")],
     ],
     // The computer age.
-    25: [
+    23: [
       [dot("sonora", "Sonora"), dot("punjab", "Punjab")],
       [dot("yorktown", "Landauer, IBM Research")],
       [dot("mit", "Project MAC, MIT")],
@@ -344,8 +347,8 @@
     chicxulub: { lon: -68.5, lat: 21.0 },
     impactAt: 0.47,
     /// Chapters with a map: the drifting continents (geologic) or the world (human).
-    hasMap: (chapter) => chapter >= 11,
-    geologic: (chapter) => chapter <= 15,
+    hasMap: (chapter) => chapter >= 9,
+    geologic: (chapter) => chapter <= 13,
     gadget: (chapter) => null,
     /// Per chapter, per event: what it does to the globe and gadgets.
     acts,
@@ -708,10 +711,10 @@
     build: (i, k, lu) => {
       const st = { routes: [], spreads: [], dots: [], plagues: [], together: 0.3, supercontinent: null, bombard: null, core: 0, iceCaps: 0,
                    collide: null, join: null, impact: null, branches: [], focus: null, brain: 0 };
-      st.together = i === 13 ? 0.3 : i === 14 ? 1 : i === 15 ? 0.2 : 0.3;
-      if (i === 14) st.supercontinent = 'Pangaea';
+      st.together = i === 11 ? 0.3 : i === 12 ? 1 : i === 13 ? 0.2 : 0.3;
+      if (i === 12) st.supercontinent = 'Pangaea';
       // While Pangaea gathers and breaks up, keep the Atlantic side in view.
-      if (i === 13 || i === 14) st.focus = { lon: -15, weight: 1 };
+      if (i === 11 || i === 12) st.focus = { lon: -15, weight: 1 };
       const events = Diorama.acts[i];
       if (!events || !events.length) return st;
       for (let j = 0; j <= Math.min(k, events.length - 1); j++) {
@@ -1222,8 +1225,8 @@
   /// Draws an image made for the disc over it (as ctx.draw(Image(decorative:scale:), in:) does).
   const drawOnDisc = (ctx, g, image) => { ctx.drawImage(image, g.cx - g.r, g.cy - g.r, 2 * g.r, 2 * g.r); };
 
-  /// DioramaMap.draw.
-  const drawMap = (ctx, w, h, chapter, event, lu) => {
+  /// DioramaMap.draw: the globe, filling its window.
+  const drawGlobe = (ctx, w, h, chapter, event, lu, face) => {
     const st = DioramaState.build(chapter, event, lu);
     // (What would otherwise drift with the clock moves with the position.)
     const time = position(chapter, event, lu) * 0.8;
@@ -1234,7 +1237,7 @@
     // (Before the oldest reconstruction, its land shows through as the young Earth fades away.)
     const slices = human ? null : Paleo.around(Math.min(ma, oldest));
 
-    const [lonDeg, latDeg] = facing(chapter, event, lu);
+    const [lonDeg, latDeg] = face || facing(chapter, event, lu);   // (`face`: turned some other way, for Apollo 11)
     const lon0 = (lonDeg * PI) / 180, lat0 = (latDeg * PI) / 180;
     const g = Globe(w / 2, h / 2 - 2, Math.min(w, h) * 0.41,
       [Math.cos(lat0) * Math.cos(lon0), Math.cos(lat0) * Math.sin(lon0), Math.sin(lat0)],
@@ -1401,9 +1404,10 @@
       if (vis) ring(ctx, [x, y], 10 * st.join[1], P.sys('yellow'), 2);
     }
 
-    // Night on the right-hand side.
+    // Night on the right-hand side (or, for Apollo 11, the side away from the Sun: `face[2]` is where the Sun is).
     wholeDisc();
-    ctx.fillStyle = linear(ctx, c[0] - r, c[1], c[0] + r, c[1], [CLEAR, CLEAR, P.rgb(0, 0, 0, 0.5)]);
+    const sunward = face && face[2] !== undefined ? (face[2] * PI) / 180 : PI;
+    ctx.fillStyle = linear(ctx, c[0] + r * Math.cos(sunward), c[1] - r * Math.sin(sunward), c[0] - r * Math.cos(sunward), c[1] + r * Math.sin(sunward), [CLEAR, CLEAR, P.rgb(0, 0, 0, 0.5)]);
     ctx.fill();
     if (st.core > 0) {
       circle(ctx, c, r * 0.2 * st.core, P.rgb(1, 0.8, 0.4, 0.9));
@@ -1433,6 +1437,267 @@
     if (caption !== null) text(ctx, caption, [c[0], h - 9], 10, '#fff', 'semibold', 0.9);
   };
 
+  // MARK: - Apollo 11
+
+  // July 1969, the one event the globe leaves the Earth for: it draws back until the Moon fits in the window (Earth,
+  // Moon and the distance between them to scale), the craft goes out along its path, the view closes in on the Moon
+  // for the landing, and then all of it again in reverse, home to the Pacific.
+  //
+  // One picture throughout: from above the north pole, with the line from the Earth to the Moon held still (the Moon
+  // to the right, going round the Earth anticlockwise, so its leading side is up). Lengths are in Earth radii, angles
+  // in degrees anticlockwise from the Moon's direction. In that picture:
+  //   - the way out is the ellipse the last burn put the craft on (worked out below from its 73 hours' coast), which
+  //     leaves low orbit on the side of the Earth away from the Moon, crosses the line near the Earth and runs ahead of
+  //     the Moon; the way home (59.6 hours) is the same below the line. Both go round the Earth anticlockwise;
+  //   - at the Moon the craft goes round clockwise (against the Moon's turning), 110 km up, crossing the near side from
+  //     east to west; lunar longitude runs anticlockwise from the point under the Earth, so Tranquility Base (23.47°E)
+  //     is at 203.5° on the edge, and the Eagle comes down to it from the east;
+  //   - the Sun was 10.8° up there at the landing, so the Moon's lit half faced 282.7° then; in this picture the Sun
+  //     goes round clockwise 12.19° a day (a month from new Moon to new Moon), which also says how the Earth was
+  //     turned: 9:32 in the morning at the Cape at lift-off, the burn for the Moon over the mid-Pacific, dawn at the
+  //     splashdown.
+  // What isn't to the letter: the Moon's pull isn't in the ellipses (they're bent to meet the lunar orbit only at the
+  // very end); the craft's orbits are drawn in the plane of the picture (they were tilted up to 32° from it); and the
+  // thirty orbits of the Moon are about four.
+  const Apollo = (P.x.Apollo = {});
+  const MOON = { distance: 60.3, radius: 0.2727, perHour: 13.176 / 24 };
+  const ORBIT = 1.064, LOW = 1.0086, SITE = 203.47;   // (the orbit and the descent's start in Moon radii; the base in degrees)
+  /// When things happen, as shares of the event. (The landing is when Houston hears of it, in Messages.)
+  const AT = (Apollo.at = { pole: [0, 0.035], launch: [0.01, 0.055], climb: 0.02, out: [0.04, 0.1], coast: [0.055, 0.17], toMoon: [0.15, 0.2], split: 0.1919, land: 0.24,
+    ascent: [0.6, 0.635], fromMoon: [0.65, 0.71], home: [0.682, 0.9], toEarth: [0.85, 0.92], splash: 0.925, back: [0.955, 1] });
+  let apolloEvent;   // [chapter, event], or null if the history has no such event
+  Apollo.event = () => {
+    if (apolloEvent === undefined) {
+      apolloEvent = null;
+      chapters().forEach((c, ci) => c.events.forEach((e, ek) => { if (!apolloEvent && /Apollo 11/.test(e.text)) apolloEvent = [ci, ek]; }));
+    }
+    return apolloEvent;
+  };
+  Apollo.here = (chapter, event) => { const e = Apollo.event(); return !!e && e[0] === chapter && e[1] === event; };
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const rad = (d) => (d * PI) / 180;
+  const polar = (r, deg) => [r * Math.cos(rad(deg)), r * Math.sin(rad(deg))];
+  const MOON_AT = [MOON.distance, 0];
+  /// Days since lift-off (16 July, 13:32 UTC) at `lu`: the burn for the Moon at 0.11, lunar orbit 3.16, the landing 4.28,
+  /// off the Moon 5.18, the burn for home 5.64, back in the air 8.13.
+  const DAYS = [[AT.launch[0], 0], [AT.coast[0], 0.114], [AT.coast[1], 3.16], [AT.land, 4.28], [AT.ascent[0], 5.18], [AT.home[0], 5.64], [AT.home[1], 8.13], [1, 8.14]];
+  const dayAt = (lu) => {
+    if (lu <= DAYS[0][0]) return 0;
+    for (let n = 1; n < DAYS.length; n++) if (lu <= DAYS[n][0]) return lerp(DAYS[n - 1][1], DAYS[n][1], (lu - DAYS[n - 1][0]) / (DAYS[n][0] - DAYS[n - 1][0]));
+    return DAYS[DAYS.length - 1][1];
+  };
+  /// Where the Sun is at `lu`, in degrees.
+  const sunAt = (lu) => 282.7 + 12.19 * (4.28 - dayAt(lu));
+  /// Columbia's place in its orbit of the Moon at `lu`, in degrees (it goes round clockwise: the angle falls).
+  const columbiaAt = (lu) => 212 - 3075 * (lu - AT.land);
+  /// A point by the Moon: `r` Moon radii from its middle, at `deg`.
+  const byMoon = (r, deg) => { const q = polar(r * MOON.radius, deg); return [MOON_AT[0] + q[0], MOON_AT[1] + q[1]]; };
+  /// A coast between low Earth orbit (190 km up) and the Moon's distance taking `hours`: the ellipse that does it, as
+  /// [{t: hours from the Earth, p: [x, y]}] in the turning picture, from the Earth outward. (Kepler's equation, for the
+  /// eccentricity that gives the time; the Moon's own pull left out.)
+  const coast = (hours) => {
+    const mu = (398600.44 * 3600 * 3600) / Math.pow(6371, 3), rp = 1.03;
+    const reach = (e) => { const a = rp / (1 - e), E = Math.acos((1 - MOON.distance / a) / e); return { a, E, T: (E - e * Math.sin(E)) / Math.sqrt(mu / (a * a * a)) }; };
+    let lo = 0.96, hi = 0.99999;
+    for (let n = 0; n < 60; n++) { const e = (lo + hi) / 2; if (reach(e).T > hours) lo = e; else hi = e; }
+    const e = (lo + hi) / 2, { a, E, T } = reach(e), rate = Math.sqrt(mu / (a * a * a));
+    const nu = (x) => 2 * Math.atan2(Math.sqrt(1 + e) * Math.sin(x / 2), Math.sqrt(1 - e) * Math.cos(x / 2));
+    const out = [];
+    for (let n = 0; n <= 600; n++) {
+      // (More of the steps near the Earth, where it turns fastest.)
+      const x = E * Math.pow(n / 600, 1.6), t = (x - e * Math.sin(x)) / rate, r = a * (1 - e * Math.cos(x));
+      const angle = nu(x) - nu(E) + rad(MOON.perHour * (T - t));
+      out.push({ t, p: [r * Math.cos(angle), r * Math.sin(angle)] });
+    }
+    return out;
+  };
+  /// The two coasts: out (ahead of the Moon, above the line) and home (the faster one, mirrored below it); each ends
+  /// where Columbia is in its orbit of the Moon then. `at(s)`: the point `s` of the time along, from the Earth.
+  const legs = () => {
+    if (Apollo._legs) return Apollo._legs;
+    const make = (hours, mirror, joins) => {
+      const pts = coast(hours), T = pts[pts.length - 1].t, off = [joins[0] - MOON_AT[0], joins[1] - MOON_AT[1]];
+      const fix = (q, s) => { const k = Math.pow(s, 6); return [q.p[0] + off[0] * k, (mirror ? -q.p[1] : q.p[1]) + off[1] * k]; };
+      const at = (s) => {
+        const t = Math.max(0, Math.min(1, s)) * T;
+        let lo = 0, hi = pts.length - 1;
+        while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (pts[mid].t <= t) lo = mid; else hi = mid; }
+        const f = pts[hi].t > pts[lo].t ? (t - pts[lo].t) / (pts[hi].t - pts[lo].t) : 0, a = fix(pts[lo], pts[lo].t / T), b = fix(pts[hi], pts[hi].t / T);
+        return [lerp(a[0], b[0], f), lerp(a[1], b[1], f)];
+      };
+      const start = fix(pts[0], 0);
+      return { at, line: pts.map((q) => ({ s: q.t / T, p: fix(q, q.t / T) })), from: (Math.atan2(start[1], start[0]) * 180) / PI };
+    };
+    return (Apollo._legs = { out: make(73, false, byMoon(ORBIT, columbiaAt(AT.coast[1]))), home: make(59.65, true, byMoon(ORBIT, columbiaAt(AT.home[0]))) });
+  };
+  // Where the globe's places are in this picture (the globe is turned to be seen from over the pole too): a place at
+  // longitude L is at 270° + L − `turn`. At lift-off the Sun (at 336°) is over 23°W, so the turn is −89°; by the burn
+  // for the Moon, 2 hours 44 minutes on, the Earth has turned to −129°, which has the burn over 172°W. By the end the
+  // splashdown (13.3°N 169.15°W) is where the way home comes down, 22° on from where it meets the air.
+  const CAPE = [-80.6, 28.5], SPLASH = [-169.15, 13.3];
+  const turnAt = (lu) => lu < AT.coast[0] ? lerp(-89, -129, smooth(lu, AT.launch[0], AT.coast[0]))
+    : lerp(-129, SPLASH[0] - (legs().home.from + 22 - 270), smooth(lu, 0.3, 0.7));
+  const onGlobe = (place, lu) => polar(Math.cos(rad(place[1])), 270 + place[0] - turnAt(lu));
+  /// Which way the globe faces at `lu`: as ever at the event's two ends, from over the pole between.
+  Apollo.facing = (usual, lu) => {
+    const k = smooth(lu, AT.pole[0], AT.pole[1]) * (1 - smooth(lu, AT.back[0], AT.back[1]));
+    const d = ((((turnAt(lu) - usual[0]) % 360) + 540) % 360) - 180;
+    // (And where its night is: away from the Sun, where it's usually to the right.)
+    return [usual[0] + d * k, lerp(usual[1], 90, k), lerp(180, sunAt(lu), k)];
+  };
+  /// The view at `lu` in a canvas of `w` × `h`: {k: points to an Earth radius, c: the point of space at the globe's
+  /// usual middle, r0: the globe's usual radius, middle: where that is}.
+  const apolloView = (lu, w, h) => {
+    const r0 = Math.max(1, Math.min(w, h) * 0.41), middle = [w / 2, h / 2 - 2];
+    const earth = { k: r0, c: [0, 0] };
+    const system = { k: Math.max(0.05, Math.min((w - 44) / 64, (h - 64) / 30)), c: [MOON.distance / 2 - 0.5, 0] };
+    const moon = { k: (Math.min(w, h) * 0.31) / MOON.radius, c: [MOON_AT[0] - MOON.radius * 0.12, 0] };
+    const [a, b, t] = lu < AT.toMoon[0] ? [earth, system, smooth(lu, AT.out[0], AT.out[1])]
+      : lu < AT.fromMoon[0] ? [system, moon, smooth(lu, AT.toMoon[0], AT.toMoon[1])]
+      : lu < AT.toEarth[0] ? [moon, system, smooth(lu, AT.fromMoon[0], AT.fromMoon[1])]
+      : [system, earth, smooth(lu, AT.toEarth[0], AT.toEarth[1])];
+    const k = Math.exp(lerp(Math.log(a.k), Math.log(b.k), t));
+    // (The middle moves with the zoom, so what's being closed in on stays put on screen.)
+    const f = a.k === b.k ? 1 - t : (1 / k - 1 / b.k) / (1 / a.k - 1 / b.k);
+    return { k, c: [lerp(b.c[0], a.c[0], f), lerp(b.c[1], a.c[1], f)], r0, middle, system: system.k };
+  };
+  // The seas of the Moon's northern half, which is the half seen from over its pole: [longitude, latitude, radius] in degrees.
+  const MARIA = [[-16, 33, 17], [17, 28, 10], [31, 9, 12], [59, 17, 7.5], [-57, 20, 21], [-20, 57, 6], [5, 56, 6], [25, 55, 5], [4, 13, 4], [148, 27, 5], [-38, 44, 5]];
+  /// The Moon from over its north pole, as it was lit that week: `at` its middle, `r` its radius on screen.
+  const drawMoon = (ctx, at, r, detail, sun) => {
+    disc(ctx, at[0], at[1], r, P.rgb(0.7, 0.7, 0.69));
+    ctx.save();
+    ctx.beginPath(); ctx.arc(at[0], at[1], r, 0, 2 * PI); ctx.clip();
+    if (detail > 0) {
+      ctx.globalAlpha = detail;
+      for (const [lon, lat, size] of MARIA) {
+        // (Longitude runs anticlockwise from the point under the Earth, which is to the left.)
+        const a = rad(180 + lon), d = Math.cos(rad(lat)) * r;
+        ctx.beginPath(); ctx.ellipse(at[0] + d * Math.cos(a), at[1] - d * Math.sin(a), Math.sin(rad(size)) * r * Math.sin(rad(lat)), Math.sin(rad(size)) * r, -a, 0, 2 * PI);
+        ctx.fillStyle = P.rgb(0.2, 0.21, 0.25, 0.45); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    // Night: the half turned away from the Sun, with a little earthshine left.
+    const s = rad(sun);
+    ctx.beginPath(); ctx.arc(at[0], at[1], r + 1, -s + PI / 2, -s + (3 * PI) / 2); ctx.closePath();
+    ctx.fillStyle = P.rgb(0.01, 0.02, 0.06, 0.78); ctx.fill();
+    ctx.restore();
+  };
+  /// Everything but the Earth, over it.
+  const drawApollo = (ctx, w, h, lu, v) => {
+    const at = (q) => [v.middle[0] + (q[0] - v.c[0]) * v.k, v.middle[1] - (q[1] - v.c[1]) * v.k];
+    const moon = at(MOON_AT), rm = MOON.radius * v.k, earth = at([0, 0]);
+    // How much this is the picture of the whole system (its labels and lines come and go with it).
+    const far = Math.max(0, 1 - Math.abs(Math.log(v.k / v.system)) / Math.log(5));
+    const { out, home } = legs();
+    const yellow = P.sys('yellow'), orange = P.sys('orange');
+    const dot = (p, color = '#fff', size = 2.6) => { circle(ctx, p, size + 2.5, P.white(1, 0.22)); circle(ctx, p, size, color); };
+    const curve = (leg, from, to, color, alpha, width) => {
+      if (!(to > from) || !(alpha > 0)) return;
+      ctx.beginPath();
+      let p = at(leg.at(from)); ctx.moveTo(p[0], p[1]);
+      for (const q of leg.line) if (q.s > from && q.s < to) { p = at(q.p); ctx.lineTo(p[0], p[1]); }
+      p = at(leg.at(to)); ctx.lineTo(p[0], p[1]);
+      ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); ctx.lineCap = 'butt'; ctx.lineJoin = 'miter'; ctx.globalAlpha = 1;
+    };
+    // Off the ground at the Cape, eastward into low orbit, once and two thirds round, and away.
+    const cape = onGlobe(CAPE, AT.launch[0]), capeAngle = (Math.atan2(cape[1], cape[0]) * 180) / PI;
+    const parked = smooth(lu, AT.climb - 0.006, AT.climb) * (1 - smooth(lu, AT.coast[0], AT.coast[0] + 0.03));
+    if (parked > 0) { ctx.globalAlpha = parked * 0.7; ring(ctx, earth, 1.03 * v.k, P.white(1, 0.5), 1); ctx.globalAlpha = 1; }
+    if (lu >= AT.launch[0] && lu < AT.coast[0]) {
+      const up = smooth(lu, AT.launch[0], AT.climb), round = Math.min(1, Math.max(0, (lu - AT.climb) / (AT.coast[0] - AT.climb)));
+      let leave = out.from; while (leave < capeAngle + 25 + 360) leave += 360;
+      dot(at(polar(lerp(Math.hypot(cape[0], cape[1]), 1.03, up), capeAngle + 25 * up + (leave - capeAngle - 25) * round)));
+    }
+    // The Moon's path round the Earth (the Moon stays where it is here: the picture turns with it), and the two coasts.
+    if (far > 0) {
+      ctx.globalAlpha = far; ctx.setLineDash([2, 4]);
+      ring(ctx, earth, MOON.distance * v.k, P.white(1, 0.28), 1);
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    // (Each at the speed it had: most of the way in the first day out, and in the last day home.)
+    const outS = Math.min(1, Math.max(0, (lu - AT.coast[0]) / (AT.coast[1] - AT.coast[0])));
+    const homeS = 1 - Math.min(1, Math.max(0, (lu - AT.home[0]) / (AT.home[1] - AT.home[0])));
+    // (They stay as the view closes in on the Earth, and are gone by the time it fills the window.)
+    const lines = Math.max(far, lu < AT.toMoon[0] || lu >= AT.toEarth[0] ? 1 - smooth(v.k / v.system, 5, 22) : 0);
+    curve(out, 0, outS, yellow, lines * (lu < AT.coast[1] ? 0.95 : 0.45), lu < AT.coast[1] ? 1.8 : 1.2);
+    if (lu >= AT.home[0]) curve(home, homeS, 1, orange, lines * 0.95, 1.8);
+    if (far > 0) {
+      text(ctx, 'Earth', [earth[0], earth[1] + 12 + v.k], 8, '#fff', 'semibold', 0.85 * far);
+      text(ctx, 'Moon', [moon[0], moon[1] - 9 - rm], 8, '#fff', 'semibold', 0.85 * far);
+      text(ctx, 'to scale · from above the north pole', [w / 2, 10], 8, '#fff', 'regular', 0.55 * far);
+    }
+    // The Moon: a dot from afar; close up, its seas and its night.
+    const close = smooth(rm, 5, 22);
+    if (rm < 1.7) circle(ctx, moon, 1.7, P.rgb(0.82, 0.82, 0.82));
+    else drawMoon(ctx, moon, rm, close, sunAt(lu));
+    if (close > 0) {
+      const by = (r, deg) => at(byMoon(r, deg));
+      /// A label's place: `d` points further from the Moon's middle than `p`.
+      const outFrom = (p, d) => { const l = Math.hypot(p[0] - moon[0], p[1] - moon[1]) || 1; return [p[0] + ((p[0] - moon[0]) / l) * d, p[1] + ((p[1] - moon[1]) / l) * d * 0.6]; };
+      ctx.globalAlpha = close;
+      ring(ctx, moon, ORBIT * rm, P.white(1, 0.22), 1);
+      ctx.globalAlpha = 1;
+      text(ctx, '← Earth', [moon[0] - ORBIT * rm - 26, moon[1] - 0.62 * rm], 7, '#fff', 'regular', 0.5 * close);
+      text(ctx, 'far side', [moon[0] + 0.62 * rm, moon[1]], 7, '#fff', 'regular', 0.4 * close);
+      // Tranquility Base, once the Eagle is down.
+      const base = by(1, SITE);
+      if (lu >= AT.land) {
+        circle(ctx, base, 3, P.sys('yellow', close));
+        for (let n = 0; n < 2; n++) { const ph = (lu - AT.land) / 0.07 - n * 0.4; if (ph > 0 && ph < 1) ring(ctx, base, 4 + 22 * ph, P.sys('yellow', (1 - ph) * close), 1.5); }
+        text(ctx, 'Tranquility Base', [base[0] - 44, base[1] + 9], 9, '#fff', 'semibold', close);
+      }
+      // Columbia, going round; the Eagle, down from it (it leaves on the far side, for a lower orbit, and comes
+      // down the last of the way from 16° east of the base) and back up to it.
+      const withMoon = lu >= AT.coast[1] && lu < AT.home[0];
+      const eagle = lu >= AT.split && lu < AT.land ? (() => {
+        const s = (lu - AT.split) / (AT.land - AT.split), brake = (360 - (SITE + 16)) / (360 - SITE);
+        return by(s < brake ? lerp(ORBIT, LOW, smooth(s, 0, brake)) : lerp(LOW, 1, (s - brake) / (1 - brake)), 360 - (360 - SITE) * s);
+      })() : lu >= AT.ascent[0] && lu < AT.ascent[1] ? (() => {
+        const s = (lu - AT.ascent[0]) / (AT.ascent[1] - AT.ascent[0]);
+        return by(s < 0.15 ? lerp(1, LOW + 0.004, s / 0.15) : lerp(LOW + 0.004, ORBIT, smooth(s, 0.15, 1)), lerp(SITE, SITE - ((((SITE - columbiaAt(AT.ascent[1])) % 360) + 360) % 360), s < 0.15 ? 0.6 * s : lerp(0.09, 1, (s - 0.15) / 0.85)));
+      })() : null;
+      if (withMoon) {
+        const c = by(ORBIT, columbiaAt(lu));
+        dot(c, '#fff', 2.4);
+        const apart = eagle ? Math.hypot(c[0] - eagle[0], c[1] - eagle[1]) : Infinity;
+        if (lu >= AT.split + 0.006 && lu < AT.ascent[1] && apart > 34) text(ctx, 'Columbia', outFrom(c, 24), 7, '#fff', 'semibold', 0.75 * close);
+      }
+      if (eagle) {
+        dot(eagle, yellow, 2.2);
+        text(ctx, 'Eagle', outFrom(eagle, 18), 7, '#fff', 'semibold', 0.85 * close);
+      }
+    }
+    // The craft on its way: out, and home.
+    if (lu >= AT.coast[0] && lu < AT.coast[1]) dot(at(out.at(outS)));
+    if (lu >= AT.home[0] && lu < AT.home[1]) dot(at(home.at(homeS)));
+    // Home: down through the air, 22° on, into the Pacific.
+    const sea = onGlobe(SPLASH, lu), down = smooth(lu, AT.home[1], AT.splash), ph = (lu - AT.splash) / 0.05;
+    if (lu >= AT.home[1] && lu < AT.splash) dot(at(polar(lerp(1.03, Math.hypot(sea[0], sea[1]), down), lerp(home.from, home.from + 22, down))));
+    if (ph > 0 && ph < 1) ring(ctx, at(sea), 4 + 16 * ph, P.white(1, 1 - ph), 1.5);
+    if (lu >= AT.splash) circle(ctx, at(sea), 2.5, P.white(1, 1 - smooth(lu, 0.975, 1)));
+    const caption = lu < AT.launch[0] ? null : lu < AT.coast[0] ? '16 July 1969 · lift-off from Cape Canaveral' : lu < AT.coast[1] ? 'Three days to the Moon'
+      : lu < AT.split ? '19 July · into orbit round the Moon' : lu < AT.land ? '20 July · the Eagle goes down' : lu < AT.ascent[0] ? '20 July 1969 · Tranquility Base'
+      : lu < AT.ascent[1] ? '21 July · up, and back to Columbia' : lu < AT.home[0] ? '22 July · leaving for home' : lu < AT.home[1] ? 'Two and a half days home'
+      : lu < AT.splash ? '24 July · back into the air' : lu < 0.985 ? '24 July 1969 · splashdown in the Pacific' : null;
+    if (caption) text(ctx, caption, [w / 2, h - 9], 10, '#fff', 'semibold', 0.9);
+  };
+  /// DioramaMap.draw: the globe, or (for Apollo 11) the globe as far away as the view has drawn back, and the flight.
+  const drawMap = (ctx, w, h, chapter, event, lu) => {
+    if (!Apollo.here(chapter, event)) { drawGlobe(ctx, w, h, chapter, event, lu); return; }
+    const v = apolloView(lu, w, h), scale = v.k / v.r0;
+    const earth = [v.middle[0] - v.c[0] * v.k, v.middle[1] + v.c[1] * v.k];
+    // (The globe is drawn as ever, turned to be seen from over the pole, moved and shrunk; not at all once it's far out of the window.)
+    if (Math.abs(earth[0] - w / 2) < w + v.k * 2 && Math.abs(earth[1] - h / 2) < h + v.k * 2) {
+      ctx.save();
+      ctx.translate(earth[0], earth[1]); ctx.scale(scale, scale); ctx.translate(-v.middle[0], -v.middle[1]);
+      drawGlobe(ctx, w, h, chapter, event, lu, Apollo.facing(facing(chapter, event, lu), lu));
+      ctx.restore();
+    }
+    drawApollo(ctx, w, h, lu, v);
+  };
+
   /// DioramaMap(chapter:event:lu:), `width` × `height` points (the globe's window, less its title bar).
   P.views.dioramaMap = (chapter, event, lu, width, height) =>
     canvasView(width, height, (ctx, w, h) => drawMap(ctx, w, h, chapter, event, lu), P.rgb(0.03, 0.05, 0.12));
@@ -1444,7 +1709,7 @@
   P.views.dioramaGadget = (chapter, event, lu, width, height) => {
     const st = DioramaState.build(chapter, event, lu);
     return canvasView(width, height, (ctx, w, h) => {
-      if (chapter === 15) {
+      if (chapter === 13) {
         const trunkX = w * 0.15;
         ctx.beginPath(); ctx.moveTo(trunkX, h - 8); ctx.lineTo(trunkX, 10);
         ctx.strokeStyle = P.Desk.text(0.6); ctx.lineWidth = 2; ctx.stroke();

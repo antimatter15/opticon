@@ -147,7 +147,7 @@
     if (X.WifiMenu && X.WifiMenu.here) { if (X.WifiMenu.here(i, k)) texts.push(...X.WifiMenu.searchText); } else complete = false;
     const XA = X.XtinctionApp;
     const post = (p) => `${p.name} ${p.handle}: ${p.text}`;
-    if (i === 14) { if (XA) texts.push(...XA.posts.filter((p) => p.stage === k).map(post)); else complete = false; }
+    if (i === 12) { if (XA) texts.push(...XA.posts.filter((p) => p.stage === k).map(post)); else complete = false; }
     if (a && a.case === 'xtinction') {
       if (XA) {
         const stage = a.args[0];
@@ -276,7 +276,7 @@
       if (next <= total) return;
       delta = -(next - total) / (precise ? 1 : 60);
     }
-    setPrologue(S.p - delta * (precise ? 0.04 : 0.6) * S.span / DEFAULT_SPAN);
+    setPrologue(S.p - delta * (precise ? 0.02 : 0.6) * S.span / DEFAULT_SPAN);
   };
   /// The landing page has a stretch of the timeline of its own, before the Big Bang: LAND_UNITS of the axis.
   /// Its last section (the download button alone on the page) scrolls away over the first LAND_P of the history,
@@ -935,7 +935,7 @@
       section(z.hero, () => [
         el('img', { src: ICON, width: 96, height: 96, draggable: 'false', class: 'ld-icon' }),
         p('ld-name', 'Opticon'),
-        p('ld-title', 'Everything your Mac has shown you, kept.'),
+        p('ld-title', 'See Everything.'),
         p('ld-lead', 'Opticon sits in the menu bar and quietly records your screen every few seconds. Scroll back to any moment, or search for anything you have ever seen. It all stays on your Mac.'),
         el('div', { class: 'ld-row' }, downloadButton('Download for Mac', true), p('ld-note', 'macOS 14 or later')),
         el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang'))]),

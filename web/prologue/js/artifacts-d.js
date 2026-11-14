@@ -37,13 +37,14 @@
     const u = Math.min(1, Math.max(0, (t - from) / (to - from)));
     const n = Math.min(FILM.frames - 1, Math.floor(u * FILM.frames));
     const hitAt = from + ((to - from) * FILM.hit) / FILM.frames;
-    const liked = t >= hitAt + 0.02;
+    // (`a.again`: after its first showing, stopped at its end with the heart it was given.)
+    const again = !!a.again, liked = again || t >= hitAt + 0.02;
     const tabs = 46;
     const fh = (W * 4) / 3, top = Math.max(0, (Hh - tabs - fh) / 2 - 6);
     const shadow = '0 1px 2px rgba(0,0,0,0.6)';
     const text = (s, o = {}) => T(s, Object.assign({ size: 11.5, color: white() }, o, { style: Object.assign({ textShadow: shadow }, o.style) }));
     // The rail on the right: who made it, then the buttons with their counts.
-    const likes = Math.round(1902 * smooth(t, from, to)) + (liked ? 1 : 0);
+    const likes = again ? 1903 : Math.round(1902 * smooth(t, from, to)) + (liked ? 1 : 0);
     const button = (symbol, label, o = {}) => V({ spacing: 3 },
       Sym(symbol, { size: 23, color: o.color || white(), style: Object.assign({ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.5))' }, o.style) }),
       text(label, { size: 10, weight: 'semibold', nowrap: true }));
@@ -55,7 +56,7 @@
       background: 'conic-gradient(#2a2a2e, #55555c, #2a2a2e, #55555c, #2a2a2e)', border: '5px solid #18181b', boxSizing: 'border-box' });
     const rail = V({ spacing: 13, style: { position: 'absolute', right: 8, bottom: tabs + 12 } },
       avatar,
-      button('heart.fill', likes.toLocaleString('en-US'), { color: liked ? 'rgb(254, 44, 85)' : white(), style: { transform: `scale(${1 + 0.35 * smooth(t, hitAt + 0.02, hitAt + 0.04) * (1 - smooth(t, hitAt + 0.04, hitAt + 0.08))})` } }),
+      button('heart.fill', likes.toLocaleString('en-US'), { color: liked ? 'rgb(254, 44, 85)' : white(), style: { transform: `scale(${again ? 1 : 1 + 0.35 * smooth(t, hitAt + 0.02, hitAt + 0.04) * (1 - smooth(t, hitAt + 0.04, hitAt + 0.08))})` } }),
       button('message.fill', String(COMMENTS.filter((c, k) => t >= 0.16 + 0.19 * k).length)),
       button('bookmark.fill', '66'),
       button('arrowshape.turn.up.left.fill', 'Share', { style: { transform: 'scaleX(-1)' } }),
@@ -73,7 +74,7 @@
       text('#cinéma #trucage #moon #fyp #pourtoi', { weight: 'semibold' }),
       text('♫ original sound: none (silent film; bring a pianist)', { size: 10.5, lineLimit: 1 }));
     // The heart a double tap leaves, as the rocket lands.
-    const pop = smooth(t, hitAt, hitAt + 0.03) * (1 - smooth(t, hitAt + 0.07, hitAt + 0.12));
+    const pop = again ? 0 : smooth(t, hitAt, hitAt + 0.03) * (1 - smooth(t, hitAt + 0.07, hitAt + 0.12));
     const heart = Sym('heart.fill', { size: 78, color: 'rgb(254, 44, 85)', style: { position: 'absolute', left: W / 2 - 44, top: top + fh / 2 - 36, opacity: pop, transform: `scale(${0.6 + 0.5 * pop}) rotate(-12deg)`, filter: 'drop-shadow(0 2px 8px rgba(0,0,0,0.5))' } });
     const tab = (symbol, label, on) => V({ spacing: 2, style: { flex: '1 1 0' } }, Sym(symbol, { size: 15, color: white(on ? 1 : 0.6) }), T(label, { size: 9, color: white(on ? 1 : 0.6), nowrap: true }));
     const plus = div({ flex: '1 1 0', display: 'flex', justifyContent: 'center' },
@@ -299,11 +300,334 @@
         T('Hamlet, Prince of Denmark · second draft', { size: 11, color: ink(0.45), nowrap: true })),
       lines,
       H({ spacing: 6, style: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 26, padding: '0 14px', background: P.rgb(0.96, 0.96, 0.96), boxShadow: `inset 0 1px 0 ${ink(0.12)}`, boxSizing: 'border-box' } },
-        Sym('checkmark.circle', { size: 11, color: ink(0.5) }),
-        T('Check Spelling While Typing', { size: 10.5, color: ink(0.6), nowrap: true }), Spacer(),
+        Sym('pencil', { size: 11, color: ink(0.5) }),
+        T('Last edited: William Shakespeare', { size: 10.5, color: ink(0.6), nowrap: true }), Spacer(),
         T(`Learned words: ${count.toLocaleString('en-US')}`, { size: 10.5, weight: 'semibold', color: ink(0.75), digits: true, nowrap: true }),
         T('· first recorded in his plays', { size: 10.5, color: ink(0.45), nowrap: true })),
       menu);
   };
   P.views.spellcheck = (t) => P.artifacts.spellcheck({ size: SP_SIZE }, t);
+  // ---- xeyes | xmona, ~1503: the Mona Lisa's eyes follow the cursor
+
+  // The old X11 toy, with her eyes for its two. The picture (img/mona-eyes.jpg) is drawn with its irises painted out
+  // (mona-eyes-blank.jpg), and each iris is put back from the first picture, moved toward where the cursor is and kept
+  // inside the eye's opening. scenes.js moves the cursor where `XEyes.cursor` says, so the two agree.
+  const XEyes = (P.x.XEyes = {});
+  // In the picture's own pixels (1625 × 1000): each iris's middle and radius, and the eye's opening (middle, half width, half height).
+  const EYES = [{ c: [462, 326], r: 74, open: [448, 348, 132, 54] }, { c: [1188, 314], r: 70, open: [1192, 329, 136, 49] }];   // (the opening: under the lid and its lashes, which stay put)
+  // (How far an iris goes, and how soft the edges are: the iris's own, and the opening's.)
+  const PICTURE = [1625, 1000], REACH = [30, 10], SOFT = 18, LID = 15;
+  /// Where the cursor is at `t`, in the window's content (points from its top left; it wanders out of the window too):
+  /// a slow round of the picture, side to side and up and down, with a small wiggle on top.
+  XEyes.cursor = (t, size = [520, 342]) => {
+    const w = size[0], h = size[1] - BAR;
+    const s = Math.min(1, Math.max(0, (t - 0.12) / 0.8)), swing = smooth(s, 0, 0.12) * (1 - smooth(s, 0.9, 1));
+    return {
+      x: w * 0.5 + swing * (w * 0.5 * Math.sin(2 * Math.PI * 1.25 * s) + 10 * Math.sin(2 * Math.PI * 10 * s)),
+      y: h * 0.55 + swing * (h * 0.46 * Math.sin(2 * Math.PI * 2 * s + 0.6) + 7 * Math.cos(2 * Math.PI * 8 * s)),
+    };
+  };
+  /// How far the irises are moved (the picture's pixels) with the cursor at `at`: both the same way, as eyes go, by how
+  /// far the cursor is from the bridge of her nose, easing off toward the edge of what they can do. Straight at it
+  /// (the cursor there), they're where Leonardo put them.
+  XEyes.gaze = (at, size) => {
+    const k = size[0] / PICTURE[0], dx = at.x - 825 * k, dy = at.y - 320 * k;
+    return [REACH[0] * Math.tanh(dx / (size[0] * 0.3)), REACH[1] * Math.tanh(dy / ((size[1] - BAR) * 0.3))];
+  };
+  P.artifacts.xeyes = (a, t) => {
+    const W = a.size[0], k = W / PICTURE[0];
+    const move = XEyes.gaze(XEyes.cursor(t, a.size), a.size);
+    const url = (name) => `url("${P.asset('img/' + name + '.jpg')}")`;
+    const mask = (shape, solid) => { const m = `radial-gradient(${shape} closest-side, #000 ${solid}%, transparent 100%)`; return { webkitMaskImage: m, maskImage: m }; };
+    const eyes = EYES.map((e) => {
+      const [ox, oy, oa, ob] = e.open, left = ox - oa - LID, top = oy - ob - LID, r = e.r + SOFT;
+      // (Soft at its edges, as paint is: the opening it's kept to, and the iris itself.)
+      return div(Object.assign({ position: 'absolute', left: left * k, top: top * k, width: 2 * (oa + LID) * k, height: 2 * (ob + LID) * k }, mask('ellipse', 62)),
+        div(Object.assign({ position: 'absolute', left: (e.c[0] - r - left + move[0]) * k, top: (e.c[1] - r - top + move[1]) * k, width: 2 * r * k, height: 2 * r * k,
+          backgroundImage: url('mona-eyes'), backgroundSize: `${W}px ${PICTURE[1] * k}px`, backgroundPosition: `${-(e.c[0] - r) * k}px ${-(e.c[1] - r) * k}px`, backgroundRepeat: 'no-repeat' },
+          mask('circle', 100 * (e.r - SOFT) / r))));
+    });
+    return div(Object.assign({ position: 'relative', background: '#2a1a0c', overflow: 'hidden' }, full),
+      div({ position: 'absolute', left: 0, top: 0, width: W, height: PICTURE[1] * k, backgroundImage: url('mona-eyes-blank'), backgroundSize: '100% 100%' }),
+      eyes);
+  };
+  P.views.xeyes = (t) => P.artifacts.xeyes({ size: [520, 342] }, t);
+  // ---- Goggle SketchUp, 1791: Bentham's Panopticon
+
+  // The 3D modelling program, with his prison in it: a ring of cells round an inspector's lodge, cut open in front
+  // (a section plane) so the inside shows. It's pulled up out of its plan as the event goes (the ring, then the
+  // lodge), and then the inspector's gaze goes round the cells.
+  const Panopticon = (P.x.Panopticon = { storeys: 6, cells: 24 });
+  const drawPanopticon = (ctx, w, h, t) => {
+    const cx = w * 0.5, cy = h * 0.66, R = Math.min(w * 0.36, h * 0.62), squash = 0.4, r1 = R * 0.76, rt = R * 0.2;
+    const up = smooth(t, 0.08, 0.36), tower = smooth(t, 0.38, 0.56), roof = smooth(t, 0.54, 0.64), H = h * 0.3 * up, low = Math.min(H, h * 0.035);
+    const stone = '#e9e2d3', shade = '#d2c8b2', edge = 'rgba(40,38,34,0.85)';
+    const at = (r, a, z) => [cx + r * Math.cos(a), cy + r * squash * Math.sin(a) - z];
+    /// The edge of a circle of radius `r` at height `z`, from angle a0 to a1 (0 to the right, π/2 nearest the eye).
+    const arc = (r, z, a0, a1, move) => { for (let n = 0; n <= 40; n++) { const p = at(r, a0 + ((a1 - a0) * n) / 40, z); if (n === 0 && move) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); } };
+    const band = (ra, za, rb, zb, a0, a1, fill) => { ctx.beginPath(); arc(ra, za, a0, a1, true); arc(rb, zb, a1, a0, false); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke(); };
+    // Sky and ground, and the three axes from the middle.
+    const horizon = h * 0.4;
+    let g = ctx.createLinearGradient(0, 0, 0, horizon); g.addColorStop(0, '#9fc3e6'); g.addColorStop(1, '#e8f1f8'); ctx.fillStyle = g; ctx.fillRect(0, 0, w, horizon);
+    g = ctx.createLinearGradient(0, horizon, 0, h); g.addColorStop(0, '#dfe6d6'); g.addColorStop(1, '#b7c6a4'); ctx.fillStyle = g; ctx.fillRect(0, horizon, w, h - horizon);
+    const axis = (dx, dy, color) => { ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + dx, cy + dy); ctx.stroke(); ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx - dx, cy - dy); ctx.stroke(); ctx.setLineDash([]); };
+    axis(w, w * 0.16, '#d4302b'); axis(-w * 0.9, h * 0.52 * 0.9, '#2e9e3a'); axis(0, -h, '#2b55d4');
+    // The plan on the ground: the ring and the lodge.
+    ctx.beginPath(); arc(R, 0, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = 'rgba(233,226,211,0.55)'; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke();
+    ctx.beginPath(); arc(r1, 0, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = '#c9cdbd'; ctx.fill(); ctx.stroke();
+    if (H > 0.5) {
+      // The far half of the ring: the cells' open fronts, storey on storey, and the top of the wall.
+      band(r1, 0, r1, H, Math.PI, 2 * Math.PI, stone);
+      const N = Panopticon.cells, F = Panopticon.storeys;
+      // The inspector's gaze: where it is on the far half, and the cell it's on.
+      const looking = smooth(t, 0.66, 0.72), sweep = Math.PI * (1.08 + 0.84 * (0.5 - 0.5 * Math.cos(2 * Math.PI * Math.max(0, (t - 0.68) / 0.3) * 1.0)));
+      for (let k = 0; k < N / 2; k++) {
+        const a0 = Math.PI + (Math.PI * k) / (N / 2), a1 = Math.PI + (Math.PI * (k + 1)) / (N / 2), mid = (a0 + a1) / 2, seen = looking > 0 && Math.abs(mid - sweep) < Math.PI / N;
+        for (let f = 0; f < F; f++) {
+          const z0 = (H * f) / F, z1 = (H * (f + 1)) / F, pad = (a1 - a0) * 0.2;
+          ctx.beginPath(); arc(r1, z0 + (z1 - z0) * 0.12, a0 + pad, a1 - pad, true); arc(r1, z1 - (z1 - z0) * 0.2, a1 - pad, a0 + pad, false); ctx.closePath();
+          ctx.fillStyle = seen ? `rgba(255,214,10,${0.85 * looking})` : 'rgba(52,48,42,0.72)'; ctx.fill();
+        }
+        ctx.beginPath(); const p0 = at(r1, a0, 0), p1 = at(r1, a0, H); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.strokeStyle = 'rgba(40,38,34,0.5)'; ctx.lineWidth = 0.6; ctx.stroke();
+      }
+      for (let f = 1; f < F; f++) { ctx.beginPath(); arc(r1, (H * f) / F, Math.PI, 2 * Math.PI, true); ctx.strokeStyle = 'rgba(40,38,34,0.5)'; ctx.lineWidth = 0.6; ctx.stroke(); }
+      band(r1, H, R, H, Math.PI, 2 * Math.PI, shade);
+      // The outside of the wall where it shows at the two sides, down to the cut.
+      for (const [a0, a1] of [[Math.PI - 0.001, Math.PI], [0, 0.001]]) band(R, low, R, H, a0, a1, shade);
+      // What the inspector sees, on the floor: a wedge from the lodge to the cell.
+      if (looking > 0) {
+        ctx.beginPath(); const o = at(0, 0, 0); ctx.moveTo(o[0], o[1]); arc(r1, 0, sweep - Math.PI / N, sweep + Math.PI / N, false); ctx.closePath();
+        ctx.fillStyle = `rgba(255,214,10,${0.3 * looking})`; ctx.fill();
+      }
+    }
+    // The inspector's lodge in the middle: a drum with a gallery of windows round the top, and a roof.
+    const Ht = h * 0.36 * tower;
+    if (Ht > 0.5) {
+      ctx.beginPath(); arc(rt, 0, 0, Math.PI, true); arc(rt, Ht, Math.PI, 0, false); ctx.closePath();
+      g = ctx.createLinearGradient(cx - rt, 0, cx + rt, 0); g.addColorStop(0, '#f4eee0'); g.addColorStop(1, '#c9bea6'); ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.9; ctx.stroke();
+      ctx.beginPath(); arc(rt, Ht, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = '#e2d9c4'; ctx.fill(); ctx.stroke();
+      for (let k = 0; k < 7; k++) { const a = (Math.PI * (k + 0.5)) / 7, p0 = at(rt, a, Ht * 0.74), p1 = at(rt, a, Ht * 0.92); ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.strokeStyle = 'rgba(30,28,26,0.85)'; ctx.lineWidth = 2.2; ctx.stroke(); }
+      if (roof > 0) {
+        const tip = [cx, cy - Ht - h * 0.09 * roof], l = at(rt * 1.12, Math.PI, Ht), r = at(rt * 1.12, 0, Ht);
+        ctx.beginPath(); ctx.moveTo(l[0], l[1]); arc(rt * 1.12, Ht, Math.PI, 0, false); ctx.lineTo(tip[0], tip[1]); ctx.closePath(); ctx.fillStyle = '#9a6a4a'; ctx.fill(); ctx.strokeStyle = edge; ctx.stroke();
+        void r;
+      }
+    }
+    // The near half of the ring, cut off low by the section plane: its outside, and the cut itself.
+    if (H > 0.5) {
+      band(R, 0, R, low, 0, Math.PI, shade);
+      band(r1, low, R, low, 0, Math.PI, '#4a463f');
+    }
+    // A figure for scale, as every new model has.
+    const foot = at(R * 1.18, Math.PI * 0.32, 0), tall = h * 0.3 * 0.2;
+    ctx.fillStyle = '#3d5a80'; ctx.fillRect(foot[0] - 1.6, foot[1] - tall * 0.72, 3.2, tall * 0.72);
+    ctx.beginPath(); ctx.arc(foot[0], foot[1] - tall * 0.86, tall * 0.14, 0, 2 * Math.PI); ctx.fillStyle = '#e8c9a8'; ctx.fill();
+    ctx.font = `8.5px ${P.family ? P.family('default') : '-apple-system'}`; ctx.fillStyle = 'rgba(40,40,40,0.7)'; ctx.textBaseline = 'middle';
+    ctx.fillText('Jeremy (for scale)', foot[0] + 7, foot[1] - tall * 0.5);
+    if (H > 0.5) { ctx.globalAlpha = smooth(t, 0.2, 0.3); ctx.fillText('Section plane', at(R, Math.PI * 0.86, low)[0] - 62, at(R, Math.PI * 0.86, low)[1] + 14); ctx.globalAlpha = 1; }
+  };
+  P.artifacts.panopticon = (a, t) => {
+    const W = a.size[0], Hh = a.size[1] - BAR, side = 168, bar = 30, status = 22;
+    const ink = P.white(0.15), faint = P.white(0.45), line = P.white(0.78);
+    const tool = (name, on) => div({ width: 24, height: 22, borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', background: on ? P.rgb(0.75, 0.84, 0.97) : null,
+      boxShadow: on ? `inset 0 0 0 1px ${P.rgb(0.4, 0.58, 0.9)}` : null }, Sym(name, { size: 12, color: P.white(0.25) }));
+    const building = t < 0.64, using = t < 0.08 ? 'circle' : building ? 'square.3.layers.3d' : 'eye';
+    const tools = ['cursorarrow', 'eraser', 'pencil', 'rectangle', 'circle', 'square.3.layers.3d', 'arrow.up.and.down.and.arrow.left.and.right', 'arrow.triangle.2.circlepath', 'ruler', 'paintbrush', 'hand.raised', 'magnifyingglass', 'eye'];
+    const row = (label, value, o = {}) => H({ align: 'top', spacing: 6, style: { alignSelf: 'stretch', opacity: o.opacity === undefined ? 1 : o.opacity } },
+      T(label, { size: 9.5, color: faint, style: { width: 58, flex: 'none' } }), T(value, { size: 9.5, color: ink, weight: o.weight || 'regular' }));
+    const storeys = Math.round(Panopticon.storeys * smooth(t, 0.08, 0.36));
+    const measure = t < 0.08 ? ['Radius', '50 ft'] : t < 0.38 ? ['Height', `${storeys} storey${storeys === 1 ? '' : 's'}`] : t < 0.64 ? ['Height', 'lodge'] : ['Inspectors', '1 : everyone'];
+    const panel = (title, ...kids) => V({ align: 'leading', spacing: 4, style: { alignSelf: 'stretch', padding: '7px 9px 9px', borderBottom: '1px solid ' + line } },
+      T(title, { size: 10, weight: 'bold', color: ink }), ...kids);
+    return V({ align: 'leading', spacing: 0, style: Object.assign({ background: P.white(0.93), color: ink, alignItems: 'stretch' }, full) },
+      H({ spacing: 3, style: { height: bar, padding: '0 8px', flex: 'none', borderBottom: '1px solid ' + line, background: P.white(0.95) } },
+        tools.map((n, k) => [k === 1 || k === 6 || k === 8 || k === 10 ? div({ width: 1, height: 16, background: line, margin: '0 3px', flex: 'none' }) : null, tool(n, n === using)]),
+        Spacer(),
+        T('Goggle SketchUp', { size: 10, weight: 'semibold', color: faint, nowrap: true })),
+      H({ spacing: 0, align: 'top', style: { flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } },
+        div({ position: 'relative', flex: '1 1 0', minWidth: 0, overflow: 'hidden' },
+          P.Canvas(W - side, a.size[1] - bar - status, (ctx, w, h) => drawPanopticon(ctx, w, h, t), { position: 'absolute', left: 0, top: 0 }),   // (a little taller than the room, which cuts it off)
+          null),
+        V({ align: 'leading', spacing: 0, style: { width: side, flex: 'none', borderLeft: '1px solid ' + line, background: P.white(0.96) } },
+          panel('Entity Info',
+            row('Model', 'Panopticon, or the Inspection-House', { weight: 'semibold' }),
+            row('Author', 'Jeremy Bentham, 1791'),
+            row('Cells', `${Panopticon.cells} round × ${Panopticon.storeys} storeys`, { opacity: smooth(t, 0.3, 0.38) }),
+            row('Lodge', 'Inspection lodge, in the middle. Blinds: nobody can see in', { opacity: smooth(t, 0.5, 0.58) }),
+            row('Status', 'Never built. Parliament paid Bentham £23,000 instead', { opacity: smooth(t, 0.8, 0.88) })),
+          panel('Instructor',
+            T(building ? 'Push/Pull: drag a face to give it height.' : "Look Around: the inmates can't tell when the tool is in use. That is the feature.", { size: 9.5, color: P.white(0.3) })),
+          Spacer())),
+      H({ spacing: 8, style: { height: status, padding: '0 9px', flex: 'none', borderTop: '1px solid ' + line, background: P.white(0.95) } },
+        T(building ? 'Select a face, then pull.' : 'Select the inspector.', { size: 9.5, color: faint, nowrap: true }),
+        Spacer(),
+        T('Measurements', { size: 9.5, color: faint, nowrap: true }),
+        div({ padding: '1px 7px', minWidth: 96, background: '#fff', boxShadow: `inset 0 0 0 1px ${line}`, flex: 'none' }, T(`${measure[0]}  ${measure[1]}`, { size: 9.5, digits: true, nowrap: true }))));
+  };
+  P.views.panopticon = (t) => P.artifacts.panopticon({ size: [660, 440] }, t);
+  // ---- "Trilobite" would like to access the Camera, ~540 Ma: the first eyes
+
+  // The dialog the system puts up the first time an app asks for the camera. OK is pressed (scenes.js has the
+  // cursor do it), and the camera is in use from then on.
+  const CameraAccess = (P.x.CameraAccess = { pressedAt: 0.56 });
+  P.artifacts.cameraAccess = (a, t) => {
+    const Desk = P.Desk, at = CameraAccess.pressedAt, pressed = t >= at - 0.03 && t < at, on = smooth(t, at, at + 0.07);
+    const button = (label, main) => div({ flex: '1 1 0', height: 28, borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center',
+      background: main ? P.sys('accent', pressed ? 0.7 : 1) : Desk.text(0.12) }, T(label, { size: 13, color: main ? '#fff' : Desk.text(), nowrap: true }));
+    return V({ spacing: 0, style: Object.assign({ background: Desk.gray(0.16), color: Desk.text(), padding: '20px 18px 16px', boxSizing: 'border-box' }, full) },
+      div({ position: 'relative', width: 58, height: 58, flex: 'none' },
+        div({ position: 'absolute', inset: 0, borderRadius: 13, background: `linear-gradient(180deg, ${P.rgb(0.55, 0.57, 0.6)}, ${P.rgb(0.28, 0.29, 0.32)})`, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          Sym('camera.fill', { size: 27, color: '#fff' })),
+        // (The light by the lens: green once it's in use.)
+        div({ position: 'absolute', right: -3, top: -3, width: 11, height: 11, borderRadius: '50%', background: P.sys('green'), boxShadow: `0 0 6px ${P.sys('green')}`, opacity: on })),
+      T('“Trilobite” would like to access the Camera.', { size: 13, weight: 'bold', align: 'center', style: { marginTop: 14, textAlign: 'center', maxWidth: 230 } }),
+      T('Light-sensitive patches have become eyes that form an image. Everything can now be seen: food, mates, and whatever is coming.', { size: 11, color: Desk.text(0.75), align: 'center', style: { marginTop: 8, textAlign: 'center', maxWidth: 250 } }),
+      Spacer(),
+      div({ position: 'relative', alignSelf: 'stretch', height: 44, flex: 'none' },
+        H({ spacing: 8, style: { position: 'absolute', left: 0, right: 0, top: 8, opacity: 1 - on } }, button('Don’t Allow', false), button('OK', true)),
+        V({ spacing: 3, style: { position: 'absolute', left: 0, right: 0, top: 4, opacity: on } },
+          H({ spacing: 6 }, div({ width: 7, height: 7, borderRadius: '50%', background: P.sys('green'), flex: 'none' }), T('Camera in use', { size: 12, weight: 'semibold', nowrap: true })),
+          T('Lenses: calcite crystal, one to a facet', { size: 10.5, color: Desk.text(0.6), nowrap: true }))));
+  };
+  P.views.cameraAccess = (t) => P.artifacts.cameraAccess({ size: [300, 318] }, t);
+
+  // ---- Displays, ~35 Ma: three-colour vision
+
+  // System Settings' Displays pane, where the colour profile goes from two cones to three (scenes.js has the cursor
+  // pick it), and a test plate of the kind used for colour blindness: its figure is there all along, and can only be
+  // told from the leaves round it with the third cone.
+  const ColorVision = (P.x.ColorVision = { pickedAt: 0.5 });
+  let plateDots = null;
+  /// The plate's dots: [x, y, radius (all as shares of its width), in the figure, which shade], the same every time.
+  const plate = () => {
+    if (plateDots) return plateDots;
+    const size = 200, mask = document.createElement('canvas'); mask.width = mask.height = size;
+    const m = mask.getContext('2d'); m.fillStyle = '#000'; m.font = `900 ${size * 0.78}px -apple-system, "Helvetica Neue", Arial, sans-serif`; m.textAlign = 'center'; m.textBaseline = 'middle';
+    m.fillText('3', size / 2, size * 0.54);
+    const inked = m.getImageData(0, 0, size, size).data;
+    let seed = 20261114; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const dots = [];
+    for (let tries = 0; tries < 9000 && dots.length < 620; tries++) {
+      const r = 0.012 + 0.022 * rnd() * rnd(), x = rnd(), y = rnd();
+      if (Math.hypot(x - 0.5, y - 0.5) > 0.5 - r) continue;
+      if (dots.some((d) => Math.hypot(d[0] - x, d[1] - y) < d[2] + r + 0.004)) continue;
+      dots.push([x, y, r, inked[(Math.floor(y * size) * size + Math.floor(x * size)) * 4 + 3] > 128, Math.floor(rnd() * 3)]);
+    }
+    return (plateDots = dots);
+  };
+  /// A dot's colour to an eye with one kind of cone (grey), two (the figure lost among the leaves), three, or four.
+  const LEAVES = [[0.45, 0.6, 0.24], [0.56, 0.66, 0.3], [0.4, 0.53, 0.27]], FRUIT = [[0.86, 0.38, 0.16], [0.9, 0.52, 0.2], [0.78, 0.3, 0.18]], DULL = [[0.5, 0.58, 0.22], [0.6, 0.63, 0.28], [0.46, 0.51, 0.24]];
+  const seenAs = (inFigure, shade, cones) => {
+    const c = cones >= 3 ? (inFigure ? FRUIT[shade] : LEAVES[shade]) : inFigure ? DULL[shade] : LEAVES[shade];
+    if (cones === 1) { const g = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]; return [g, g, g]; }
+    return c;
+  };
+  const drawPlate = (ctx, w, color) => {
+    ctx.beginPath(); ctx.arc(w / 2, w / 2, w / 2, 0, 2 * Math.PI); ctx.fillStyle = P.rgb(0.93, 0.92, 0.86); ctx.fill();
+    for (const [x, y, r, inFigure, shade] of plate()) {
+      const c = color(inFigure, shade);
+      ctx.beginPath(); ctx.arc(x * w, y * w, Math.max(0.5, r * w), 0, 2 * Math.PI); ctx.fillStyle = P.rgb(c[0], c[1], c[2]); ctx.fill();
+    }
+  };
+  // Laid out like the Displays pane: the display's picture and name at the top (here its picture is the test plate, on
+  // its screen), then cards of settings. Where the pane has its row of sizes to pick from, this has kinds of eye.
+  P.artifacts.colorVision = (a, t) => {
+    const Desk = P.Desk, W = a.size[0], at = ColorVision.pickedAt, three = smooth(t, at, at + 0.1), picked = t >= at;
+    const secondary = Desk.text(0.6), card = (...kids) => V({ align: 'leading', spacing: 0, style: { alignSelf: 'stretch', borderRadius: 10, background: Desk.text(0.06), flex: 'none' } }, ...kids);
+    const rule = () => div({ height: 1, alignSelf: 'stretch', margin: '0 12px', background: Desk.text(0.1), flex: 'none' });
+    const line = (title, detail, right) => H({ spacing: 10, style: { alignSelf: 'stretch', padding: '9px 12px', minHeight: 20 } },
+      V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0 } }, T(title, { size: 12.5 }), detail ? T(detail, { size: 10.5, color: secondary }) : null), right);
+    const toggle = (on) => div({ width: 30, height: 18, borderRadius: 9, flex: 'none', position: 'relative', background: on > 0.5 ? P.sys('accent') : Desk.text(0.25) },
+      div({ position: 'absolute', top: 2, left: 2 + 12 * on, width: 14, height: 14, borderRadius: 7, background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,0.3)' }));
+    const kinds = [['Monochromat', 1, 'night only'], ['Dichromat', 2, 'most mammals'], ['Trichromat', 3, 'monkeys, apes'], ['Tetrachromat', 4, 'birds only']];
+    const chosen = picked ? 2 : 1;
+    const kind = ([name, cones, note], k) => V({ spacing: 4, style: { flex: '1 1 0', minWidth: 0, opacity: cones === 4 ? 0.4 : 1 } },
+      div({ position: 'relative', width: 52, height: 52, borderRadius: 9, flex: 'none', background: Desk.text(0.08), display: 'flex', alignItems: 'center', justifyContent: 'center',
+        boxShadow: k === chosen ? `0 0 0 2.5px ${P.sys('accent')}` : `inset 0 0 0 1px ${Desk.text(0.12)}` },
+        P.Canvas(44, 44, (ctx, w) => drawPlate(ctx, w, (f, sh) => seenAs(f, sh, cones)))),
+      T(name, { size: 10.5, weight: k === chosen ? 'bold' : 'regular', nowrap: true }),
+      T(note, { size: 9, color: secondary, nowrap: true }));
+    const screen = 118;
+    return V({ spacing: 0, style: Object.assign({ background: Desk.gray(0.14), color: Desk.text(), alignItems: 'stretch' }, full) },
+      // The pane's bar: back and forward, and its name.
+      H({ spacing: 10, style: { height: 38, padding: '0 14px', flex: 'none' } },
+        H({ spacing: 9, style: { padding: '5px 10px', borderRadius: 14, background: Desk.text(0.07), flex: 'none' } }, Sym('chevron.left', { size: 11, weight: 'semibold' }), div({ width: 1, height: 12, background: Desk.text(0.15) }), Sym('chevron.right', { size: 11, weight: 'semibold', color: Desk.text(0.35) })),
+        T('Displays', { size: 14, weight: 'semibold' })),
+      // The display, and what it's showing.
+      V({ spacing: 7, style: { padding: '8px 0 12px', flex: 'none', background: `linear-gradient(180deg, ${Desk.text(0.02)}, ${Desk.text(0.07)})`, borderBottom: '1px solid ' + Desk.text(0.1) } },
+        div({ position: 'relative', width: screen + 46, height: screen + 12, borderRadius: 9, background: '#0c0c0e', boxShadow: `0 0 0 2px ${P.white(0.45)}, 0 5px 14px rgba(0,0,0,0.35)`, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' },
+          P.Canvas(screen, screen, (ctx, w) => drawPlate(ctx, w, (f, sh) => { const x = seenAs(f, sh, 2), y = seenAs(f, sh, 3); return [mix(x[0], y[0], three), mix(x[1], y[1], three), mix(x[2], y[2], three)]; }))),
+        T('Built-in Retina', { size: 12.5, weight: 'bold' }),
+        T(picked ? 'Ripe fruit and young leaves now stand out from the green.' : 'Test plate: what number do you see?', { size: 10.5, color: secondary, nowrap: true })),
+      V({ spacing: 9, style: { padding: '12px 16px 0', flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } },
+        card(H({ spacing: 4, align: 'top', style: { alignSelf: 'stretch', padding: '11px 8px 9px' } }, kinds.map(kind))),
+        card(
+          line('Brightness', null, H({ spacing: 7, style: { flex: 'none' } }, Sym('sun.min.fill', { size: 11, color: secondary }),
+            div({ position: 'relative', width: 150, height: 14 }, div({ position: 'absolute', left: 0, right: 0, top: 5, height: 4, borderRadius: 2, background: P.sys('accent') }),
+              div({ position: 'absolute', right: 0, top: 0, width: 22, height: 14, borderRadius: 7, background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,0.3)' })),
+            Sym('sun.max.fill', { size: 13, color: secondary }))),
+          rule(),
+          line('True Colour', 'Tell red from green, automatically: ripe from unripe, young leaves from old.', toggle(three))),
+        card(line('Colour profile', picked ? 'The long-wave opsin gene, copied; the copy changed at three places' : null,
+          H({ spacing: 6, style: { flex: 'none' } }, T(picked ? 'Three cones: blue, green, red' : 'Two cones: blue, green', { size: 12.5, color: secondary, nowrap: true }),
+            div({ width: 18, height: 18, borderRadius: 9, background: Desk.text(0.1), display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }, Sym('chevron.up', { size: 6, weight: 'bold' }), Sym('chevron.down', { size: 6, weight: 'bold' }))))),
+        Spacer()));
+  };
+  P.views.colorVision = (t) => P.artifacts.colorVision({ size: [520, 536] }, t);
+
+  // ---- Camera, 1609–10: Galileo's telescope
+
+  // The phone's camera, pointed at Jupiter: at 1× a bright star, at 3× (the first spyglasses) no better, at 20×
+  // (the telescope Galileo ground for himself) a disc with small stars in a line beside it. Then the nights of
+  // January 1610 go by, and the small stars move from one side of it to the other: they go round it.
+  const Galileo = (P.x.GalileoCamera = {});
+  // The four moons: how far out they go (Jupiter's radii) and how long round (days), and where each was to begin with.
+  const MOONS = [[5.9, 1.769, 0.9], [9.4, 3.551, 3.6], [15, 7.155, 2.1], [26.4, 16.689, 5.0]];
+  const NIGHTS = ['7 January 1610', '8 January', '10 January', '11 January', '12 January', '13 January', '15 January'], NIGHT_DAYS = [0, 1, 3, 4, 5, 6, 8];
+  P.artifacts.galileoCamera = (a, t) => {
+    const W = a.size[0], Hh = a.size[1] - BAR, view = Hh - 96;
+    const zoomIn = [smooth(t, 0.12, 0.22), smooth(t, 0.3, 0.44)];   // 1× → 3×, 3× → 20×
+    const zoom = Math.exp(mix(mix(0, Math.log(3), zoomIn[0]), Math.log(20), zoomIn[1])), level = zoomIn[1] > 0.5 ? 2 : zoomIn[0] > 0.5 ? 1 : 0;
+    const nights = Math.min(1, Math.max(0, (t - 0.5) / 0.42)), n = Math.min(NIGHTS.length - 1, Math.floor(nights * NIGHTS.length)), day = NIGHT_DAYS[n];
+    const white = (o = 1) => P.white(1, o);
+    const chip = (label, on) => div({ width: on ? 34 : 26, height: on ? 34 : 26, borderRadius: '50%', background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' },
+      T(label, { size: on ? 11.5 : 9.5, weight: 'semibold', color: on ? P.sys('yellow') : white(), nowrap: true, digits: true }));
+    const sky = P.Canvas(W, view, (ctx, w, h) => {
+      ctx.fillStyle = '#04060c'; ctx.fillRect(0, 0, w, h);
+      const cx = w / 2, cy = h * 0.46;
+      // The field stars, drawing apart as the view closes in.
+      let seed = 1610; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      for (let k = 0; k < 70; k++) {
+        const x = (rnd() - 0.5) * w * 1.1, y = (rnd() - 0.5) * h * 1.1, b = 0.25 + 0.6 * rnd(), s = Math.pow(zoom, 0.8);
+        ctx.fillStyle = white(b / Math.sqrt(s)); ctx.fillRect(cx + x * s, cy + y * s, 1.2, 1.2);
+      }
+      // Jupiter: a point of light, then a disc with its two dark belts.
+      const r = 0.42 * zoom;   // (its radius on screen: 8 points at 20×)
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(7, r * 2.6)); g.addColorStop(0, 'rgba(255,244,214,0.95)'); g.addColorStop(0.35, 'rgba(255,236,190,0.35)'); g.addColorStop(1, 'rgba(255,236,190,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, Math.max(7, r * 2.6), 0, 2 * Math.PI); ctx.fill();
+      if (r > 2) {
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.fillStyle = '#f1dfb8'; ctx.fill();
+        ctx.save(); ctx.clip(); ctx.fillStyle = 'rgba(150,100,60,0.55)'; ctx.fillRect(cx - r, cy - r * 0.38, 2 * r, r * 0.2); ctx.fillRect(cx - r, cy + r * 0.2, 2 * r, r * 0.2); ctx.restore();
+      }
+      // Its moons, in a line through it: seen only with the telescope, and not when in front of it or behind.
+      const seen = smooth(zoom, 9, 17);
+      if (seen > 0) for (const [far, period, phase] of MOONS) {
+        const angle = phase + (2 * Math.PI * day) / period, x = far * Math.sin(angle);
+        if (Math.abs(x) < 1.25) continue;
+        ctx.fillStyle = white(0.95 * seen); ctx.beginPath(); ctx.arc(cx + x * r, cy + 0.03 * x * r, 2, 0, 2 * Math.PI); ctx.fill();
+      }
+    });
+    return V({ spacing: 0, style: Object.assign({ background: '#000', color: '#fff', alignItems: 'stretch' }, full) },
+      div({ position: 'relative', height: view, flex: 'none', overflow: 'hidden' },
+        sky,
+        // The date of the night, once the nights are going by.
+        div({ position: 'absolute', left: 12, top: 10, opacity: smooth(t, 0.48, 0.54) }, T(NIGHTS[n] + ' · Padua', { size: 11, weight: 'semibold', color: white(0.9), nowrap: true, style: { textShadow: '0 1px 3px #000' } })),
+        H({ spacing: 7, style: { position: 'absolute', left: 0, right: 0, bottom: 10, justifyContent: 'center' } }, chip(level === 0 ? '1×' : '1', level === 0), chip(level === 1 ? '3×' : '3', level === 1), chip(level === 2 ? '20×' : '20', level === 2))),
+      H({ spacing: 16, style: { height: 26, justifyContent: 'center', flex: 'none' } },
+        T('VIDEO', { size: 10, weight: 'semibold', color: white(0.7), nowrap: true }), T('SIDEREUS', { size: 10, weight: 'bold', color: P.sys('yellow'), nowrap: true }), T('PHOTO', { size: 10, weight: 'semibold', color: white(0.7), nowrap: true })),
+      H({ style: { flex: '1 1 0', minHeight: 0, justifyContent: 'center' } },
+        div({ width: 50, height: 50, borderRadius: '50%', border: '3px solid #fff', boxSizing: 'border-box', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          div({ width: 38, height: 38, borderRadius: '50%', background: '#fff' }))));
+  };
+  P.views.galileoCamera = (t) => P.artifacts.galileoCamera({ size: [400, 470] }, t);
 })();

@@ -262,7 +262,7 @@
   const lastHistoryChapter = (CP.lastHistoryChapter = count - 3);
   CP.historyEndAgo = 2026 - 1996;
   CP.computerAge = 'The computer age';
-  CP.firstEarthChapter = 10;
+  CP.firstEarthChapter = 8;
   const today = chapters.map((c) => c.scene.case === 'today'), gap = chapters.map((c) => c.scene.case === 'gap');
   // Where each event starts and how long it is (axis units), accumulated exactly as the Swift loops do.
   const eventLen = chapters.map((c) => c.events.map((e) => e.weight * unit));

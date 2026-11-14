@@ -702,7 +702,7 @@
     const stat = (label, value, sub) => V({ spacing: 2, style: { flex: '1 1 0' } },
       T(label, { size: 8, weight: 'semibold', color: sec, dy: 0.5 }), T(value, { size: 15, weight: 'bold', design: 'rounded', color: sec, dy: 0.5 }), T(sub, { size: 9, color: sec, dy: 0.5 }));
     const button = installed
-      ? Pill(T('OPEN', { size: 11, weight: 'bold', color: asBlue }), 16, 24, { borderRadius: 12, background: P.sys('primary', 0.1) })
+      ? Pill(T('OPEN', { size: 11, weight: 'bold', color: asBlue }), 16, 24, { borderRadius: 12, background: P.sys('primary', t > 0.94 ? 0.26 : 0.1) })   // (pressed at the end: it's opened, and asks for the camera next)
       : t > 0.15
         ? Fr({ w: 22, h_: 22 }, P.Canvas(26, 26, (ctx) => {
           ctx.lineWidth = 2.5;

@@ -115,11 +115,12 @@
   const member = (s, name) => (typeof s[name] === 'function' ? s[name]() : s[name]);
   const symbol = (big, small, color) => ({ case: 'symbol', args: [big, small, color] });
 
-  // 0. The universe starts up like a PC; then a dot appears in the dark and blows up into everything.
+  // 0. The universe starts up like a PC, and at the same time a dot appears in the dark and blows up into
+  // everything: over the screen's text, which is still being written as it grows (its last line at 0.55).
   S.bigBang = (u, s) => {
     const f = SceneFrame();
-    f.bios = u;
-    const b = Math.max(0, (u - 0.4) / 0.6);
+    f.bios = u * 0.65;
+    const b = u;
     if (b > 0) f.bang = b;
     f.plasma = smooth(b, 0.82, 1);
     f.menu = smooth(b, 0.88, 1);

@@ -131,15 +131,26 @@ struct PrologueTimeline: View {
       guard !text.isEmpty, lx > -80, lx < width + 80 else { continue }
       if i == chapters.count - 1 || lastX - lx >= 64 { shown.insert(i); lastX = lx }
     }
+    // The tooltip lies over this row (the labels are behind it), and is a little shorter than they are: a label going
+    // by underneath would show as a sliver of white along its bottom edge. So a label fades out as it nears the
+    // tooltip, and is gone while it's under it.
+    let hovered = hoverX.map { p - span / 2 + Double($0 / max(1, width)) * span } ?? p
+    let tipW = ceil((tooltipTitle(hovered >= CosmicPrologue.end ? nil : CosmicPrologue.locate(min(hovered, CosmicPrologue.end - 0.001)).index) as NSString)
+      .size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width) + 33
+    let tipX = max(0, min((hoverX ?? width / 2) - tipW / 2, width - tipW))
     return ZStack(alignment: .topLeading) {
       ForEach(Array(chapters.enumerated()), id: \.offset) { i, c in
         let lx = x(CosmicPrologue.starts[i], p, width)
         let text = i == chapters.count - 1 ? Self.dayFormat.string(from: epochDate) : CosmicPrologue.mark(i)
         if shown.contains(i) {
+          let weight: NSFont.Weight = i == chapters.count - 1 ? .medium : .regular
+          let half = (text as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: weight)]).width / 2
+          let clear = max(tipX - (lx + half), (lx - half) - (tipX + tipW))
           Text(text)
             .font(.system(size: 10, weight: i == chapters.count - 1 ? .medium : .regular).monospacedDigit())
             .foregroundStyle(i == chapters.count - 1 ? .primary : .secondary)
             .fixedSize()
+            .opacity(Double(min(1, max(0, clear / 10))))
             .position(x: lx, y: 6)
         }
       }

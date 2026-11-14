@@ -712,7 +712,7 @@ final class PlaybackModel: ObservableObject {
     if let p = prologue {
       scrollAccumulator = 0
       // Zoomed out, each point of scrolling covers proportionally more history.
-      setPrologue(p - Double(delta) * (precise ? 0.04 : 0.6) * prologueSpan / Self.defaultPrologueSpan)
+      setPrologue(p - Double(delta) * (precise ? 0.02 : 0.6) * prologueSpan / Self.defaultPrologueSpan)
       return
     }
     // Back past the first frame (or with nothing recorded yet): into the prologue.
