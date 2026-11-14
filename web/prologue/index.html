@@ -30,7 +30,38 @@
 <meta name="twitter:description" content="A menu-bar app for macOS that records your screen every few seconds. Scroll back to any moment, or search for anything you have ever seen. It all stays on your Mac.">
 <meta name="twitter:image" content="https://opticon.observer/og.jpg">
 <link rel="stylesheet" href="css/base.css">
+<!-- The landing page as plain HTML (#static, below): what a browser without JavaScript, and a crawler that doesn't run
+     it, get. With JavaScript (html.js, set before anything is drawn) it's never shown, and the page removes it. -->
+<style>
+  html.js #static { display: none; }
+  html:not(.js), html:not(.js) body { overflow: auto; height: auto; }
+  #static { min-height: 100vh; color: #fff; -webkit-user-select: text; user-select: text; cursor: auto; font-size: 13px;
+    background: linear-gradient(rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.3)), linear-gradient(122deg, rgb(41, 51, 115), rgb(115, 77, 153), rgb(242, 140, 102)) fixed; }
+  #static ::selection { background: rgba(120, 150, 255, 0.45); }
+  #static h1, #static h2, #static p { margin: 0; }
+  #static .st-col { width: min(760px, 100% - 48px); margin: 0 auto; }
+  #static .st-hero { min-height: max(520px, 100vh); display: flex; flex-direction: column; justify-content: center; padding: 34px 0 150px; box-sizing: border-box; }
+  #static .st-icon { display: block; margin-left: -8px; }
+  #static .st-name { font-size: 15px; font-weight: 600; letter-spacing: 0.02em; color: rgba(255, 255, 255, 0.55); margin-top: 18px; }
+  #static h1 { font-size: clamp(34px, 5.2vw, 60px); line-height: 1.05; font-weight: 700; letter-spacing: -0.02em; margin-top: 8px; text-wrap: balance; }
+  #static .st-lead { font-size: clamp(16px, 1.6vw, 20px); line-height: 1.5; color: rgba(255, 255, 255, 0.7); margin-top: 20px; max-width: 640px; text-wrap: pretty; }
+  #static .st-row { display: flex; align-items: center; gap: 16px; margin-top: 30px; flex-wrap: wrap; }
+  #static .st-note { font-size: 13px; color: rgba(255, 255, 255, 0.45); }
+  #static .st-button { display: inline-flex; align-items: center; gap: 9px; height: 42px; padding: 0 20px; border-radius: 21px; background: rgb(0, 122, 255); color: #fff; font-size: 15px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+  #static .st-button:hover { filter: brightness(1.15); }
+  #static .st-button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  #static .st-sym { flex: none; display: inline-block; background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
+  #static .st-features { list-style: none; padding: 0; margin: 0 auto; }
+  #static .st-features li { padding: 40px 0; border-top: 1px solid rgba(255, 255, 255, 0.12); }
+  #static .st-count { font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: rgba(255, 255, 255, 0.35); letter-spacing: 0.08em; }
+  #static h2 { font-size: clamp(22px, 2.4vw, 30px); line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin-top: 6px; }
+  #static .st-body { font-size: 16px; line-height: 1.55; color: rgba(255, 255, 255, 0.65); margin-top: 10px; max-width: 600px; text-wrap: pretty; }
+  #static .st-last { margin: 40px auto 80px; padding: 40px 44px; border-radius: 22px; background: rgba(0, 0, 0, 0.6); box-sizing: border-box; width: min(848px, 100% - 24px); }
+  #static .st-last h2 { font-size: clamp(28px, 3.8vw, 44px); line-height: 1.05; margin-top: 0; }
+  @media (max-width: 560px) { #static .st-last { padding: 26px 22px; } }
+</style>
 <script>
+document.documentElement.classList.add('js');   // (the plain landing page, #static, is for pages without JavaScript)
 // (Served from this machine, a browser would keep old copies of files being worked on: they're asked for afresh.)
 (function () {
   var t = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? '?t=' + Date.now() : '';
@@ -38,6 +69,29 @@
 })();
 </script>
 <body>
+<!-- The landing page without JavaScript (see the <style> above). Its words are timeline.js's (FEATURES and landing()): change both together. -->
+<main id="static">
+  <section class="st-col st-hero">
+    <svg class="st-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="96" height="96" role="img" aria-label="Opticon’s icon"><defs><linearGradient id="st-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2e3045"/><stop offset="1" stop-color="#0d0d17"/></linearGradient></defs><rect x="10" y="10" width="80" height="80" rx="18" fill="url(#st-g)"/><circle cx="50" cy="50" r="24" fill="none" stroke="#fff" stroke-opacity="0.92" stroke-width="4.4"/><g stroke="#fff" stroke-width="1.76" stroke-linecap="round"><path d="M79.28 50.00L82.64 50.00" stroke-opacity="0.35"/><path d="M75.36 35.36L78.27 33.68" stroke-opacity="0.35"/><path d="M64.64 24.64L66.32 21.73" stroke-opacity="0.35"/><path d="M50.00 20.72L50.00 17.36" stroke-opacity="0.9"/><path d="M35.36 24.64L33.68 21.73" stroke-opacity="0.35"/><path d="M24.64 35.36L21.73 33.68" stroke-opacity="0.35"/><path d="M20.72 50.00L17.36 50.00" stroke-opacity="0.35"/><path d="M24.64 64.64L21.73 66.32" stroke-opacity="0.35"/><path d="M35.36 75.36L33.68 78.27" stroke-opacity="0.35"/><path d="M50.00 79.28L50.00 82.64" stroke-opacity="0.35"/><path d="M64.64 75.36L66.32 78.27" stroke-opacity="0.35"/><path d="M75.36 64.64L78.27 66.32" stroke-opacity="0.35"/></g><circle cx="50" cy="50" r="10.2" fill="#ff4745"/></svg>
+    <p class="st-name">Opticon</p>
+    <h1>See Everything.</h1>
+    <p class="st-lead">Opticon sits in the menu bar and quietly records your screen every few seconds. Scroll back to any moment, or search for anything you have ever seen. It all stays on your Mac.</p>
+    <div class="st-row"><a class="st-button" href="https://opticon-updates.s3.amazonaws.com/Opticon.dmg"><span class="st-sym" style="--m: url(sym/arrow.down.circle.fill@regular.svg); width: 17px; height: 17px" aria-hidden="true"></span>Download for Mac</a><p class="st-note">macOS 14 or later</p></div>
+  </section>
+  <ol class="st-col st-features">
+    <li><p class="st-count">01</p><h2>Scroll back through time</h2><p class="st-body">Hold Shift-Command and swipe sideways anywhere to open Playback: your whole screen, as it was. Scroll or drag the timeline to move through hours, days or months, exactly as you are about to move through the universe.</p></li>
+    <li><p class="st-count">02</p><h2>Search everything you have seen</h2><p class="st-body">Every frame is read on your Mac, so any word that was ever on your screen can be found again: that error message, the document you closed, the link from last week. Results jump straight to the moment, with the match highlighted.</p></li>
+    <li><p class="st-count">03</p><h2>Take it with you</h2><p class="st-body">Drag across a past screen to select a region, then copy its text or the image, or bookmark it. Pick a stretch of the timeline and save it as a video.</p></li>
+    <li><p class="st-count">04</p><h2>Private by design</h2><p class="st-body">Recording, reading and transcribing all happen on your Mac, with Apple’s frameworks and open models. Recording pauses by itself for private browsing windows, password managers and any apps, websites or folders you choose.</p></li>
+    <li><p class="st-count">05</p><h2>Captions for what you hear</h2><p class="st-body">If you turn it on, speech your Mac plays, and your side of a call, is transcribed on device, with each speaker told apart. It shows as subtitles in Playback and as a transcript you can copy.</p></li>
+    <li><p class="st-count">06</p><h2>A memory for your agents</h2><p class="st-body">Ask Claude Code or Codex a question from the search bar and it answers from your own history, with charts and a full report when there is a lot to say. Ask it to tell you when something happens and it leaves a daemon watching.</p></li>
+  </ol>
+  <section class="st-last">
+    <h2>Before your first recording, there was everything else.</h2>
+    <p class="st-lead">Until you’ve recorded something, your timeline has nothing in it. So we filled it in with the history of the universe: 13.8 billion years, as it might have looked on a Mac desktop. It works the same way Playback does. Turn on JavaScript to scroll through it.</p>
+    <div class="st-row"><a class="st-button" href="https://opticon-updates.s3.amazonaws.com/Opticon.dmg"><span class="st-sym" style="--m: url(sym/arrow.down.circle.fill@regular.svg); width: 17px; height: 17px" aria-hidden="true"></span>Download Opticon</a><p class="st-note">macOS 14 or later</p></div>
+  </section>
+</main>
 <script>
 (async function () {
   const q = P.query;
@@ -49,6 +103,7 @@
   if (given) await Promise.all(P.waits || []);   // (data a file loads for itself, e.g. the globe's coastlines)
   const position = q.get('p') !== null ? parseFloat(q.get('p'))
     : q.get('c') !== null ? P.CP.position(+q.get('c'), +(q.get('e') || 0), parseFloat(q.get('lu') || '0.5')) : null;
+  document.getElementById('static').remove();
   const root = P.div({ position: 'fixed', inset: 0, overflow: 'hidden' });
   document.body.appendChild(root);
   if (q.get('bare')) {
