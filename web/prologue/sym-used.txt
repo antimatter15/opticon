@@ -317,7 +317,6 @@ wifi@semibold.svg
 wind@regular.svg
 xmark.circle.fill@regular.svg
 xmark.circle@semibold.svg
-xmark@black.svg
 xmark@bold.svg
 xmark@regular.svg
 xmark@semibold.svg

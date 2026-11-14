@@ -786,8 +786,20 @@
         posts.map((p, n) => xPost(p, shown(n), unfollowed.has(p.handle))),
         turn && div({ position: 'absolute', left: 56, top: tops[turn.post] + 30 }, xCard(turn, t))));
   };
+  /// The site's mark: an X as X.com's is drawn, a broad stroke in outline one way and a thin one the other, passing
+  /// behind it. (Drawn here: no symbol or letter has the shape. `ground` is what's behind it, to cut the thin stroke with.)
+  const xMark = (size, color = '#fff', ground = '#000') => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', size); svg.setAttribute('height', size);
+    svg.style.flex = 'none'; svg.style.display = 'block';
+    const shape = (d, fill, rule) => { const n = document.createElementNS('http://www.w3.org/2000/svg', 'path'); n.setAttribute('d', d); n.setAttribute('fill', fill); if (rule) n.setAttribute('fill-rule', rule); svg.appendChild(n); };
+    shape('M18.3 2.3 H21.6 L5 21.7 H1.7 Z', color);
+    shape('M1.3 2.3 H8.1 L22.8 21.7 H16 Z', ground);
+    shape('M1.3 2.3 H8.1 L22.8 21.7 H16 Z M5.1 4.1 L17 19.9 H18.9 L7.1 4.1 Z', color, 'evenodd');
+    return svg;
+  };
   const xSidebar = (stage, t) => V({ spacing: 22, style: { paddingTop: 12, width: 52, flex: 'none', alignSelf: 'stretch' } },
-    Sym('xmark', { size: 19, weight: 'black' }),
+    xMark(21),
     ['house.fill', 'magnifyingglass', 'bell', 'envelope', 'person'].map((icon, k) => {
       const s = Sym(icon, { size: 17, color: k === 0 ? P.sys('blue') : '#fff' });
       if (!(k === 3 && stage === DM_STAGE - 1 && t > 0.85)) return s;

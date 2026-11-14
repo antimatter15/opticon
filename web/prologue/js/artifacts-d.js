@@ -630,4 +630,40 @@
           div({ width: 38, height: 38, borderRadius: '50%', background: '#fff' }))));
   };
   P.views.galileoCamera = (t) => P.artifacts.galileoCamera({ size: [400, 470] }, t);
+  // ---- ssh into the EUNUCHS system, 1405 to 1433: Zheng He's treasure fleets
+
+  // A terminal: a login to the palace's other operating system (the court's eunuchs ran the Ming household, and one
+  // of them, Zheng He, its fleets), and a session on it, typed a command at a time.
+  const Eunuchs = (P.x.Eunuchs = {});
+  // [when it starts (share of the event), the command typed at the prompt (null: just output), then the lines it prints (text, colour)].
+  Eunuchs.session = [
+    [0.03, 'ssh zhenghe@eunuchs.forbidden-city.ming', [['EUNUCHS System V, Release 1405 (Ming) · Directorate of Palace Servants', 'dim'], ['Last login: 1403, from yongle.throne', 'dim']], 'local'],
+    [0.16, 'man', [['-bash: man: command not found', 'red']]],
+    [0.25, 'whoami', [['zhenghe  (admiral; born Ma He, Yunnan; in the palace since he was a boy)', 'plain']]],
+    [0.35, 'ls /fleet', [['treasure-ship/  horse-ship/  supply-ship/  troop-ship/  water-tanker/', 'blue'], ['317 ships, 27,800 crew', 'dim']]],
+    [0.47, 'traceroute malindi', [[' 1 nanjing   2 champa   3 malacca   4 calicut   5 hormuz   6 malindi', 'plain'], [' 7 voyages, 28 years', 'dim']]],
+    [0.6, 'scp giraffe.tar emperor@nanjing:/throne/', [['giraffe.tar                         100%   (filed on arrival as: qilin)', 'green']]],
+    [0.72, 'sudo ./voyage --eighth', [['zhenghe is not in the sudoers file. This incident will be reported to the scholar-officials.', 'amber']]],
+    [0.83, null, [['Broadcast message from ministry-of-war (1433): voyages cancelled. Shipyards closed.', 'red'], ['rm: /fleet/logs: removed (c. 1477)', 'red'], ['Connection to eunuchs.forbidden-city.ming closed.', 'dim']]],
+  ];
+  Eunuchs.searchText = Eunuchs.session.flatMap(([, cmd, out]) => (cmd ? [cmd] : []).concat(out.map((o) => o[0].trim())));
+  P.artifacts.eunuchsShell = (a, t) => {
+    const colors = { plain: P.white(0.9), dim: P.white(0.55), red: P.rgb(0.95, 0.4, 0.35), green: P.rgb(0.45, 0.85, 0.45), blue: P.rgb(0.45, 0.7, 1), amber: P.rgb(0.95, 0.8, 0.35) };
+    const span = (text, color) => P.el('span', { style: { color } }, text);
+    const M = (kids, color) => T(kids, { size: 11, design: 'monospaced', color: color || colors.plain, style: { whiteSpace: 'pre-wrap' } });
+    const prompt = (local) => local ? [span('yongle@throne', colors.green), span(' ~ % ', P.white(0.6))] : [span('zhenghe@eunuchs', colors.amber), span(':~$ ', P.white(0.6))];
+    const rows = [];
+    let waiting = true;   // (a prompt with a cursor, once the last thing has finished)
+    Eunuchs.session.forEach(([at, cmd, out, where], n) => {
+      if (t < at) return;
+      const typing = 0.055, typed = cmd ? cmd.slice(0, Math.round(cmd.length * Math.min(1, (t - at) / typing))) : '', done = !cmd || t >= at + typing + 0.012;
+      if (cmd) rows.push(M([prompt(where === 'local'), span(typed, '#fff'), done ? null : span('█', P.white(0.8))]));
+      if (done) out.forEach(([text, color], k) => { if (t >= at + (cmd ? typing + 0.012 : 0) + 0.012 * k) rows.push(M(text, colors[color])); });
+      waiting = done && n < Eunuchs.session.length - 1;
+    });
+    const closed = t >= Eunuchs.session[Eunuchs.session.length - 1][0] + 0.04;
+    if (waiting || closed) rows.push(M([prompt(closed || t < Eunuchs.session[0][0] + 0.07), span('█', P.white(0.8))]));
+    return V({ align: 'leading', spacing: 2.5, style: Object.assign({ padding: 12, background: P.rgb(0.07, 0.08, 0.1), justifyContent: 'flex-start', boxSizing: 'border-box' }, full) }, rows);
+  };
+  P.views.eunuchsShell = (t) => P.artifacts.eunuchsShell({ size: [660, 400] }, t);
 })();

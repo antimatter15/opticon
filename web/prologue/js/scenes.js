@@ -523,7 +523,10 @@
               if (over.some((o) => contains(o, q))) covered++;
             }
           }
-          if (covered * 2 >= grid * grid) lastUse.delete(app);
+          // (Unless it's used again before the chapter is out: then it waits where it is, under the others, to come
+          // forward again. Closing it and opening it again looked like a mistake.)
+          const again = uses.some((u) => u.artifact.app === app && u.chapter === c && u.event > e) && done[lastUse.get(app)].chapter === c;
+          if (covered * 2 >= grid * grid && !again) lastUse.delete(app);
         }
       }
       const now = ordinal(c, e);
@@ -532,7 +535,9 @@
         if (!(u.chapter > c || (u.chapter === c && u.event > e))) continue;
         const n = lastUse.get(u.artifact.app);
         if (n === undefined) continue;
-        if (ordinal(u.chapter, u.event) - ordinal(done[n].chapter, done[n].event) <= 8) returning.add(u.artifact.app);
+        // (Kept open for a use that's coming soon, or coming at all before the chapter is out: a window that closed and
+        // came back within one chapter, like Cambrian GO between its catches, looked like a mistake.)
+        if (ordinal(u.chapter, u.event) - ordinal(done[n].chapter, done[n].event) <= 8 || (u.chapter === c && done[n].chapter === c)) returning.add(u.artifact.app);
       }
       for (const [app, n] of [...lastUse]) {
         if (returning.has(app)) continue;
