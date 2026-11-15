@@ -35,7 +35,7 @@ final class RecordingController: ObservableObject {
       case .pausedExcluded: return "Paused — Excluded content on screen"
       case .pausedFinderPermission: return "Paused — can't check Finder for excluded folders"
       case .pausedFinderUnresponsive: return "Paused — Finder isn't responding"
-      case .pausedSystem: return "Paused — screen locked"
+      case .pausedSystem: return "Paused — Mac asleep or locked"
       case .pausedPlayback: return "Paused — Playback is open"
       case .pausedDiskFull: return "Paused — disk almost full"
       case .needsScreenPermission: return "Screen Recording permission needed"
@@ -345,6 +345,7 @@ final class RecordingController: ObservableObject {
         MainActor.assumeIsolated {
           guard let self else { return }
           if paused { self.systemPauseReasons.insert(reason) } else { self.systemPauseReasons.remove(reason) }
+          self.watchSystemPause()
           // "Pause until sleep" ends when the Mac (or its displays) goes to sleep.
           if paused, reason == "sleep" || reason == "display", self.settings.pauseUntilSleep {
             self.settings.pauseUntilSleep = false
@@ -364,4 +365,47 @@ final class RecordingController: ObservableObject {
     on(dnc, .init("com.apple.screensaver.didstart"), "screensaver", true)
     on(dnc, .init("com.apple.screensaver.didstop"), "screensaver", false)
   }
+
+  /// Checks, while a system pause is on, that the Mac is still asleep, locked or away: its ending
+  /// notification can fail to come (a sleep that macOS starts and then abandons, with no wake after it),
+  /// and the pause would otherwise last until Opticon quits.
+  private var systemCheck: Timer?
+
+  private func watchSystemPause() {
+    guard systemPaused else {
+      systemCheck?.invalidate()
+      systemCheck = nil
+      return
+    }
+    guard systemCheck == nil else { return }
+    let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        if self.systemPaused, SystemActivity.plainlyInUse() {
+          self.systemPauseReasons.removeAll()
+          self.update()
+        }
+        self.watchSystemPause()
+      }
+    }
+    t.tolerance = 1
+    RunLoop.main.add(t, forMode: .common)
+    systemCheck = t
+  }
 }
+
+/// Whether someone is using the Mac right now, whatever notifications said: input in the last few
+/// seconds, in this user's session, unlocked, with the display on and no screensaver.
+enum SystemActivity {
+  static func plainlyInUse(within seconds: TimeInterval = 5) -> Bool {
+    let anyInput = CGEventType(rawValue: ~0)!
+    guard CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) < seconds else { return false }
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    guard session[kCGSessionOnConsoleKey as String] as? Bool == true,
+      session["CGSSessionScreenIsLocked"] as? Bool != true
+    else { return false }
+    guard CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return false }
+    return !NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.apple.ScreenSaver.Engine" }
+  }
+}
+
