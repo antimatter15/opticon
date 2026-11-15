@@ -1797,12 +1797,24 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func saveAgentTask(_ r: AgentTaskRecord) {
-    queue.sync {
-      run("""
-        INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor, r.report])
+    queue.sync { saveAgentTaskLocked(r) }
+  }
+
+  /// Enqueued before subsequent task edits, so recovery cannot overwrite a newer user change.
+  func saveAgentTasks(_ records: [AgentTaskRecord]) {
+    guard !records.isEmpty else { return }
+    queue.async { [self] in
+      exec("BEGIN")
+      records.forEach(saveAgentTaskLocked)
+      exec("COMMIT")
     }
+  }
+
+  private func saveAgentTaskLocked(_ r: AgentTaskRecord) {
+    run("""
+      INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor, r.report])
   }
 
   func deleteAgentTask(id: String) {

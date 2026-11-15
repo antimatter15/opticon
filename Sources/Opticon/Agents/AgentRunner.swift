@@ -182,16 +182,38 @@ final class AgentRunner: ObservableObject {
 
   /// Where tasks are saved (opticon.sqlite), set when Playback first opens.
   private(set) var database: TextDatabase?
+  private var restoreTask: Task<Void, Never>?
+  private var removedWhileRestoring = Set<String>()
 
   /// Uses `db` for saving and loads the tasks saved there (once).
   func attach(_ db: TextDatabase?) {
     guard database == nil, let db else { return }
     database = db
-    let known = Set(tasks.map(\.id))
-    let saved = db.agentTasks().compactMap(AgentTask.init(restoring:)).filter { !known.contains($0.id) }
+    removedWhileRestoring.removeAll()
+    restoreTask = Task { [weak self] in
+      let records = await Task.detached(priority: .utility) { db.agentTasks() }.value
+      guard let self, !Task.isCancelled, self.database === db else { return }
+      self.installSavedTasks(records, db: db)
+      self.restoreTask = nil
+    }
+  }
+
+  private func installSavedTasks(_ records: [TextDatabase.AgentTaskRecord], db: TextDatabase) {
+    // Tasks can be submitted while the read is in flight; keep those live objects.
+    let known = Set(tasks.map { $0.id.string }).union(removedWhileRestoring)
+    var changes = tasks.map(\.record)
+    var saved: [AgentTask] = []
+    for record in records {
+      guard !known.contains(record.id), let task = AgentTask(restoring: record) else { continue }
+      saved.append(task)
+      // Only interrupted tasks change on restoration. Avoid serializing and rewriting completed
+      // answers/steps merely because the app opened (JSON key order is not a meaningful change).
+      if !["done", "failed", "cancelled"].contains(record.state) { changes.append(task.record) }
+    }
     saved.forEach(wire)
     tasks.insert(contentsOf: saved, at: 0)
-    tasks.forEach(save)  // tasks from before (e.g. marked stopped by a quit) and any asked before attaching
+    db.saveAgentTasks(changes)
+    removedWhileRestoring.removeAll()
     // (Only the app itself tidies the real storage folder, and answers requests there: never a test run.)
     if Bundle.main.bundleURL.pathExtension == "app" {
       removeStrayFolders(storage: Settings.shared.storageFolder)
@@ -232,10 +254,13 @@ final class AgentRunner: ObservableObject {
 
   /// Tests: forget the tasks shown and save to `db` instead (never the real database).
   func attachForTesting(_ db: TextDatabase?) {
+    restoreTask?.cancel()
+    restoreTask = nil
+    removedWhileRestoring.removeAll()
     tasks.forEach { $0.onChange = nil; $0.terminate() }
     tasks.removeAll()
-    database = nil
-    attach(db)
+    database = db
+    if let db { installSavedTasks(db.agentTasks(), db: db) }
   }
 
   private func save(_ task: AgentTask) { database?.saveAgentTask(task.record) }
@@ -409,6 +434,7 @@ final class AgentRunner: ObservableObject {
     for t in tasks where t.touches(from: lo, to: hi) { remove(t) }
     guard let db else { return }
     for r in db.agentTasks() where AgentTask(restoring: r)?.touches(from: lo, to: hi) ?? false {
+      if restoreTask != nil { removedWhileRestoring.insert(r.id) }
       db.deleteAgentTask(id: r.id)
     }
   }
@@ -419,12 +445,14 @@ final class AgentRunner: ObservableObject {
     for t in tasks where touched(t) { remove(t) }
     guard let db else { return }
     for r in db.agentTasks() where AgentTask(restoring: r).map(touched) ?? false {
+      if restoreTask != nil { removedWhileRestoring.insert(r.id) }
       db.deleteAgentTask(id: r.id)
     }
   }
 
   /// Stops a running or waiting task, or dismisses a finished one.
   func remove(_ task: AgentTask) {
+    if restoreTask != nil { removedWhileRestoring.insert(task.id.string) }
     task.onChange = nil  // stopping it shouldn't save it again
     task.terminate()
     // (A monitor's script and state live on in its folder until now. One restored after a relaunch is
