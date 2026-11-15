@@ -356,6 +356,7 @@ final class TextIndexer: @unchecked Sendable {
   private func backlogAllowed() -> Bool { mode() == .accurate }
 
   private let liveQueue = DispatchQueue(label: "opticon.ocr.live", qos: .utility, autoreleaseFrequency: .workItem)
+  private let liveMerge = TextMergeCache()
   private let backfillQueue = DispatchQueue(label: "opticon.ocr.backfill", qos: .utility, autoreleaseFrequency: .workItem)
   /// One per frame size: a frame is compared with the last one of its size, so with several displays
   /// (captured in turn) each keeps its own unchanged-tile cache. On the live OCR queue.
@@ -418,7 +419,7 @@ final class TextIndexer: @unchecked Sendable {
     if let ocr = precomputedOCR, mode() != .off {
       // Already read before saving (redaction); just store it.
       let fast = mode() != .accurate
-      liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: fast) }
+      liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveMerge), fast: fast) }
       return
     }
     guard readsNewFrames() else { return }
@@ -438,7 +439,7 @@ final class TextIndexer: @unchecked Sendable {
       autoreleasepool {
         do {
           let ocr = try liveEngine(for: image).recognize(image, context: app, level: m == .fast ? .fast : .accurate)
-          db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: m == .fast)
+          db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveMerge), fast: m == .fast)
         } catch {
           NSLog("Opticon: OCR failed: \(error)")
           db.markFailed(frameID: frameID)
@@ -468,8 +469,8 @@ final class TextIndexer: @unchecked Sendable {
   }
 
   /// OCR lines corrected with (and completed by) the Accessibility text read at capture time.
-  static func merged(_ ocr: [TextDatabase.TextBox], _ ax: [AXTextItem]) -> [TextDatabase.TextBox] {
-    let boxes = mergedUnscrubbed(ocr, ax)
+  static func merged(_ ocr: [TextDatabase.TextBox], _ ax: [AXTextItem], cache: TextMergeCache? = nil) -> [TextDatabase.TextBox] {
+    let boxes = cache?.merge(ocr, ax) ?? mergedUnscrubbed(ocr, ax)
     let kinds = scrubKinds
     guard !kinds.isEmpty else { return boxes }
     return boxes.map { TextDatabase.TextBox(text: SecretPatterns.scrub($0.text, kinds: kinds), rect: $0.rect) }

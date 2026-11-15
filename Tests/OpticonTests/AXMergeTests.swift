@@ -7,6 +7,36 @@ final class AXMergeTests: XCTestCase {
     Box(text: t, rect: CGRect(x: x, y: y, width: w, height: h))
   }
 
+  func testRepeatedParagraphMergeBenchmark() {
+    let paragraph = Array(repeating: "The quick brown fox jumps over the lazy dog.", count: 15).joined(separator: " ")
+    let ax = [AXTextItem(text: paragraph, rect: CGRect(x: 0, y: 0, width: 1, height: 1))]
+    let ocr = (0..<15).map { box("The quick brovvn fox jumps over the lazy dog.", 0.1, Double($0) * 0.04) }
+    let start = Date()
+    let cache = TextMergeCache()
+    let expected = TextMerger.merge(ocr: ocr, ax: ax).boxes
+    for _ in 0..<20 { XCTAssertEqual(cache.merge(ocr, ax), expected) }
+    XCTAssertEqual(cache.merges, 1)
+    print("repeated merge cached ms", Date().timeIntervalSince(start) * 1000)
+    let moved = [AXTextItem(text: paragraph, rect: CGRect(x: 0.5, y: 0.5, width: 0.1, height: 0.1))]
+    XCTAssertEqual(cache.merge(ocr, moved), TextMerger.merge(ocr: ocr, ax: moved).boxes)
+    XCTAssertEqual(cache.merges, 2)
+    let changed = [box("Different OCR text", 0.1, 0.1)]
+    XCTAssertEqual(cache.merge(changed, moved), TextMerger.merge(ocr: changed, ax: moved).boxes)
+    XCTAssertEqual(cache.merges, 3)
+  }
+
+  func testCachedMergeStillAppliesChangedPrivacySettings() {
+    let original = TextIndexer.scrubKinds
+    defer { TextIndexer.scrubKinds = original }
+    let cache = TextMergeCache()
+    let lines = [box("sk-proj-AbCdEfGhIjKlMnOpQrStUvWx1234", 0.1, 0.1)]
+    TextIndexer.scrubKinds = []
+    XCTAssertEqual(TextIndexer.merged(lines, [], cache: cache), lines)
+    TextIndexer.scrubKinds = .secrets
+    XCTAssertEqual(TextIndexer.merged(lines, [], cache: cache).map(\.text), ["[REDACTED]"])
+    XCTAssertEqual(cache.merges, 1)
+  }
+
   func testSingleLineAXTextReplacesOCRMisread() {
     let ocr = [box("Quarterlv revenue rnodel", 0.1, 0.1)]
     let ax = [AXTextItem(text: "Quarterly revenue model", rect: CGRect(x: 0.09, y: 0.095, width: 0.32, height: 0.03))]

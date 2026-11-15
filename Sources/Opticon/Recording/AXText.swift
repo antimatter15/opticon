@@ -164,6 +164,25 @@ enum AX {
 
 // MARK: - Merging with OCR
 
+/// Owned by one OCR queue. Compare both text and geometry; identical pixels alone do not imply
+/// identical Accessibility text. Cache before scrubbing so privacy-setting changes apply immediately.
+final class TextMergeCache {
+  private var lastOCR: [TextDatabase.TextBox] = []
+  private var lastAX: [AXTextItem] = []
+  private var result: [TextDatabase.TextBox]?
+  private(set) var merges = 0
+
+  func merge(_ ocr: [TextDatabase.TextBox], _ ax: [AXTextItem]) -> [TextDatabase.TextBox] {
+    if let result, ocr == lastOCR, ax == lastAX { return result }
+    let boxes = TextMerger.merge(ocr: ocr, ax: ax).boxes
+    lastOCR = ocr
+    lastAX = ax
+    result = boxes
+    merges += 1
+    return boxes
+  }
+}
+
 /// Prefers Accessibility text where it covers the same thing OCR read, keeping OCR's line
 /// geometry; adds Accessibility text OCR missed; drops what's redundant.
 enum TextMerger {

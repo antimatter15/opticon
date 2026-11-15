@@ -41,7 +41,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Matches closer than this in time are one search result.
   static let resultGap: TimeInterval = 120
 
-  struct TextBox: Sendable {
+  struct TextBox: Sendable, Equatable {
     let text: String
     /// Normalized, top-left origin.
     let rect: CGRect
