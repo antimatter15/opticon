@@ -167,7 +167,7 @@
     return { app, symbol, tint, title, message, buttons: ['OK'], progress: 'none', photo: null, at: 0.12, details: [] };
   };
   const dialogTable = () => (P.x.EarlyDialog && P.x.EarlyDialog.table) || {
-    15: { 16: { app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
+    15: { 13: { app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
       message: 'Earth needs to warm up before you can farm it.', buttons: ['Keep foraging'], progress: 'none', photo: null, at: 0.12, details: [], shade: true } },
   };
 
@@ -781,7 +781,7 @@
     for (const w of top) f.windows.push(w);
     const here = table(i)[k] || null;
     // The asteroid's DM opens in a browser window of its own.
-    const dmStage = P.x.XtinctionApp && P.x.XtinctionApp.dmStage !== undefined ? P.x.XtinctionApp.dmStage : 16;
+    const dmStage = P.x.XtinctionApp && P.x.XtinctionApp.dmStage !== undefined ? P.x.XtinctionApp.dmStage : 15;
     if (here && here.case === 'xtinction' && here.args[0] === dmStage) {
       const dm = artifact('xtinctionDM', []), page = artifact('xtinction', [dmStage]);
       const r = spot(page.app, page.size);

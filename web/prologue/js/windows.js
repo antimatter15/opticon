@@ -384,7 +384,7 @@
   /// Chapter → event → its dialog.
   EarlyDialog.table = {
     // (Not a window: `shade` has it take over the whole display, as a phone that's too hot does. See scenes.js.)
-    15: { 16: EarlyDialog.make({ app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
+    15: { 13: EarlyDialog.make({ app: 'Farming', symbol: 'thermometer', tint: P.sys('blue'), title: 'Temperature',
       message: 'Earth needs to warm up before you can farm it.', buttons: ['Keep foraging'], shade: true }) },
   };
 

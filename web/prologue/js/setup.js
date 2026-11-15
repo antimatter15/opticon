@@ -202,10 +202,10 @@
     page('star', 7, 0, 'sun.max.fill', 'Select Your Star',
       'A cloud of gas and dust left by nine billion years of earlier stars is ready to collapse.',
       { tint: P.sys('orange'), extra: Stars.rows.map((r) => `${r.name}: ${r.life}`).concat([Stars.caption]) }),
-    page('family', 7, 2, 'person.2.fill', 'Set Up Family Sharing',
+    page('family', 7, 1, 'person.2.fill', 'Set Up Family Sharing',
       'Jupiter joined first, within a few million years, and is the organizer. It divides the family in two.',
       { extra: Family.planets.map((p) => p.name).concat(Family.strings) }),
-    page('finishing', 7, 3, 'globe.americas.fill', 'Setting Up Your Planet…',
+    page('finishing', 7, 2, 'globe.americas.fill', 'Setting Up Your Planet…',
       "This may take a hundred million years. Don't turn off your star.", { from: 0.35, back: '', next: '' }),
   ];
 

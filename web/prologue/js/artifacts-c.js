@@ -736,15 +736,16 @@
   const wxMagma = wx(230, 'Magma ocean, cooling', 'flame.fill', 'none', 'Extreme');
   const wxSteam = wx(150, 'Steam', 'cloud.fog.fill', 'none', 'Extreme');
   const wxRain = wx(90, 'Rain for millions of years', 'cloud.heavyrain.fill', 'none', 'Extreme');
+  // (One for each event of the Microbial Earth, in order.)
   const wxStates = [
     wx(40, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(40, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'),
-    wx(38, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(38, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'),
     wx(45, 'Meteor showers', 'sparkles', 'none', 'Extreme'),
-    wx(35, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(35, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'), wx(32, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'),
-    wx(32, 'Methane haze', 'smoke.fill', 'none', 'Extreme'), wx(30, 'Methane haze', 'smoke.fill', 'none', 'Extreme'), wx(28, 'Methane haze', 'smoke.fill', 'none', 'Extreme'),
-    wx(26, 'Methane haze', 'smoke.fill', 'trace', 'Extreme'), wx(25, 'Methane haze', 'smoke.fill', 'trace', 'Extreme'),
+    wx(32, 'Hazy', 'sun.haze.fill', 'none', 'Extreme'),
+    wx(28, 'Methane haze', 'smoke.fill', 'none', 'Extreme'),
+    wx(26, 'Methane haze', 'smoke.fill', 'trace', 'Extreme'),
     wx(20, 'Clearing', 'sun.max.fill', '~1%', 'Very high'), wx(-40, 'Snow', 'snowflake', '~1%', 'High'), wx(15, 'Clear', 'sun.max.fill', '~1%', 'Low'),
   ];
+  const wxOxidation = 6;   // the Great Oxidation's place among them: the sky turns blue and the oceans rust from here on
   /// Swift's .rounded() (halves away from zero).
   const rounded = (x) => Math.sign(x) * Math.round(Math.abs(x));
   P.x.EarlyWeatherView = { states: wxStates };
@@ -756,7 +757,7 @@
     const cold = a.temp < 0;
     const row = (symbol, label, value) => H({ style: { alignSelf: 'stretch' } },
       Label(label, symbol, { size: 11, nowrap: true, style: { opacity: 0.85 } }), Spacer(), T(value, { size: 12, weight: 'semibold', nowrap: true }));
-    const colors = event === -3 ? [[0.75, 0.25, 0.1], [0.95, 0.55, 0.2]] : cold ? [[0.45, 0.6, 0.85], [0.75, 0.85, 0.95]] : event >= 13 ? [[0.3, 0.55, 0.9], [0.55, 0.75, 0.95]] : [[0.8, 0.55, 0.35], [0.9, 0.72, 0.5]];
+    const colors = event === -3 ? [[0.75, 0.25, 0.1], [0.95, 0.55, 0.2]] : cold ? [[0.45, 0.6, 0.85], [0.75, 0.85, 0.95]] : event >= wxOxidation ? [[0.3, 0.55, 0.9], [0.55, 0.75, 0.95]] : [[0.8, 0.55, 0.35], [0.9, 0.72, 0.5]];
     return V({ spacing: 4, style: { padding: 16, color: '#fff', background: `linear-gradient(180deg, ${P.arr(colors[0])}, ${P.arr(colors[1])})`, justifyContent: 'center' } },
       T('Earth', { size: 20, weight: 'medium', nowrap: true }),
       T(String(temp).replace('-', '−').replace('−', '-') + '°', { size: 60, weight: 'thin', digits: true, nowrap: true }),
@@ -766,7 +767,7 @@
         row('aqi.medium', 'Oxygen', a.o2),
         row('sun.max.trianglebadge.exclamationmark', 'UV index', a.uv),
         row('sun.min.fill', 'Sun', '~80% of today\'s brightness'),
-        row('drop.fill', 'Oceans', event === -3 ? 'none yet' : event === -2 ? 'the first water' : event === -1 ? 'filling' : 'global, iron-rich' + (event >= 13 ? ', rusting' : ''))));
+        row('drop.fill', 'Oceans', event === -3 ? 'none yet' : event === -2 ? 'the first water' : event === -1 ? 'filling' : 'global, iron-rich' + (event >= wxOxidation ? ', rusting' : ''))));
   };
 
   // ---- EarthBirthView
