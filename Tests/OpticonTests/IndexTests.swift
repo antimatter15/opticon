@@ -333,6 +333,7 @@ final class IndexTests: XCTestCase {
   func testBurstOfFramesIsFullyIndexedViaSpill() async throws {
     let folder = tempFolder()
     let idx = try XCTUnwrap(TextIndexer(folder: folder))
+    defer { idx.stop(); idx.waitUntilStopped() }
     idx.activeSegmentPaths = { ["2026-01-01/active.mp4"] }  // pretend the segment is still open
     let segment = folder.appendingPathComponent("2026-01-01/active.mp4")
     // 12 frames at once: live OCR takes 3, the rest must be spilled, not left for the segment to close.

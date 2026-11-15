@@ -625,11 +625,12 @@ final class TextIndexer: @unchecked Sendable {
     defer { backfillRunning = false }
     db.maintainIfDue()
     let engine = TileOCREngine()
-    var generators: [String: AVAssetImageGenerator] = [:]
-    var generatorsGeneration = SegmentRewrites.generation
+    let decoder = BackfillFrameDecoder()
 
     // The backlog (and redoing fast-read text) waits for full power.
     while backlogAllowed() {
+      // Cached spill entries survive an unavailable volume; wait for the next scheduled retry.
+      guard FileManager.default.fileExists(atPath: folder.path) else { return }
       // Back off only when live OCR is falling behind; otherwise both run side by side.
       if lock.withLock({ liveBacklog }) >= 2 {
         Thread.sleep(forTimeInterval: 0.5)
@@ -660,39 +661,35 @@ final class TextIndexer: @unchecked Sendable {
       }
       for f in batch {
         guard backlogAllowed() else { return }
-        // Hold the rewrite lock: a delete or compaction mustn't renumber or replace this segment
-        // between looking up the frame and decoding it.
-        SegmentRewrites.withLock { autoreleasepool {
-          if SegmentRewrites.generation != generatorsGeneration {
-            generators.removeAll()  // files may have been replaced
-            generatorsGeneration = SegmentRewrites.generation
-          }
-          // Re-read where the frame is now (and whether it's still waiting).
-          guard let f = db.pendingFrame(id: f.id) else { return }
-          let url = folder.appendingPathComponent(f.segmentPath)
-          guard FileManager.default.fileExists(atPath: url.path) else {
-            db.markFailed(frameID: f.id)
-            return
-          }
-          let gen = generators[f.segmentPath] ?? {
-            let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            g.requestedTimeToleranceBefore = .zero
-            g.requestedTimeToleranceAfter = .zero
-            if generators.count > 4 { generators.removeAll() }
-            generators[f.segmentPath] = g
-            return g
-          }()
-          let time = CMTime(value: CMTimeValue(f.frameIndex), timescale: SegmentFormat.playbackFPS)
-          guard let image = gen.imageNow(at: time) else {
-            db.markFailed(frameID: f.id)
-            return
-          }
-          do {
-            db.setText(frameID: f.id, boxes: Self.merged(try engine.recognize(image, context: f.segmentPath), []))
-          } catch {
-            db.markFailed(frameID: f.id)
-          }
-        } }
+        indexPendingFrame(id: f.id, decoder: decoder) { image, context in
+          try engine.recognize(image, context: context)
+        }
+      }
+    }
+  }
+
+  /// Decode and commit under the rewrite lock, with recognition between them. Any rewrite during
+  /// recognition invalidates the result; leave the frame pending so the next pass reads it afresh.
+  func indexPendingFrame(id: Int64, decoder: BackfillFrameDecoder,
+                         recognize: (CGImage, String) throws -> [TextDatabase.TextBox]) {
+    autoreleasepool {
+      guard backlogAllowed() else { return }
+      let decoded = SegmentRewrites.withLock { () -> (TextDatabase.PendingFrame, Int, CGImage)? in
+        guard let frame = db.pendingFrame(id: id) else { return nil }
+        guard let image = decoder.image(for: frame, in: folder) else {
+          db.markFailed(frameID: id, ifPending: frame)
+          return nil
+        }
+        return (frame, SegmentRewrites.generation, image)
+      }
+      guard let (frame, generation, image) = decoded else { return }
+      let result = Result { Self.merged(try recognize(image, frame.segmentPath), []) }
+      SegmentRewrites.withLock {
+        guard backlogAllowed(), SegmentRewrites.generation == generation else { return }
+        switch result {
+        case .success(let boxes): db.setText(frameID: id, boxes: boxes, ifPending: frame)
+        case .failure: db.markFailed(frameID: id, ifPending: frame)
+        }
       }
     }
   }

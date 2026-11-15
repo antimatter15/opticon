@@ -77,10 +77,11 @@ final class TextDatabase: @unchecked Sendable {
     var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)#\(prologue ?? -1)" }
   }
 
-  struct PendingFrame: Sendable {
+  struct PendingFrame: Sendable, Equatable {
     let id: Int64
     let segmentPath: String
     let frameIndex: Int
+    let time: TimeInterval
   }
 
   init?(folder: URL) {
@@ -595,11 +596,15 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Where a frame waiting for OCR is now (its number changes when its segment is edited).
   func pendingFrame(id: Int64) -> PendingFrame? {
-    queue.sync {
-      queryOne("""
-        SELECT f.id, s.path, f.frame_index FROM frames f JOIN segments s ON s.id = f.segment_id
-        WHERE f.id = ? AND f.ocr_state = 0
-        """, [id]) { PendingFrame(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2))) }
+    queue.sync { pendingFrameLocked(id: id) }
+  }
+
+  private func pendingFrameLocked(id: Int64) -> PendingFrame? {
+    queryOne("""
+      SELECT f.id, s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
+      WHERE f.id = ? AND f.ocr_state = 0
+      """, [id]) {
+      PendingFrame(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2)), time: double($0, 3))
     }
   }
 
@@ -608,8 +613,11 @@ final class TextDatabase: @unchecked Sendable {
     queue.sync { query("SELECT path FROM segments", []) { string($0, 0) ?? "" } }
   }
 
-  func markFailed(frameID: Int64) {
-    queue.sync { run("UPDATE frames SET ocr_state=2 WHERE id=?", [frameID]) }
+  func markFailed(frameID: Int64, ifPending expected: PendingFrame? = nil) {
+    queue.sync {
+      if let expected, expected.id != frameID || pendingFrameLocked(id: frameID) != expected { return }
+      run("UPDATE frames SET ocr_state=2 WHERE id=?", [frameID])
+    }
   }
 
   // MARK: Line spans (writes)
@@ -633,8 +641,11 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Stores a frame's OCR output: extends the spans of lines still on screen, starts spans for
   /// new or moved lines, and marks the frame indexed.
-  func setText(frameID: Int64, boxes: [TextBox], fast: Bool = false) {
+  func setText(frameID: Int64, boxes: [TextBox], fast: Bool = false, ifPending expected: PendingFrame? = nil) {
     queue.sync {
+      // Backfill can finish after a deletion, renumbering or on-demand read. Validate on the writer
+      // queue together with the write so a separate check cannot race another database operation.
+      if let expected, expected.id != frameID || pendingFrameLocked(id: frameID) != expected { return }
       guard let (segID, t) = queryOne("SELECT segment_id, time FROM frames WHERE id=?", [frameID], { (int64($0, 0), double($0, 1)) })
       else { return }
       exec("BEGIN")
@@ -926,10 +937,10 @@ final class TextDatabase: @unchecked Sendable {
   func pendingFrames(limit: Int, excludingSegments active: [String] = []) -> [PendingFrame] {
     queue.sync {
       query("""
-        SELECT f.id, s.path, f.frame_index FROM frames f JOIN segments s ON s.id = f.segment_id
+        SELECT f.id, s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE f.ocr_state = 0 AND \(Self.notAmong(active)) ORDER BY f.time DESC LIMIT ?
         """, active + [limit]) {
-        PendingFrame(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2)))
+        PendingFrame(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2)), time: double($0, 3))
       }
     }
   }

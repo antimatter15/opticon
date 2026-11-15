@@ -83,6 +83,22 @@ final class OCRSpillTests: XCTestCase {
     XCTAssertEqual(files.take()?.frame?.id, 21)
   }
 
+  func testMissingStorageDoesNotSpinOnCachedSpills() throws {
+    let f = try folder(), indexer = try XCTUnwrap(TextIndexer(folder: f))
+    try FileManager.default.createDirectory(at: indexer.spillFolder, withIntermediateDirectories: true)
+    try Data().write(to: indexer.spillFolder.appendingPathComponent("1-1000000.heic"))
+    XCTAssertEqual(indexer.spilledCount, 1)
+    try FileManager.default.removeItem(at: f)
+    let lock = NSLock()
+    var checks = 0
+    // Stop a broken implementation too, so this regression test cannot hang the test runner.
+    indexer.mode = { lock.withLock { checks += 1; return checks < 20 ? .accurate : .off } }
+    indexer.runBackfillSoon()
+    indexer.waitUntilStopped()
+    XCTAssertLessThan(lock.withLock { checks }, 3)
+    indexer.stop()
+  }
+
   func testMalformedFilesAreRetiredAndMissingFolderCanBeCreatedLater() throws {
     let f = try folder().appendingPathComponent("pending"), files = OCRSpillFiles(folder: f)
     XCTAssertEqual(files.count, 0)
