@@ -6,6 +6,23 @@ import XCTest
 /// Renders the setup screens to PNGs in build/shots for visual review. Opt in with OPTICON_RENDER=1.
 @MainActor
 final class RenderTests: XCTestCase {
+  func testDenseHighlightsRemainVisibleWithoutAnimation() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    let view = VStack(spacing: 8) {
+      ForEach(0..<20, id: \.self) { _ in
+        HStack(spacing: 10) {
+          ForEach(0..<5, id: \.self) { _ in
+            Text("matching text").padding(4).overlay { MatchHighlight(animated: false) }
+          }
+        }
+      }
+    }.padding(20)
+    try snapshot(view, size: NSSize(width: 640, height: 720), to: out.appendingPathComponent("dense-highlights.png"))
+  }
+
   func testRenderOnboarding() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared

@@ -2671,7 +2671,7 @@ struct FrameWithHighlights: View {
             .offset(x: ox + link.rect.minX * fw - 3, y: oy + link.rect.minY * fh - 2)
         }
         ForEach(Array(highlights.enumerated()), id: \.offset) { _, r in
-          MatchHighlight()
+          MatchHighlight(animated: highlights.count <= 8)
             .frame(width: r.width * fw + 6, height: r.height * fh + 4)
             .offset(x: ox + r.minX * fw - 3, y: oy + r.minY * fh - 2)
             .allowsHitTesting(false)
@@ -2795,7 +2795,9 @@ private struct PageLinkArea: View {
 
 /// A search match on the frame: a yellow box whose outline has a soft bright pulse gliding around it
 /// at a steady pace, so it's easy to spot on a busy screen. Still if the user prefers reduced motion.
-private struct MatchHighlight: View {
+struct MatchHighlight: View {
+  /// Dense pages retain every match, using a plain outline without per-box animation clocks.
+  var animated = true
   /// Yellow for search matches; blue for a link under the pointer.
   var tint: (r: Double, g: Double, b: Double) = (1, 1, 0)
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2807,7 +2809,9 @@ private struct MatchHighlight: View {
   private static let segmentLength = 0.011
 
   var body: some View {
-    if reduceMotion {
+    if !animated {
+      box(position: nil)
+    } else if reduceMotion {
       box(position: 0.15)
     } else {
       // Redrawn ~30 times a second while on screen; the position comes from the clock, so it never jumps.
@@ -2817,21 +2821,23 @@ private struct MatchHighlight: View {
     }
   }
 
-  private func box(position: Double) -> some View {
+  private func box(position: Double?) -> some View {
     let shape = RoundedRectangle(cornerRadius: 3)
     let color = Color(.sRGB, red: tint.r, green: tint.g, blue: tint.b)
     return shape.fill(color.opacity(0.3))
       .overlay(shape.strokeBorder(color.opacity(0.7), lineWidth: 2))
       .overlay {
-        ZStack {
-          ForEach(0..<Self.segments, id: \.self) { i in
-            // Near-white at the head, easing into the outline's color toward the tail.
-            let fade = 1 - Double(i) / Double(Self.segments)
-            let w = 0.6 * fade * fade
-            Arc(from: position - Double(i + 1) * Self.segmentLength, length: Self.segmentLength * 1.05)
-              .stroke(Color(red: tint.r + (1 - tint.r) * w, green: tint.g + (1 - tint.g) * w,
-                            blue: max(tint.b, 0.35) + (1 - max(tint.b, 0.35)) * w).opacity(0.25 + 0.75 * fade),
-                      style: StrokeStyle(lineWidth: 3, lineCap: .butt))
+        if let position {
+          ZStack {
+            ForEach(0..<Self.segments, id: \.self) { i in
+              // Near-white at the head, easing into the outline's color toward the tail.
+              let fade = 1 - Double(i) / Double(Self.segments)
+              let w = 0.6 * fade * fade
+              Arc(from: position - Double(i + 1) * Self.segmentLength, length: Self.segmentLength * 1.05)
+                .stroke(Color(red: tint.r + (1 - tint.r) * w, green: tint.g + (1 - tint.g) * w,
+                              blue: max(tint.b, 0.35) + (1 - max(tint.b, 0.35)) * w).opacity(0.25 + 0.75 * fade),
+                        style: StrokeStyle(lineWidth: 3, lineCap: .butt))
+            }
           }
         }
       }
@@ -2875,7 +2881,7 @@ private struct PrologueSelectionLayer: View {
           .onTapGesture(coordinateSpace: .global) { p in model.clickedScreen(at: p) }
         // Search matches, as on a recording.
         ForEach(Array(model.prologueHighlights.enumerated()), id: \.offset) { _, r in
-          MatchHighlight()
+          MatchHighlight(animated: model.prologueHighlights.count <= 8)
             .frame(width: r.width * size.width + 6, height: r.height * size.height + 4)
             .offset(x: r.minX * size.width - 3, y: r.minY * size.height - 2)
             .allowsHitTesting(false)
