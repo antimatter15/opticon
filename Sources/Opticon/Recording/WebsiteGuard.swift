@@ -40,13 +40,14 @@ final class WebsiteGuard: @unchecked Sendable {
     guard !sites.isEmpty else { return [] }
     let browsers = RunningApps.all().filter { $0.bundleID.map(ContextReader.browsers.contains) ?? false }
     guard !browsers.isEmpty else { return [] }
-    let visible = Self.onScreenWindows(pids: Set(browsers.map(\.pid)))
+    let windows = ScreenWindows.list()
+    let visible = Self.onScreenWindows(pids: Set(browsers.map(\.pid)), windows: windows)
     guard !visible.isEmpty else { return [] }
     // Without Accessibility the page URLs can't be read: leave out every browser window rather
     // than risk recording an excluded site.
     guard AXIsProcessTrusted() else { return Set(visible.keys) }
     let pids = browsers.map { ($0.pid, $0.bundleID ?? "") }
-    let visiblePIDs = Set(ScreenWindows.list().filter { visible[$0.id] != nil }.map(\.pid))
+    let visiblePIDs = Set(windows.filter { visible[$0.id] != nil }.map(\.pid))
     return await worker.run(timeout: timeout, ifBusy: nil, ifLate: nil) { [self] in
       check(pids: pids.filter { visiblePIDs.contains($0.0) }, visible: visible, sites: sites)
     }
@@ -86,9 +87,9 @@ final class WebsiteGuard: @unchecked Sendable {
   }
 
   /// On-screen, normal-level windows of the given apps: ID → title.
-  private static func onScreenWindows(pids: Set<pid_t>) -> [CGWindowID: String] {
+  private static func onScreenWindows(pids: Set<pid_t>, windows: [ScreenWindows.Window]) -> [CGWindowID: String] {
     var out: [CGWindowID: String] = [:]
-    for w in ScreenWindows.list() where w.layer == 0 && pids.contains(w.pid) { out[w.id] = w.title }
+    for w in windows where w.layer == 0 && pids.contains(w.pid) { out[w.id] = w.title }
     return out
   }
 

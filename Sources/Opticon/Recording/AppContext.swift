@@ -65,8 +65,12 @@ final class ContextReader: @unchecked Sendable {
   func snapshot(timeout: TimeInterval, excluding excluded: [String], passwordManagers: Bool,
                 textDisplay: CGRect?, skipText: Set<String>, hiddenWindows: Set<CGWindowID> = []) async -> Snapshot? {
     await worker.run(timeout: timeout, ifBusy: nil, ifLate: nil) { [self] in
-      var snap = Snapshot(context: current(excluding: excluded, passwordManagers: passwordManagers, hiddenWindows: hiddenWindows))
-      snap.frontWindowID = NSWorkspace.shared.frontmostApplication.flatMap { Self.frontWindowID(pid: $0.processIdentifier) }
+      let windows = ScreenWindows.list()
+      var snap = Snapshot(context: current(excluding: excluded, passwordManagers: passwordManagers,
+                                           hiddenWindows: hiddenWindows, windowSnapshot: windows))
+      snap.frontWindowID = NSWorkspace.shared.frontmostApplication.flatMap { front in
+        windows.first { $0.pid == front.processIdentifier && $0.layer == 0 }?.id
+      }
       if let display = textDisplay, AXIsProcessTrusted(), let front = NSWorkspace.shared.frontmostApplication,
         front.processIdentifier != ProcessInfo.processInfo.processIdentifier,  // never index Opticon's own UI
         !Settings.isExcluded(front.bundleIdentifier, name: front.localizedName, in: excluded, passwordManagers: passwordManagers),
@@ -84,7 +88,8 @@ final class ContextReader: @unchecked Sendable {
   }
 
   /// Synchronous read; AX calls are bounded by a messaging timeout, Apple Events by `with timeout`.
-  func current(excluding excluded: [String] = [], passwordManagers: Bool = true, hiddenWindows: Set<CGWindowID> = []) -> AppContext {
+  func current(excluding excluded: [String] = [], passwordManagers: Bool = true, hiddenWindows: Set<CGWindowID> = [],
+               windowSnapshot: [ScreenWindows.Window]? = nil) -> AppContext {
     var ctx = AppContext()
     ctx.timeZone = TimeZone.current.identifier
     let front = NSWorkspace.shared.frontmostApplication
@@ -99,7 +104,7 @@ final class ContextReader: @unchecked Sendable {
       return v
     }
 
-    let windows = ScreenWindows.list().filter { $0.layer == 0 }
+    let windows = (windowSnapshot ?? ScreenWindows.list()).filter { $0.layer == 0 }
     let ownPID = ProcessInfo.processInfo.processIdentifier
     var seen = Set<AppContext.VisibleWindow>()
     for w in windows {
