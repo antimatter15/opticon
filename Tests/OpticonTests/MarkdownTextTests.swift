@@ -2,6 +2,17 @@ import XCTest
 @testable import Opticon
 
 final class MarkdownTextTests: XCTestCase {
+  func testRepeatedAnswerRenderingReusesParsedText() {
+    let source = Array(repeating: "A **bold** answer with *emphasis*, `code`, and [a link](https://example.com).", count: 30).joined(separator: "\n\n")
+    let start = Date()
+    let first = MarkdownText.attributed(source)
+    for _ in 0..<20 { XCTAssertTrue(MarkdownText.attributed(source) === first) }
+    print("repeated Markdown render ms", Date().timeIntervalSince(start) * 1000)
+    let changed = MarkdownText.attributed(source + "\n\nNew paragraph")
+    XCTAssertFalse(changed === first)
+    XCTAssertTrue(changed.string.hasSuffix("New paragraph"))
+  }
+
   func testListsHeadingsAndParagraphs() {
     let md = """
       Six videos, flipped through:

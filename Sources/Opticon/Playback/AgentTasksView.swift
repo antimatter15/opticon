@@ -523,6 +523,12 @@ struct AgentAnswerView: View {
 /// inline styling (bold, italics, `code`, links) inside each.
 struct MarkdownText: View {
   let source: String
+  private static let rendered: NSCache<NSString, NSAttributedString> = {
+    let cache = NSCache<NSString, NSAttributedString>()
+    cache.countLimit = 32
+    cache.totalCostLimit = 4 << 20
+    return cache
+  }()
 
   enum Block: Equatable {
     case paragraph(String)
@@ -575,11 +581,13 @@ struct MarkdownText: View {
   /// (separate Text views each keep their own). Paragraphs are 6 points apart; a list item's marker hangs to the
   /// left of its text, 14 points further in for each level it's nested.
   static func attributed(_ source: String) -> NSAttributedString {
+    if let cached = rendered.object(forKey: source as NSString) { return cached }
     let out = NSMutableAttributedString()
     let blocks = Self.blocks(source)
     func inline(_ text: String, size: CGFloat, weight: NSFont.Weight) -> NSMutableAttributedString {
       let styled = NSMutableAttributedString()
-      for run in AgentAnswerView.markdown(text).runs {
+      let parsed = AgentAnswerView.markdown(text)
+      for run in parsed.runs {
         let intent = run.inlinePresentationIntent ?? []
         var font = intent.contains(.code) ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: weight)
           : NSFont.systemFont(ofSize: size, weight: intent.contains(.stronglyEmphasized) ? .semibold : weight)
@@ -588,7 +596,7 @@ struct MarkdownText: View {
         if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let link = run.link { attributes[.link] = link }
         // (A line break inside a paragraph stays inside it: a paragraph's spacing and indent are its whole text's.)
-        let piece = String(AgentAnswerView.markdown(text)[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
+        let piece = String(parsed[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
         styled.append(NSAttributedString(string: piece, attributes: attributes))
       }
       return styled
@@ -617,7 +625,9 @@ struct MarkdownText: View {
       out.append(piece)
       if n < blocks.count - 1 { out.append(NSAttributedString(string: "\n", attributes: piece.attributes(at: max(0, piece.length - 1), effectiveRange: nil))) }
     }
-    return out
+    let result = NSAttributedString(attributedString: out)
+    rendered.setObject(result, forKey: source as NSString, cost: source.utf16.count * 2 + result.length * 32)
+    return result
   }
 
   var body: some View {
