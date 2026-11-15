@@ -371,10 +371,12 @@ final class TextIndexer: @unchecked Sendable {
     guard let db = TextDatabase(folder: folder) else { return nil }
     self.db = db
     self.folder = folder
+    self.spillFiles = OCRSpillFiles(folder: folder.appendingPathComponent(".ocr-pending", isDirectory: true))
   }
 
   func start() {
     lock.withLock { stopped = false }
+    spillBudget.resume()
     let t = DispatchSource.makeTimerSource(queue: backfillQueue)
     t.schedule(deadline: .now() + 5, repeating: 60, leeway: .seconds(10))
     t.setEventHandler { [weak self] in self?.runBackfill() }
@@ -392,6 +394,7 @@ final class TextIndexer: @unchecked Sendable {
 
   func stop() {
     lock.withLock { stopped = true }
+    spillBudget.cancel()
     timer?.cancel()
     timer = nil
   }
@@ -399,8 +402,8 @@ final class TextIndexer: @unchecked Sendable {
   /// After stopping, wait off the main thread before removing the library's files.
   func waitUntilStopped() {
     backfillQueue.sync {}
+    spillQueue.sync {} // finished writes can enqueue one last OCR drain
     liveQueue.sync {}
-    spillQueue.sync {}
   }
 
   func relativePath(_ url: URL) -> String { RecordingEditor.relativePath(url, in: folder) }
@@ -490,6 +493,8 @@ final class TextIndexer: @unchecked Sendable {
   var spillFolder: URL { folder.appendingPathComponent(".ocr-pending", isDirectory: true) }
   private let spillQueue = DispatchQueue(label: "opticon.ocr.spill", qos: .utility, autoreleaseFrequency: .workItem)
   private let spillEngine = TileOCREngine()
+  private let spillFiles: OCRSpillFiles
+  private let spillBudget = PendingImageBudget()
 
   private static func spillName(frameID: Int64, time: TimeInterval) -> String {
     "\(frameID)-\(Int64((time * 1000).rounded()))"
@@ -503,43 +508,50 @@ final class TextIndexer: @unchecked Sendable {
   }
 
   private func spill(_ image: CGImage, frameID: Int64, time: TimeInterval, axText: [AXTextItem] = []) {
+    let cost = image.bytesPerRow * image.height
+    guard spillBudget.acquire(cost) else { return }
     let name = Self.spillName(frameID: frameID, time: time)
     spillQueue.async { [self] in
+      defer { spillBudget.release(cost) }
       guard !lock.withLock({ stopped }), db.isPending(frameID: frameID, time: time) else { return }
-      try? FileManager.default.createDirectory(at: spillFolder, withIntermediateDirectories: true)
-      if !axText.isEmpty, let data = try? JSONEncoder().encode(axText) {
-        try? data.write(to: spillFolder.appendingPathComponent("\(name).axtext.json"))
+      let temporary = spillFolder.appendingPathComponent("\(UUID().uuidString).tmp")
+      let sidecar = spillFolder.appendingPathComponent("\(name).axtext.json")
+      var published = false
+      defer {
+        try? FileManager.default.removeItem(at: temporary)
+        if !published { try? FileManager.default.removeItem(at: sidecar) }
       }
-      let url = spillFolder.appendingPathComponent("\(name).heic")
-      guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.heic.identifier as CFString, 1, nil) else { return }
-      // High quality: small UI text has to survive for OCR.
-      CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-      CGImageDestinationFinalize(dest)
+      do {
+        try FileManager.default.createDirectory(at: spillFolder, withIntermediateDirectories: true)
+        if !axText.isEmpty { try JSONEncoder().encode(axText).write(to: sidecar, options: .atomic) }
+        guard let dest = CGImageDestinationCreateWithURL(temporary as CFURL, UTType.heic.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return }
+        try spillFiles.publish(temporary, as: "\(name).heic")
+        published = true
+        // The last live frame may have finished before this write. Wake OCR after publication too.
+        liveQueue.async { [self] in
+          if lock.withLock({ liveBacklog == 0 }) { drainSpilled(limit: 2) }
+        }
+      } catch {
+        NSLog("Opticon: spilling OCR frame failed: \(error)")
+        // Its video and pending database row remain available for backfill after segment closure.
+      }
     }
   }
 
-  /// OCRs up to `limit` spilled frames (oldest first). Runs on the live queue.
+  /// OCRs up to `limit` completed spills, oldest first. Runs on the live queue.
   private func drainSpilled(limit: Int) {
-    let fm = FileManager.default
-    guard let files = try? fm.contentsOfDirectory(at: spillFolder, includingPropertiesForKeys: nil),
-      !files.isEmpty
-    else { return }
-    let sorted = files.filter { $0.pathExtension == "heic" }.sorted {
-      (Self.parseSpillName($0.deletingPathExtension().lastPathComponent)?.id ?? 0)
-        < (Self.parseSpillName($1.deletingPathExtension().lastPathComponent)?.id ?? 0)
-    }
-    for url in sorted.prefix(limit) {
-      guard readsNewFrames() else { return }
+    guard FileManager.default.fileExists(atPath: folder.path) else { return }
+    for _ in 0..<limit {
+      guard readsNewFrames(), let entry = spillFiles.take() else { return }
       autoreleasepool {
-        let axURL = spillFolder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).axtext.json")
-        defer {
-          try? fm.removeItem(at: url)
-          try? fm.removeItem(at: axURL)
-        }
+        defer { spillFiles.remove(entry) }
+        let axURL = spillFolder.appendingPathComponent(entry.sidecar)
         let axText = (try? Data(contentsOf: axURL)).flatMap { try? JSONDecoder().decode([AXTextItem].self, from: $0) } ?? []
-        guard let (frameID, time) = Self.parseSpillName(url.deletingPathExtension().lastPathComponent),
-          db.isPending(frameID: frameID, time: time),  // deleted, reused or already indexed: just drop the file
-          let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let (frameID, time) = entry.frame,
+          db.isPending(frameID: frameID, time: time),
+          let src = CGImageSourceCreateWithURL(spillFolder.appendingPathComponent(entry.name) as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
         else { return }
         let fast = mode() == .fast
@@ -563,12 +575,13 @@ final class TextIndexer: @unchecked Sendable {
         if let (id, time) = Self.parseSpillName(base), db.isPending(frameID: id, time: time) { continue }
         try? fm.removeItem(at: f)
       }
+      spillFiles.reload()
     }
   }
 
   /// Number of spilled screenshots waiting for OCR.
   var spilledCount: Int {
-    (try? FileManager.default.contentsOfDirectory(atPath: spillFolder.path).filter { $0.hasSuffix(".heic") }.count) ?? 0
+    spillFiles.count
   }
 
   /// Only the last segments written can have been cut off by a crash or force-quit: make the
