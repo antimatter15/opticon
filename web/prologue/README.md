@@ -49,6 +49,34 @@ Open `index.html` in Safari (WebKit is the target: it is what the app shows it w
 
 Everything is a plain script that adds to one global, `P`. No modules, no build step, no dependencies.
 
+## Screen sizes
+
+Where everything goes on the desk is `P.Stage(size)` (`js/scenes.js`): every view asks it for its place, and
+nothing else knows the screen's size. It lays the desk out one of four ways (`stage.mode`), by the room there is:
+
+| Mode | Screens | The desk |
+| --- | --- | --- |
+| `wide` | a laptop and bigger, a tablet on its side (1000 points wide or more) | The app's layout: windows on the left with the globe at their top right, and a column of the monitor, the notepad and the charts down the right. Where the column is too short for it all (a browser window on a laptop, a tablet), the charts go first: mammals, then population, then the tracker. |
+| `tablet` | a tablet held upright (600 to 1000 wide, 800 tall or more) | A band along the top: the globe, and beside it the monitor over the notepad. Windows below, the charts along the bottom under them. |
+| `short` | a phone on its side, a small browser window (under 560 tall, or under 800 and under 1000 wide) | Windows on the left with the globe at their right, the notepad down the right (the monitor over it where there's room). No charts. |
+| `narrow` | a phone held upright (under 600 wide) | The notepad at the top, the globe below it, and every window in the same place: the middle of the bottom, over the globe and as far up over the notepad as it's tall, so what shows of the notepad is its headline. No monitor, no charts, no early weather. |
+
+Only `wide` is something the app has, and at 1440 x 900 it is exactly what the old app drew (the pictures in
+`build/web-ref/`). What a mode has no room for isn't drawn at all: it would be under everything else. The
+globe goes under the desk's windows wherever the desk is under 1400 points wide, and outside `wide` so do the
+notepad, the monitor and the charts.
+
+On a screen bigger than a laptop's the desk isn't given more room, it's shown bigger (`P.Stage.scaleFor`,
+`stage.scale`): it is laid out as a screen no more than 960 points tall and at least 1536 wide, and drawn at
+that scale, as a recording of a laptop would be. 2560 x 1440 and 1920 x 1080 are both a 1707 x 960 desk, at
+1.5 and 1.125 times. Everything in a stage is in the desk's own points (`stage.size`); `stage.screen` is the
+screen's. The timeline and the search bar are the page's, not the desk's, and stay their own size: the desk
+keeps clear of them (`P.Stage.chrome`), and `js/timeline.js` asks the stage how tall they are, so the two agree.
+
+A picture of every size at once is the way to check a change to any of this: `build/webshot` takes a width
+and a height (390 x 844 and 844 x 390 for a phone, 744 x 1133 and 1133 x 744 for a small tablet, 1440 x 900,
+1920 x 1080, 2560 x 1440).
+
 ## How drawing works
 
 There is no state in the views. A view is a function from its inputs (an artifact and `t`, or a position) to

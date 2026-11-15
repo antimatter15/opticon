@@ -7,11 +7,15 @@
 // SHAPES (everything keeps its Swift name and defaults)
 //   point {x, y} · size {width, height} · rect {x, y, width, height} (those made here also answer
 //   .minX .midX .maxX .minY .midY .maxY; make one with P.Rect(x, y, w, h)) · colours are CSS strings.
-//   P.Stage(size)            size as [w, h] or {width, height}. Members (plain values unless noted):
-//                            size {width, height}, area, monitor, world, map, gadget, climate, lowerGadget,
-//                            population, mammals, compute (rects), popup, center (points),
-//                            notes(charts, tracker = false) -> rect, p(x, y) -> point.
-//                            Statics: P.Stage.notesWidth 340, .chartHeight 128, .trackerHeight 92.
+//   P.Stage(size)            size as [w, h] or {width, height}: the screen's. Members (plain values unless noted):
+//                            size {width, height} (the desk's own: the screen's over `scale`), screen, scale, mode
+//                            ('wide' | 'tablet' | 'short' | 'narrow'), compact, area, monitor, world, map, big, weather
+//                            (null where there's no room for it), gadget, climate, lowerGadget, population, mammals,
+//                            compute (rects), popup, center (points), panels({population, mammals, compute}) ->
+//                            {monitor, notes, population, mammals, compute} (rects, or null for what has no room),
+//                            notes(charts, tracker = false) -> rect, p(x, y) -> point, fit([w, h], rect = area) -> scale.
+//                            Statics: P.Stage.notesWidth 340, .chartHeight 128, .trackerHeight 92, .mode(w, h),
+//                            .scaleFor(w, h), .hud(w), .searchHidden(w, h), .chrome(w, h).
 //   P.Win({id, title, center, size, content, opacity = 1, scale = 1, glow = null, dashed = false,
 //          paper = false, topmost = false, bare = false})      (center/size may also be given as [x, y] / [w, h])
 //   P.Note({title, body, symbol, shown})
@@ -69,39 +73,127 @@
   const css = (c) => (Array.isArray(c) ? P.arr(c) : c);
 
   // ---- the types
-  const Stage = (P.Stage = (size) => {
-    size = sz(size);
-    // On a small screen (not something the app has: a phone, a narrow browser window) there's no room beside
-    // the notepad and the monitors, so the desk is the whole screen and its windows sit over them.
-    const compact = size.width < Stage.compactBelow;
-    const nw = compact ? Math.min(Stage.notesWidth, size.width - 24) : Stage.notesWidth;
-    const area = compact ? R(12, 44, Math.max(200, size.width - 24), Math.max(100, size.height - 44 - 170))
-      : R(40, 56, Math.max(200, size.width - 80 - nw - 24), Math.max(100, size.height - 56 - 170));
-    const column = compact ? size.width - nw - 12 : size.width - nw - 28;
-    const monitor = R(column, 50, nw, 104);
-    const world = R(area.minX, area.minY + 4, area.width * 0.64, area.height * 0.94);
-    const map = R(area.minX + area.width * 0.67, area.minY + 4, area.width * 0.33, area.height * 0.44);
-    const gadget = R(area.minX + area.width * 0.67, map.maxY + 14, area.width * 0.33, area.height * 0.26);
-    const ly = gadget.maxY + 12;
-    const population = R(column, area.maxY - 2 * Stage.chartHeight - 10, nw, Stage.chartHeight);
+  // The desk is laid out one of four ways, by the room there is (in the desk's own points: see Stage.scaleFor):
+  //   wide    a laptop's screen and bigger: the desk on the left, a column of the monitor, notepad and charts on the right
+  //   tablet  a tablet held upright: the globe, the monitor and the notepad in a band along the top, the desk's
+  //           windows below it, the charts along the bottom (under the windows)
+  //   short   a phone on its side, a small browser window: the desk on the left, the notepad on the right
+  //   narrow  a phone held upright: the notepad at the top, the globe below it, and the desk's windows over them
+  //           from the bottom up (so what's left showing of the notepad is its top: the headline)
+  // Only `wide` is something the app has. In the others what there's no room for isn't on the desk at all (the
+  // monitor and the charts on a phone): it would be under everything else anyway.
+  const Stage = (P.Stage = (size, o) => {
+    const screen = sz(size);
+    const k = o && o.scale ? o.scale : Stage.scaleFor(screen.width, screen.height);
+    size = k === 1 ? screen : { width: screen.width / k, height: screen.height / k };
+    const W = size.width, H = size.height;
+    const mode = Stage.mode(W, H), compact = mode !== 'wide';
+    // (The band along the bottom that's the timeline's and the search bar's: theirs in the screen's points, whatever the desk's scale.)
+    const chrome = Stage.chrome(screen.width, screen.height) / k;
+    const CH = Stage.chartHeight, TH = Stage.trackerHeight, MH = 104;
+    let nw = Stage.notesWidth, area, column, world, map, big, weather, popup, monitor, minNotes = 160, gadget = null, lowerGadget = null;
+    // Where the charts go: in the column under the notepad (null), or given places of their own.
+    let chartPlaces = null;
+    if (mode === 'wide') {
+      area = R(40, 56, Math.max(200, W - 80 - nw - 24), Math.max(100, H - 56 - chrome));
+      column = { x: W - nw - 28, top: 50, bottom: area.maxY };
+      monitor = R(column.x, column.top, nw, MH);
+      world = R(area.minX, area.minY + 4, area.width * 0.64, area.height * 0.94);
+      map = R(area.minX + area.width * 0.67, area.minY + 4, area.width * 0.33, area.height * 0.44);
+      gadget = R(area.minX + area.width * 0.67, map.maxY + 14, area.width * 0.33, area.height * 0.26);
+      lowerGadget = R(gadget.minX, gadget.maxY + 12, gadget.width, Math.min(gadget.height, area.maxY - gadget.maxY - 12));
+      big = R(area.minX + area.width * 0.1, area.minY, area.width * 0.8, area.height);
+      weather = R(map.minX, map.maxY + 14, map.width, area.maxY - map.maxY - 14);
+      popup = pt(area.midX, area.minY + area.height * 0.44);
+    } else if (mode === 'tablet') {
+      const m = 12, top = 34, bottom = H - chrome;
+      nw = Math.min(nw, Math.floor((W - 3 * m) / 2));
+      const band = Math.round(P.clamp((bottom - top) * 0.36, MH + 10 + 180, 350));
+      column = { x: W - m - nw, top, bottom: top + band };
+      monitor = R(column.x, top, nw, MH);
+      map = R(m, top, column.x - 2 * m, band);
+      area = R(m, top + band + m, W - 2 * m, Math.max(100, bottom - top - band - m));
+      world = area; big = area;
+      weather = R(area.minX, area.minY, Math.min(360, area.width * 0.5), area.height);
+      popup = pt(area.midX, area.minY + area.height * 0.44);
+      chartPlaces = { population: R(m, area.maxY - CH, nw, CH), mammals: R(W - m - nw, area.maxY - CH, nw, CH), compute: R(m, area.maxY - CH - 10 - TH, nw, TH) };
+    } else if (mode === 'short') {
+      const m = 10, top = 34, bottom = Math.max(top + 100, H - chrome);
+      nw = Math.round(P.clamp(W * 0.42, 260, nw));
+      column = { x: W - m - nw, top, bottom };
+      minNotes = 180;
+      // (The monitor only where the notepad still has room under it.)
+      monitor = bottom - top >= MH + 10 + minNotes ? R(column.x, top, nw, MH) : null;
+      area = R(m, top, Math.max(160, column.x - 2 * m), bottom - top);
+      world = area; big = area;
+      const mw = Math.min(area.width * 0.5, area.height);
+      map = R(area.maxX - mw, area.minY, mw, Math.min(area.height, mw * 1.25));
+      weather = R(area.minX, area.minY, area.width - mw - m, area.height);
+      popup = pt(area.midX, area.midY);
+    } else {
+      const m = 8, top = 34, bottom = Math.max(top + 240, H - chrome);
+      // (The notepad as wide as the globe and the windows under it, so the three line up.)
+      nw = Math.min(440, W - 2 * m);
+      const room = bottom - top, pad = Math.round(P.clamp(room * 0.4, 170, 290));
+      column = { x: (W - nw) / 2, top, bottom: top + pad };
+      monitor = null;
+      area = R(m, top, W - 2 * m, room);
+      world = R(m, top + pad + m, W - 2 * m, room - pad - m);
+      map = world; big = world; weather = null;
+      popup = pt(world.midX, world.midY);
+      chartPlaces = {};
+    }
     const p = (x, y) => pt(area.minX + x * area.width, area.minY + y * area.height);
+    /// Where the monitor, the notepad and the charts go: {monitor, notes, population, mammals, compute}, each a rect, or
+    /// null for one that isn't wanted or has no room. `want`: {population, mammals, compute}. In the column the
+    /// charts are stacked from the bottom up (mammals, population, the tracker), and kept while the notepad over
+    /// them still has `minNotes`: the tracker first, then the population, then the mammals.
+    const panels = (want = {}) => {
+      const out = { monitor, notes: null, population: null, mammals: null, compute: null };
+      const top = monitor ? monitor.maxY + 10 : column.top;
+      let bottom = column.bottom;
+      const height = { population: CH, mammals: CH, compute: TH };
+      if (chartPlaces) {
+        for (const name of ['population', 'mammals', 'compute']) if (want[name] && chartPlaces[name]) out[name] = chartPlaces[name];
+      } else {
+        const kept = [];
+        let used = 0;
+        for (const name of ['compute', 'population', 'mammals']) {
+          if (!want[name]) continue;
+          if (bottom - top - used - height[name] - 10 >= minNotes) { kept.push(name); used += height[name] + 10; }
+        }
+        for (const name of ['mammals', 'population', 'compute']) {
+          if (!kept.includes(name)) continue;
+          out[name] = R(column.x, bottom - height[name], nw, height[name]);
+          bottom -= height[name] + 10;
+        }
+      }
+      out.notes = R(column.x, top, nw, Math.max(minNotes, bottom - top));
+      return out;
+    };
+    const all = panels({ population: true, mammals: true, compute: true });
     return {
-      size, compact, area, monitor, world, map, gadget, climate: gadget,
-      lowerGadget: R(gadget.minX, ly, gadget.width, Math.min(gadget.height, area.maxY - ly)),
-      population,
-      mammals: R(column, area.maxY - Stage.chartHeight, nw, Stage.chartHeight),
-      compute: R(column, population.minY - 10 - Stage.trackerHeight, nw, Stage.trackerHeight),
-      popup: pt(area.midX, area.minY + area.height * 0.44),
-      center: p(0.5, 0.5),
-      p,
-      notes: (charts, tracker = false) => {
-        const top = monitor.maxY + 10;
-        const bottom = area.maxY - charts * (Stage.chartHeight + 10) - (tracker ? Stage.trackerHeight + 10 : 0);
-        return R(column, top, nw, Math.max(160, bottom - top));
-      },
+      size, screen, scale: k, mode, compact, chrome, key: `${W}x${H}@${k}`,
+      area, monitor: monitor || R(column.x, column.top, nw, MH), world, map, gadget: gadget || map, climate: gadget || map, lowerGadget: lowerGadget || map, big, weather,
+      population: all.population, mammals: all.mammals, compute: all.compute,
+      popup, center: p(0.5, 0.5), p, panels,
+      notes: (charts, tracker = false) => panels({ population: charts >= 2, mammals: charts >= 1, compute: tracker }).notes,
+      /// The biggest a window of `size` ([w, h]) can be drawn in `rect`, no bigger than it is: its scale.
+      fit: (size, rect = area) => Math.min(rect.width / size[0], rect.height / size[1], 1),
     };
   });
   Stage.notesWidth = 340; Stage.chartHeight = 128; Stage.trackerHeight = 92; Stage.compactBelow = 1000;
+  /// The page's own furniture, which the desk keeps clear of (js/timeline.js draws it, and asks here for its sizes):
+  /// the timeline along the bottom (taller on a phone held upright, where the date has a row to itself), and the
+  /// search bar over it, which a small screen doesn't have.
+  Stage.hud = (w) => (w < 560 ? 96 : 74);
+  Stage.searchHidden = (w, h) => w < 600 || h < 560;
+  Stage.chrome = (w, h) => (Stage.searchHidden(w, h) ? Stage.hud(w) + 10 : 170);
+  /// How much bigger than life the desk is drawn. It's a screen about the size of a laptop's (as the recordings
+  /// it stands in for are pictures of one), so on a bigger screen it's shown bigger, as a recording would be,
+  /// not as a few small windows far apart: no more than 960 points tall, nor less than 1536 wide once it's scaled.
+  Stage.scaleFor = (w, h) => { const k = Math.min(h / 960, w / 1536); return k >= 1.05 ? k : 1; };
+  Stage.mode = (w, h) => (w < 600 ? 'narrow' : h < 560 ? 'short' : w < Stage.compactBelow ? (h >= 800 ? 'tablet' : 'short') : 'wide');
 
   const Win = (P.Win = (w) => {
     const out = Object.assign({ id: '', title: '', center: pt(0, 0), size: { width: 0, height: 0 }, content: { case: 'darkMatter', args: [] },
@@ -182,15 +274,17 @@
     if (i < CP().firstEarthChapter && !inSetup(i) && f.note) {
       const n = f.note;
       const d = noteDialog(n.title, n.symbol, noteColors(n.title)[0], n.body);
-      f.windows.push(Win({ id: 'note-' + n.title, title: d.app, center: s.popup, size: dialogSize(d), content: C('dialog', d, 1),
-        opacity: n.shown, scale: 0.94 + 0.06 * n.shown, topmost: true }));
+      const size = dialogSize(d);
+      f.windows.push(Win({ id: 'note-' + n.title, title: d.app, center: s.popup, size, content: C('dialog', d, 1),
+        opacity: n.shown, scale: s.fit([size.width, size.height]) * (0.94 + 0.06 * n.shown), topmost: true }));
       f.note = null;
     }
     if (!(i > 0 && chapter.events.length)) return f;
     const { index: k, u: lu } = CP().event(i, p);
     const mammals = i >= 13 && i <= CP().lastHistoryChapter;
     const compute = chapter.title === CP().computerAge;
-    const r = s.notes((chapter.charts ? 1 : 0) + (mammals ? 1 : 0), compute);
+    const places = s.panels({ population: chapter.charts, mammals, compute });
+    const r = places.notes;
     const NC = P.x.NotesContent;
     const fit = (e) => (NC && typeof NC.height === 'function' ? Math.min(r.height, NC.height(i, e, r.width) + 22) : r.height);
     const h = k === 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12);
@@ -204,24 +298,17 @@
     } else if (d) {
       const at = d.at === undefined ? 0.12 : d.at;
       const open = smooth(lu, at, at + 0.08) * (1 - smooth(lu, 0.9, 0.98));
-      f.windows.push(Win({ id: `dialog-${i}-${k}`, title: d.app, center: s.popup, size: dialogSize(d), content: C('dialog', d, lu),
-        opacity: open, scale: 0.94 + 0.06 * open, topmost: true }));
+      const size = dialogSize(d);
+      f.windows.push(Win({ id: `dialog-${i}-${k}`, title: d.app, center: s.popup, size, content: C('dialog', d, lu),
+        opacity: open, scale: s.fit([size.width, size.height]) * (0.94 + 0.06 * open), topmost: true }));
     }
-    const m = s.monitor;
-    f.windows.push(Win({ id: 'monitor', title: 'Negentropy Monitor', center: pt(m.midX, m.midY), size: m.size, content: C('monitor', p), topmost: true }));
+    // (One the stage has no room for isn't on the desk.)
+    const panel = (id, title, r, content) => { if (r) f.windows.push(Win({ id, title, center: pt(r.midX, r.midY), size: r.size, content, topmost: true })); };
+    panel('monitor', 'Negentropy Monitor', places.monitor, C('monitor', p));
     const ago = CP().yearsAgo(p);
-    if (chapter.charts) {
-      f.windows.push(Win({ id: 'population', title: 'World Population', center: pt(s.population.midX, s.population.midY),
-        size: s.population.size, content: C('chart', 'population', ago), topmost: true }));
-    }
-    if (compute) {
-      f.windows.push(Win({ id: 'compute', title: 'Moore Progress', center: pt(s.compute.midX, s.compute.midY),
-        size: s.compute.size, content: C('chart', 'compute', ago), topmost: true }));
-    }
-    if (mammals) {
-      f.windows.push(Win({ id: 'mammals', title: 'Mammals by Weight', center: pt(s.mammals.midX, s.mammals.midY),
-        size: s.mammals.size, content: C('chart', 'mammals', ago), topmost: true }));
-    }
+    panel('population', 'World Population', places.population, C('chart', 'population', ago));
+    panel('compute', 'Moore Progress', places.compute, C('chart', 'compute', ago));
+    panel('mammals', 'Mammals by Weight', places.mammals, C('chart', 'mammals', ago));
     return f;
   };
 
@@ -239,17 +326,17 @@
     f.app = 'Setup Assistant';
     const { index: k, u: lu } = CP().event(i, p);
     const size = sz((P.Setup && P.Setup.size) || [660, 480]);
-    const c = pt(s.size.width / 2, s.size.height / 2);
+    let c = pt(s.size.width / 2, s.size.height / 2);
     const tall = (2 * Math.min(c.y - s.area.minY, s.area.maxY - c.y)) / size.height;
     let scale = Math.min(1, (2 * (s.area.maxX - 8 - c.x)) / size.width, tall);
-    // In a window too narrow to hold the wizard beside the notepad (the app's screen never is), it keeps its
-    // size and sits over the notepad instead.
-    const over = scale < 0.9;
-    if (over) scale = Math.min(1, (s.size.width - 32) / size.width, tall);
+    // On a screen too narrow to hold the wizard in its middle, beside the notepad (the app's never is), it's in
+    // the middle of the desk's own room instead, as big as fits there.
+    if (s.compact) { c = pt(s.world.midX, s.world.midY); scale = s.fit([size.width, size.height], s.world); }
+    else if (scale < 0.9) { c = pt(s.area.midX, s.area.midY); scale = Math.min(1, (s.area.width - 16) / size.width, s.area.height / size.height); }
     const first = i === setupLower(), last = i === setupUpper();
     const open = (first ? smooth(u, 0, 0.04) : 1) * (last ? 1 - smooth(u, 0.975, 1) : 1);
     f.windows.push(Win({ id: 'setup', title: 'Setup Assistant', center: c, size, content: C('setup', i, k, lu),
-      opacity: open, scale: scale * (0.96 + 0.04 * open), topmost: true, bare: true, over }));
+      opacity: open, scale: scale * (0.96 + 0.04 * open), topmost: true, bare: true }));
     // (From the earliest galaxies seen, the last event of the chapter the first stars are in.)
     if (i > 4 || (i === 4 && k >= 2)) {
       f.wallpaper = 'wall-jwst';
@@ -394,6 +481,11 @@
     return filmFound;
   };
   Scenes.filmPlace = (s, film) => {
+    // On a small screen there's nowhere it could stay: it has a window's place while it plays (and is closed after).
+    if (s.compact) {
+      const k = s.fit(film.size), w = film.size[0] * k, h = film.size[1] * k;
+      return s.mode === 'narrow' ? R(s.area.midX - w / 2, s.area.maxY - h, w, h) : s.mode === 'short' ? R(s.area.minX, s.area.minY, w, h) : R(s.area.midX - w / 2, s.area.minY, w, h);
+    }
     const fit = Math.min(0.76, (s.area.maxY - s.map.minY) / film.size[1]), w = film.size[0] * fit, h = film.size[1] * fit;
     return R(s.map.minX - 12 - w, s.map.minY, w, h);
   };
@@ -427,8 +519,8 @@
   const modal = new Set(['trash', 'gatekeeper', 'permission']);
   const layout = (chapters, s) => {
     // (Swift keeps the places by the size in whole points; the rest is worked out afresh from the size itself.)
-    const placesKey = chapters.join(',') + '-' + Math.trunc(s.size.width) + 'x' + Math.trunc(s.size.height);
-    const key = chapters.join(',') + '-' + s.size.width + 'x' + s.size.height;
+    const placesKey = chapters.join(',') + '-' + Math.trunc(s.size.width) + 'x' + Math.trunc(s.size.height) + '@' + s.scale;
+    const key = chapters.join(',') + '-' + s.key;
     let L = layouts.get(key);
     if (L) return L;
     L = {};
@@ -451,11 +543,12 @@
     const mapSlots = [];
     if (journeys.length) {
       const size = journeys[0].artifact.size;
-      const scale = Math.min(1, s.area.width / size[0]);
+      const scale = s.fit(size);
       const w = size[0] * scale, h = size[1] * scale;
       const slots = Math.max(1, Math.min(journeys.length, Math.trunc(wr.width / w)));
       const gap = slots > 1 ? (wr.width - slots * w) / (slots - 1) : 0;
-      for (let n = 0; n < slots; n++) mapSlots.push(R(wr.minX + n * (w + gap), wr.maxY - h, w, h));
+      // (One alone, on a small screen: in the middle.)
+      for (let n = 0; n < slots; n++) mapSlots.push(R(slots === 1 && s.compact ? wr.midX - w / 2 : wr.minX + n * (w + gap), wr.maxY - h, w, h));
     }
     const turnOf = (c) => { const t = table(c); const e = Object.keys(t).map(Number).find((e) => t[e].app === carriedApp); return e === undefined ? null : e; };
     // (The carried document's cover: from the chapter after `carriedFrom` on.)
@@ -557,11 +650,11 @@
     // Each app's place: picked when it first opens in the section and kept from then on.
     if (placeCache.has(placesKey)) { L.places = placeCache.get(placesKey); return L; }
     const fixed = [s.map];
-    { const film = Scenes.film(); if (film && chapters.some((c) => c >= film.from[0] && c <= film.to[0])) fixed.push(Scenes.filmPlace(s, film.artifact)); }
+    { const film = Scenes.film(); if (film && !s.compact && chapters.some((c) => c >= film.from[0] && c <= film.to[0])) fixed.push(Scenes.filmPlace(s, film.artifact)); }
     const climate = chapters.some((c) => Scenes.hasClimate(c));
     if (climate) fixed.push(s.climate);
     if (chapters.some((c) => Diorama.gadget(c) !== null)) fixed.push(climate ? s.lowerGadget : s.gadget);
-    if (early) fixed.push(R(s.map.minX, s.map.maxY + 14, s.map.width, s.area.maxY - s.map.maxY - 14));
+    if (early && s.weather) fixed.push(s.weather);
     const placed = {};
     for (const app of firstOrder) {
       const first = uses.findIndex((u) => u.artifact.app === app);
@@ -572,13 +665,18 @@
       if (!size) size = [0, 0];
       const scale = Math.min(room.width / size[0], room.height / size[1], 1);
       const w = size[0] * scale, h = size[1] * scale;
+      // On a phone held upright every window has the same place: the middle of the bottom of the desk, over the globe
+      // (and, the tall ones, over the notepad from its bottom up).
+      if (s.mode === 'narrow') { placed[app] = R(room.midX - w / 2, room.maxY - h, w, h); continue; }
       const open = use.event > 0 ? onScreen(use.chapter, use.event - 1, false) : use.chapter > chapters[0] ? onScreen(use.chapter - 1, Infinity, false) : [];
       const busy = fixed.map((r) => [r, 8.0]);
+      // (The charts along the bottom of a tablet's desk: better left showing, where there's the room.)
+      if (s.mode === 'tablet') for (const r of [s.population, s.mammals]) if (r) busy.push([r, 1.5]);
       for (const a of open) if (placed[a]) busy.push([placed[a], 1.0]);
       let j = null;
       for (let x = first - 1; x >= 0; x--) if (uses[x].artifact.app === 'maps') { j = uses[x]; break; }
       if (j) {
-        const ms = j.artifact.size, mk = Math.min(1, room.width / ms[0]);
+        const ms = j.artifact.size, mk = s.fit(ms);
         busy.push([R(wr.minX, wr.maxY - ms[1] * mk, ms[0] * mk, ms[1] * mk), 1.0]);
       }
       let best = R(room.minX, room.minY, w, h), bestCost = Infinity;
@@ -602,7 +700,7 @@
             const x = overlap(r, o);
             if (x !== null) cost += weight * x;
           }
-          cost += (xi + yi) * 0.001;
+          cost += (s.compact ? Math.abs(xi - steps / 2) + 2 * yi : xi + yi) * 0.001;
           if (cost < bestCost) { bestCost = cost; best = r; }
         }
       }
@@ -633,7 +731,7 @@
     const spot = (app, size) => {
       if (app === 'rover') {
         const scale = Math.min(room.width / size[0], room.height / size[1], 1);
-        return R(room.minX + 24, room.maxY - size[1] * scale, size[0] * scale, size[1] * scale);
+        return R(Math.min(room.minX + 24, room.maxX - size[0] * scale), room.maxY - size[1] * scale, size[0] * scale, size[1] * scale);
       }
       return places[app] || R(room.x, room.y, size[0], size[1]);
     };
@@ -708,28 +806,26 @@
       if (previousUse && previousUse.artifact.app === app) cursorFrom = pt(r.midX, r.midY);
     }
     // The early Earth's weather, just below the globe.
-    if (early && (i === 9 || k >= 2)) {
+    // (On a phone held upright there's no room for it: it isn't there.)
+    if (early && s.weather && (i === 9 || k >= 2)) {
       const size = weatherSize();
-      const wt = s.map.maxY + 14;
-      const fit = Math.min(s.map.width / size.width, (s.area.maxY - wt) / size.height, 1);
+      const wr = s.weather;
+      const fit = Math.min(wr.width / size.width, wr.height / size.height, 1);
       const event = i === 9 ? k : k - 5;
       const open = i === 8 && k === 2 ? smooth(lu, 0.5, 0.6) : 1;
-      f.windows.push(Win({ id: 'weather-early', title: 'Weather', center: pt(s.map.midX, wt + (size.height * fit) / 2), size,
+      if (fit > 0.2) f.windows.push(Win({ id: 'weather-early', title: 'Weather', center: pt(wr.midX, wr.minY + (size.height * fit) / 2), size,
         content: C('weather11', event, lu), opacity: open, scale: fit * (0.94 + 0.06 * open) }));
     }
     // Journeys along the bottom.
     const shown = journeys.filter(happened);
     if (journeys.length) {
       const size = journeys[0].artifact.size;
-      const scale = Math.min(1, room.width / size[0]);
-      const w = size[0] * scale, h = size[1] * scale;
-      const slots = Math.max(1, Math.min(journeys.length, Math.trunc(wr.width / w)));
-      const gap = slots > 1 ? (wr.width - slots * w) / (slots - 1) : 0;
+      const slots = L.mapSlots.length;
       for (let slot = 0; slot < slots; slot++) {
         const mine = shown.filter((u, n) => n % slots === slot);
         if (!mine.length) continue;
         const latest = mine[mine.length - 1];
-        const r = R(wr.minX + slot * (w + gap), wr.maxY - h, w, h);
+        const r = L.mapSlots[slot];
         const current = latest.chapter === i && latest.event === k;
         const linger = 3;
         const age = ordinal(i, k) - ordinal(latest.chapter, latest.event);
@@ -765,8 +861,8 @@
     if (film && since(film.from) && until(film.to)) {
       const first = i === film.from[0] && k === film.from[1];
       const r = Scenes.filmPlace(s, film.artifact), fit = r.width / film.artifact.size[0];
-      if (fit >= 0.4 && r.minX >= area.minX - 1) {
-        const open = (first ? smooth(lu, 0, 0.06) : 1) * (i === film.to[0] && k === film.to[1] ? 1 - smooth(lu, 0.95, 1) : 1);
+      if (s.compact ? first : fit >= 0.4 && r.minX >= area.minX - 1) {
+        const open = (first ? smooth(lu, 0, 0.06) : 1) * (s.compact ? 1 - smooth(lu, 0.94, 1) : 1) * (i === film.to[0] && k === film.to[1] ? 1 - smooth(lu, 0.95, 1) : 1);
         // It plays once, when it opens, and from then on is stopped at its end: the rocket in the Moon's eye.
         const t = first ? lu : 1;
         const shown = first ? film.artifact : Object.assign({}, film.artifact, { again: true });
@@ -855,8 +951,14 @@
         const middle = warning.center, spread = warning.size;
         const fx = ((n * 53 + 17) % 100) / 100 - 0.5, fy = ((n * 71 + 29) % 100) / 100 - 0.5;
         const open = (appearing ? smooth(lu, at, at + 0.03) : 1) * warning.opacity;
-        minis.push(Win({ id: 'plague-' + n, title: mini.title, center: pt(middle.x + spread.width * 0.9 * fx, Math.max(area.minY + 44, middle.y + (spread.height + 120) * 0.9 * fy)),
-          size: sz(mini.size), content: C('artifact', mini, appearing ? lu : 1, null), opacity: open, scale: 0.85 + 0.15 * open, topmost: appearing }));
+        // (On a small screen the warning is drawn smaller than it is: so are they, as close together, and all on the screen.)
+        const small = s.compact ? Math.max(0.6, s.fit([spread.width, spread.height])) : 1;
+        let cx = middle.x + spread.width * small * 0.9 * fx;
+        if (s.compact) cx = P.clamp(cx, s.area.minX + (mini.size[0] * small) / 2, s.area.maxX - (mini.size[0] * small) / 2);
+        let cy = Math.max(area.minY + 44 * small, middle.y + (spread.height + 120) * small * 0.9 * fy);
+        if (s.compact) cy = Math.min(cy, s.area.maxY - (mini.size[1] * small) / 2);
+        minis.push(Win({ id: 'plague-' + n, title: mini.title, center: pt(cx, cy),
+          size: sz(mini.size), content: C('artifact', mini, appearing ? lu : 1, null), opacity: open, scale: small * (0.85 + 0.15 * open), topmost: appearing }));
       }
       if (appearing) f.windows.push(...minis);
       else f.windows.splice(f.windows.indexOf(warning) + 1, 0, ...minis);
@@ -894,7 +996,7 @@
     f.stars = 0.8;
     const { index: k, u: lu } = CP().event(i, p);
     const shrink = smooth(u, 0.4, 0.5);
-    const big = R(s.area.minX + s.area.width * 0.1, s.area.minY, s.area.width * 0.8, s.area.height);
+    const big = s.big;
     const small = s.map;
     const rect = R(mix(big.minX, small.minX, shrink), mix(big.minY, small.minY, shrink), mix(big.width, small.width, shrink), mix(big.height, small.height, shrink));
     f.windows.push(Win({ id: 'map', title: u < 0.4 ? 'Proto-Earth' : 'Earth', center: pt(rect.midX, rect.midY), size: rect.size, content: C('earthBirth', u) }));
@@ -1036,8 +1138,8 @@
     const colors = noteColors(note.title);
     const sym = P.symbols[note.symbol] ? P.Sym(note.symbol, { size: 16, color: P.Desk.text(1) }) : null;
     return P.H({ align: 'top', spacing: 10, style: {
-      position: 'absolute', left: stage.size.width - 28 - 180 + (1 - note.shown) * 420, top: 86, transform: 'translate(-50%, -50%)',
-      width: 360, padding: 12, borderRadius: 16, background: P.dark ? P.white(0.16, 0.95) : P.white(1 - 0.16 * 0.5, 0.95),
+      position: 'absolute', left: Math.max(stage.size.width - 28 - 180, Math.min(stage.size.width / 2, 196)) + (1 - note.shown) * 420, top: 86, transform: 'translate(-50%, -50%)',
+      width: Math.min(360, stage.size.width - 8), padding: 12, borderRadius: 16, background: P.dark ? P.white(0.16, 0.95) : P.white(1 - 0.16 * 0.5, 0.95),
       boxShadow: `inset 0 0 0 1px ${P.Desk.text(0.1)}, 0 4px 20px rgba(0,0,0,0.4)`, color: P.Desk.text(1), opacity: note.shown, webkitFontSmoothing: 'subpixel-antialiased' } },
       div({ width: 34, height: 34, borderRadius: 8, background: `linear-gradient(180deg, ${colors[0]}, ${colors[1]})`, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }, sym),
       P.V({ align: 'leading', spacing: 2, style: { flex: '0 1 auto', minWidth: 0, maxWidth: 282 } },
@@ -1060,20 +1162,26 @@
   };
 
   const FakeMenuBar = (app, clock, width, sun, opacity = 1) => {
-    const kids = [
-      snugSym('sparkle', { size: 13, weight: 'semibold' }),
-      snugText(app, { size: 13, weight: 'bold' }),
-      ['File', 'Edit', 'Spacetime', 'Window', 'Help'].map((m) => snugText(m, { size: 13 })),
-      P.Spacer(),
+    // On a screen too narrow for all of it (a phone), what there's no room for is left out, the least missed first:
+    // the Sun's countdown in words, the menus from the right, the Sun's charge. `rank`: when it goes (none: never).
+    const wide = (node) => parseFloat(node.style.width) || 0;
+    const left = [
+      { node: snugSym('sparkle', { size: 13, weight: 'semibold' }) },
+      { node: snugText(app, { size: 13, weight: 'bold' }) },
+      ...['File', 'Edit', 'Spacetime', 'Window', 'Help'].map((m, n) => ({ node: snugText(m, { size: 13 }), rank: 6 - n })),
     ];
-    if (sun) {
-      kids.push(P.H({ spacing: 5 },
-        sun.left && snugText(sun.left, { size: 11, opacity: 0.7 }),
-        sun.left && snugSym('sun.max.fill', { size: 11, color: P.sys('yellow') }),
-        sun.left && snugText(sun.percent + '%', { size: 12, digits: true }),
-        snugSym(sun.percent > 87 ? 'battery.100' : sun.percent > 62 ? 'battery.75' : 'battery.50', { size: 15 })));
-    }
-    kids.push(snugSym('wifi', { size: 12 }), snugText(clock, { size: 13, digits: true }));
+    const battery = sun ? [
+      sun.left && { node: snugText(sun.left, { size: 11, opacity: 0.7 }), rank: 1 },
+      sun.left && { node: snugSym('sun.max.fill', { size: 11, color: P.sys('yellow') }), rank: 7 },
+      sun.left && { node: snugText(sun.percent + '%', { size: 12, digits: true }), rank: 7 },
+      { node: snugSym(sun.percent > 87 ? 'battery.100' : sun.percent > 62 ? 'battery.75' : 'battery.50', { size: 15 }), rank: 8 },
+    ].filter(Boolean) : [];
+    const right = [{ node: snugSym('wifi', { size: 12 }), rank: 9 }, { node: snugText(clock, { size: 13, digits: true }) }];
+    const needs = () => 32 + left.reduce((a, x) => a + wide(x.node) + 18, 0) + (battery.length ? battery.reduce((a, x) => a + wide(x.node) + 5, -5) + 18 : 0) + right.reduce((a, x) => a + wide(x.node) + 18, -18);
+    for (let rank = 1; rank <= 9 && needs() > width; rank++) for (const list of [left, battery, right]) for (let n = list.length - 1; n >= 0; n--) if (list[n].rank === rank) list.splice(n, 1);
+    const kids = [left.map((x) => x.node), P.Spacer()];
+    if (battery.length) kids.push(P.H({ spacing: 5 }, battery.map((x) => x.node)));
+    kids.push(right.map((x) => x.node));
     // (Its opacity goes to the background and to what's on it separately, as SwiftUI's does.)
     return div({ position: 'absolute', left: 0, top: 0, width, height: 26, background: P.rgb(0, 0, 0, 0.35 * opacity) },
       P.H({ spacing: 18, style: { width, height: 26, padding: '0 16px', color: P.white(1), webkitFontSmoothing: 'subpixel-antialiased', opacity: opacity >= 1 ? null : opacity } }, ...kids));
@@ -1429,8 +1537,7 @@
     if (frame.frost > 0) kids.push(full({ opacity: frame.frost, background: diagonal([P.rgb(0.85, 0.93, 1), P.white(1), P.rgb(0.75, 0.88, 1)], W, H) }));
     if (frame.redFlash > 0) kids.push(full({ background: P.sys('red', frame.redFlash) }));
     if (frame.flash > 0) kids.push(full({ background: P.white(1, frame.flash) }));
-    for (const w of frame.windows) if (onTop(w) && !panel(w) && !w.over) kids.push(DesktopWindow(w, stage));
-    for (const w of frame.windows) if (onTop(w) && w.over) kids.push(DesktopWindow(w, stage));
+    for (const w of frame.windows) if (onTop(w) && !panel(w)) kids.push(DesktopWindow(w, stage));
     if (frame.shade && frame.shade.shown > 0) kids.push(ShadeNotice(frame.shade, W, H));
     if (frame.note && frame.note.shown > 0) kids.push(NoteBanner(frame.note, stage));
     if (frame.menu * opacity > 0) tail.push(FakeMenuBar(frame.app, clock, W, sun, frame.menu * opacity));
@@ -1441,7 +1548,9 @@
     }
     // (The menu bar goes under the cursor.)
     const cursor = frame.cursor ? kids.pop() : null;
-    return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden' }, ...kids, ...tail, cursor);
+    // (Laid out in the desk's own points, and shown at the stage's scale: bigger than life on a big screen.)
+    return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden',
+      transform: stage.scale === 1 ? null : `scale(${stage.scale})`, transformOrigin: stage.scale === 1 ? null : '0 0' }, ...kids, ...tail, cursor);
   });
 
   /// CosmicScene: the make-believe desktop at prologue position `position`, in a width x height box.
@@ -1498,9 +1607,10 @@
     if (!P.CP) return false;
     P.CP.deskWindows = (p, size) => {
       const { index: i, u } = P.CP.locate(p);
-      return Scenes.frame(i, u, p, Stage(size)).windows.filter((w) => !onTop(w)).map((w) => {
+      const stage = Stage(size), z = stage.scale;
+      return Scenes.frame(i, u, p, stage).windows.filter((w) => !onTop(w)).map((w) => {
         const sw = w.size.width * w.scale, sh = w.size.height * w.scale;
-        return { id: w.id, rect: R(w.center.x - sw / 2, w.center.y - sh / 2, sw, sh), opacity: w.opacity };
+        return { id: w.id, rect: R((w.center.x - sw / 2) * z, (w.center.y - sh / 2) * z, sw * z, sh * z), opacity: w.opacity };
       });
     };
     return true;

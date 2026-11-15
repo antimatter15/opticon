@@ -26,6 +26,8 @@
   const DEFAULT_SPAN = 200;            // PlaybackModel.defaultPrologueSpan
   const BOTTOM_CHROME = 250;           // PlaybackModel.bottomChromeHeight
   const HUD = 74;                      // PrologueTimeline's height (what measuringHeight reports)
+  /// Its height here: on a phone held upright the date has a row of its own, over the chapter's name (P.Stage.hud).
+  const hud = () => (P.Stage ? P.Stage.hud(S.w) : HUD);
   const S = {
     p: 0,                              // PlaybackModel.prologue
     tasks: [],                         // what the agent has been asked (askAgent): [{id, prompt, asked, started, found, collapsed}]
@@ -435,7 +437,7 @@
   };
   const clearClip = () => { if (S.clip) { S.clip = null; invalidate(); } };
   /// On a small screen (a phone) there's no search bar: it would take up too much of it.
-  const searchHidden = () => S.w < 600 || S.h < 560;
+  const searchHidden = () => (P.Stage ? P.Stage.searchHidden(S.w, S.h) : S.w < 600 || S.h < 560);
   const focusSearch = () => {
     if (searchHidden()) return;
     if (S.chromeCollapsed) { setSelection(null); setChromeCollapsed(false); }
@@ -882,7 +884,7 @@
     const textW = stacked ? col : ((col - gap) * 5) / 11, showW = stacked ? col : ((col - gap) * 6) / 11;
     const scale = Math.min(1, showW / SHOW_W);
     // (Under the page's foot: the timeline, and the search bar where there is one.)
-    const foot = searchHidden() ? 106 : 150;
+    const foot = searchHidden() ? hud() + 32 : 150;
     const hero = Math.max(narrow ? 690 : 520, h), last = Math.max(520, h);
     const tops = [], heights = [], centres = [];
     let top = hero;
@@ -971,12 +973,23 @@
     const early = CP.time(p) < 1e9 * CP.yr && CP.locate(p).index < last;
     const rowTexts = [onLanding ? 'Landing Page' : early ? CP.elapsedText(p) : CP.yearText(p, S.epochDate),
       w >= 620 && (onLanding ? 'Before the Big Bang' : early ? CP.agoText(CP.yearsAgo(p)) : CP.elapsedText(p))];
+    // (On a narrow screen the chapter's name, over the playhead, would lie across the date and the link: everything
+    // under the date's row is `drop` lower, and the band that much taller.)
+    const drop = hud() - HUD;
+    // (What there's no room for is left out: how long ago, where it would run under the chapter's name over the
+    // playhead; the link, on a screen so narrow that the date reaches it.)
+    const dateW = 16 + P.textWidth(rowTexts[0], 13, 'semibold', 'default', { digits: true }), linkW = P.textWidth('Download Opticon', 12);
+    if (rowTexts[1] && drop === 0) {
+      const name = onLanding ? 'Landing Page' : chapters[CP.locate(Math.min(Math.max(0, p), CP.end - 0.001)).index].title;
+      if (dateW + 8 + P.textWidth(rowTexts[1], 13) + 10 > w / 2 - (Math.ceil(P.textWidth(name, 12, 'semibold')) + 33) / 2) rowTexts[1] = false;
+    }
+    const link = dateW + 14 <= w - 16 - linkW;
     const timeRow = abs({ left: 16, right: 16, top: 9.5, height: 24, display: 'flex', alignItems: 'center', pointerEvents: 'none' },
       H({ align: 'firstTextBaseline', spacing: 8, style: { flex: '1 1 0', minWidth: 0 } },
         T(rowTexts[0], { size: 13, weight: 'semibold', digits: true, nowrap: true }),
         rowTexts[1] && T(rowTexts[1], { size: 13, nowrap: true, style: m.secondary }),
         Spacer(),
-        el('a', { href: DOWNLOAD, class: 'ld-link', draggable: 'false', style: Object.assign({ fontSize: 12, whiteSpace: 'pre' }, m.secondary) }, 'Download Opticon')));
+        link && el('a', { href: DOWNLOAD, class: 'ld-link', draggable: 'false', style: Object.assign({ fontSize: 12, whiteSpace: 'pre' }, m.secondary) }, 'Download Opticon')));
 
     // Where chapters start. Zoomed out they crowd together: a label is skipped when it would overlap the one
     // after it (and, as in the app, there are none until the start of the recordings is in sight).
@@ -994,10 +1007,10 @@
           i === last ? { color: m.primary } : m.secondary) })));
     // (.blurredUnderEnds: where the date row's two ends lie over the labels, they're blurred, so they don't read through its text.)
     const endL = 16 + P.textWidth(rowTexts[0], 13, 'semibold', 'default', { digits: true }) + (rowTexts[1] ? 8 + P.textWidth(rowTexts[1], 13) : 0) + 28;
-    const endR = 16 + P.textWidth('Download Opticon', 12) + 28;
+    const endR = link ? 16 + linkW + 28 : 0;
     const eA = Math.min(endL, w / 2), eB = Math.min(endL + 16, w / 2), eC = Math.max(w - endR - 16, w / 2), eD = Math.max(w - endR, w / 2);
     const ends = (on, off) => { const g = `linear-gradient(to right, ${on} ${eA}px, ${off} ${eB}px, ${off} ${eC}px, ${on} ${eD}px)`; return { maskImage: g, WebkitMaskImage: g }; };
-    const labels = abs({ left: 0, top: 18, width: w, height: 28, pointerEvents: 'none' },
+    const labels = abs({ left: 0, top: 18 + drop, width: w, height: 28, pointerEvents: 'none' },
       abs(Object.assign({ inset: 0 }, ends('transparent', '#000')), labelRow()),
       abs(Object.assign({ inset: 0, filter: 'blur(3px)' }, ends('#000', 'transparent')), labelRow()));
 
@@ -1065,12 +1078,12 @@
       div({ width: 9, height: 9, borderRadius: 2, flex: 'none', background: before ? LAND_COLOR : beyond ? white(0.6) : P.arr(chapters[hi].color) }),
       T(tipText, { size: 12, weight: 'semibold', nowrap: true }),
       abs({ left: Math.max(5, Math.min(hx - tipX - 6, tipW - 17)), top: 'calc(100% - 0.5px)', width: 12, height: 6.5, background: P.white(0.12), clipPath: 'polygon(0 0, 100% 0, 50% 100%)' }));
-    const bar = act(abs({ left: 0, top: 40, width: w, height: 34 },
+    const bar = act(abs({ left: 0, top: 40 + drop, width: w, height: 34 },
       canvas,
       slot({ pointerEvents: 'none' }, clip),
       abs({ left: w / 2 - 1.5, top: 2, width: 3, height: 30, borderRadius: 1.5, background: '#fff', boxShadow: '0 0 4px rgba(0,0,0,0.33)', pointerEvents: 'none' }),
       tooltip), 'bar');
-    return abs({ left: 0, bottom: 0, width: w, height: HUD, pointerEvents: 'auto', color: m.primary }, material(0), timeRow, labels, bar);
+    return abs({ left: 0, bottom: 0, width: w, height: hud(), pointerEvents: 'auto', color: m.primary }, material(0), timeRow, labels, bar);
   };
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   /// DateFormatter "EEE MMM d"
