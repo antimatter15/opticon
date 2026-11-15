@@ -230,9 +230,10 @@ final class TextDatabase: @unchecked Sendable {
         x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
         fast INTEGER NOT NULL DEFAULT 0  -- from fast (battery) recognition; replaced later
       );
-      -- (With both times, so a search reads a word's spans from the index alone: half the time. It replaces
-      -- the index without `start`; on an existing history that's about a second, once.)
-      CREATE INDEX IF NOT EXISTS spans_line_times ON line_spans(line_id, segment_id, end, start);
+      -- Keep the frequently extended end out of the index: otherwise each unchanged screen
+      -- dirties pages scattered across the entire history. Endpoints still commit every frame.
+      CREATE INDEX IF NOT EXISTS spans_line_start ON line_spans(line_id, segment_id, start);
+      DROP INDEX IF EXISTS spans_line_times;
       DROP INDEX IF EXISTS spans_line;
       CREATE TABLE IF NOT EXISTS bookmarks(
         id INTEGER PRIMARY KEY,
@@ -583,6 +584,7 @@ final class TextDatabase: @unchecked Sendable {
     var end: Double
     let x: Double, y: Double
     var dirty = false
+    var startDirty = false
     /// A later frame (in time order) didn't show this line, so it can't be extended past here.
     var closed = false
     /// From fast recognition; only extended by fast frames (so it can be replaced wholesale).
@@ -688,6 +690,7 @@ final class TextDatabase: @unchecked Sendable {
           && t >= s.start - Self.spanGap && t <= s.end + Self.spanGap
       }) {
         if t < spans[i].start || t > spans[i].end {
+          spans[i].startDirty = spans[i].startDirty || t < spans[i].start
           spans[i].start = min(spans[i].start, t)
           spans[i].end = max(spans[i].end, t)
           spans[i].dirty = true
@@ -723,8 +726,14 @@ final class TextDatabase: @unchecked Sendable {
     for (lineID, spans) in bySeg {
       var updated = spans
       for i in updated.indices where updated[i].dirty {
-        run("UPDATE line_spans SET start=?, end=? WHERE id=?", [updated[i].start, updated[i].end, updated[i].id])
+        // Merely mentioning start in SET makes SQLite maintain its indexes, even when unchanged.
+        if updated[i].startDirty {
+          run("UPDATE line_spans SET start=?, end=? WHERE id=?", [updated[i].start, updated[i].end, updated[i].id])
+        } else {
+          run("UPDATE line_spans SET end=? WHERE id=?", [updated[i].end, updated[i].id])
+        }
         updated[i].dirty = false
+        updated[i].startDirty = false
       }
       bySeg[lineID] = updated
     }
