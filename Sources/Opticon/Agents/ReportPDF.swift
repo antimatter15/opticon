@@ -175,7 +175,7 @@ final class PDFRequests {
     // Only a page in a task's folder, to a PDF in the same folder: nothing else is anyone's to ask for.
     func inside(_ path: String) -> Bool {
       // (By real path: of the folder, since the PDF isn't there yet.)
-      func real(_ p: String) -> String? { realpath(p, nil).map { defer { free($0) }; return String(cString: $0) } }
+      func real(_ p: String) -> String? { realpath(p, nil).map { resolved in defer { free(resolved) }; return String(cString: resolved) } }
       let file = URL(fileURLWithPath: path)
       guard let root = real(agents.path), let parent = real(file.deletingLastPathComponent().path) else { return false }
       let p = parent + "/" + file.lastPathComponent
