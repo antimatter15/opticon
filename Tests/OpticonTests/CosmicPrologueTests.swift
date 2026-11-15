@@ -6,7 +6,7 @@ import XCTest
 /// The history before the first recording. It's web/prologue (HTML and JavaScript): these check the app's
 /// side of it, which asks that code for everything (PrologueModel.swift, PrologueWeb.swift).
 final class CosmicPrologueTests: XCTestCase {
-  func testStartsAtTheBigBangAndEndsAtTheRecordings() {
+  func testStartsAtTheBigBangAndEndsAtTheRecordings() throws {
     XCTAssertEqual(CosmicPrologue.chapters.count, CosmicPrologue.starts.count)
     XCTAssertGreaterThan(CosmicPrologue.chapters.count, 20)
     XCTAssertEqual(CosmicPrologue.chapters[0].title, "The Big Bang")
@@ -25,7 +25,9 @@ final class CosmicPrologueTests: XCTestCase {
       last = t
     }
     XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[21], epochDate: Date()), "1760")
-    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[CosmicPrologue.chapters.count - 3], epochDate: Date()), "1960")
+    // The computer-age chapter now starts with Engelbart's 1968 demo.
+    let computerAge = try XCTUnwrap(CosmicPrologue.chapters.firstIndex { $0.title == "The computer age" })
+    XCTAssertEqual(CosmicPrologue.yearText(at: CosmicPrologue.starts[computerAge], epochDate: Date()), "1968")
     XCTAssertEqual(CosmicPrologue.mark(0), "Big Bang")
     XCTAssertEqual(CosmicPrologue.mark(21), "1760")
     // The first recording's date, at the last stop.
