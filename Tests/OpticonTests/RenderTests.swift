@@ -23,6 +23,24 @@ final class RenderTests: XCTestCase {
     try snapshot(view, size: NSSize(width: 640, height: 720), to: out.appendingPathComponent("dense-highlights.png"))
   }
 
+  func testOnlyStorageTabStartsMeasurement() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let saved = UserDefaults.standard.string(forKey: "settingsTab")
+    defer { UserDefaults.standard.set(saved, forKey: "settingsTab") }
+    let incognito = IncognitoMonitor()
+    let perms = PermissionState(incognito: incognito), controller = RecordingController()
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    for tab in [SettingsTab.general, .storage] {
+      let counter = OSAllocatedCounter()
+      UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab")
+      let view = SettingsView(settings: .shared, perms: perms, controller: controller, status: IndexStatus(), runSetup: {},
+                              measureStorage: { _ in counter.add(); return (0, []) })
+      try snapshot(view, size: NSSize(width: 520, height: 680), to: out.appendingPathComponent("storage-gating-\(tab.rawValue).png"))
+      XCTAssertEqual(counter.value, tab == .general ? 0 : 1)
+    }
+  }
+
   func testRenderOnboarding() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared

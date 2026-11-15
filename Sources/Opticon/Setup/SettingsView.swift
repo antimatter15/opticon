@@ -39,10 +39,14 @@ struct SettingsView: View {
   var deleteAll: () -> Void = {}
   /// Window height (renders use a taller one to show everything).
   var height: CGFloat = 680
+  var measureStorage: @Sendable (URL) -> (Int64, [StorageDay]) = {
+    (RecordingsLibrary.totalSize(of: $0), StorageDay.measure(folder: $0))
+  }
   /// The tab shown (the last one used).
   @AppStorage("settingsTab") var tab: SettingsTab = .general
 
   @State private var usage: Int64?
+  @State private var usageTask: Task<Void, Never>?
   /// Space used per day over the last month (Storage).
   @State private var storageDays: [StorageDay] = []
   @State private var loginError: String?
@@ -65,11 +69,14 @@ struct SettingsView: View {
       .formStyle(.grouped)
     }
     .frame(width: 520, height: height)
-    .onDisappear { status.stopPolling() }
+    .onDisappear { status.stopPolling(); usageTask?.cancel() }
     .onAppear {
       status.startPolling()
       perms.startPolling()
       computeUsage()
+    }
+    .onChange(of: tab) { _, selected in
+      if selected == .storage, usage == nil { computeUsage() }
     }
     .onChange(of: settings.storageFolder) { _, _ in computeUsage() }
     // Deleting finishes after the confirmation alerts close; measure again once it has.
@@ -328,13 +335,17 @@ struct SettingsView: View {
   }
 
   private func computeUsage() {
+    usageTask?.cancel()
     usage = nil
+    storageDays = []
+    guard tab == .storage else { return }
     let folder = settings.storageFolder
-    Task.detached {
-      let size = RecordingsLibrary.totalSize(of: folder)
-      await MainActor.run { usage = size }
-      let days = StorageDay.measure(folder: folder)
-      await MainActor.run { storageDays = days }
+    let measure = measureStorage
+    usageTask = Task {
+      let result = await Task.detached(priority: .utility) { measure(folder) }.value
+      guard !Task.isCancelled else { return }
+      usage = result.0
+      storageDays = result.1
     }
   }
 }
