@@ -130,3 +130,51 @@ final class AXMergeTests: XCTestCase {
     XCTAssertNil(TextMerger.alignedSubstring(of: "completely different", in: "jumps over the lazy dog"))
   }
 }
+
+extension AXMergeTests {
+  func testChangingCounterReusesParagraphAlignmentsAndRechecksGeometry() {
+    let lines = (0..<60).map { "Document line \($0): The quick brown fox jumps over the lazy dog." }
+    let paragraph = lines.joined(separator: " ")
+    let ocr = lines.enumerated().map { i, text in
+      box(text.replacingOccurrences(of: "brown", with: "brovvn"), 0.1, 0.01 + Double(i) * 0.012, 0.6, 0.01)
+    }
+    let para = AXTextItem(text: paragraph, rect: CGRect(x: 0.05, y: 0, width: 0.7, height: 0.8))
+    let cache = TextMergeCache()
+    func inputs(_ n: Int) -> [AXTextItem] {
+      [para, AXTextItem(text: "Counter \(n)", rect: CGRect(x: 0.85, y: 0.9, width: 0.1, height: 0.04))]
+    }
+    XCTAssertTrue(cache.merge(ocr, inputs(0)) == TextMerger.merge(ocr: ocr, ax: inputs(0)).boxes)
+    let computations = cache.alignmentComputations
+    let start = Date()
+    for i in 1...10 {
+      let result = cache.merge(ocr, inputs(i))
+      XCTAssertTrue(Array(result.prefix(60)).map(\.text) == lines)
+      XCTAssertEqual(result.last?.text, "Counter \(i)")
+    }
+    print("ten changing-counter merges with sixty distinct lines ms", Date().timeIntervalSince(start) * 1000)
+    XCTAssertEqual(cache.alignmentComputations, computations)
+    var moved = para
+    moved = AXTextItem(text: moved.text, rect: CGRect(x: 0.8, y: 0, width: 0.1, height: 0.8))
+    XCTAssertTrue(cache.merge(ocr, [moved]) == TextMerger.merge(ocr: ocr, ax: [moved]).boxes)
+    // New paragraph contents and a new OCR line must not reuse stale corrections.
+    let changed = AXTextItem(text: paragraph.replacingOccurrences(of: "brown", with: "green"), rect: para.rect)
+    var editedOCR = ocr
+    editedOCR[0] = box("A completely different line", 0.1, 0.01, 0.6, 0.01)
+    XCTAssertTrue(cache.merge(editedOCR, [changed]) == TextMerger.merge(ocr: editedOCR, ax: [changed]).boxes)
+    XCTAssertGreaterThan(cache.alignmentComputations, computations)
+  }
+
+  func testAlignmentCacheRetainsMissesAndPreservesUnicodeAndCandidateOrder() {
+    let cache = TextMergeCache()
+    let ocr = [box("Café naïve résumé", 0.1, 0.1), box("completely unrelated words", 0.1, 0.15)]
+    let a = AXTextItem(text: "Café naïve résumé and the rest of this paragraph", rect: CGRect(x: 0, y: 0, width: 0.8, height: 0.8))
+    let b = AXTextItem(text: "Coffee naive resumes in another paragraph", rect: a.rect)
+    for items in [[a, b], [b, a], [a], [a]] {
+      XCTAssertTrue(cache.merge(ocr, items) == TextMerger.merge(ocr: ocr, ax: items).boxes)
+    }
+    let before = cache.alignmentComputations
+    let unrelated = AXTextItem(text: "New counter", rect: CGRect(x: 0.85, y: 0.9, width: 0.1, height: 0.05))
+    XCTAssertTrue(cache.merge(ocr, [a, unrelated]) == TextMerger.merge(ocr: ocr, ax: [a, unrelated]).boxes)
+    XCTAssertEqual(cache.alignmentComputations, before, "failed matches are cached too")
+  }
+}

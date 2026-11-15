@@ -171,15 +171,51 @@ final class TextMergeCache {
   private var lastAX: [AXTextItem] = []
   private var result: [TextDatabase.TextBox]?
   private(set) var merges = 0
+  private let alignments = ParagraphAlignmentCache()
+  var alignmentComputations: Int { alignments.computations }
 
   func merge(_ ocr: [TextDatabase.TextBox], _ ax: [AXTextItem]) -> [TextDatabase.TextBox] {
     if let result, ocr == lastOCR, ax == lastAX { return result }
-    let boxes = TextMerger.merge(ocr: ocr, ax: ax).boxes
+    let boxes = TextMerger.merge(ocr: ocr, ax: ax, alignments: alignments).boxes
     lastOCR = ocr
     lastAX = ax
     result = boxes
     merges += 1
     return boxes
+  }
+}
+
+/// Alignment depends only on the two strings. Geometry, candidate ordering, live-number handling
+/// and adding uncovered AX items are still evaluated for every changed snapshot. Keep matches and
+/// misses from the previous/current pass only, with a bound even on unusually text-heavy screens.
+final class ParagraphAlignmentCache {
+  private struct Key: Hashable { let line: String; let paragraph: String }
+  private struct Match { let text: String? }
+  private var previous: [Key: Match] = [:]
+  private var current: [Key: Match] = [:]
+  private var bytes = 0
+  private(set) var computations = 0
+  private let maxEntries = 256
+  private let maxBytes = 2 * 1024 * 1024
+
+  func beginPass() { current.removeAll(keepingCapacity: true); bytes = 0 }
+  func endPass() { previous = current }
+
+  func match(line: String, paragraph: String) -> String? {
+    let key = Key(line: line, paragraph: paragraph)
+    if let match = current[key] { return match.text }
+    let match: Match
+    if let kept = previous[key] { match = kept }
+    else {
+      computations += 1
+      match = Match(text: TextMerger.alignedSubstring(of: line, in: paragraph))
+    }
+    let cost = line.utf8.count + paragraph.utf8.count + (match.text?.utf8.count ?? 0)
+    if current.count < maxEntries, cost <= maxBytes - bytes {
+      current[key] = match
+      bytes += cost
+    }
+    return match.text
   }
 }
 
@@ -192,7 +228,9 @@ enum TextMerger {
     var added = 0
   }
 
-  static func merge(ocr: [TextDatabase.TextBox], ax: [AXTextItem]) -> Result {
+  static func merge(ocr: [TextDatabase.TextBox], ax: [AXTextItem], alignments: ParagraphAlignmentCache? = nil) -> Result {
+    alignments?.beginPass()
+    defer { alignments?.endPass() }
     guard !ax.isEmpty else { return Result(boxes: ocr) }
     var result = Result(boxes: [])
     var usedAX = Set<Int>()
@@ -219,9 +257,14 @@ enum TextMerger {
             replacement = item.text.replacingOccurrences(of: "\n", with: " ")
             usedAX.insert(i)
           }
-        } else if let match = alignedSubstring(of: line.text, in: item.text) {
-          replacement = match
-          usedAX.insert(i)
+        } else {
+          let match: String?
+          if let alignments { match = alignments.match(line: line.text, paragraph: item.text) }
+          else { match = alignedSubstring(of: line.text, in: item.text) }
+          if let match {
+            replacement = match
+            usedAX.insert(i)
+          }
         }
         if replacement != nil { break }
       }
