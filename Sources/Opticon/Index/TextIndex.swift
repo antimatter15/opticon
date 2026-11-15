@@ -356,19 +356,8 @@ final class TextIndexer: @unchecked Sendable {
   private func backlogAllowed() -> Bool { !lock.withLock { stopped } && mode() == .accurate }
 
   private let liveQueue = DispatchQueue(label: "opticon.ocr.live", qos: .utility, autoreleaseFrequency: .workItem)
-  private let liveMerge = TextMergeCache()
+  private let liveCache = DisplayTextCache()
   private let backfillQueue = DispatchQueue(label: "opticon.ocr.backfill", qos: .utility, autoreleaseFrequency: .workItem)
-  /// One per frame size: a frame is compared with the last one of its size, so with several displays
-  /// (captured in turn) each keeps its own unchanged-tile cache. On the live OCR queue.
-  private var liveEngines: [String: TileOCREngine] = [:]
-  private func liveEngine(for image: CGImage) -> TileOCREngine {
-    let key = "\(image.width)x\(image.height)"
-    if let e = liveEngines[key] { return e }
-    if liveEngines.count >= 4 { liveEngines.removeAll() }  // displays come and go
-    let e = TileOCREngine()
-    liveEngines[key] = e
-    return e
-  }
   private let lock = NSLock()
   private var stopped = false
   private var liveBacklog = 0
@@ -422,6 +411,7 @@ final class TextIndexer: @unchecked Sendable {
                      display: DisplayInfo? = nil, precomputedOCR: [TextDatabase.TextBox]? = nil) {
     let path = relativePath(segment)
     let app = context?.bundleID ?? context?.app
+    let cacheKey = DisplayTextCache.Key(displayID: display?.uuid, width: image.width, height: image.height)
     guard let frameID = db.insertFrame(segmentPath: path, segmentStart: segmentStart.timeIntervalSince1970,
                                        index: index, time: time.timeIntervalSince1970, context: context, input: input,
                                        display: display)
@@ -429,7 +419,7 @@ final class TextIndexer: @unchecked Sendable {
     if let ocr = precomputedOCR, mode() != .off, !lock.withLock({ stopped }) {
       // Already read before saving (redaction); just store it.
       let fast = mode() != .accurate
-      liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveMerge), fast: fast) }
+      liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveCache.state(for: cacheKey).merge), fast: fast) }
       return
     }
     guard readsNewFrames() else { return }
@@ -448,8 +438,8 @@ final class TextIndexer: @unchecked Sendable {
     liveQueue.async { [self] in
       autoreleasepool {
         do {
-          let ocr = try liveEngine(for: image).recognize(image, context: app, level: m == .fast ? .fast : .accurate)
-          db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveMerge), fast: m == .fast)
+          let ocr = try liveCache.state(for: cacheKey).engine.recognize(image, context: app, level: m == .fast ? .fast : .accurate)
+          db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveCache.state(for: cacheKey).merge), fast: m == .fast)
         } catch {
           NSLog("Opticon: OCR failed: \(error)")
           db.markFailed(frameID: frameID)
@@ -473,9 +463,10 @@ final class TextIndexer: @unchecked Sendable {
 
   /// Reads a frame right away (used before saving it, for redaction). Runs on the live OCR
   /// queue so it shares the tile cache with normal indexing.
-  func recognizeNow(_ image: CGImage, app: String?) -> [TextDatabase.TextBox] {
+  func recognizeNow(_ image: CGImage, app: String?, display: DisplayInfo? = nil) -> [TextDatabase.TextBox] {
     let level: TileOCREngine.Level = mode() == .accurate ? .accurate : .fast
-    return liveQueue.sync { (try? liveEngine(for: image).recognize(image, context: app, level: level)) ?? [] }
+    let key = DisplayTextCache.Key(displayID: display?.uuid, width: image.width, height: image.height)
+    return liveQueue.sync { (try? liveCache.state(for: key).engine.recognize(image, context: app, level: level)) ?? [] }
   }
 
   /// OCR lines corrected with (and completed by) the Accessibility text read at capture time.

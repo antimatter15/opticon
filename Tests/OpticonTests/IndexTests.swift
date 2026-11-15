@@ -218,6 +218,36 @@ final class IndexTests: XCTestCase {
     XCTAssertTrue(db.search("quarterly").isEmpty)
   }
 
+  func testEqualSizeDisplaysRetainIndependentOCRAndMergeCaches() throws {
+    let cache = DisplayTextCache()
+    let a = DisplayTextCache.Key(displayID: "A", width: 1600, height: 900)
+    let b = DisplayTextCache.Key(displayID: "B", width: 1600, height: 900)
+    let images = [screen(["Display Alpha stays unchanged"]), screen(["Display Beta stays unchanged"], shade: 0.6)]
+    var expected: [[TextDatabase.TextBox]] = []
+    for i in 0..<8 {
+      let state = cache.state(for: i % 2 == 0 ? a : b)
+      let result = try state.engine.recognize(images[i % 2], context: "same-app")
+      if i < 2 { expected.append(result) } else { XCTAssertTrue(result == expected[i % 2]) }
+      _ = state.merge.merge(result, [])
+    }
+    for key in [a, b] {
+      let state = cache.state(for: key)
+      XCTAssertEqual(state.engine.stats.full, 1)
+      XCTAssertEqual(state.engine.stats.skipped, 3)
+      XCTAssertEqual(state.merge.merges, 1)
+    }
+    let stateA = cache.state(for: a)
+    let resized = DisplayTextCache.Key(displayID: "A", width: 800, height: 450)
+    XCTAssertFalse(cache.state(for: resized) === stateA)
+    XCTAssertFalse(cache.state(for: a) === stateA, "old resolution buffers are evicted")
+    let kept = cache.state(for: a)
+    for name in ["C", "D", "E"] { _ = cache.state(for: .init(displayID: name, width: 1600, height: 900)) }
+    XCTAssertTrue(cache.state(for: a) === kept, "least recently used display is evicted")
+    _ = try kept.engine.recognize(images[0], context: "new-app")
+    _ = try kept.engine.recognize(images[0], context: "new-app", level: .fast)
+    XCTAssertEqual(kept.engine.stats.full, 2, "app and quality changes invalidate recognition")
+  }
+
   func testTileOCRReusesUnchangedRegions() throws {
     let engine = TileOCREngine()
     let lines = ["Quarterly planning notes for Opticon", "Search should find this sentence", "Third line stays put"]

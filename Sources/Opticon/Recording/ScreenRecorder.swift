@@ -478,7 +478,7 @@ final class SegmentSink: @unchecked Sendable {
     var axText: [AXTextItem]
   }
 
-  typealias Prepare = (CGImage, AppContext?, [AXTextItem]) -> Prepared
+  typealias Prepare = (CGImage, AppContext?, [AXTextItem], DisplayInfo?) -> Prepared
 
   /// Called on the encode queue after each frame handed over: whether it was written, and the folder
   /// it was for (a segment that can't be created or added to: disk full, the volume gone).
@@ -510,7 +510,7 @@ final class SegmentSink: @unchecked Sendable {
     queue.async { [self] in
       defer { backlogLock.withLock { backlog -= 1 } }
       var p = Prepared(image: image, ocr: nil, context: context, axText: axText)
-      if let prepare { p = prepare(image, context, axText) }
+      if let prepare { p = prepare(image, context, axText, display) }
       let image = p.image, context = p.context, axText = p.axText
       let key = display?.uuid ?? ""
       // Videos of displays that haven't been captured for a while are closed (readable, and safe from a crash).

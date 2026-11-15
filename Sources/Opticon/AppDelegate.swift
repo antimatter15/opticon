@@ -350,8 +350,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       sink.setPrepare(nil)
       return
     }
-    sink.setPrepare { [indexBox] image, context, axText in
-      let lines = indexBox.indexer?.recognizeNow(image, app: context?.bundleID ?? context?.app)
+    sink.setPrepare { [indexBox] image, context, axText, display in
+      let lines = indexBox.indexer?.recognizeNow(image, app: context?.bundleID ?? context?.app, display: display)
         ?? ((try? TileOCREngine().recognize(image, context: nil)) ?? [])
       let rects = Redactor.secretRects(in: image, lines: lines, ax: axText, kinds: kinds)
       var ctx = context
