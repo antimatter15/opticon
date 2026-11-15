@@ -159,13 +159,13 @@ final class TileOCREngine {
     // Vision boxes can poke fractionally outside the image; keep regions inside [0,1].
     regions = Self.grow(regions, toCover: cached.map(\.rect)).map(Self.clampToUnit).filter { $0.width > 0 && $0.height > 0 }
 
-    // Each Vision pass has a fixed cost, so several regions are read as one bounding box, and a
-    // large change is read as a full frame (it's no slower and catches lines split by edges).
-    if regions.count > 2, let first = regions.first {
-      regions = [regions.dropFirst().reduce(first) { $0.union($1) }]
-    }
+    // Combine nearby regions only when the extra pixels cost little. Distant clocks/cursors must
+    // not turn a few small changes into a bounding box covering the whole screen.
+    guard regions.count <= 32 else { return try fullFrame(image, pixels: pixels, context: context) }
+    regions = Self.grow(Self.coalesce(regions), toCover: cached.map(\.rect))
+      .map(Self.clampToUnit).filter { $0.width > 0 && $0.height > 0 }
     let area = regions.reduce(0) { $0 + $1.width * $1.height }
-    if area > maxRegionalArea {
+    if area > maxRegionalArea || regions.count > 6 {
       return try fullFrame(image, pixels: pixels, context: context)
     }
 
@@ -256,6 +256,24 @@ final class TileOCREngine {
     let x0 = min(max(r.minX, 0), 1), y0 = min(max(r.minY, 0), 1)
     let x1 = min(max(r.maxX, 0), 1), y1 = min(max(r.maxY, 0), 1)
     return CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
+  }
+
+  static func coalesce(_ regions: [CGRect]) -> [CGRect] {
+    var result = regions
+    while result.count > 2 {
+      var best: (Int, Int, CGFloat)?
+      for i in result.indices {
+        for j in result.indices where j > i {
+          let a = result[i], b = result[j], union = a.union(b)
+          let ratio = union.width * union.height / (a.width * a.height + b.width * b.height)
+          if ratio <= 1.25, ratio < (best?.2 ?? .infinity) { best = (i, j, ratio) }
+        }
+      }
+      guard let (i, j, _) = best else { break }
+      result[i] = result[i].union(result[j])
+      result.remove(at: j)
+    }
+    return result
   }
 
   /// 4-connected groups of tiles.

@@ -322,6 +322,27 @@ final class IndexTests: XCTestCase {
     XCTAssertFalse(idx.db.search("burst").isEmpty)
   }
 
+  func testThreeDistantSmallChangesStayRegional() throws {
+    let base = screen(["Unchanged text remains searchable", "A second persistent line"])
+    let ctx = CGContext(data: nil, width: base.width, height: base.height, bitsPerComponent: 8,
+                        bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
+    ctx.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
+    ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+    for p in [CGPoint(x: 20, y: 20), CGPoint(x: 1500, y: 20), CGPoint(x: 1500, y: 800)] {
+      ctx.fill(CGRect(origin: p, size: CGSize(width: 25, height: 25)))
+    }
+    let changed = try XCTUnwrap(ctx.makeImage())
+    let engine = TileOCREngine()
+    let original = try engine.recognize(base, context: "test")
+    let start = Date()
+    let result = try engine.recognize(changed, context: "test")
+    print("three distant changes OCR ms", Date().timeIntervalSince(start) * 1000)
+    XCTAssertEqual(engine.stats.full, 1)
+    XCTAssertEqual(engine.stats.regional, 1)
+    XCTAssertEqual(result.map(\.text), original.map(\.text))
+  }
+
   func testGrowTerminatesWithEmptyBoxes() {
     // A box clamped to zero width (it was entirely off-image) used to make grow() loop forever.
     let empty = CGRect(x: 1, y: 0.25, width: 0, height: 0.02)
