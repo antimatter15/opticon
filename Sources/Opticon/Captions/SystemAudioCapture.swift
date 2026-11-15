@@ -190,11 +190,25 @@ final class SystemAudioCapture: @unchecked Sendable {
 /// Which apps are playing audio right now (Core Audio's per-process state, macOS 14+). No
 /// permission needed: nothing is captured to read it.
 enum AudioActivity {
+  struct Snapshot: Sendable {
+    var playing: Set<pid_t> = []
+    var recording: [AudioProcess] = []
+    var voiceProcessed: Set<pid_t> = []
+    var input: (uid: String, channels: Int, isBuiltIn: Bool)?
+  }
+
+  static func snapshot(system: Bool, meeting: Bool) -> Snapshot {
+    let recording = meeting ? recordingProcesses() : []
+    return Snapshot(playing: system ? playingPIDs() : [], recording: recording,
+                    voiceProcessed: Set(recording.filter(usesVoiceProcessing).map(\.pid)),
+                    input: meeting ? defaultInput() : nil)
+  }
+
   /// PIDs of processes currently sending audio to an output device.
   static func playingPIDs() -> Set<pid_t> { Set(processes(where: kAudioProcessPropertyIsRunningOutput).map(\.pid)) }
 
   /// A process as Core Audio knows it.
-  struct AudioProcess {
+  struct AudioProcess: Sendable {
     var pid: pid_t
     var object: AudioObjectID
   }
@@ -275,5 +289,17 @@ enum AudioActivity {
       if AudioObjectGetPropertyData(p, &a, 0, nil, &s, &pid) == noErr { out.append(AudioProcess(pid: pid, object: p)) }
     }
     return out
+  }
+}
+
+/// Core Audio queries may wait on coreaudiod. Never queue another poll behind a stuck one.
+final class AudioActivityReader {
+  private let worker = BoundedWorker(label: "opticon.audio.activity", qos: .utility)
+  private let query: (Bool, Bool) -> AudioActivity.Snapshot
+
+  init(query: @escaping (Bool, Bool) -> AudioActivity.Snapshot = AudioActivity.snapshot) { self.query = query }
+
+  func read(system: Bool, meeting: Bool, timeout: TimeInterval = 1) async -> AudioActivity.Snapshot? {
+    await worker.run(timeout: timeout, ifBusy: nil, ifLate: nil) { [query] in query(system, meeting) }
   }
 }

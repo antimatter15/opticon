@@ -747,6 +747,9 @@ final class AudioCaptions {
   /// Whether captions may run right now (recording rules, minus Playback being open). Set by the app.
   var isAllowed: () -> Bool = { false }
   private var timer: Timer?
+  private let activityReader = AudioActivityReader()
+  private var activityTask: Task<Void, Never>?
+  private var activityGeneration = 0
   private var capture: AnyObject?   // SystemAudioCapture (macOS 14.2+)
   private let transcriber = CaptionTranscriber(source: .system)
   /// Removes the speakers from the microphone during meetings, using the system audio as reference.
@@ -822,6 +825,9 @@ final class AudioCaptions {
   }
 
   func stop() {
+    activityGeneration += 1
+    activityTask?.cancel()
+    activityTask = nil
     timer?.invalidate()
     timer = nil
     // (Allowed as of the last check.)
@@ -839,6 +845,33 @@ final class AudioCaptions {
   }
 
   private func tick() {
+    // Privacy pauses stop capture immediately, even while a previous query is slow.
+    guard (settings.captureAudio || settings.captureMeetingAudio), isAllowed() else {
+      tick(activity: AudioActivity.Snapshot())
+      return
+    }
+    guard activityTask == nil else { return }
+    activityGeneration += 1
+    let generation = activityGeneration
+    let system = settings.captureAudio || settings.captureMeetingAudio
+    let meeting = settings.captureMeetingAudio
+    activityTask = Task { [weak self] in
+      guard let self else { return }
+      let activity = await activityReader.read(system: system, meeting: meeting)
+      guard !Task.isCancelled, generation == activityGeneration, timer != nil else { return }
+      activityTask = nil
+      guard let activity else {
+        // Unknown activity must not keep capture running indefinitely after a failed poll.
+        held.removeAll()
+        stopCapture(keep: false)
+        stopMic(keep: false)
+        return
+      }
+      tick(activity: activity)  // checks current privacy/settings again after the await
+    }
+  }
+
+  private func tick(activity: AudioActivity.Snapshot) {
     let keep = settings.keepRawAudio ? AudioArchive.folder(in: settings.storageFolder) : nil
     archiveFolder.withLock { $0 = keep }
     // Nothing to do with both kinds of captions off (and nothing running from when they were on).
@@ -849,7 +882,7 @@ final class AudioCaptions {
       if permitted { store?(held) }
       held.removeAll()
     }
-    tickMeeting(permitted: permitted)
+    tickMeeting(permitted: permitted, activity: activity)
     writeStatus()
     guard #available(macOS 14.2, *) else { return }
     // System audio runs for its own captions, and during a meeting as the echo canceller's reference.
@@ -864,7 +897,7 @@ final class AudioCaptions {
       return
     }
     let excluded = excludedPIDs()
-    let playing = AudioActivity.playingPIDs().subtracting(excluded)
+    let playing = activity.playing.subtracting(excluded)
       .subtracting([ProcessInfo.processInfo.processIdentifier])
     if !playing.isEmpty {
       quietSince = nil
@@ -958,7 +991,7 @@ final class AudioCaptions {
   /// Meeting audio: the microphone is captured only while some other app is recording from it (a
   /// call), and stops a few seconds after that app does. How it's captured follows the calling app:
   /// see `MicrophoneMode`.
-  private func tickMeeting(permitted: Bool) {
+  private func tickMeeting(permitted: Bool, activity: AudioActivity.Snapshot) {
     let allowed = settings.captureMeetingAudio && permitted
       && CaptionTranscriber.isAuthorized && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     guard allowed else {
@@ -967,12 +1000,12 @@ final class AudioCaptions {
     }
     let own = ProcessInfo.processInfo.processIdentifier
     let helper = (mic as? VoiceProcessedMicrophone)?.pid
-    let everyone = AudioActivity.recordingProcesses()
+    let everyone = activity.recording
     let others = everyone.filter {
       $0.pid != own && $0.pid != helper && !Self.ignoredRecorders.contains(AudioActivity.executableName($0.pid) ?? "")
     }
     // What the microphone normally looks like, noted while nobody is using it.
-    let input = AudioActivity.defaultInput()
+    let input = activity.input
     // (The fewest seen: an app setting up voice processing changes the microphone a moment before it
     // shows up as recording.)
     if mic == nil, everyone.allSatisfy({ $0.pid == own }), let input {
@@ -1006,7 +1039,7 @@ final class AudioCaptions {
       }
     }
     let raised = input.map { $0.channels > (usualInputChannels[$0.uid] ?? ($0.isBuiltIn ? 1 : .max)) } ?? false
-    let signature = others.contains(where: AudioActivity.usesVoiceProcessing)
+    let signature = others.contains { activity.voiceProcessed.contains($0.pid) }
     let mode = MicrophoneMode.choose(current: mic == nil ? nil : micMode, callUsesVoiceProcessing: signature,
                                      inputChannelsRaised: raised, failed: meetingVoiceProcessingFailed)
     // What was seen, for the log: the apps, and the two signs of voice processing.
