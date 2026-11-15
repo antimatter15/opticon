@@ -263,7 +263,7 @@
     return V({ spacing: 8, style: { padding: 10, background: white, overflow: 'hidden' } },
       H({ spacing: 5 },
         Sym('flame.fill', { size: 13, style: { backgroundColor: 'transparent', backgroundImage: flame } }),
-        T('spark', { size: 18, weight: 'heavy', design: 'rounded', style: flameText })),
+        T('tindr', { size: 18, weight: 'heavy', design: 'rounded', style: flameText })),
       div({ alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, position: 'relative', overflow: 'hidden' },
         div(Object.assign({ borderRadius: 12, background: g(0.94), display: 'flex', alignItems: 'center', justifyContent: 'center' }, fill),
           V({ spacing: 6 },
