@@ -453,6 +453,22 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// Recent candidates without materializing every frame in the library. First-frame time, rather
+  /// than the original segment start, preserves ordering after a prefix has been deleted.
+  func recentSegmentPaths(limit: Int, offset: Int = 0) -> [String] {
+    if let reader { return reader.recentSegmentPaths(limit: limit, offset: offset) }
+    return queue.sync {
+      query("""
+        SELECT path FROM (
+          SELECT s.id, s.path, s.start,
+            (SELECT f.time FROM frames f WHERE f.segment_id=s.id ORDER BY f.frame_index LIMIT 1) AS first_time
+          FROM segments s
+        ) WHERE first_time IS NOT NULL
+        ORDER BY first_time DESC, start DESC, id DESC LIMIT ? OFFSET ?
+        """, [limit, offset]) { string($0, 0) ?? "" }
+    }
+  }
+
   /// One segment's frames from `firstIndex` on, in video order.
   struct SegmentFrames {
     var id: Int64

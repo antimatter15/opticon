@@ -589,7 +589,7 @@ final class TextIndexer: @unchecked Sendable {
   private func repairRecentSegments() {
     // (A few more than the open ones: with several displays, as many segments can be recent.)
     let active = Set(activeSegmentPaths())
-    for seg in RecordingsLibrary.loadSegments(in: folder, db: db).suffix(3 + active.count) where !active.contains(relativePath(seg.url)) {
+    for seg in RecordingsLibrary.loadRecentSegments(in: folder, db: db, limit: 3 + active.count) where !active.contains(relativePath(seg.url)) {
       RecordingEditor.repair(segment: seg, folder: folder, db: db)
     }
   }

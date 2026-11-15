@@ -49,6 +49,31 @@ enum RecordingsLibrary {
     return result.sorted { $0.start < $1.start }
   }
 
+  /// Same result as loadSegments(...).suffix(limit), reading frame times only for recent files.
+  /// Page past missing videos instead of letting them displace candidates that can be repaired.
+  static func loadRecentSegments(in folder: URL, db: TextDatabase, limit: Int) -> [Segment] {
+    guard limit > 0 else { return [] }
+    var result: [Segment] = [], seen: Set<String> = []
+    let pageSize = max(32, limit)
+    var offset = 0
+    while result.count < limit {
+      let paths = db.recentSegmentPaths(limit: pageSize, offset: offset)
+      if paths.isEmpty { break }
+      offset += paths.count
+      for path in paths where seen.insert(path).inserted {
+        let file = folder.appendingPathComponent(path)
+        guard FileManager.default.fileExists(atPath: file.path) else { continue }
+        let times = db.frameTimes(segmentPath: path)
+        guard let first = times.first, let last = times.last else { continue }
+        result.append(Segment(url: file, start: Date(timeIntervalSince1970: first),
+                              end: Date(timeIntervalSince1970: last), frameTimes: times))
+        if result.count == limit { break }
+      }
+      if paths.count < pageSize { break }
+    }
+    return result.reversed()
+  }
+
   static func frames(for segments: [Segment]) -> [FrameRef] {
     var out: [FrameRef] = []
     out.reserveCapacity(segments.reduce(0) { $0 + $1.frameTimes.count })
