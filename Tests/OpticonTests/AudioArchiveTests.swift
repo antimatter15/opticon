@@ -97,7 +97,7 @@ final class AudioArchiveTests: XCTestCase {
       .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".caf") }
     XCTAssertEqual(afterDiscard.count, 2, "\(afterDiscard)")
 
-    AudioArchive.delete(from: t0.timeIntervalSince1970 + 9, to: t0.timeIntervalSince1970 + 10.5, in: storage)
+    try AudioArchive.delete(from: t0.timeIntervalSince1970 + 9, to: t0.timeIntervalSince1970 + 10.5, in: storage)
     let left = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)!
       .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".caf") }
     XCTAssertTrue(left.contains("1762375471123-microphone.caf"), "the first file ends before the range")

@@ -142,16 +142,17 @@ final class AudioArchive: @unchecked Sendable {
   }
 
   /// Deletes every kept audio file that overlaps `lo...hi` (whole files: audio isn't trimmed).
-  static func delete(from lo: TimeInterval, to hi: TimeInterval, in storage: URL) {
+  static func delete(from lo: TimeInterval, to hi: TimeInterval, in storage: URL) throws {
     let fm = FileManager.default
     let base = folder(in: storage)
-    for day in (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [] {
-      for f in (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)) ?? [] {
+    guard fm.fileExists(atPath: base.path) else { return }
+    for day in try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil) {
+      for f in try fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil) {
         guard let (start, _) = parse(f.lastPathComponent), start <= hi else { continue }
         // Upper bound on the length without opening it: files are at most maxFileLength long.
         let length = (try? AVAudioFile(forReading: f)).map { Double($0.length) / $0.fileFormat.sampleRate }
           ?? maxFileLength
-        if start + length >= lo { try? fm.removeItem(at: f) }
+        if start + length >= lo { try fm.removeItem(at: f) }
       }
       if (try? fm.contentsOfDirectory(atPath: day.path))?.isEmpty == true { try? fm.removeItem(at: day) }
     }

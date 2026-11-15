@@ -119,6 +119,7 @@ struct FolderPicker: View {
     panel.canCreateDirectories = true
     panel.allowsMultipleSelection = false
     panel.prompt = "Use Folder"
+    panel.message = "New recordings will be saved here. Existing recordings stay in the previous folder; choose it again to browse them."
     panel.directoryURL = folder.deletingLastPathComponent()
     NSApp.activate(ignoringOtherApps: true)
     if panel.runModal() == .OK, let url = panel.url { folder = url }

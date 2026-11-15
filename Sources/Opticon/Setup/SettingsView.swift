@@ -90,7 +90,7 @@ struct SettingsView: View {
       HStack {
         Text("Status")
         Spacer()
-        Text(controller.state.title).foregroundStyle(.secondary)
+        Text(controller.problem.map { "Not recording — \($0)" } ?? controller.state.title).foregroundStyle(.secondary)
       }
       Picker("Capture", selection: $settings.captureInterval) {
         ForEach(Settings.intervalOptions, id: \.self) { Text(Settings.label(forInterval: $0)).tag($0) }
@@ -299,7 +299,7 @@ struct SettingsView: View {
   private var sandboxNote: String {
     switch settings.agentSandbox {
     case .full:
-      return "Agents asked from Playback, and the checks of their daemons, can read your recordings and write only in their own folder, with no internet. (Claude Code is limited to a list of tools and has no system sandbox of its own; Codex and monitors' checks run in one.)"
+      return "Agents can read your recordings. Their commands run in a system sandbox, with writes limited to their task folder and temporary files, and no internet access. The agent service still receives the information needed to answer."
     case .internet:
       return "The same, and they can use the internet: look things up, fetch pages, call services. What's in your recordings could be sent out by an agent that's misled by something it reads."
     case .none:

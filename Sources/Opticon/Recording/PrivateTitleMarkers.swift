@@ -147,8 +147,16 @@ enum PrivateTitleMarkers {
       guard let eq = line.firstIndex(of: "=") else { return nil }
       return line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
     }
+    var macWindowTitles = false
     for (n, line) in lines.enumerated() {
+      if !line.hasPrefix(" "), line.contains("=") {
+        macWindowTitles = line.hasPrefix("browser-main-window-titles-mac ")
+      }
       let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if macWindowTitles, trimmed.hasPrefix(".data-content-title-private ="), let template = value(trimmed),
+        let marker = Marker.format(template, placeholder: "{ $content-title }"), !marker.after.contains("{") {
+        out.insert(marker)
+      }
       if trimmed.hasPrefix("browser-main-private-suffix-for-content "), let v = value(trimmed), !v.isEmpty, !v.contains("{") {
         out.insert(Marker(before: "", after: v))
       } else if trimmed.hasPrefix("browser-main-private-window-title ") {

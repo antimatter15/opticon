@@ -16,6 +16,9 @@ struct InputEvent: Sendable, Equatable {
   var precise = false           // scroll from a trackpad / Magic Mouse
   /// What was clicked, from Accessibility: role and title, e.g. "AXButton Send". Filled in shortly after.
   var target: String?
+  /// Event-time ownership; never inferred later from the next screenshot's window layout.
+  var ownerPID: pid_t?
+  var windowID: CGWindowID?
 }
 
 /// Watches the mouse system-wide (movement, drags, clicks, scrolling) between screenshots, so each
@@ -26,6 +29,7 @@ final class InputRecorder: @unchecked Sendable {
   private var events: [InputEvent] = []
   private var monitor: Any?
   private let targetQueue = DispatchQueue(label: "opticon.input.targets", qos: .utility)
+  var shouldRecord: @MainActor (ScreenWindows.Window) -> Bool = { _ in false }
   /// Never keep more than this many raw events (a long stretch with no frame being taken).
   private static let maxBuffered = 20_000
   /// Scroll events this close together are added up into one.
@@ -40,7 +44,9 @@ final class InputRecorder: @unchecked Sendable {
       .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
       .scrollWheel,
     ]
-    monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] e in self?.record(e) }
+    monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] e in
+      MainActor.assumeIsolated { self?.record(e) }
+    }
   }
 
   func stop() {
@@ -52,12 +58,13 @@ final class InputRecorder: @unchecked Sendable {
   /// Drops everything buffered (e.g. recording was paused, so none of it belongs to a frame).
   func discard() { lock.withLock { events.removeAll() } }
 
-  private func record(_ e: NSEvent) {
+  @MainActor private func record(_ e: NSEvent) {
     // Global events carry screen coordinates (bottom-left origin); flip to the window server's
     // top-left origin, which is what window bounds and display bounds use.
     let p = e.window == nil ? e.locationInWindow : NSEvent.mouseLocation
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
     let x = p.x, y = primaryHeight - p.y
+    guard let owner = Self.owner(at: CGPoint(x: x, y: y)), shouldRecord(owner) else { return }
     // The event's own time (seconds since boot) as wall-clock time.
     let now = Date().timeIntervalSince1970 - max(0, ProcessInfo.processInfo.systemUptime - e.timestamp)
     var ev: InputEvent
@@ -74,10 +81,12 @@ final class InputRecorder: @unchecked Sendable {
                       precise: e.hasPreciseScrollingDeltas)
     default: return
     }
+    ev.ownerPID = owner.pid
+    ev.windowID = owner.id
     lock.withLock {
       // A burst of scroll events at one spot becomes one, with the amounts added up.
       if ev.kind == .scroll, var last = events.last, last.kind == .scroll, ev.time - last.time < Self.scrollMerge,
-        last.precise == ev.precise
+        last.precise == ev.precise, last.windowID == ev.windowID, last.ownerPID == ev.ownerPID
       {
         last.dx += ev.dx
         last.dy += ev.dy
@@ -91,14 +100,26 @@ final class InputRecorder: @unchecked Sendable {
     if ev.kind == .down { lookUpTarget(of: ev) }
   }
 
+  static func owner(at point: CGPoint) -> ScreenWindows.Window? {
+    ScreenWindows.list().first { $0.layer >= 0 && $0.alpha > 0 && $0.frame.contains(point) }
+  }
+
   /// Fills in what was clicked (off the event thread; Accessibility calls can be slow).
   private func lookUpTarget(of ev: InputEvent) {
     guard AXIsProcessTrusted() else { return }
     targetQueue.async { [weak self] in
+      guard let owner = Self.owner(at: CGPoint(x: ev.x, y: ev.y)),
+        owner.id == ev.windowID, owner.pid == ev.ownerPID else { return }
       guard let target = Self.element(atX: Float(ev.x), y: Float(ev.y)) else { return }
-      self?.lock.withLock {
-        guard let self, let i = self.events.lastIndex(where: { $0.kind == .down && $0.time == ev.time }) else { return }
-        self.events[i].target = target
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          guard let self, let current = Self.owner(at: CGPoint(x: ev.x, y: ev.y)),
+            current == owner, self.shouldRecord(current) else { return }
+          self.lock.withLock {
+            guard let i = self.events.lastIndex(where: { $0.kind == .down && $0.time == ev.time }) else { return }
+            self.events[i].target = SecretPatterns.scrub(target)
+          }
+        }
       }
     }
   }
@@ -143,7 +164,8 @@ final class InputRecorder: @unchecked Sendable {
       run.removeAll()
     }
     for e in events {
-      if e.kind == .move || e.kind == .drag, run.isEmpty || run[0].kind == e.kind {
+      if e.kind == .move || e.kind == .drag,
+        run.isEmpty || (run[0].kind == e.kind && run[0].ownerPID == e.ownerPID && run[0].windowID == e.windowID) {
         run.append(e)
       } else {
         flush()
@@ -218,7 +240,7 @@ final class InputRecorder: @unchecked Sendable {
       case .drag, .up: f.append(String(e.button))
       case .down:
         f += [String(e.button), String(max(1, e.clicks))]
-        if let t = e.target { f.append(str(t)) }
+        if let t = e.target { f.append(str(SecretPatterns.scrub(t))) }
       case .scroll: f += [i(Double(e.dx)), i(Double(e.dy)), e.precise ? "1" : "0"]
       case .move: break
       }

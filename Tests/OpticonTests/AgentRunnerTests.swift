@@ -414,13 +414,13 @@ final class CodexModelFallbackTests: XCTestCase {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-monitor-task-\(UUID())").resolvingSymlinksInPath()
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    // A fake `codex`: the first run sets up the monitor in its scratch folder (the newest one in Agents/);
+    // A fake `codex`: the first run sets up the monitor in its own working directory;
     // resumed, it asks for a notification the first time and stops watching the second.
     let fake = dir.appendingPathComponent("codex")
     try #"""
       #!/bin/sh
       input=$(cat)
-      scratch=$(ls -dt "$PWD"/*-*-*/ | head -1)
+      scratch="$PWD"
       case " $* " in
         *" resume thread-42 "*)
           echo "$input" > "$scratch/woken.txt"
@@ -500,7 +500,7 @@ final class CodexModelFallbackTests: XCTestCase {
     try #"""
       #!/bin/sh
       cat > /dev/null
-      scratch=$(ls -dt "$PWD"/*-*-*/ | head -1)
+      scratch="$PWD"
       echo '<h1>This week</h1>' > "$scratch/report.html"
       echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Mostly Xcode.\"},{\"type\":\"report\",\"title\":\"This week\",\"url\":\"report.html\"}]}"}}'
       echo '{"type":"turn.completed"}'

@@ -213,14 +213,15 @@ enum RecordingsLibrary {
   }
 
   /// Deletes every video in the day folders (and folders left empty), except the one being written.
-  static func removeAllVideos(in folder: URL, except active: [URL] = []) {
+  static func removeAllVideos(in folder: URL, except active: [URL] = []) throws {
     let keep = Set(active.map(\.standardizedFileURL))
     let fm = FileManager.default
-    for day in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    guard fm.fileExists(atPath: folder.path) else { return }
+    for day in try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
     where SegmentFormat.dayFormatter.date(from: day.lastPathComponent) != nil {
-      for f in (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)) ?? []
-      where !keep.contains(f.standardizedFileURL) {
-        try? fm.removeItem(at: f)
+      for f in try fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)
+      where f.pathExtension == "mp4" && !keep.contains(f.standardizedFileURL) {
+        try fm.removeItem(at: f)
       }
       if (try? fm.contentsOfDirectory(atPath: day.path))?.isEmpty == true { try? fm.removeItem(at: day) }
     }

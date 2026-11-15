@@ -54,6 +54,8 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
     }
   }
 
+  func close() { window?.close() }
+
   var isOpen: Bool { window?.isVisible == true }
 
   func windowWillClose(_ notification: Notification) {

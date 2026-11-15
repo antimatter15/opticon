@@ -25,13 +25,6 @@ enum ExcludedSites {
 /// paused for. Reads each window's page URL through Accessibility.
 final class WebsiteGuard: @unchecked Sendable {
   private let worker = BoundedWorker(label: "opticon.website-guard", qos: .userInitiated)
-  /// Per window: (title when read, URL, when) — the URL is re-read when the title changes. `misses`:
-  /// reads in a row that found no URL.
-  private var cache: [CGWindowID: (title: String, url: String?, at: Date, misses: Int)] = [:]
-  /// A window with no URL is only taken to have none (for as long as one with a URL is) once this many
-  /// reads in a row found none: the first ones can come back empty because the browser was busy, or
-  /// (Chromium) was still building the tree it was just asked for, with an excluded site on screen.
-  private static let missesBeforeKept = 3
   private var accessibilityEnabledPIDs = Set<pid_t>()
 
   /// Window IDs to leave out. nil means "couldn't check in time": the caller should skip the frame.
@@ -56,7 +49,7 @@ final class WebsiteGuard: @unchecked Sendable {
   /// nil: a browser with a window on screen didn't say what its windows are (busy), so what they show
   /// isn't known.
   private func check(pids: [(pid_t, String)], visible: [CGWindowID: String], sites: [String]) -> Set<CGWindowID>? {
-    var blocked = Set<CGWindowID>()
+    var urls: [CGWindowID: String] = [:]
     for (pid, bundleID) in pids {
       let app = AXUIElementCreateApplication(pid)
       AXUIElementSetMessagingTimeout(app, 0.1)
@@ -68,22 +61,23 @@ final class WebsiteGuard: @unchecked Sendable {
         let windows = value as? [AXUIElement]
       else { return nil }
       for w in windows {
-        guard let id = Self.windowID(of: w), let title = visible[id] else { continue }
-        let url: String?
-        if let c = cache[id], c.title == title, Date().timeIntervalSince(c.at) < 10,
-          c.url != nil || c.misses >= Self.missesBeforeKept
-        {
-          url = c.url
-        } else {
-          url = ContextReader.webAreaURL(in: w)
-          let before = cache[id].flatMap { $0.title == title ? $0.misses : nil } ?? 0
-          cache[id] = (title, url, Date(), url == nil ? before + 1 : 0)
-        }
-        if ExcludedSites.matches(url, sites: sites) { blocked.insert(id) }
+        guard let id = Self.windowID(of: w), visible[id] != nil else { continue }
+        // A navigation can leave the window title unchanged; URL decisions must be fresh.
+        let url = ContextReader.webAreaURL(in: w)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        urls[id] = url
       }
     }
-    if cache.count > 200 { cache = cache.filter { visible[$0.key] != nil } }
-    return blocked
+    return Self.blockedWindows(visible: Set(visible.keys), urls: urls, sites: sites)
+  }
+
+  /// With exclusions configured, every visible browser window needs a known, non-excluded URL.
+  /// A missing entry also covers windows Accessibility omitted or whose window ID couldn't be read.
+  static func blockedWindows(visible: Set<CGWindowID>, urls: [CGWindowID: String], sites: [String]) -> Set<CGWindowID> {
+    guard !sites.isEmpty else { return [] }
+    return Set(visible.filter { id in
+      guard let url = urls[id]?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else { return true }
+      return ExcludedSites.matches(url, sites: sites)
+    })
   }
 
   /// On-screen, normal-level windows of the given apps: ID → title.

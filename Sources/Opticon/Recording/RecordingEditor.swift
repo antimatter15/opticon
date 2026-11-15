@@ -48,11 +48,35 @@ enum RecordingEditor {
       if let r = rewrite.replacement {
         _ = try fm.replaceItemAt(url, withItemAt: folder.appendingPathComponent(r))
       } else {
-        try? fm.removeItem(at: url)
+        try removeIfPresent(url)
       }
       SegmentRewrites.bump()
       if let db { updateIndex(rewrite, db: db) }
       try? fm.removeItem(at: journal)
+    }
+  }
+
+  /// Missing files are already deleted; permission and I/O failures must remain retryable.
+  static func removeIfPresent(_ url: URL) throws {
+    do { try FileManager.default.removeItem(at: url) }
+    catch CocoaError.fileNoSuchFile { return }
+  }
+
+  /// Called with capture stopped. Includes orphaned videos and audio-only libraries.
+  static func deleteAll(folder: URL, db: TextDatabase?) throws {
+    try SegmentRewrites.withLock {
+      for path in db?.segmentPaths() ?? [] {
+        try apply(Rewrite(segment: path, replacement: nil, change: .removeSegment), folder: folder, db: db)
+      }
+      try RecordingsLibrary.removeAllVideos(in: folder)
+      for directory in [AudioArchive.folder(in: folder), folder.appendingPathComponent(".ocr-pending"),
+                        AgentPrompt.agentsFolder(storage: folder)] {
+        try removeIfPresent(directory)
+      }
+      db?.deleteCaptions(from: -.greatestFiniteMagnitude, to: .greatestFiniteMagnitude)
+      db?.deleteAppSwitches(from: -.greatestFiniteMagnitude, to: .greatestFiniteMagnitude)
+      for task in db?.agentTasks() ?? [] { db?.deleteAgentTask(id: task.id) }
+      db?.purgeDeleted(vacuum: true)
     }
   }
 
@@ -79,7 +103,10 @@ enum RecordingEditor {
           if let replacement, fm.fileExists(atPath: replacement.path) {
             try? fm.removeItem(at: replacement)
           } else {
-            if r.replacement == nil { try? fm.removeItem(at: folder.appendingPathComponent(r.segment)) }
+            if r.replacement == nil {
+              do { try removeIfPresent(folder.appendingPathComponent(r.segment)) }
+              catch { continue } // Keep both the journal and the index for the next attempt.
+            }
             updateIndex(r, db: db)
             NSLog("Opticon: finished an interrupted edit of \(r.segment)")
           }
@@ -130,7 +157,7 @@ enum RecordingEditor {
     let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
     db?.deleteCaptions(from: lo, to: hi)
     db?.deleteAppSwitches(from: lo, to: hi)
-    AudioArchive.delete(from: lo, to: hi, in: folder)
+    try AudioArchive.delete(from: lo, to: hi, in: folder)
     let fm = FileManager.default
     // The videos that lose frames (known first, so progress can be told as each is done).
     let affected = RecordingsLibrary.loadSegments(in: folder, db: db).filter { seg in
@@ -211,7 +238,7 @@ enum RecordingEditor {
       for s in stretches {
         db?.deleteCaptions(from: s.lowerBound, to: s.upperBound)
         db?.deleteAppSwitches(from: s.lowerBound, to: s.upperBound)
-        AudioArchive.delete(from: s.lowerBound, to: s.upperBound, in: folder)
+        try AudioArchive.delete(from: s.lowerBound, to: s.upperBound, in: folder)
       }
       let fm = FileManager.default
       let affected = segments.filter { $0.frameTimes.contains(where: removed) }

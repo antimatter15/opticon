@@ -36,7 +36,7 @@ final class RecordingController: ObservableObject {
       case .pausedFinderPermission: return "Paused — can't check Finder for excluded folders"
       case .pausedFinderUnresponsive: return "Paused — Finder isn't responding"
       case .pausedSystem: return "Paused — Mac asleep or locked"
-      case .pausedPlayback: return "Paused — Playback is open"
+      case .pausedPlayback: return "Screenshots paused — Playback is open"
       case .pausedDiskFull: return "Paused — disk almost full"
       case .needsScreenPermission: return "Screen Recording permission needed"
       case .notSetUp: return "Setup not finished"
@@ -64,8 +64,25 @@ final class RecordingController: ObservableObject {
   private var screenPermission = CGPreflightScreenCaptureAccess()
   private var bag = Set<AnyCancellable>()
   private var resumeTimer: Timer?
+  private let audioWebsites = WebsiteGuard()
+  private let audioPhotos = PhotosGuard()
 
   init() {
+    recorder.input.shouldRecord = { [weak self] window in
+      guard let self, self.audioAllowed(), !self.playbackActive,
+        window.pid != ProcessInfo.processInfo.processIdentifier,
+        !self.recorder.excludedWindows().contains(window.id) else { return false }
+      guard let app = NSRunningApplication(processIdentifier: window.pid) else { return false }
+      let id = app.bundleIdentifier
+      guard !Settings.isExcluded(id, name: app.localizedName, in: self.settings.excludedApps,
+                                 passwordManagers: self.settings.excludePasswordManagers) else { return false }
+      // URL and Photos album checks are asynchronous. A click can disappear before they return;
+      // don't retain mouse telemetry for these surfaces when their privacy rules are enabled.
+      if !self.settings.excludedSites.isEmpty, id.map(ContextReader.browsers.contains) == true { return false }
+      if self.settings.pauseForIncognito, id == PhotosSensitiveDetector.bundleID { return false }
+      if self.settings.pauseForIncognito, id == "com.apple.finder", TrashGuard.windows().contains(window.id) { return false }
+      return true
+    }
     recorder.gate = { [weak self] in
       guard let self else { return false }
       // Fresh incognito check right before every frame, so nothing slips in between polls.
@@ -214,16 +231,38 @@ final class RecordingController: ObservableObject {
   /// user, screen not locked or asleep, no private window, excluded folder or unchecked windows), except that
   /// Playback being open doesn't stop them; Playback only pauses screenshots.
   func audioAllowed() -> Bool {
-    guard settings.onboardingComplete, !isUserPaused, !systemPaused, !diskFull else { return false }
+    guard settings.onboardingComplete, !isUserPaused, !systemPaused, !diskFull, !maintenanceActive else { return false }
     if settings.pauseForIncognito {
       incognito.refresh()
       guard incognito.status == .clear, !incognito.hasUncheckedWindows else { return false }
     }
-    // (As last looked at: the folder check runs every second and before every frame anyway.)
-    return exclusion == nil && folders.status == .clear
+    folders.refresh()
+    return folders.status == .clear
+  }
+
+  /// Audio continues during Playback and between screenshots, so it must check exclusions itself.
+  func checkAudioPrivacy() async -> Bool {
+    guard audioAllowed() else { return false }
+    let sites = settings.excludedSites, apps = settings.excludedApps
+    let privateOn = settings.pauseForIncognito, passwords = settings.excludePasswordManagers
+    let photos = privateOn ? await audioPhotos.shouldHidePhotos() : false
+    guard let blocked = await audioWebsites.blockedWindows(sites: sites), audioAllowed(),
+      sites == settings.excludedSites, apps == settings.excludedApps,
+      privateOn == settings.pauseForIncognito, passwords == settings.excludePasswordManagers else { return false }
+    let trash = privateOn ? TrashGuard.windows() : []
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    return ScreenWindows.uncovered(ScreenWindows.list()) { w in
+      guard w.pid != ownPID else { return false }
+      let app = NSRunningApplication(processIdentifier: w.pid)
+      return blocked.contains(w.id) || trash.contains(w.id)
+        || Settings.isExcluded(app?.bundleIdentifier, name: app?.localizedName, in: apps, passwordManagers: passwords)
+        || (photos && app?.bundleIdentifier == PhotosSensitiveDetector.bundleID)
+    }.isEmpty
   }
 
   /// Recording stops while Playback is on screen; otherwise it would only capture what's behind it.
+  var maintenanceActive = false { didSet { update() } }
+
   var playbackActive = false {
     didSet { if oldValue != playbackActive { update() } }
   }
@@ -269,7 +308,7 @@ final class RecordingController: ObservableObject {
       newState = .notSetUp
     } else if !screenPermission {
       newState = .needsScreenPermission
-    } else if isUserPaused {
+    } else if isUserPaused || maintenanceActive {
       newState = .pausedByUser
     } else if playbackActive {
       newState = .pausedPlayback

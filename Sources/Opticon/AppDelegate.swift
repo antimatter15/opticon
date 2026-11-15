@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   private var perms: PermissionState!
   /// System audio → captions (when the setting is on).
   private var audioCaptions: AudioCaptions!
+  private let captionWrites = DispatchQueue(label: "opticon.caption-writes", qos: .utility)
 
   private var onboardingWindow: NSWindow?
   private var settingsWindow: NSWindow?
@@ -48,9 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     playback = PlaybackController(recorder: controller.recorder)
     audioCaptions = AudioCaptions()
     audioCaptions.isAllowed = { [weak self] in self?.controller.audioAllowed() ?? false }
-    audioCaptions.store = { [indexBox] lines in
-      DispatchQueue.global(qos: .utility).async {
-        indexBox.indexer?.db.addCaptions(lines)
+    audioCaptions.checkPrivacy = { [weak self] in await self?.controller.checkAudioPrivacy() ?? false }
+    audioCaptions.store = { [indexBox, captionWrites] lines in
+      let db = indexBox.indexer?.db
+      captionWrites.async {
+        db?.addCaptions(lines)
         DispatchQueue.main.async { NotificationCenter.default.post(name: .opticonCaptionsAdded, object: nil) }
       }
     }
@@ -152,9 +155,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     settings.$storageFolder.sink { folder in AgentSkill.refreshInstalled(storage: folder) }.store(in: &bag)
     ClaudeDesktopConnector.refreshIfInstalled()  // follow Opticon if it moved
     settings.$storageFolder.dropFirst().sink { [weak self] _ in
-      // Start a fresh segment and a fresh index in the new folder.
-      self?.controller.recorder.finishSegmentSync()
-      DispatchQueue.main.async { self?.setUpIndexer() }
+      guard let self else { return }
+      self.controller.maintenanceActive = true
+      self.audioCaptions.stop(keep: false)
+      self.controller.recorder.finishSegmentSync()
+      self.controller.recorder.sink.forgetNewestFrame()
+      self.playback.close()
+      self.bookmarksWindow?.close()
+      self.bookmarksWindow = nil
+      self.bookmarks = nil
+      TranscriptWindowController.shared.close()
+      AgentRunner.shared.attach(nil)
+      DispatchQueue.main.async {
+        self.setUpIndexer()
+        self.controller.maintenanceActive = false
+        self.audioCaptions.start()
+      }
     }.store(in: &bag)
     settings.$ocrEnabled.combineLatest(settings.$batteryReading).sink { [weak self] on, battery in
       self?.indexBox.setPolicy(enabled: on, onBattery: battery)
@@ -361,6 +377,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     let folder = settings.storageFolder
     guard let idx = TextIndexer(folder: folder) else {
       indexBox.indexer = nil
+      indexStatus.indexer = nil
+      AgentRunner.shared.attach(nil)
       return
     }
     let sink = controller.recorder.sink
@@ -379,13 +397,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
   /// Deletes recordings in `range` from disk and the index. Returns an error message on failure.
   func deleteRecordings(_ range: ClosedRange<Date>, progress: @escaping @MainActor (Double) -> Void = { _ in }) async -> String? {
-    // The segment being written may overlap; close it so it can be edited.
-    await controller.recorder.finishSegment()
-    // The newest frame kept in memory (for opening Playback quickly) may be among those deleted.
-    controller.recorder.sink.forgetNewestFrame()
     let folder = settings.storageFolder
     let indexer = indexBox.indexer
     let db = indexer?.db
+    // Capture the library before yielding; a folder change must not redirect this deletion.
+    await controller.recorder.finishSegment()
+    controller.recorder.sink.forgetNewestFrame()
     // On a plain thread: re-encoding can take a while and would tie up Swift's shared pool.
     let error = await onBackgroundThread { () -> String? in
       defer {
@@ -458,21 +475,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   }
 
   private func confirmDeleteAll(folder: URL, size: String) {
-    // The oldest frame, from the read-only connection (quick, and never waits on indexing).
-    guard let first = indexBox.indexer?.db.firstFrameTime().map(Date.init(timeIntervalSince1970:)) else {
-      let a = NSAlert()
-      a.messageText = "There are no recordings to delete."
-      a.runModal()
-      return
-    }
-    let since = DateFormatter.localizedString(from: first, dateStyle: .long, timeStyle: .none)
+    guard settings.storageFolder == folder, !controller.maintenanceActive else { return }
+    let since = indexBox.indexer?.db.firstFrameTime().map {
+      " since " + DateFormatter.localizedString(from: Date(timeIntervalSince1970: $0), dateStyle: .long, timeStyle: .none)
+    } ?? ""
     NSApp.activate(ignoringOtherApps: true)
 
     // 1. Warning with the scope.
     let warn = NSAlert()
     warn.alertStyle = .critical
     warn.messageText = "Delete all recordings?"
-    warn.informativeText = "This permanently deletes every recording since \(since) (\(size)), along with all searchable text, app history and agent answers. It can't be undone."
+    warn.informativeText = "This permanently deletes every recording\(since) (\(size)), along with all searchable text, app history and agent answers. It can't be undone."
     warn.addButton(withTitle: "Cancel")
     warn.addButton(withTitle: "Continue…")
     guard warn.runModal() == .alertSecondButtonReturn else { return }
@@ -500,18 +513,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       return
     }
 
-    // 3. Do it: everything up to now, plus OCR screenshots waiting to be read.
+    // Stop writers before erasing, including libraries that contain only audio or orphan files.
+    guard settings.storageFolder == folder, !controller.maintenanceActive else { return }
+    controller.maintenanceActive = true
+    audioCaptions.stop(keep: false)
+    playback.close()
+    TranscriptWindowController.shared.close()
+    let indexer = indexBox.indexer, writes = captionWrites
+    let db = indexer?.db
+    indexer?.stop()
+    AgentRunner.shared.attach(nil)
     Task {
-      let err = await deleteRecordings(Date.distantPast...Date())
-      if let spill = indexBox.indexer?.spillFolder { try? FileManager.default.removeItem(at: spill) }
-      // Videos the index never knew about (e.g. recorded while it couldn't be opened).
-      let active = controller.recorder.sink.activeSegmentURLs
-      let db = indexBox.indexer?.db
-      await onBackgroundThread {
-        RecordingsLibrary.removeAllVideos(in: folder, except: active)
-        try? FileManager.default.removeItem(at: AudioArchive.folder(in: folder))
-        try? FileManager.default.removeItem(at: AgentPrompt.agentsFolder(storage: folder))  // agents' scratch files
-        db?.purgeDeleted(vacuum: true)
+      await controller.recorder.finishSegment()
+      controller.recorder.sink.forgetNewestFrame()
+      let err = await onBackgroundThread { () -> String? in
+        writes.sync {}
+        indexer?.waitUntilStopped()
+        do { try RecordingEditor.deleteAll(folder: folder, db: db); return nil }
+        catch { return error.localizedDescription }
+      }
+      if settings.storageFolder == folder {
+        setUpIndexer()
+        controller.maintenanceActive = false
+        audioCaptions.start()
       }
       NotificationCenter.default.post(name: .opticonRecordingsDeleted, object: nil)
       let done = NSAlert()

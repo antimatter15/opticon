@@ -11,26 +11,53 @@ final class ReportPDF: NSObject, WKNavigationDelegate {
   private static var working: [URL: ReportPDF] = [:]
 
   /// Renders `page` to `pdf` (replacing it); `completion` gets whether it was written.
-  static func render(page: URL, to pdf: URL, completion: @escaping (Bool) -> Void) {
+  static func render(page: URL, to pdf: URL, internet: Bool = false, completion: @escaping (Bool) -> Void) {
     guard FileManager.default.fileExists(atPath: page.path), working[pdf] == nil else { completion(false); return }
-    working[pdf] = ReportPDF(page: page, pdf: pdf, completion: completion)
+    let renderer = ReportPDF(page: page, pdf: pdf, internet: internet, completion: completion)
+    working[pdf] = renderer
+    renderer.load(internet: internet)
   }
+
+  static func cancelAll() { for renderer in Array(working.values) { renderer.finish(false) } }
 
   private let page: URL, pdf: URL
   private let completion: (Bool) -> Void
   private let web: WKWebView
   private var done = false
 
-  private init(page: URL, pdf: URL, completion: @escaping (Bool) -> Void) {
+  private init(page: URL, pdf: URL, internet: Bool, completion: @escaping (Bool) -> Void) {
     self.page = page
     self.pdf = pdf
     self.completion = completion
-    web = WKWebView(frame: CGRect(x: 0, y: 0, width: Self.width, height: 1200))
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.defaultWebpagePreferences.allowsContentJavaScript = internet
+    web = WKWebView(frame: CGRect(x: 0, y: 0, width: Self.width, height: 1200), configuration: config)
     super.init()
     web.navigationDelegate = self
-    web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
     // (A page that never finishes loading doesn't keep this around for ever.)
     DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.finish(false) }
+  }
+
+  private func load(internet: Bool) {
+    if internet { web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent()); return }
+    // Printing happens in Opticon, outside the command sandbox. Block remote subresources too,
+    // so a report's images/fonts cannot become an alternate route to the internet.
+    WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "opticon-offline-report",
+      encodedContentRuleList: #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#) { [weak self] rules, _ in
+      MainActor.assumeIsolated {
+        guard let self, !self.done else { return }
+        guard let rules else { self.finish(false); return }
+        self.web.configuration.userContentController.add(rules)
+        self.web.loadFileURL(self.page, allowingReadAccessTo: self.page.deletingLastPathComponent())
+      }
+    }
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    // Reports don't navigate away while being printed, including redirects and custom app URLs.
+    decisionHandler(navigationAction.request.url?.standardizedFileURL == page.standardizedFileURL ? .allow : .cancel)
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -44,7 +71,7 @@ final class ReportPDF: NSObject, WKNavigationDelegate {
         self.web.frame = config.rect ?? self.web.frame
         self.web.createPDF(configuration: config) { [weak self] result in
           MainActor.assumeIsolated {
-            guard let self else { return }
+            guard let self, !self.done else { return }
             if case .success(let data) = result, (try? data.write(to: self.pdf, options: .atomic)) != nil {
               self.finish(true)
             } else {
@@ -62,6 +89,7 @@ final class ReportPDF: NSObject, WKNavigationDelegate {
   private func finish(_ ok: Bool) {
     guard !done else { return }
     done = true
+    web.stopLoading()
     Self.working[pdf] = nil
     completion(ok)
   }
@@ -146,6 +174,7 @@ final class PDFRequests {
   }
 
   func stop() {
+    ReportPDF.cancelAll()
     if let s = stream {
       FSEventStreamStop(s)
       FSEventStreamInvalidate(s)
@@ -163,6 +192,7 @@ final class PDFRequests {
 
   private func handle(_ request: URL) {
     guard let agents, !handling.contains(request.path), let text = try? String(contentsOf: request, encoding: .utf8) else { return }
+    guard let task = Self.taskFolder(of: request, agents: agents) else { return }
     let lines = text.split(separator: "\n").map(String.init)
     // Still being written (made, its two lines not in it yet): it's looked at again when they are.
     guard lines.count >= 2, text.hasSuffix("\n") else { return }
@@ -172,21 +202,28 @@ final class PDFRequests {
       try? (failure ?? "ok").appending("\n").write(toFile: name, atomically: true, encoding: .utf8)
       handling.remove(request.path)
     }
-    // Only a page in a task's folder, to a PDF in the same folder: nothing else is anyone's to ask for.
-    func inside(_ path: String) -> Bool {
-      // (By real path: of the folder, since the PDF isn't there yet.)
-      func real(_ p: String) -> String? { realpath(p, nil).map { resolved in defer { free(resolved) }; return String(cString: resolved) } }
-      let file = URL(fileURLWithPath: path)
-      guard let root = real(agents.path), let parent = real(file.deletingLastPathComponent().path) else { return false }
-      let p = parent + "/" + file.lastPathComponent
-      return p.hasPrefix(root + "/") && !p.dropFirst(root.count + 1).hasPrefix("bin/") && parent != root
-    }
-    guard lines.count >= 2, inside(lines[0]), inside(lines[1]) else { return answer("opticon-pdf: the page and the PDF must be in your own folder") }
     let page = URL(fileURLWithPath: lines[0]), pdf = URL(fileURLWithPath: lines[1])
+    guard Self.taskFolder(of: page, agents: agents) == task, Self.taskFolder(of: pdf, agents: agents) == task else {
+      return answer("opticon-pdf: the page and the PDF must be in your own folder")
+    }
     guard ["html", "htm"].contains(page.pathExtension.lowercased()), pdf.pathExtension.lowercased() == "pdf" else {
       return answer("opticon-pdf: expected an .html page and a .pdf to write")
     }
     handling.insert(request.path)
-    ReportPDF.render(page: page, to: pdf) { ok in answer(ok ? nil : "opticon-pdf: the page couldn't be printed") }
+    ReportPDF.render(page: page, to: pdf, internet: Settings.shared.agentSandbox != .full) { ok in
+      answer(ok ? nil : "opticon-pdf: the page couldn't be printed")
+    }
+  }
+
+  nonisolated static func taskFolder(of file: URL, agents: URL) -> URL? {
+    let root = agents.resolvingSymlinksInPath().standardizedFileURL
+    // Resolve the existing parent when the output doesn't exist yet (e.g. /var → /private/var).
+    let resolved = FileManager.default.fileExists(atPath: file.path) ? file.resolvingSymlinksInPath()
+      : file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent)
+    let path = resolved.standardizedFileURL.path
+    guard path.hasPrefix(root.path + "/") else { return nil }
+    let parts = path.dropFirst(root.path.count + 1).split(separator: "/")
+    guard parts.count >= 2, let name = parts.first, AgentTaskID.isOne(String(name)) else { return nil }
+    return root.appendingPathComponent(String(name), isDirectory: true)
   }
 }

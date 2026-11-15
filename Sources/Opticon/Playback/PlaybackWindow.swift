@@ -346,6 +346,9 @@ final class PlaybackModel: ObservableObject {
     transcriptTab = .transcript
     // (The card fades in, as it does when opened from a caption; the frame behind it just changes.)
     withAnimation(.easeOut(duration: 0.25)) { transcriptTime = time }
+    if captionRange.map({ time >= $0.lo && time < $0.hi }) != true {
+      loadTranscriptDay(around: time)
+    }
   }
   /// Lines picked in the transcript card (`Caption.id`s), for ⌘C.
   @Published var transcriptSelection: Set<String> = [] {
@@ -442,10 +445,19 @@ final class PlaybackModel: ObservableObject {
 
   func loadStandaloneTranscript(around time: TimeInterval) {
     isStandalone = true
+    loadTranscriptDay(around: time)
+  }
+
+  private var transcriptLoadGeneration = 0
+
+  private func loadTranscriptDay(around time: TimeInterval) {
+    transcriptLoadGeneration += 1
+    let generation = transcriptLoadGeneration
     guard let db = database else { return }
     let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: time))
     let lo = day.timeIntervalSince1970, hi = (Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)).timeIntervalSince1970
     captionRange = (lo, hi)
+    dayCaptions = []
     Task {
       let (captions, slots, named) = await Task.detached(priority: .userInitiated) {
         let captions = db.captions(from: lo, to: hi)
@@ -453,6 +465,8 @@ final class PlaybackModel: ObservableObject {
                                   + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
         return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named)
       }.value
+      guard transcriptLoadGeneration == generation, isStandalone || transcriptTime == time,
+        captionRange?.lo == lo, database === db else { return }
       namedVoices = named
       dayCaptions = captions
       speakerSlots = slots
@@ -738,6 +752,14 @@ final class PlaybackModel: ObservableObject {
   /// Decodes the frame at `index` (or, if more requests come in meanwhile, only the latest of them). The
   /// request is recorded before the decode loop runs, so one made just after another (opening Playback at
   /// a bookmark: the newest frame, then the bookmark's) is never lost to the earlier one.
+  private func invalidateDecode() {
+    decodeGeneration += 1
+    pendingPosition = nil
+    decoding = false
+    decodeStarted = nil
+    copyWhenShown = nil
+  }
+
   private func requestDecode(_ index: Int) {
     pendingPosition = index
     // One decode loop at a time; one stuck on a frame for over 4 s is replaced (its result is ignored).
@@ -826,7 +848,7 @@ final class PlaybackModel: ObservableObject {
       let show: @MainActor ([TextDatabase.SearchHit], [ClosedRange<TimeInterval>], Bool) -> Void = { [weak self] h, t, final in
         guard let self, !flag.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
         let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
-        self.hits = h.filter { self.segmentByPath[$0.segmentPath] != nil }
+        self.hits = h.filter { $0.fromCaption || self.segmentByPath[$0.segmentPath] != nil }
         self.matchRanges = t
         self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
         if final { self.searching = false }
@@ -852,6 +874,11 @@ final class PlaybackModel: ObservableObject {
     selectedHit = i
     if let p = hits[i].prologue {
       setPrologue(p)
+      return
+    }
+    if hits[i].fromCaption {
+      openTranscript(at: hits[i].start)
+      if hits[i].segmentPath.isEmpty { invalidateDecode(); image = nil; imagePosition = nil }
       return
     }
     seek(toTime: hits[i].bookmarkTime ?? hits[i].time)
@@ -1480,7 +1507,7 @@ final class PlaybackModel: ObservableObject {
 
   /// Puts the delete card away without deleting.
   func cancelDelete() {
-    guard excludeProgress == nil else { return }  // videos are being rewritten: it can't be stopped halfway
+    guard excludeProgress == nil, deleteProgress == nil else { return }  // videos are being rewritten: it can't be stopped halfway
     deleting = false
     deletingOldest = false
     deletingFrontmost = false
@@ -1713,10 +1740,12 @@ final class PlaybackModel: ObservableObject {
                 (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named))
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
-      self.namedVoices = captions.2
-      self.dayCaptions = captions.0
-      self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
-      self.speakerSlots = captions.1
+      if self.transcriptTime.map({ $0 >= start.timeIntervalSince1970 && $0 < end.timeIntervalSince1970 }) ?? true {
+        self.namedVoices = captions.2
+        self.dayCaptions = captions.0
+        self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
+        self.speakerSlots = captions.1
+      }
       self.dayBookmarks = marks
       self.dayIdle = idle
       self.dayRuns = runs
@@ -1823,7 +1852,7 @@ final class PlaybackModel: ObservableObject {
 
   /// Stops recording an app or website and removes every frame of it.
   func excludeAndDelete(_ target: ExclusionTarget) async {
-    guard let performExclude, excludeProgress == nil else { return }
+    guard let performExclude, excludeProgress == nil, deleteProgress == nil else { return }
     excludeProgress = 0
     let error = await performExclude(target) { [weak self] p in self?.excludeProgress = p }
     excludeProgress = nil
@@ -1831,7 +1860,7 @@ final class PlaybackModel: ObservableObject {
   }
 
   func delete(_ range: ClosedRange<Date>) async {
-    guard let performDelete else { return }
+    guard let performDelete, deleteProgress == nil, excludeProgress == nil else { return }
     deleteMessage = "Deleting…"
     deleteProgress = 0
     let error = await performDelete(range) { [weak self] p in
@@ -1844,14 +1873,8 @@ final class PlaybackModel: ObservableObject {
   /// After recordings were removed: says what went wrong, or puts the card away and reloads what's left.
   private func finishDelete(error: String?) async {
     let keepTime = currentTime?.timeIntervalSince1970
-    if let error {
-      deleteMessage = error
-      // (Some videos may already have been rewritten.)
-      decoder.reset()
-      return
-    }
-    deleteMessage = nil
-    deleting = false
+    deleteMessage = error
+    if error == nil { deleting = false }
     // (A range picked on the timeline that the delete took, or took part of, is gone with it.)
     if let clip = clipRange, let gone = pendingDeleteRange,
       gone.lowerBound.timeIntervalSince1970 <= clip.upperBound, gone.upperBound.timeIntervalSince1970 >= clip.lowerBound
@@ -1863,6 +1886,8 @@ final class PlaybackModel: ObservableObject {
     pendingDeleteStretches = []
     image = nil
     imagePosition = nil
+    invalidateDecode()
+    selection = nil
     decoder.reset()  // edited videos were replaced on disk
     loadedRunsDay = nil
     let q = query
@@ -2230,9 +2255,11 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       }
       switch e.keyCode {
       case 36: model.submitSearch(); return true  // return
-      // Arrow keys belong to the search field (cursor, results); time moves only by scrolling
-      // or the timeline. Swallow them here so they never step frames.
-      case 123, 124, 125, 126: return true
+      case 123, 124:
+        guard model.transcriptTime == nil, e.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        model.step(e.keyCode == 123 ? -1 : 1)
+        return true
+      case 125, 126: return false
       default:
         if e.charactersIgnoringModifiers == "/" { model.focusSearch(); return true }
         return false

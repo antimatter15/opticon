@@ -352,8 +352,8 @@ final class TextIndexer: @unchecked Sendable {
   /// True while heavy rewriting must wait (e.g. Playback is open and reading the files).
   var holdRewrites: () -> Bool = { false }
   /// Live/new frames are read in the `fast` and `accurate` modes; the backlog only at full quality.
-  private func readsNewFrames() -> Bool { mode() == .fast || mode() == .accurate }
-  private func backlogAllowed() -> Bool { mode() == .accurate }
+  private func readsNewFrames() -> Bool { !lock.withLock { stopped } && (mode() == .fast || mode() == .accurate) }
+  private func backlogAllowed() -> Bool { !lock.withLock { stopped } && mode() == .accurate }
 
   private let liveQueue = DispatchQueue(label: "opticon.ocr.live", qos: .utility, autoreleaseFrequency: .workItem)
   private let liveMerge = TextMergeCache()
@@ -370,6 +370,7 @@ final class TextIndexer: @unchecked Sendable {
     return e
   }
   private let lock = NSLock()
+  private var stopped = false
   private var liveBacklog = 0
   private var backfillRunning = false
   private var timer: DispatchSourceTimer?
@@ -384,13 +385,14 @@ final class TextIndexer: @unchecked Sendable {
   }
 
   func start() {
+    lock.withLock { stopped = false }
     let t = DispatchSource.makeTimerSource(queue: backfillQueue)
     t.schedule(deadline: .now() + 5, repeating: 60, leeway: .seconds(10))
     t.setEventHandler { [weak self] in self?.runBackfill() }
     t.resume()
     timer = t
     backfillQueue.async { [weak self] in
-      guard let self else { return }
+      guard let self, !self.lock.withLock({ self.stopped }) else { return }
       RecordingEditor.recoverInterruptedRewrites(folder: self.folder, db: self.db)
       self.forgetMissingSegments()
       self.repairRecentSegments()
@@ -400,8 +402,16 @@ final class TextIndexer: @unchecked Sendable {
   }
 
   func stop() {
+    lock.withLock { stopped = true }
     timer?.cancel()
     timer = nil
+  }
+
+  /// After stopping, wait off the main thread before removing the library's files.
+  func waitUntilStopped() {
+    backfillQueue.sync {}
+    liveQueue.sync {}
+    spillQueue.sync {}
   }
 
   func relativePath(_ url: URL) -> String { RecordingEditor.relativePath(url, in: folder) }
@@ -416,7 +426,7 @@ final class TextIndexer: @unchecked Sendable {
                                        index: index, time: time.timeIntervalSince1970, context: context, input: input,
                                        display: display)
     else { return }
-    if let ocr = precomputedOCR, mode() != .off {
+    if let ocr = precomputedOCR, mode() != .off, !lock.withLock({ stopped }) {
       // Already read before saving (redaction); just store it.
       let fast = mode() != .accurate
       liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveMerge), fast: fast) }
@@ -485,7 +495,7 @@ final class TextIndexer: @unchecked Sendable {
   // MARK: Spilled frames
 
   /// `<storage>/.ocr-pending/<frameID>-<capture ms>.heic`: screenshots waiting for OCR, deleted once
-  /// read. The capture time is part of the name because frame IDs can be reused after a delete.
+  /// read. Capture times also identify spill files written by older versions that reused frame IDs.
   var spillFolder: URL { folder.appendingPathComponent(".ocr-pending", isDirectory: true) }
   private let spillQueue = DispatchQueue(label: "opticon.ocr.spill", qos: .utility, autoreleaseFrequency: .workItem)
   private let spillEngine = TileOCREngine()
@@ -504,6 +514,7 @@ final class TextIndexer: @unchecked Sendable {
   private func spill(_ image: CGImage, frameID: Int64, time: TimeInterval, axText: [AXTextItem] = []) {
     let name = Self.spillName(frameID: frameID, time: time)
     spillQueue.async { [self] in
+      guard !lock.withLock({ stopped }), db.isPending(frameID: frameID, time: time) else { return }
       try? FileManager.default.createDirectory(at: spillFolder, withIntermediateDirectories: true)
       if !axText.isEmpty, let data = try? JSONEncoder().encode(axText) {
         try? data.write(to: spillFolder.appendingPathComponent("\(name).axtext.json"))
@@ -605,7 +616,7 @@ final class TextIndexer: @unchecked Sendable {
 
   /// Decodes pending frames from finished segments and OCRs them, newest first.
   private func runBackfill() {
-    guard !backfillRunning else { return }
+    guard !backfillRunning, !lock.withLock({ stopped }) else { return }
     backfillRunning = true
     defer { backfillRunning = false }
     db.maintainIfDue()

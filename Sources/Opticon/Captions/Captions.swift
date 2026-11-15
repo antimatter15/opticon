@@ -499,7 +499,10 @@ final class CaptionTranscriber: @unchecked Sendable {
   /// Ends the current chunk and throws away what it heard (e.g. a private window just opened),
   /// including what was shown of it so far.
   func discard() {
+    invalidation.withLock { $0 += 1 }
     queue.async { [self] in
+      // Also invalidate a flush already queued before discard but not executed yet.
+      invalidation.withLock { $0 += 1 }
       reset()
       onLive?([])
     }
@@ -545,7 +548,10 @@ final class CaptionTranscriber: @unchecked Sendable {
     }
   }
 
+  private let invalidation = OSAllocatedUnfairLock(initialState: 0)
+
   private func finish() {
+    let epoch = invalidation.withLock { $0 }
     defer { reset() }
     guard let start = chunkStart, heardSpeech > 0.3 else { return }
     let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale, only = onlyEngine, embed = embedSpeakers
@@ -587,6 +593,7 @@ final class CaptionTranscriber: @unchecked Sendable {
         c.engine = engine
         return c
       }
+      guard invalidation.withLock({ $0 == epoch }) else { return }
       if !lines.isEmpty {
         statsLock.withLock { self._stats.recognized += 1 }
         onCaptions?(lines)
@@ -761,6 +768,8 @@ final class AudioCaptions {
   private let settings = Settings.shared
   /// Whether captions may run right now (recording rules, minus Playback being open). Set by the app.
   var isAllowed: () -> Bool = { false }
+  /// Fresh app, website and Photos check, independent of the screenshot timer.
+  var checkPrivacy: () async -> Bool = { false }
   private var timer: Timer?
   private let activityReader = AudioActivityReader()
   private var activityTask: Task<Void, Never>?
@@ -825,31 +834,39 @@ final class AudioCaptions {
   /// then. A private window is only noticed at a check (every 2 s): what was said after it opened can
   /// be transcribed before that, and is dropped instead. (The raw audio is held back the same way.)
   private var held: [Caption] = []
+  private var acceptingCaptions = false
+  private var acceptAfter = Date.distantPast.timeIntervalSince1970
 
   private func hold(_ lines: [Caption]) {
-    // Not checking anymore (stopped, quitting): what was kept when stopping is stored as it comes.
-    if timer == nil { store?(lines) } else { held += lines }
+    guard acceptingCaptions else { return }
+    let current = lines.filter { $0.start >= acceptAfter }
+    if timer == nil { store?(current) } else { held += current }
   }
 
   func start() {
     guard timer == nil else { return }
+    acceptAfter = Date().timeIntervalSince1970
+    acceptingCaptions = true
     let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
     RunLoop.main.add(t, forMode: .common)
     timer = t
     tick()
   }
 
-  func stop() {
+  func stop(keep: Bool = true) {
+    acceptingCaptions = keep
+    if !keep { acceptAfter = Date().timeIntervalSince1970 }
     activityGeneration += 1
     activityTask?.cancel()
     activityTask = nil
     timer?.invalidate()
     timer = nil
     // (Allowed as of the last check.)
-    if !held.isEmpty { store?(held) }
+    if keep, !held.isEmpty { store?(held) }
     held.removeAll()
-    stopCapture(keep: true)
-    stopMic(keep: true)
+    stopCapture(keep: keep)
+    stopMic(keep: keep)
+    if !keep { transcriber.discard(); micTranscriber.discard() }
   }
 
   /// Stops and waits until kept audio files are finished (quitting).
@@ -862,10 +879,14 @@ final class AudioCaptions {
   private func tick() {
     // Privacy pauses stop capture immediately, even while a previous query is slow.
     guard (settings.captureAudio || settings.captureMeetingAudio), isAllowed() else {
-      tick(activity: AudioActivity.Snapshot())
+      tick(activity: AudioActivity.Snapshot(), privacyAllowed: false)
       return
     }
-    guard activityTask == nil else { return }
+    guard activityTask == nil else {
+      // A slow check must not outlive the raw audio holdback or release unverified captions.
+      tick(activity: AudioActivity.Snapshot(), privacyAllowed: false)
+      return
+    }
     activityGeneration += 1
     let generation = activityGeneration
     let system = settings.captureAudio || settings.captureMeetingAudio
@@ -873,6 +894,7 @@ final class AudioCaptions {
     activityTask = Task { [weak self] in
       guard let self else { return }
       let activity = await activityReader.read(system: system, meeting: meeting)
+      let privacyAllowed = await checkPrivacy()
       guard !Task.isCancelled, generation == activityGeneration, timer != nil else { return }
       activityTask = nil
       guard let activity else {
@@ -882,17 +904,19 @@ final class AudioCaptions {
         stopMic(keep: false)
         return
       }
-      tick(activity: activity)  // checks current privacy/settings again after the await
+      tick(activity: activity, privacyAllowed: privacyAllowed)
     }
   }
 
-  private func tick(activity: AudioActivity.Snapshot) {
+  private func tick(activity: AudioActivity.Snapshot, privacyAllowed: Bool) {
     let keep = settings.keepRawAudio ? AudioArchive.folder(in: settings.storageFolder) : nil
     archiveFolder.withLock { $0 = keep }
     // Nothing to do with both kinds of captions off (and nothing running from when they were on).
     guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil || !held.isEmpty else { return }
     // (Asked once for both kinds: it looks at every browser and Finder window.)
-    let permitted = isAllowed()
+    let permitted = privacyAllowed && isAllowed()
+    acceptingCaptions = permitted
+    if !permitted { acceptAfter = Date().timeIntervalSince1970 }
     if !held.isEmpty {
       if permitted { store?(held) }
       held.removeAll()

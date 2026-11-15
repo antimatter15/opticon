@@ -184,11 +184,29 @@ final class AgentRunner: ObservableObject {
   private(set) var database: TextDatabase?
   private var restoreTask: Task<Void, Never>?
   private var removedWhileRestoring = Set<String>()
+  private var libraryCancellation = SearchCancellation()
 
   /// Uses `db` for saving and loads the tasks saved there (once).
   func attach(_ db: TextDatabase?) {
-    guard database == nil, let db else { return }
+    guard database !== db else { return }
+    libraryCancellation.cancel()
+    libraryCancellation = SearchCancellation()
+    restoreTask?.cancel()
+    restoreTask = nil
+    monitorTimer?.invalidate()
+    monitorTimer = nil
+    PDFRequests.shared.stop()
+    checking.removeAll()
+    for task in tasks {
+      task.onChange = nil
+      task.onFinish = nil
+      task.terminate(quitting: true)
+      database?.saveAgentTask(task.record)
+    }
+    tasks.removeAll()
+    activeTasks.removeAll()
     database = db
+    guard let db else { return }
     removedWhileRestoring.removeAll()
     restoreTask = Task { [weak self] in
       let records = await Task.detached(priority: .utility) { db.agentTasks() }.value
@@ -330,8 +348,12 @@ final class AgentRunner: ObservableObject {
       task.equip(executable: exe, storage: storage, path: path)
       let folder = task.folder, script = folder.appendingPathComponent(m.script)
       checking.insert(task.id)
+      let cancellation = libraryCancellation
       DispatchQueue.global(qos: .utility).async {
-        let result = MonitorScript.run(script: script, folder: folder, storage: storage, path: path, sandbox: sandbox)
+        guard !cancellation.isCancelled else { return }
+        let result = MonitorScript.run(script: script, folder: folder, storage: storage, path: path, sandbox: sandbox,
+                                       cancelled: { cancellation.isCancelled })
+        guard !cancellation.isCancelled else { return }
         // Every check and what came of it is kept, for the monitor's record.
         let notes = result.notifications, reports = result.reports
         MonitorLog.append(MonitorLog.Entry(time: now.timeIntervalSince1970, status: result.timedOut ? -2 : result.status,
@@ -431,7 +453,7 @@ final class AgentRunner: ObservableObject {
   /// Recordings in `lo...hi` were deleted: removes tasks asked then, or whose answers point at moments
   /// then (they summarize and show that content), whether loaded or only saved in `db`.
   func purge(from lo: TimeInterval, to hi: TimeInterval, db: TextDatabase?) {
-    for t in tasks where t.touches(from: lo, to: hi) { remove(t) }
+    if database === db { for t in tasks where t.touches(from: lo, to: hi) { remove(t) } }
     guard let db else { return }
     for r in db.agentTasks() where AgentTask(restoring: r)?.touches(from: lo, to: hi) ?? false {
       if restoreTask != nil { removedWhileRestoring.insert(r.id) }
@@ -442,7 +464,7 @@ final class AgentRunner: ObservableObject {
   /// The same, for several stretches at once.
   func purge(stretches: [ClosedRange<TimeInterval>], db: TextDatabase?) {
     func touched(_ t: AgentTask) -> Bool { stretches.contains { t.touches(from: $0.lowerBound, to: $0.upperBound) } }
-    for t in tasks where touched(t) { remove(t) }
+    if database === db { for t in tasks where touched(t) { remove(t) } }
     guard let db else { return }
     for r in db.agentTasks() where AgentTask(restoring: r).map(touched) ?? false {
       if restoreTask != nil { removedWhileRestoring.insert(r.id) }
@@ -457,7 +479,7 @@ final class AgentRunner: ObservableObject {
     task.terminate()
     // (A monitor's script and state live on in its folder until now. One restored after a relaunch is
     // told where that is first.)
-    let storage = Settings.shared.storageFolder
+    let storage = database?.url.deletingLastPathComponent() ?? Settings.shared.storageFolder
     tasks.removeAll { $0 === task }
     // (Not while reports it posted are still listed: their pages are in its folder. It goes with the last of them.)
     if !reportFolders(storage: storage).contains(task.id.string) { task.removeFolder(storage: storage) }
@@ -953,7 +975,6 @@ final class AgentTask: ObservableObject, Identifiable {
   /// Starts the agent's process (again, with another model, if the first wasn't available).
   private func launch(model: String?) {
     guard let dir = workDir else { return }
-    let agentsDir = dir.deletingLastPathComponent()
     generation += 1
     let gen = generation
     self.model = model
@@ -964,7 +985,7 @@ final class AgentTask: ObservableObject, Identifiable {
     let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, history: historyContext, purpose: purpose, sandbox: sandbox)
     let p = Process()
     p.executableURL = executable
-    p.currentDirectoryURL = agentsDir
+    p.currentDirectoryURL = dir
     var env = ProcessInfo.processInfo.environment
     // (With `opticon-pdf`, the command that has Opticon print a report's page to PDF.)
     PDFRequests.install(storage: storage)
@@ -981,9 +1002,9 @@ final class AgentTask: ObservableObject, Identifiable {
         "-p", "--output-format", "stream-json", "--verbose",
         // The user's hooks are for their terminal sessions (some talk to the terminal app, which makes
         // macOS ask whether Opticon may control it); none of them apply here.
-        "--settings", #"{"disableAllHooks": true}"#,
+        "--settings", Self.claudeSettings(sandbox),
+        "--setting-sources", "", "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
         "--append-system-prompt", instructions,
-        "--add-dir", storage.path,  // the recordings and database, for the file tools
       ] + Self.claudePermissions(sandbox)
       stdin = wakeMessage ?? request
     case .codex:
@@ -993,7 +1014,7 @@ final class AgentTask: ObservableObject, Identifiable {
           + Self.codexSandbox(sandbox, resuming: true) + (model.map { ["-m", $0] } ?? []) + ["-"]
         stdin = wakeMessage
       } else {
-        p.arguments = ["exec", "--json", "--skip-git-repo-check", "-C", agentsDir.path, "-c", "notify=[]"]
+        p.arguments = ["exec", "--json", "--skip-git-repo-check", "-C", dir.path, "-c", "notify=[]"]
           + Self.codexSandbox(sandbox, resuming: false) + (model.map { ["-m", $0] } ?? []) + ["-"]
         stdin = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
       }
@@ -1055,21 +1076,29 @@ final class AgentTask: ObservableObject, Identifiable {
     }
   }
 
-  /// Claude Code's permissions at each sandbox level (Settings › Agents). It has no system sandbox here:
-  /// the first two levels are a list of the tools it may use without asking (anything else is refused, as
-  /// nobody is there to ask), the third lets it use everything.
-  nonisolated static func claudePermissions(_ sandbox: Settings.AgentSandbox) -> [String] {
-    // Read-only work: the database, frames, and files in its own folder (a monitor's check script,
-    // a report's page: written, made runnable and tried out).
-    let tools = "Bash(sqlite3:*),Bash(ffmpeg:*),Bash(ffprobe:*),Bash(python3:*),Bash(ls:*),Bash(date:*),Bash(awk:*),Bash(bash:*),Bash(chmod:*),Bash(cat:*),Bash(opticon-pdf:*),Read,Glob,Grep,Write,Edit"
-    switch sandbox {
-    case .full: return ["--allowedTools", tools]
-    case .internet: return ["--allowedTools", tools + ",WebFetch,WebSearch,Bash(curl:*)"]
-    case .none: return ["--dangerously-skip-permissions"]
+  /// Shell commands (including Python and subprocesses) must use Claude's OS sandbox.
+  /// File mutation tools are omitted: they run outside that sandbox. Reads stay available.
+  nonisolated static func claudeSettings(_ sandbox: Settings.AgentSandbox) -> String {
+    var settings: [String: Any] = ["disableAllHooks": true]
+    if sandbox != .none {
+      settings["sandbox"] = [
+        "enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": true,
+        "allowUnsandboxedCommands": false, "excludedCommands": [],
+        "network": ["allowedDomains": sandbox == .internet ? ["*"] : [],
+                    "deniedDomains": sandbox == .full ? ["*"] : [],
+                    "allowAllUnixSockets": false, "allowLocalBinding": false],
+      ] as [String: Any]
     }
+    return String(decoding: try! JSONSerialization.data(withJSONObject: settings, options: .sortedKeys), as: UTF8.self)
   }
 
-  /// Codex's sandbox at each level: its workspace (the Agents folder) writable and no network; the same
+  nonisolated static func claudePermissions(_ sandbox: Settings.AgentSandbox) -> [String] {
+    if sandbox == .none { return ["--dangerously-skip-permissions"] }
+    let tools = "Bash,Read,Glob,Grep" + (sandbox == .internet ? ",WebFetch,WebSearch" : "")
+    return ["--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk"]
+  }
+
+  /// Codex's sandbox at each level: its workspace (the individual task folder) writable and no network; the same
   /// with the network; or no sandbox at all. (`exec resume` takes the mode as configuration only.)
   nonisolated static func codexSandbox(_ sandbox: Settings.AgentSandbox, resuming: Bool) -> [String] {
     switch sandbox {
@@ -1349,7 +1378,7 @@ enum AgentPrompt {
 
       \(context)
 
-      Your working directory is `\(workDir.deletingLastPathComponent().path)`, inside the Opticon storage folder
+      Your working directory is `\(workDir.path)`, inside the Opticon storage folder
       (`\(storage.path)`, the recordings and database). Treat the rest of the storage folder as read-only: never create,
       change or delete anything outside your working directory. Put extracted frames and other temporary files in
       this task's scratch folder `\(workDir.path)` (deleted afterwards, unless you set up a daemon in it).
@@ -1360,7 +1389,8 @@ enum AgentPrompt {
       When the answer is better read as a page than in the small panel (the user asks for a report, a write-up, a
       dashboard or a page; or it's long, with tables or many images), write it as a self-contained HTML file in your
       scratch folder (say `report.html`: inline CSS, light and dark friendly; images as files next to it in the folder,
-      referenced by relative path, or as data: URIs; links to moments as opticon:// links) and add a block
+      referenced by relative path, or as data: URIs; links to moments as opticon:// links). In the full sandbox,
+      PDFs are printed offline without page JavaScript: use static HTML, CSS and SVG for charts. Add a block
       {"type": "report", "title": "A short title", "url": "report.html"} to your answer, after a text block that
       sums it up in a sentence or two.
 
@@ -2012,7 +2042,7 @@ enum MonitorScript {
   }
 
   static func run(script: URL, folder: URL, storage: URL, path: String, timeout: TimeInterval = 60,
-                  sandbox: Settings.AgentSandbox = .full) -> Result {
+                  sandbox: Settings.AgentSandbox = .full, cancelled: () -> Bool = { false }) -> Result {
     let p = Process()
     let interpreter = script.pathExtension == "py" ? ["/usr/bin/env", "python3"] : ["/bin/bash"]
     if sandbox == .none {
@@ -2051,7 +2081,7 @@ enum MonitorScript {
       return Result(output: "", errors: "Couldn't run the script: \(error.localizedDescription)", status: -1)
     }
     let deadline = Date().addingTimeInterval(timeout)
-    while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    while p.isRunning, Date() < deadline, !cancelled() { Thread.sleep(forTimeInterval: 0.05) }
     let timedOut = p.isRunning
     if timedOut {
       p.terminate()

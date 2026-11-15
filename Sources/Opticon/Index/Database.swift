@@ -205,6 +205,8 @@ final class TextDatabase: @unchecked Sendable {
       CREATE INDEX IF NOT EXISTS frames_context ON frames(context_id, time);
       CREATE INDEX IF NOT EXISTS frames_time ON frames(time);
       CREATE INDEX IF NOT EXISTS frames_seg_time ON frames(segment_id, time);
+      CREATE TABLE IF NOT EXISTS frame_id_sequence(slot INTEGER PRIMARY KEY CHECK(slot=1), value INTEGER NOT NULL);
+      INSERT OR IGNORE INTO frame_id_sequence(slot, value) VALUES (1, 0);
       -- Waiting for OCR / read with fast OCR, by time: the backlog takes the newest first.
       CREATE INDEX IF NOT EXISTS frames_pending_time ON frames(time) WHERE ocr_state = 0;
       CREATE INDEX IF NOT EXISTS frames_fast_time ON frames(time) WHERE ocr_state = 3;
@@ -357,10 +359,13 @@ final class TextDatabase: @unchecked Sendable {
       let ctxID = context.flatMap { $0.isEmpty ? nil : contextID($0) }
       let dispID = display.flatMap { displayRowID($0) }
       let w = context?.windowFrame
+      // Persist the high-water mark even when every frame is deleted. Queued OCR writes keep
+      // their original IDs and must never be able to address a subsequently captured frame.
+      guard let frameID = queryOne("UPDATE frame_id_sequence SET value=max(value,coalesce((SELECT max(id) FROM frames),0))+1 WHERE slot=1 RETURNING value", [], { int64($0, 0) }) else { return nil }
       run(supportsJSONB
-            ? "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h, display_id) VALUES (?,?,?,?,jsonb(?),?,?,?,?,?)"
-            : "INSERT OR IGNORE INTO frames(segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h, display_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-          [segID, index, time, ctxID, input,
+            ? "INSERT OR IGNORE INTO frames(id, segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h, display_id) VALUES (?,?,?,?,?,jsonb(?),?,?,?,?,?)"
+            : "INSERT OR IGNORE INTO frames(id, segment_id, frame_index, time, context_id, input, win_x, win_y, win_w, win_h, display_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+          [frameID, segID, index, time, ctxID, input,
            w.map { Double($0.minX) }, w.map { Double($0.minY) }, w.map { Double($0.width) }, w.map { Double($0.height) },
            dispID])
       return queryOne("SELECT id FROM frames WHERE segment_id=? AND frame_index=?", [segID, index]) { int64($0, 0) }
@@ -600,8 +605,6 @@ final class TextDatabase: @unchecked Sendable {
     let x: Double, y: Double
     var dirty = false
     var startDirty = false
-    /// A later frame (in time order) didn't show this line, so it can't be extended past here.
-    var closed = false
     /// From fast recognition; only extended by fast frames (so it can be replaced wholesale).
     var fast = false
   }
@@ -619,6 +622,7 @@ final class TextDatabase: @unchecked Sendable {
       guard let (segID, t) = queryOne("SELECT segment_id, time FROM frames WHERE id=?", [frameID], { (int64($0, 0), double($0, 1)) })
       else { return }
       exec("BEGIN")
+      if t < (openSpansLastTime[segID] ?? .infinity) { splitSpans(at: t, segmentID: segID) }
       addLines(segmentID: segID, time: t, boxes: boxes, fast: fast)
       flushSpans(segmentID: segID)
       run("UPDATE frames SET ocr_state=? WHERE id=?", [fast ? OCRState.doneFast.rawValue : OCRState.done.rawValue, frameID])
@@ -681,8 +685,31 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   /// Call on queue.
+  private func splitSpans(at t: Double, segmentID: Int64) {
+    // An older frame may arrive after a span was extended across it. Remove that
+    // assumption before adding what this frame actually contains (including no text).
+    let covering = query("SELECT id,start,end FROM line_spans WHERE segment_id=? AND start<? AND end>?", [segmentID, t, t]) {
+      (int64($0, 0), double($0, 1), double($0, 2))
+    }
+    guard !covering.isEmpty else { return }
+    flushSpans(segmentID: segmentID)
+    openSpans[segmentID] = nil
+    openSpansLastTime[segmentID] = nil
+    for (id, start, end) in covering {
+      let before = queryOne("SELECT max(time) FROM frames WHERE segment_id=? AND time<? AND time>=?", [segmentID, t, start]) { double($0, 0) } ?? start
+      let after = queryOne("SELECT min(time) FROM frames WHERE segment_id=? AND time>? AND time<=?", [segmentID, t, end]) { double($0, 0) } ?? end
+      run("INSERT INTO line_spans(line_id,segment_id,start,end,x,y,w,h,fast) SELECT line_id,segment_id,?,end,x,y,w,h,fast FROM line_spans WHERE id=?", [after, id])
+      run("UPDATE line_spans SET end=? WHERE id=?", [before, id])
+    }
+  }
+
+  /// Call on queue.
   private func addLines(segmentID segID: Int64, time t: Double, boxes: [TextBox], fast: Bool = false) {
     var claimed = Set<Int64>()
+    // A span can extend to the nearest indexed neighbor, but never across an indexed
+    // frame outside that span. Resolve these barriers once, not for every OCR line.
+    let before = queryOne("SELECT max(time) FROM frames WHERE segment_id=? AND time<? AND ocr_state IN (1,3)", [segID, t]) { optionalDouble($0, 0) } ?? nil
+    let after = queryOne("SELECT min(time) FROM frames WHERE segment_id=? AND time>? AND ocr_state IN (1,3)", [segID, t]) { optionalDouble($0, 0) } ?? nil
     for b in boxes {
       let text = b.text.trimmingCharacters(in: .whitespaces)
       guard !text.isEmpty, let lineID = lineID(text) else { continue }
@@ -699,11 +726,23 @@ final class TextDatabase: @unchecked Sendable {
         }
       }
       var spans = openSpans[segID]![lineID]!
-      if let i = spans.firstIndex(where: { s in
-        !claimed.contains(s.id) && !(s.closed && t > s.end) && s.fast == fast
+      let matching = spans.indices.filter { index in
+        let s = spans[index]
+        return !claimed.contains(s.id) && s.fast == fast
           && abs(s.x - cx) < 0.003 && abs(s.y - cy) < 0.005  // ~5 px at 1080p: a moved line starts a new span
           && t >= s.start - Self.spanGap && t <= s.end + Self.spanGap
-      }) {
+          && (t >= s.start || after.map { $0 >= s.start } != false)
+          && (t <= s.end || before.map { $0 <= s.end } != false)
+      }
+      if let i = matching.first {
+        // A newly read middle frame can join two previously separate sightings.
+        for j in matching.dropFirst() {
+          spans[i].startDirty = spans[i].startDirty || spans[j].start < spans[i].start
+          spans[i].start = min(spans[i].start, spans[j].start)
+          spans[i].end = max(spans[i].end, spans[j].end)
+          spans[i].dirty = true
+          run("DELETE FROM line_spans WHERE id=?", [spans[j].id])
+        }
         if t < spans[i].start || t > spans[i].end {
           spans[i].startDirty = spans[i].startDirty || t < spans[i].start
           spans[i].start = min(spans[i].start, t)
@@ -711,6 +750,7 @@ final class TextDatabase: @unchecked Sendable {
           spans[i].dirty = true
         }
         claimed.insert(spans[i].id)
+        for j in matching.dropFirst().reversed() { spans.remove(at: j) }
       } else {
         run("INSERT INTO line_spans(line_id, segment_id, start, end, x, y, w, h, fast) VALUES (?,?,?,?,?,?,?,?,?)",
             [lineID, segID, t, t, cx, cy, Double(b.rect.width), Double(b.rect.height), fast ? 1 : 0])
@@ -719,19 +759,6 @@ final class TextDatabase: @unchecked Sendable {
         claimed.insert(id)
       }
       openSpans[segID]![lineID] = spans
-    }
-    // Lines that were on screen just before this frame but aren't in it have ended. Only valid
-    // when frames arrive in time order, which is the normal case; out-of-order frames skip this.
-    if let bySeg = openSpans[segID], t >= (openSpansLastTime[segID] ?? t) {
-      var updated = bySeg
-      for (lineID, spans) in bySeg {
-        updated[lineID] = spans.map { span in
-          var s = span
-          if !claimed.contains(s.id), s.end < t { s.closed = true }
-          return s
-        }
-      }
-      openSpans[segID] = updated
     }
     openSpansLastTime[segID] = max(openSpansLastTime[segID] ?? t, t)
   }
@@ -1257,16 +1284,15 @@ final class TextDatabase: @unchecked Sendable {
         captionIntervals.append(MatchInterval(start: g.start, end: g.end, segmentID: 0, lineIDs: []))
         // The frame on screen when it was said: the first one captured from its start on (else the
         // nearest before it), within a minute.
-        guard let near = queryOne("""
+        let near = queryOne("""
           SELECT segment_id, time FROM frames WHERE time BETWEEN ? AND ? ORDER BY time < ?, abs(time - ?) LIMIT 1
-          """, [g.start - 60, g.end + 60, g.start, g.start], { (int64($0, 0), double($0, 1)) }),
-          let frame = frameAt(segmentID: near.0, time: near.1)
-        else { continue }
-        var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: near.1,
-                            app: frame.app, window: frame.window, url: frame.url,
+          """, [g.start - 60, g.end + 60, g.start, g.start], { (int64($0, 0), double($0, 1)) })
+        let frame = near.flatMap { frameAt(segmentID: $0.0, time: $0.1) }
+        var hit = SearchHit(segmentPath: frame?.path ?? "", frameIndex: frame?.index ?? 0, start: g.start, time: near?.1 ?? g.start,
+                            app: frame?.app, window: frame?.window, url: frame?.url,
                             snippet: Self.mark(Self.window(g.text, around: terms), terms: terms), matchedContext: false)
         hit.fromCaption = true
-        hit.bundleID = frame.bundleID
+        hit.bundleID = frame?.bundleID
         hits.append(hit)
       }
 

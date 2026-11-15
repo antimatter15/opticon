@@ -3,6 +3,27 @@ import XCTest
 @testable import Opticon
 
 final class LivePreviewTests: XCTestCase {
+  func testPrivacyDiscardDropsRecognitionAlreadyInFlight() {
+    let started = expectation(description: "recognition started")
+    let release = DispatchSemaphore(value: 0)
+    let emitted = OSAllocatedCounter()
+    let transcriber = CaptionTranscriber(recognition: { _, _, _ in
+      started.fulfill()
+      _ = release.wait(timeout: .now() + 5)
+      return ([("private speech", 0, 1)], .sfSpeechRecognizer)
+    })
+    transcriber.embedSpeakers = false
+    transcriber.onCaptions = { _ in emitted.add() }
+    transcriber.append(speech(), at: Date())
+    transcriber.flush()
+    wait(for: [started], timeout: 2)
+    transcriber.discard()
+    transcriber.waitUntilCollected()
+    release.signal()
+    transcriber.waitUntilDone()
+    XCTAssertEqual(emitted.value, 0)
+  }
+
   private func speech() -> AVAudioPCMBuffer {
     let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
     let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24000)!

@@ -107,6 +107,8 @@ final class ScreenRecorder {
   func stop() {
     guard isRunning else { return }
     isRunning = false
+    captureGeneration += 1
+    captureInFlight = false
     input.stop()
     timer?.invalidate()
     timer = nil
@@ -223,6 +225,7 @@ final class ScreenRecorder {
       // Excluded websites, the Trash and excluded folders: the same, per window.
       let sites = settings.excludedSites
       guard let siteWindows = await websiteGuard.blockedWindows(sites: sites) else { return }  // couldn't check: skip frame
+      guard isRunning, generation == captureGeneration else { return }
       let trashWindows = privateOn ? TrashGuard.windows() : []
       let blockedWindows = siteWindows.union(trashWindows).union(excludedWindows())
 
