@@ -30,18 +30,8 @@ struct AppContext: Codable, Hashable, Sendable {
 /// Reads the current AppContext. Uses Accessibility (window titles, web-area URLs) when
 /// granted, and Screen Recording window titles / Chrome Apple Events as fallbacks.
 final class ContextReader: @unchecked Sendable {
-  static let browsers: Set<String> = [
-    "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
-    "com.apple.Safari", "com.apple.SafariTechnologyPreview",
-    "company.thebrowser.Browser",  // Arc
-    "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
-    "org.mozilla.firefox", "app.zen-browser.zen", "com.openai.atlas", "ai.perplexity.comet",
-  ]
-  static let chromiumBundleIDs: Set<String> = [
-    "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
-    "company.thebrowser.Browser", "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi",
-    "com.operasoftware.Opera", "com.openai.atlas", "ai.perplexity.comet",
-  ]
+  static let browsers: Set<String> = Browsers.all
+  static let chromiumBundleIDs: Set<String> = Browsers.chromium
 
   private let lock = NSLock()
   private var axEnabledPIDs = Set<pid_t>()

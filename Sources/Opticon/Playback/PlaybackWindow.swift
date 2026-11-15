@@ -1695,7 +1695,13 @@ final class PlaybackModel: ObservableObject {
         // days (a week each way when zoomed out): load a margin on each side. Colors go by
         // just this day.
         let pad: TimeInterval = wide ? 8 * 86_400 : 8 * 3600
-        let samples = db.appSamples(from: lo - pad, to: hi + pad)
+        // The axis squeezes unrecorded time, so the neighboring recordings can be further off than the
+        // margin (asleep overnight): reach back to the last one before the day and on to the next one
+        // after it, and a margin beyond each. Without them the time before the day's first recording
+        // would be laid out as plain clock time: an empty stretch, with no midnight in it.
+        let from = min(lo, db.lastFrameTime(before: lo) ?? lo) - pad
+        let to = max(hi, db.firstFrameTime(after: hi) ?? hi) + pad
+        let samples = db.appSamples(from: from, to: to)
         let r = PlaybackModel.buildRuns(samples)
         let l = PlaybackModel.busiestKeys(PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi }))
         let captions = db.captions(from: lo, to: hi)
@@ -1703,7 +1709,7 @@ final class PlaybackModel: ObservableObject {
         // Before the day and after it: naming someone later also suggests their name on earlier days.
         let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
                                   + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
-        return (r, l, db.bookmarks(from: lo - pad, to: hi + pad), db.idlePeriods(from: lo - pad, to: hi + pad),
+        return (r, l, db.bookmarks(from: from, to: to), db.idlePeriods(from: from, to: to),
                 (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named))
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }

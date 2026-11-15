@@ -60,7 +60,20 @@ final class Settings: ObservableObject {
   /// Paused until the Mac next sleeps (lid closed, Sleep, displays asleep); chosen from the menu while
   /// on power. Recording carries on as usual after it wakes.
   @Published var pauseUntilSleep: Bool {
-    didSet { defaults.set(pauseUntilSleep, forKey: "pauseUntilSleep") }
+    didSet {
+      defaults.set(pauseUntilSleep, forKey: "pauseUntilSleep")
+      // When it was chosen: on the next launch it holds only if the Mac hasn't restarted or slept since.
+      if pauseUntilSleep, !oldValue { defaults.set(Date(), forKey: "pauseUntilSleepSince") }
+      if !pauseUntilSleep { defaults.removeObject(forKey: "pauseUntilSleepSince") }
+    }
+  }
+
+  /// Whether a pause until sleep chosen at `since` still holds: the Mac has neither started up nor
+  /// woken from sleep after it (either would have ended it, with Opticon quit or not).
+  nonisolated static func pauseUntilSleepHolds(since: Date?, bootTime: Date? = SystemClock.bootTime,
+                                               wakeTime: Date? = SystemClock.wakeTime) -> Bool {
+    guard let since, let bootTime else { return false }
+    return since > bootTime && (wakeTime.map { $0 < since } ?? true)
   }
 
   /// Apps whose windows are never captured (bundle IDs). Their helpers are covered too.
@@ -255,7 +268,13 @@ final class Settings: ObservableObject {
     retentionDays = defaults.object(forKey: "retentionDays") as? Int ?? 30
     userPaused = defaults.bool(forKey: "userPaused")
     pauseUntilCharging = defaults.bool(forKey: "pauseUntilCharging")
-    pauseUntilSleep = defaults.bool(forKey: "pauseUntilSleep")
+    let untilSleep = defaults.bool(forKey: "pauseUntilSleep")
+      && Self.pauseUntilSleepHolds(since: defaults.object(forKey: "pauseUntilSleepSince") as? Date)
+    if !untilSleep {
+      defaults.removeObject(forKey: "pauseUntilSleep")
+      defaults.removeObject(forKey: "pauseUntilSleepSince")
+    }
+    pauseUntilSleep = untilSleep
     let until = defaults.object(forKey: "pauseUntil") as? Date
     pauseUntil = (until.map { $0 > Date() } ?? false) ? until : nil
     excludedApps = defaults.stringArray(forKey: "excludedApps") ?? []
@@ -314,5 +333,18 @@ enum CaptureQuality: String, CaseIterable, Identifiable {
     case .high: return 1440
     case .native: return nil
     }
+  }
+}
+
+/// When the Mac last started up and last woke from sleep (from the kernel; nil if it can't say).
+enum SystemClock {
+  static var bootTime: Date? { time("kern.boottime") }
+  static var wakeTime: Date? { time("kern.waketime") }
+
+  private static func time(_ name: String) -> Date? {
+    var tv = timeval()
+    var size = MemoryLayout<timeval>.size
+    guard sysctlbyname(name, &tv, &size, nil, 0) == 0, tv.tv_sec > 0 else { return nil }
+    return Date(timeIntervalSince1970: TimeInterval(tv.tv_sec) + TimeInterval(tv.tv_usec) / 1_000_000)
   }
 }

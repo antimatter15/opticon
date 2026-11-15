@@ -41,6 +41,69 @@ final class PrivateWindowTests: XCTestCase {
   }
 }
 
+final class LocalizedPrivateWindowTests: XCTestCase {
+  typealias D = PrivateWindowDetector
+  typealias M = PrivateTitleMarkers
+
+  func testSafariMarkersInEveryLanguage() throws {
+    let markers = M.safari()
+    try XCTSkipIf(markers.isEmpty, "Safari.framework's strings aren't here")
+    XCTAssertTrue(D.isPrivateTitle("Example Domain, navigation privée", kind: .safari, markers: markers))
+    XCTAssertTrue(D.isPrivateTitle("Navigation privée", kind: .safari, markers: markers))
+    XCTAssertTrue(D.isPrivateTitle("Example Domain, „Privates Surfen“", kind: .safari, markers: markers))
+    XCTAssertFalse(D.isPrivateTitle("La navigation privée expliquée", kind: .safari, markers: markers))
+  }
+
+  func testChromeMarkersFromItsResourcePacks() throws {
+    let app = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+    try XCTSkipUnless(FileManager.default.fileExists(atPath: app.path), "Chrome isn't installed")
+    let markers = M.chromium(app)
+    XCTAssertTrue(D.isPrivateTitle("Example Domain - Google Chrome (Navigation privée)", kind: .chromium, markers: markers))
+    XCTAssertTrue(D.isPrivateTitle("Example Domain - Google Chrome (anonym)", kind: .chromium, markers: markers))
+    XCTAssertFalse(D.isPrivateTitle("Example Domain - Google Chrome - Alex", kind: .chromium, markers: markers))
+    XCTAssertFalse(D.isPrivateTitle("Navigation privée — guide (Wikipédia)", kind: .chromium, markers: markers))
+  }
+
+  func testFirefoxMarkersFromFluent() {
+    let fr = """
+      browser-main-private-window-title = { PLATFORM() ->
+          [macos] Navigation privée de { -brand-full-name }
+         *[other] Navigation privée de { -brand-full-name }
+      }
+      browser-main-private-suffix-for-content = Navigation privée
+      """
+    let markers = M.firefoxMarkers(ftl: fr)
+    XCTAssertTrue(D.isPrivateTitle("Example Domain — Navigation privée", kind: .firefox, markers: markers))
+    XCTAssertTrue(D.isPrivateTitle("Navigation privée de Mozilla Firefox", kind: .firefox, markers: markers))
+    XCTAssertFalse(D.isPrivateTitle("Mozilla Firefox", kind: .firefox, markers: markers))
+  }
+
+  func testFirefoxMarkersFromTheInstalledApp() throws {
+    let app = URL(fileURLWithPath: "/Applications/Firefox.app")
+    try XCTSkipUnless(FileManager.default.fileExists(atPath: app.path), "Firefox isn't installed")
+    let markers = M.firefox(app)
+    XCTAssertFalse(markers.isEmpty)
+    XCTAssertTrue(D.isPrivateTitle("Example Domain — Private Browsing", kind: .firefox, markers: markers))
+  }
+
+  func testPhotosAlbumsInEveryLanguage() {
+    let items = PhotosSensitiveDetector.sensitiveItems
+    XCTAssertTrue(items.isSuperset(of: ["Hidden", "Recently Deleted"]))
+    XCTAssertTrue(items.contains("Masquées"), "French Hidden")
+    XCTAssertTrue(items.contains("Zuletzt gelöscht"), "German Recently Deleted")
+    XCTAssertFalse(items.contains("Library"))
+  }
+
+  func testOneBrowserList() {
+    for id in ["org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly", "io.gitlab.librewolf-community",
+               "net.waterfox.waterfox", "org.chromium.Chromium", "com.openai.atlas", "ai.perplexity.comet"] {
+      XCTAssertTrue(ContextReader.browsers.contains(id), id)
+      XCTAssertNotNil(D.kind(of: id), id)
+    }
+    XCTAssertEqual(ContextReader.chromiumBundleIDs, Set(ContextReader.browsers.filter { D.kind(of: $0) == .chromium }))
+  }
+}
+
 final class ExcludedAppsTests: XCTestCase {
   func testUserListMatchesAppAndItsHelpersOnly() {
     let list = ["com.1password.1password"]

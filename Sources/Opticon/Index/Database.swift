@@ -490,6 +490,18 @@ final class TextDatabase: @unchecked Sendable {
     return queue.sync { queryOne("SELECT min(time) FROM frames", []) { optionalDouble($0, 0) } ?? nil }
   }
 
+  /// When the last frame before `time` was captured (nil if none).
+  func lastFrameTime(before time: TimeInterval) -> TimeInterval? {
+    if let reader { return reader.lastFrameTime(before: time) }
+    return queue.sync { queryOne("SELECT max(time) FROM frames WHERE time < ?", [time]) { optionalDouble($0, 0) } ?? nil }
+  }
+
+  /// When the first frame after `time` was captured (nil if none).
+  func firstFrameTime(after time: TimeInterval) -> TimeInterval? {
+    if let reader { return reader.firstFrameTime(after: time) }
+    return queue.sync { queryOne("SELECT min(time) FROM frames WHERE time > ?", [time]) { optionalDouble($0, 0) } ?? nil }
+  }
+
   /// Capture times of one segment's frames, in video order.
   func frameTimes(segmentPath: String) -> [TimeInterval] {
     queue.sync {

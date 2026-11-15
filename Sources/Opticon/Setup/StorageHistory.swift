@@ -14,12 +14,10 @@ struct StorageDay: Identifiable, Equatable {
   static let days = 30
 
   /// The last `days` days (oldest first), measured from `folder`. Run off the main thread.
-  static func measure(folder: URL) -> [StorageDay] {
-    let now: Date = Date()
-    let cal = Calendar.current
+  static func measure(folder: URL, now: Date = Date(), calendar cal: Calendar = .current) -> [StorageDay] {
     let today = cal.startOfDay(for: now)
-    let f = DateFormatter()
-    f.dateFormat = "yyyy-MM-dd"
+    // The day folders' own names (Gregorian, POSIX), whatever calendar the Mac is set to.
+    let f = SegmentFormat.dayFormatter
     var out = (0..<days).reversed().map { StorageDay(day: cal.date(byAdding: .day, value: -$0, to: today)!) }
     for i in out.indices {
       let name = f.string(from: out[i].day)

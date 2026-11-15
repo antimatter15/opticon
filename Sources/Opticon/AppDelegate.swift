@@ -7,6 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   private var controller: RecordingController!
   private var statusBar: StatusBarController!
   private var playback: PlaybackController!
+  /// An opticon:// link that arrived before launch finished (clicked while Opticon wasn't running): opened
+  /// once Playback exists.
+  private var pendingLink: OpticonLink?
   private var hotkey = ScrollHotkey()
   /// Pending: recording resumes shortly after Playback closes.
   private var resumeAfterPlayback: DispatchWorkItem?
@@ -165,6 +168,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     if !settings.onboardingComplete || !CGPreflightScreenCaptureAccess() {
       showOnboarding()
     }
+    if let link = pendingLink {
+      pendingLink = nil
+      playback.show(moment: link.time, region: link.region)
+    }
   }
 
   private var signalSources: [DispatchSourceSignal] = []
@@ -193,6 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   /// opticon://playback?t=…&crop=… links (from agents' answers, notes, anywhere): Playback at that moment.
   func application(_ application: NSApplication, open urls: [URL]) {
     guard let link = urls.lazy.compactMap(OpticonLink.parse).first else { return }
+    // (A link that launched Opticon can come before applicationDidFinishLaunching has made Playback.)
+    guard let playback else { pendingLink = link; return }
     playback.show(moment: link.time, region: link.region)
   }
 

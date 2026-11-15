@@ -48,9 +48,7 @@ final class IncognitoMonitor: ObservableObject {
     return !ScreenWindows.uncovered(ScreenWindows.list()) { ids.contains($0.id) }.isEmpty
   }
 
-  nonisolated static let chromeBundleIDs = [
-    "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
-  ]
+  nonisolated static let chromeBundleIDs = Browsers.chrome
 
   private static let answerTimeout: TimeInterval = 3
 
@@ -287,7 +285,7 @@ private func privateWindowAXCallback(_ observer: AXObserver, _ element: AXUIElem
 
 /// Decides whether a browser has a private window, from window titles.
 enum PrivateWindowDetector {
-  enum Kind { case chromium, safari, firefox }
+  typealias Kind = Browsers.Engine
 
   enum Result: Equatable {
     case clear
@@ -297,22 +295,12 @@ enum PrivateWindowDetector {
     case untitled                // a window has no title yet (it may be opening)
   }
 
-  static func kind(of bundleID: String) -> Kind? {
-    switch bundleID {
-    case "com.apple.Safari", "com.apple.SafariTechnologyPreview": return .safari
-    case "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
-         "app.zen-browser.zen", "io.gitlab.librewolf-community", "net.waterfox.waterfox":
-      return .firefox
-    case let id where IncognitoMonitor.chromeBundleIDs.contains(id): return .chromium
-    case "com.brave.Browser", "com.microsoft.edgemac", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
-         "org.chromium.Chromium", "company.thebrowser.Browser":
-      return .chromium
-    default: return nil
-    }
-  }
+  static func kind(of bundleID: String) -> Kind? { Browsers.engine(of: bundleID) }
 
-  /// Title markers of private windows (English UI).
-  static func isPrivateTitle(_ title: String, kind: Kind) -> Bool {
+  /// Title markers of private windows: the English ones, and `markers` (the browser's own, in every
+  /// language it has: see PrivateTitleMarkers).
+  static func isPrivateTitle(_ title: String, kind: Kind, markers: [PrivateTitleMarkers.Marker] = []) -> Bool {
+    if markers.contains(where: { $0.matches(title) }) { return true }
     switch kind {
     case .firefox:
       return title.hasSuffix("Private Browsing")             // "Page — Private Browsing", "Mozilla Firefox Private Browsing"
@@ -340,14 +328,15 @@ enum PrivateWindowDetector {
     }
     for b in browsers {
       guard let kind = kind(of: b.bundleID) else { continue }
+      let markers = PrivateTitleMarkers.markers(pid: b.pid, bundleID: b.bundleID, engine: kind)
       // System window list titles (Firefox puts the marker there; needs only Screen Recording).
-      for w in cgWindows[b.pid] ?? [] where isPrivateTitle(w.title, kind: kind) { found(b.name, w.id) }
+      for w in cgWindows[b.pid] ?? [] where isPrivateTitle(w.title, kind: kind, markers: markers) { found(b.name, w.id) }
       if kind == .firefox { continue }
 
       if axTrusted {
         // A failed read is not "no private window": fail closed.
         guard let windows = axWindows(pid: b.pid) else { unreadable = true; continue }
-        for w in windows where w.title.map({ isPrivateTitle($0, kind: kind) }) ?? false { found(b.name, w.id) }
+        for w in windows where w.title.map({ isPrivateTitle($0, kind: kind, markers: markers) }) ?? false { found(b.name, w.id) }
         if windows.contains(where: { ($0.title ?? "").isEmpty }) { untitled = true }
       } else if IncognitoMonitor.chromeBundleIDs.contains(b.bundleID) {
         // No Accessibility: ask Chrome over Apple Events (the older way; it can't say which windows).
@@ -543,8 +532,25 @@ enum WindowIDs {
 /// (read through Accessibility). While it does, Photos' windows are left out of the capture.
 enum PhotosSensitiveDetector {
   static let bundleID = "com.apple.Photos"
-  /// Sidebar items whose contents are private (English UI).
-  static let sensitiveItems: Set<String> = ["Hidden", "Recently Deleted"]
+  /// Sidebar items whose contents are private: "Hidden" and "Recently Deleted" in every language Photos
+  /// has (read from its frameworks' string tables), and in English whatever happens.
+  static let sensitiveItems: Set<String> = {
+    var out: Set<String> = ["Hidden", "Recently Deleted"]
+    let tables: [(String, [String])] = [
+      ("PhotosUICore.framework/Versions/A/Resources/PhotosUICore.loctable", ["PXPVSHiddenAlbumTitle", "PXPVSRecentlyDeletedAlbumTitle"]),
+      ("PhotoLibraryServices.framework/Versions/A/Resources/PhotoLibraryServices.loctable", ["ALL_HIDDEN", "ALL_TRASH_BIN"]),
+    ]
+    for (path, keys) in tables {
+      let url = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/" + path)
+      guard let data = try? Data(contentsOf: url),
+        let byLanguage = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+      else { continue }
+      for case let table as [String: Any] in byLanguage.values {
+        for key in keys { if let s = table[key] as? String, !s.isEmpty { out.insert(s) } }
+      }
+    }
+    return out
+  }()
 
   /// The selected sidebar item's title, or nil if it can't be read.
   static func selectedSidebarItem(pid: pid_t) -> String? {
