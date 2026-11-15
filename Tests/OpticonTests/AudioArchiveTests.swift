@@ -12,6 +12,57 @@ final class AudioArchiveTests: XCTestCase {
     return b
   }
 
+  func testDisabledArchiveDoesNotRetainAudio() {
+    let archive = AudioArchive(source: .system) { nil }
+    weak var kept: AVAudioPCMBuffer?
+    autoreleasepool {
+      let buffer = tone(seconds: 0.01)
+      kept = buffer
+      archive.append(buffer, at: Date())
+    }
+    archive.waitUntilWritten()
+    XCTAssertNil(kept, "disabled archiving must not enqueue or hold audio buffers")
+  }
+
+  func testTapCopyOwnsEveryChannelAfterSourceIsReused() throws {
+    guard #available(macOS 14.2, *) else { throw XCTSkip("process taps require macOS 14.2") }
+    for interleaved in [false, true] {
+      let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: interleaved))
+      let source = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+      source.frameLength = 480
+      let buffers = UnsafeMutableAudioBufferListPointer(source.mutableAudioBufferList)
+      for (i, b) in buffers.enumerated() { memset(b.mData!, Int32(i + 1), Int(b.mDataByteSize)) }
+      let copy = try XCTUnwrap(SystemAudioCapture.copy(source.audioBufferList, format: format))
+      XCTAssertEqual(copy.frameLength, 480)
+      for b in buffers { memset(b.mData!, 0, Int(b.mDataByteSize)) }
+      for (i, b) in UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList).enumerated() {
+        let bytes = b.mData!.assumingMemoryBound(to: UInt8.self)
+        XCTAssertEqual(bytes[0], UInt8(i + 1))
+        XCTAssertEqual(bytes[Int(b.mDataByteSize) - 1], UInt8(i + 1))
+      }
+    }
+  }
+
+  func testDisablingArchiveReleasesPreviouslyHeldAudio() {
+    let lock = NSLock()
+    var enabled = true
+    let archive = AudioArchive(source: .system) {
+      lock.withLock { enabled ? FileManager.default.temporaryDirectory : nil }
+    }
+    weak var kept: AVAudioPCMBuffer?
+    autoreleasepool {
+      let buffer = tone(seconds: 0.01)
+      kept = buffer
+      archive.append(buffer, at: Date())
+    }
+    archive.waitUntilWritten()
+    XCTAssertNotNil(kept)
+    lock.withLock { enabled = false }
+    archive.append(tone(seconds: 0.01), at: Date())
+    archive.waitUntilWritten()
+    XCTAssertNil(kept)
+  }
+
   /// Continuous buffers go in one file named by its first sample; a gap starts a new file; files are
   /// lossless with the right length; deleting a range removes the files overlapping it.
   func testKeepsContinuousFilesAndDeletesByRange() throws {

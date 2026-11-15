@@ -14,6 +14,8 @@ final class AudioArchive: @unchecked Sendable {
   let source: Caption.Source
   private let folder: () -> URL?
   private let queue: DispatchQueue
+  private let acceptingLock = NSLock()
+  private var accepting = false
   private var file: AVAudioFile?
   private var fileStart: TimeInterval = 0
   private var framesWritten: AVAudioFramePosition = 0
@@ -36,7 +38,20 @@ final class AudioArchive: @unchecked Sendable {
   static func folder(in storage: URL) -> URL { storage.appendingPathComponent("Audio", isDirectory: true) }
 
   func append(_ buffer: AVAudioPCMBuffer, at time: Date) {
+    // The common disabled case must not queue or retain a buffer. On the transition to disabled,
+    // clear anything held from the previous setting and close its file exactly once.
+    guard folder() != nil else {
+      let wasAccepting = acceptingLock.withLock { () -> Bool in
+        let previous = accepting
+        accepting = false
+        return previous
+      }
+      if wasAccepting { discard() }
+      return
+    }
+    acceptingLock.withLock { accepting = true }
     queue.async { [self] in
+      guard folder() != nil else { held.removeAll(); closeFile(); return }
       held.append((buffer, time.timeIntervalSince1970))
       let cutoff = Date().timeIntervalSince1970 - Self.holdBack
       while let first = held.first, first.time < cutoff {

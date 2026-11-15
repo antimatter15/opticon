@@ -101,14 +101,13 @@ final class SystemAudioCapture: @unchecked Sendable {
       guard let self else { return }
       self.lock.withLock {
         guard let format = self.format,  // (nil: stopped)
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
+          let copy = Self.copy(input, format: format)
         else { return }
         self.lastBuffer = Date()
         // Host time of the first sample → wall clock.
         let host = inputTime.pointee.mHostTime
         let ageSeconds = host > 0
           ? Double(Int64(mach_absolute_time()) - Int64(host)) * Self.hostTicksToSeconds : 0
-        guard let copy = Self.copy(buffer) else { return }
         self.onBuffer?(copy, Date().addingTimeInterval(-ageSeconds))
       }
     }
@@ -148,16 +147,20 @@ final class SystemAudioCapture: @unchecked Sendable {
   }()
 
   /// The buffer's memory belongs to Core Audio and is reused: copy it before handing it off.
-  private static func copy(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-    guard let out = AVAudioPCMBuffer(pcmFormat: b.format, frameCapacity: b.frameLength) else { return nil }
-    out.frameLength = b.frameLength
-    let src = b.audioBufferList, dst = out.mutableAudioBufferList
+  static func copy(_ src: UnsafePointer<AudioBufferList>, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+    let bytesPerFrame = format.streamDescription.pointee.mBytesPerFrame
+    guard src.pointee.mNumberBuffers > 0, bytesPerFrame > 0 else { return nil }
+    let frames = src.pointee.mBuffers.mDataByteSize / bytesPerFrame
+    guard frames > 0, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+    out.frameLength = frames
+    let dst = out.mutableAudioBufferList
     let n = Int(src.pointee.mNumberBuffers)
     let s = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: src))
     let d = UnsafeMutableAudioBufferListPointer(dst)
-    for i in 0..<min(n, d.count) {
-      guard let from = s[i].mData, let to = d[i].mData else { continue }
-      memcpy(to, from, Int(min(s[i].mDataByteSize, d[i].mDataByteSize)))
+    guard n == d.count else { return nil }
+    for i in 0..<n {
+      guard let from = s[i].mData, let to = d[i].mData, s[i].mDataByteSize >= d[i].mDataByteSize else { return nil }
+      memcpy(to, from, Int(d[i].mDataByteSize))
     }
     return out
   }
