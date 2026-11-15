@@ -62,6 +62,39 @@ final class SegmentTests: XCTestCase {
     }
   }
 
+  @MainActor
+  func testHighResolutionBackAndForthReusesFrames() async throws {
+    let folder = tempFolder()
+    let url = folder.appendingPathComponent("high-resolution.mp4")
+    let writer = try XCTUnwrap(SegmentWriter(url: url, width: 5120, height: 2880))
+    for i in 0..<3 {
+      let image = solidImage(5120, 2880, gray: CGFloat(i + 1) / 4)
+      var appended = false
+      for _ in 0..<100 where !appended {
+        appended = writer.append(image)
+        if !appended { try await Task.sleep(nanoseconds: 10_000_000) }
+      }
+      XCTAssertTrue(appended)
+    }
+    XCTAssertTrue(writer.finish())
+    let decoder = FrameDecoder(keepsFrames: true)
+    let firstImage = await decoder.image(url: url, index: 0)
+    let secondImage = await decoder.image(url: url, index: 1)
+    let first = try XCTUnwrap(firstImage), second = try XCTUnwrap(secondImage)
+    let start = Date()
+    for _ in 0..<5 {
+      let a = await decoder.image(url: url, index: 0)
+      let b = await decoder.image(url: url, index: 1)
+      XCTAssertTrue(a === first, "recent 5K frames should survive a neighboring decode")
+      XCTAssertTrue(b === second)
+    }
+    print("5K back-and-forth ten requests ms", Date().timeIntervalSince(start) * 1000)
+    decoder.forget(url)
+    let fresh = await decoder.image(url: url, index: 0)
+    XCTAssertFalse(fresh === first, "file replacement must invalidate frames")
+    XCTAssertEqual(fresh?.width, 5120, "copy/export retains full resolution")
+  }
+
   /// The list Playback opens with is kept between opens and only extended with new frames; it must
   /// always equal a fresh read, including after frames are removed.
   func testRecordingsListIsExtendedAndStartsOverAfterDeletes() throws {

@@ -249,6 +249,7 @@ final class FrameDecoder {
   private let recent: NSCache<NSString, CGImage> = {
     let c = NSCache<NSString, CGImage>()
     c.totalCostLimit = 64 << 20
+    c.countLimit = 8
     return c
   }()
   private let keepsFrames: Bool
@@ -280,7 +281,13 @@ final class FrameDecoder {
     let generation = forgotten
     guard let image = try? await gen.image(at: time).image else { return nil }
     // (Not one read from a file that was replaced meanwhile.)
-    if exact, keepsFrames, generation == forgotten { recent.setObject(image, forKey: key, cost: image.bytesPerRow * image.height) }
+    if exact, keepsFrames, generation == forgotten {
+      let cost = image.bytesPerRow * image.height
+      // A fixed 64 MB holds only one 5K frame, so even alternating two neighbors decoded both
+      // again. Allow a few full-resolution frames, bounded in bytes and count; copies stay sharp.
+      recent.totalCostLimit = max(recent.totalCostLimit, min(192 << 20, cost * 3))
+      recent.setObject(image, forKey: key, cost: cost)
+    }
     return image
   }
 
