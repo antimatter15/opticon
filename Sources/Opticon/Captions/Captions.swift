@@ -351,6 +351,7 @@ final class CaptionTranscriber: @unchecked Sendable {
 
   /// A fixed language (tests); nil = `CaptionLanguage.locale` at each chunk.
   private let fixedLocale: Locale?
+  private let recognitionOverride: (([AVAudioPCMBuffer], Locale, Caption.Engine?) -> ([Word], Caption.Engine))?
   /// Only this engine (benchmarks); nil = the best one available.
   var onlyEngine: Caption.Engine?
   /// Find who spoke when (`SpeakerDiarizer`; off only to measure transcription alone).
@@ -414,9 +415,11 @@ final class CaptionTranscriber: @unchecked Sendable {
     }
   }
 
-  init(source: Caption.Source = .system, locale: Locale? = nil) {
+  init(source: Caption.Source = .system, locale: Locale? = nil,
+       recognition: (([AVAudioPCMBuffer], Locale, Caption.Engine?) -> ([Word], Caption.Engine))? = nil) {
     self.source = source
     fixedLocale = locale
+    recognitionOverride = recognition
   }
 
   /// One older recognizer per language, made when first needed.
@@ -468,15 +471,16 @@ final class CaptionTranscriber: @unchecked Sendable {
       } else {
         silence += seconds
       }
-      // Someone's watching a transcript: what's been said of this chunk so far, every so often.
-      if heardSpeech > 0.3, !liveBusy, chunkAudio - liveAt >= Self.liveEvery, wantsLive?() == true { preview() }
       if (silence >= Self.endAfterSilence && heardSpeech > 0.3)
         || (chunkAudio >= Self.longChunk && silence >= Self.endAfterShortSilence)
         || (chunkAudio >= Self.maxRequest && silence >= 0.15)
         || chunkAudio >= Self.hardMaxRequest
       {
         finish()
+        return  // The final recognition supersedes a preview at the same boundary.
       }
+      // Someone's watching a transcript: what's been said of this chunk so far, every so often.
+      if heardSpeech > 0.3, !liveBusy, chunkAudio - liveAt >= Self.liveEvery, wantsLive?() == true { preview() }
     }
   }
 
@@ -485,9 +489,12 @@ final class CaptionTranscriber: @unchecked Sendable {
 
   /// Waits until everything appended so far has been transcribed (tests, benchmarks).
   func waitUntilDone() {
-    queue.sync {}
+    waitUntilCollected()
     Self.recognitions.sync {}
   }
+
+  /// Drains collection without waiting for a potentially occupied speech engine (tests).
+  func waitUntilCollected() { queue.sync {} }
 
   /// Ends the current chunk and throws away what it heard (e.g. a private window just opened),
   /// including what was shown of it so far.
@@ -509,14 +516,21 @@ final class CaptionTranscriber: @unchecked Sendable {
   private var liveAt: TimeInterval = 0
   private var liveBusy = false
   private var generation = 0
+  private let previewGeneration = OSAllocatedUnfairLock(initialState: 0)
 
   private func preview() {
     guard let start = chunkStart else { return }
     liveBusy = true
     liveAt = chunkAudio
     let buffers = chunk, source = source, locale = fixedLocale ?? CaptionLanguage.locale, only = onlyEngine, chunkID = generation
+    let recognize = recognitionOverride ?? Self.recognize
+    let currentGeneration = previewGeneration
     Self.recognitions.async { [weak self] in
-      let (words, _) = Self.recognize(buffers, locale: locale, only: only)
+      guard currentGeneration.withLock({ $0 == chunkID }), self?.wantsLive?() == true else {
+        self?.queue.async { [weak self] in self?.liveBusy = false }
+        return
+      }
+      let (words, _) = recognize(buffers, locale, only)
       let lines = Self.lines(from: words, startingAt: start.timeIntervalSince1970).map { c -> Caption in
         var c = c
         c.source = source
@@ -539,7 +553,7 @@ final class CaptionTranscriber: @unchecked Sendable {
     Self.recognitions.async { [weak self] in
       guard let self else { return }
       let origin = start.timeIntervalSince1970
-      let (words, engine) = Self.recognize(buffers, locale: locale, only: only)
+      let (words, engine) = (self.recognitionOverride ?? Self.recognize)(buffers, locale, only)
       var lines: [Caption] = []
       let analysis = !words.isEmpty && embed ? SpeakerDiarizer.shared.analyze(SpeakerDiarizer.mono16k(buffers)) : nil
       if let analysis {
@@ -585,6 +599,7 @@ final class CaptionTranscriber: @unchecked Sendable {
 
   private func reset() {
     generation += 1
+    previewGeneration.withLock { $0 = generation }
     liveAt = 0
     chunk.removeAll()
     chunkStart = nil
