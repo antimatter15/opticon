@@ -17,9 +17,11 @@ final class TextDatabase: @unchecked Sendable {
   let url: URL
   private var db: OpaquePointer?
   private let queue: DispatchQueue
-  /// A second, read-only connection for searches and Playback's reads, so they don't wait
+  /// A second, read-only connection for Playback's reads, so they don't wait
   /// behind indexing (WAL lets one writer and readers work at the same time). nil on the reader itself.
   private var reader: TextDatabase?
+  /// Full-history searches must not hold up context, highlights or the timeline on the reader.
+  private var searchReader: TextDatabase?
   /// Counts the edits that remove frames or segments (deleting, collapsing idle stretches), which
   /// renumber what's left: bumped before each one starts and after it's committed. Something that
   /// listed the frames at one count can add just the newer frames to its list for as long as the
@@ -103,6 +105,7 @@ final class TextDatabase: @unchecked Sendable {
       exec("PRAGMA optimize = 0x10002")
     }
     reader = TextDatabase(readerFor: url)
+    searchReader = TextDatabase(readerFor: url)
   }
 
   /// SQLite 3.45+ (macOS 15+) has JSONB, a compact binary JSON; older versions store JSON text.
@@ -1125,7 +1128,9 @@ final class TextDatabase: @unchecked Sendable {
                  early: (((hits: [SearchHit], ranges: [ClosedRange<TimeInterval>])) -> Void)? = nil)
     -> (hits: [SearchHit], ranges: [ClosedRange<TimeInterval>])
   {
-    if let reader { return reader.searchAll(raw, limit: limit, cancelled: cancelled, early: early) }
+    if let searchReader = searchReader ?? reader {
+      return searchReader.searchAll(raw, limit: limit, cancelled: cancelled, early: early)
+    }
     let terms = Self.queryTerms(raw)
     guard let match = Self.ftsQuery(raw) else { return ([], []) }
     let urlPart = Self.urlPart(raw)
