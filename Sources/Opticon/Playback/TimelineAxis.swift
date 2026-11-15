@@ -130,3 +130,36 @@ struct TimelineAxis {
     return out
   }
 }
+
+/// The three timeline strips and each scrub position share the same projection until its inputs
+/// change. Retain a few widths because the strips need not have exactly the same layout.
+@MainActor
+final class TimelineAxisCache {
+  private struct Key: Hashable {
+    let span: Double, maximumSpan: Double, width: Double
+    let calendar: Calendar
+  }
+  private var active: [ClosedRange<TimeInterval>] = []
+  private var entries: [Key: TimelineAxis] = [:]
+  private(set) var builds = 0
+
+  func axis(active: [ClosedRange<TimeInterval>], span: Double, maximumSpan: Double,
+            width: Double, calendar: Calendar = .current) -> TimelineAxis {
+    if self.active != active {
+      self.active = active
+      entries.removeAll(keepingCapacity: true)
+    }
+    let key = Key(span: span, maximumSpan: maximumSpan, width: max(1, width), calendar: calendar)
+    if let axis = entries[key] { return axis }
+    let base = PlaybackModel.defaultTimelineSpan
+    let zoom = min(1, max(0, log(span / base) / log(max(1.0001, maximumSpan / base))))
+    let axis = TimelineAxis(active: active) { end, next in
+      let crosses = !calendar.isDate(Date(timeIntervalSince1970: end - 0.001), inSameDayAs: Date(timeIntervalSince1970: next))
+      return TimelineWindow.breakPoints(zoom: zoom, crossesMidnight: crosses) * span / key.width
+    }
+    if entries.count >= 4 { entries.removeAll(keepingCapacity: true) }
+    entries[key] = axis
+    builds += 1
+    return axis
+  }
+}

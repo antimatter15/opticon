@@ -191,6 +191,7 @@ final class PlaybackModel: ObservableObject {
   nonisolated static let wideSpan: TimeInterval = 4 * 3600
   /// Recorded, active time in the loaded runs (idle and gaps cut out), for the timeline's axis.
   @Published private(set) var activeTime: [ClosedRange<TimeInterval>] = []
+  let timelineAxes = TimelineAxisCache()
   private var pinchBase: TimeInterval?
   @Published private(set) var dayRuns: [AppRun] = []
   /// Bookmarks on the day being shown, for the timeline.
@@ -4704,14 +4705,8 @@ struct TimelineWindow {
   @MainActor
   init(model: PlaybackModel, width: CGFloat) {
     let span = model.timelineSpan
-    let w = Double(max(1, width))
-    // How far zoomed out, 0 (default) to 1 (a week), on a log scale.
-    let zoom = min(1, max(0, log(span / PlaybackModel.defaultTimelineSpan) / log(max(1.0001, model.maxTimelineSpan / PlaybackModel.defaultTimelineSpan))))
-    let cal = Calendar.current
-    axis = TimelineAxis(active: model.activeTime) { end, next in
-      let crosses = !cal.isDate(Date(timeIntervalSince1970: end - 0.001), inSameDayAs: Date(timeIntervalSince1970: next))
-      return Self.breakPoints(zoom: zoom, crossesMidnight: crosses) * span / w
-    }
+    axis = model.timelineAxes.axis(active: model.activeTime, span: span,
+                                   maximumSpan: model.maxTimelineSpan, width: Double(width))
     let center = axis.position((model.currentTime ?? Date()).timeIntervalSince1970)
     lo = center - span / 2
     self.span = span

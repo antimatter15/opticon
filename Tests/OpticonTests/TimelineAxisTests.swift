@@ -2,6 +2,33 @@ import XCTest
 @testable import Opticon
 
 final class TimelineAxisTests: XCTestCase {
+  @MainActor
+  func testRepeatedAxisConstructionBenchmark() {
+    let active: [ClosedRange<TimeInterval>] = (0..<3000).map { Double($0 * 100)...Double($0 * 100 + 50) }
+    let cal = Calendar.current
+    let cache = TimelineAxisCache()
+    let start = Date()
+    for _ in 0..<60 { _ = cache.axis(active: active, span: 3600, maximumSpan: 3600, width: 1000, calendar: cal) }
+    print("sixty cached timeline axes ms", Date().timeIntervalSince(start) * 1000)
+    XCTAssertEqual(cache.builds, 1)
+    let reference = TimelineAxis(active: active) { end, next in
+      let crosses = !cal.isDate(Date(timeIntervalSince1970: end - 0.001), inSameDayAs: Date(timeIntervalSince1970: next))
+      return TimelineWindow.breakPoints(zoom: 0, crossesMidnight: crosses) * 3600 / 1000
+    }
+    XCTAssertEqual(cache.axis(active: active, span: 3600, maximumSpan: 3600, width: 1000).segments, reference.segments)
+    let wider = cache.axis(active: active, span: 3600, maximumSpan: 3600, width: 2000)
+    XCTAssertNotEqual(wider.segments, reference.segments)
+    let zoomed = cache.axis(active: active, span: 7200, maximumSpan: 14400, width: 2000)
+    XCTAssertNotEqual(zoomed.segments, wider.segments)
+    let changed = cache.axis(active: [0...10, 30...40], span: 3600, maximumSpan: 3600, width: 1000)
+    XCTAssertEqual(changed.segments.count, 2)
+    XCTAssertEqual(changed.time(changed.position(35)), 35, accuracy: 0.001)
+    var otherCalendar = cal
+    otherCalendar.timeZone = TimeZone(secondsFromGMT: 9 * 3600)!
+    _ = cache.axis(active: [0...10, 30...40], span: 3600, maximumSpan: 3600, width: 1000, calendar: otherCalendar)
+    XCTAssertEqual(cache.builds, 5)
+  }
+
   func testBreaksCollapseToTheirWidth() {
     // 10 s active, an hour away, 10 s active.
     let axis = TimelineAxis(active: [0...10, 3610...3620]) { _, _ in 2 }
