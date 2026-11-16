@@ -175,6 +175,7 @@ lock.fill@semibold.svg
 lock.open@regular.svg
 lock.shield@medium.svg
 lock@regular.svg
+magnifyingglass@bold.svg
 magnifyingglass@medium.svg
 magnifyingglass@regular.svg
 mappin.and.ellipse@regular.svg

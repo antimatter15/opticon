@@ -121,7 +121,7 @@
     ['bed.double', 'Ancestors under the sleeping platform (stay with the home)'], ['figure.walk', 'Walk score: 100, on roofs']];
   P.artifacts.homeListing = (a, t) => root({},
     H({ spacing: 14, style: { padding: '0 14px', height: 36, background: white, flex: 'none', position: 'relative' } },
-      T('Xillow', { size: 16, weight: 'heavy', color: xBlue }),
+      T('Zillo', { size: 16, weight: 'heavy', color: xBlue }),
       ['Buy', 'Rent', 'Barter', 'Elders'].map((s) => T(s, { size: 11, color: g(0.25) })),
       Spacer(),
       T('Saved homes', { size: 11, color: g(0.25) }),
@@ -129,7 +129,7 @@
     H({ align: 'top', spacing: 14, style: { padding: 14, flex: '1 1 0', minHeight: 0, background: white, alignItems: 'stretch' } },
       div({ width: 280, height: 300, flex: 'none', position: 'relative', borderRadius: 6, overflow: 'hidden', alignSelf: 'flex-start' },
         photo('catalhoyuk', { width: 280, height: 300 }),
-        div({ position: 'absolute', left: 8, top: 8 }, Pill(T('For sale · 1,400 years on Xillow', { size: 9, weight: 'bold', color: white }), 7, 18, { borderRadius: 3, background: 'rgba(0,0,0,0.65)' }))),
+        div({ position: 'absolute', left: 8, top: 8 }, Pill(T('For sale · 1,400 years on Zillo', { size: 9, weight: 'bold', color: white }), 7, 18, { borderRadius: 3, background: 'rgba(0,0,0,0.65)' }))),
       flexV({ align: 'leading', spacing: 6 },
         T('40 baskets of barley', { size: 22, weight: 'bold', color: black }),
         T([B('3'), ' rooms   ', B('0'), ' doors   ', B('0'), ' windows   ', B('25'), ' m²'], { size: 12, color: black }),
@@ -698,45 +698,6 @@
       H({ spacing: 4, style: { padding: '0 4px 4px', flex: 'none' } },
         status(T('For Help, ask an elder. Brush: chewed twig. Light: one tallow lamp.', { size: 10, color: black }), { flex: '1 1 0', padding: '0 5px', justifyContent: 'flex-start' }),
         status(T('~17,000 BP', { size: 10, color: black }), { width: 84 })));
-  };
-
-  // ---- WhatsNew
-  const asBlue = P.rgb(0.04, 0.48, 1);
-  const notes = ['Eyes. Real ones, with lenses made of calcite crystal', 'Armour: a hard shell in three lobes, shed as you grow',
-    'Can now roll into a ball when threatened', 'Legs, lots, with gills on them', 'Known issue: predators also updated this week'];
-  P.artifacts.whatsNew = (a, t) => {
-    const progress = smooth(t, 0.15, 0.5), installed = t >= 0.5;
-    const sec = P.sys('secondary'), pri = P.sys('primary');
-    const stat = (label, value, sub) => V({ spacing: 2, style: { flex: '1 1 0' } },
-      T(label, { size: 8, weight: 'semibold', color: sec, dy: 0.5 }), T(value, { size: 15, weight: 'bold', design: 'rounded', color: sec, dy: 0.5 }), T(sub, { size: 9, color: sec, dy: 0.5 }));
-    const button = installed
-      ? Pill(T('OPEN', { size: 11, weight: 'bold', color: asBlue }), 16, 24, { borderRadius: 12, background: P.sys('primary', t > 0.94 ? 0.26 : 0.1) })   // (pressed at the end: it's opened, and asks for the camera next)
-      : t > 0.15
-        ? Fr({ w: 22, h_: 22 }, P.Canvas(26, 26, (ctx) => {
-          ctx.lineWidth = 2.5;
-          ctx.beginPath(); ctx.arc(13, 13, 11, 0, Math.PI * 2); ctx.strokeStyle = P.sys('primary', 0.15); ctx.stroke();
-          ctx.beginPath(); ctx.arc(13, 13, 11, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress); ctx.strokeStyle = asBlue; ctx.stroke();
-        }, { position: 'absolute', left: -2, top: -2 }), div({ width: 7, height: 7, borderRadius: 1.5, background: asBlue }))
-        : Pill(T('GET', { size: 11, weight: 'bold', color: white }), 18, 24, { borderRadius: 12, background: asBlue });
-    return V({ align: 'leading', spacing: 12, style: { padding: 18, color: pri, overflow: 'hidden' } },
-      H({ align: 'top', spacing: 14, style: { alignSelf: 'stretch' } },
-        P.Img('trilobite', { style: { width: 92, height: 92, borderRadius: 21, flex: 'none', backgroundColor: P.sys('gray') } }),
-        V({ align: 'leading', spacing: 3, style: { height: 92 } },
-          T('Trilobite', { size: 21, weight: 'bold', color: pri }),
-          T('Arthropoda · Cambrian Explosion Inc.', { size: 11, color: sec }),
-          Spacer(),
-          H({ spacing: 10 }, button, T('In-App Purchases: none.\nEverything is eaten raw.', { size: 8.5, color: sec, dy: 0.5 }))),
-        Spacer()),
-      Divider(),
-      H({ spacing: 0, style: { alignSelf: 'stretch' } },
-        stat('20,000+ SPECIES', '4.8', '★★★★★'), Divider(true, 34), stat('AGE', '521 Ma+', 'Cambrian'), Divider(true, 34),
-        stat('CHART', 'No. 1', 'Sea Floor'), Divider(true, 34), stat('SIZE', '1', 'trilobyte')),
-      Divider(),
-      V({ align: 'leading', spacing: 5, style: { alignSelf: 'stretch' } },
-        H({ style: { alignSelf: 'stretch' } }, T("What's New", { size: 15, weight: 'bold', dy: 0.5 }), Spacer(), T('Version 1.0 · 521 million years ago', { size: 10, color: sec })),
-        notes.map((n, k) => T('•  ' + n, { size: 11.5, color: k === notes.length - 1 ? P.sys('orange') : pri, opacity: smooth(t, 0.5 + 0.08 * k, 0.56 + 0.08 * k) })),
-        div({ paddingTop: 3, opacity: smooth(t, 0.92, 0.98) }, T('Supported for 270 million years. Discontinued at the end of the Permian.', { size: 9.5, color: sec }))),
-      Spacer());
   };
 
   // ---- FlatPack

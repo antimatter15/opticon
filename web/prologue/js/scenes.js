@@ -548,6 +548,9 @@
   const layouts = new Map();
   const placeCache = new Map();
   const modal = new Set(['trash', 'gatekeeper', 'permission']);
+  /// An app that, when it first opens, closes another and takes its place: the captcha is passed, and Cambréon GO opens
+  /// where it was.
+  const replaces = { creaturedex: 'captcha' };
   const layout = (chapters, s) => {
     // (Swift keeps the places by the size in whole points; the rest is worked out afresh from the size itself.)
     const placesKey = chapters.join(',') + '-' + Math.trunc(s.size.width) + 'x' + Math.trunc(s.size.height) + '@' + s.scale;
@@ -607,6 +610,7 @@
       const done = all.filter((u) => u.artifact.app !== 'maps');
       const lastUse = new Map();
       done.forEach((u, n) => lastUse.set(u.artifact.app, n));
+      for (const app in replaces) if (lastUse.has(app)) lastUse.delete(replaces[app]);
       const order = [...lastUse.values()].sort((a, b) => a - b);
       const newer = new Map();
       for (const [app, n] of lastUse) newer.set(app, order.length - 1 - Math.max(0, order.indexOf(n)));
@@ -660,7 +664,7 @@
         const n = lastUse.get(u.artifact.app);
         if (n === undefined) continue;
         // (Kept open for a use that's coming soon, or coming at all before the chapter is out: a window that closed and
-        // came back within one chapter, like Cambrian GO between its catches, looked like a mistake.)
+        // came back within one chapter, like Cambréon GO between its catches, looked like a mistake.)
         if (ordinal(u.chapter, u.event) - ordinal(done[n].chapter, done[n].event) <= 8 || (u.chapter === c && done[n].chapter === c)) returning.add(u.artifact.app);
       }
       for (const [app, n] of [...lastUse]) {
@@ -700,6 +704,16 @@
       // On a phone held upright every window has the same place: the middle of the bottom of the desk, over the globe
       // (and, the tall ones, over the notepad from its bottom up).
       if (s.mode === 'narrow') { placed[app] = R(room.midX - w / 2, room.maxY - h, w, h); continue; }
+      const gone = replaces[app] && placed[replaces[app]];
+      if (gone) {
+        let x = Math.min(Math.max(room.minX, gone.midX - w / 2), room.maxX - w);
+        const y = Math.min(Math.max(room.minY, gone.midY - h / 2), room.maxY - h);
+        // (Clear of the globe, where moving left is enough for that: it's drawn over the windows.)
+        const globe = s.map;
+        if (globe && overlap(R(x, y, w, h), globe) !== null && globe.minX - 8 - w >= room.minX) x = Math.min(x, globe.minX - 8 - w);
+        placed[app] = R(x, y, w, h);
+        continue;
+      }
       const open = use.event > 0 ? onScreen(use.chapter, use.event - 1, false) : use.chapter > chapters[0] ? onScreen(use.chapter - 1, Infinity, false) : [];
       const busy = fixed.map((r) => [r, 8.0]);
       if (airRect && (use.chapter < air.to[0] || (use.chapter === air.to[0] && use.event <= air.to[1]))) busy.push([airRect, 8.0]);
@@ -1324,8 +1338,9 @@
   /// follows from `u` alone (how far through the event the history is), counted back from the one moment
   /// (`cornerAt`) at which it meets two edges at once: a corner, exactly, on a screen of any size.
   /// It turns back above the timeline's band rather than under it, so every edge it meets can be seen.
-  /// `notes` is the notepad's window, which the layer draws in front of the saver (it says what all this is): the
-  /// emblem passes behind it, and the corner is one it isn't in (the top right, where the notepad leaves that free).
+  /// `notes` is the notepad's window, which the layer draws in front of the dark (it says what all this is): the
+  /// emblem passes over it, and the corner it lands in is one the notepad isn't in (the top right, where it leaves that free).
+  /// [the dark, the emblem]: the layer puts the notepad between them.
   const ScreenSaver = (saver, stage, opacity, notes) => {
     const W = stage.size.width, H = stage.size.height, shown = saver.shown * opacity;
     const floor = H - Stage.hud(stage.screen.width) / stage.scale;
@@ -1355,7 +1370,8 @@
       div({ position: 'relative', width: lw * 0.94, height: discH, borderRadius: '50%', background: color, flex: 'none' },
         div({ position: 'absolute', left: '39%', top: '36%', width: '22%', height: '28%', borderRadius: '50%', background: '#000' })),
       div(Object.assign({ fontSize: small, fontWeight: 800, lineHeight: smallH + 'px', height: smallH, letterSpacing: spread, marginRight: -spread }, face, { fontStyle: 'normal' }), 'BILLION'));
-    return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden', background: P.rgb(0, 0, 0, 0.9 * shown) }, emblem);
+    return [div({ position: 'absolute', left: 0, top: 0, width: W, height: H, background: P.rgb(0, 0, 0, 0.9 * shown) }),
+      div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden', pointerEvents: 'none' }, emblem)];
   };
 
   const FakeCursor = (wait, c, picture) => {
@@ -1650,10 +1666,10 @@
     const cursor = frame.cursor ? kids.pop() : null;
     // (Laid out in the desk's own points, and shown at the stage's scale: bigger than life on a big screen.)
     const notes = lift > 0 ? frame.windows.find((w) => w.id === 'notes') || null : null;
-    const saver = frame.saver && frame.saver.shown * opacity > 0 ? ScreenSaver(frame.saver, stage, opacity, notes) : null;
+    const [saver, emblem] = frame.saver && frame.saver.shown * opacity > 0 ? ScreenSaver(frame.saver, stage, opacity, notes) : [null, null];
     const front = notes ? DesktopWindow(Object.assign({}, notes, { opacity: notes.opacity * lift * opacity }), stage) : null;
     return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden',
-      transform: stage.scale === 1 ? null : `scale(${stage.scale})`, transformOrigin: stage.scale === 1 ? null : '0 0' }, ...kids, ...tail, cursor, saver, front);
+      transform: stage.scale === 1 ? null : `scale(${stage.scale})`, transformOrigin: stage.scale === 1 ? null : '0 0' }, ...kids, ...tail, cursor, saver, front, emblem);
   });
 
   /// CosmicScene: the make-believe desktop at prologue position `position`, in a width x height box.

@@ -71,7 +71,9 @@
     if (document.fonts && document.fonts.ready) await document.fonts.ready;
   };
   /// The loaded <img> for a picture (Resources/Prologue/<key>.jpg), or null until it has loaded: for canvases.
-  P.picture = (key) => { const url = P.asset('img/' + key + '.jpg'); let im = P._pics.get(url); if (!im) { im = null; pending.get(url).then((x) => P._pics.set(url, x)); } return im || null; };
+  /// A picture's file: Resources/Prologue/<key>.jpg, or <key> itself when it names its type ("cambreon-logo.png").
+  P.imgPath = (key) => 'img/' + key + (/\.(png|jpg)$/.test(key) ? '' : '.jpg');
+  P.picture = (key) => { const url = P.asset(P.imgPath(key)); let im = P._pics.get(url); if (!im) { im = null; pending.get(url).then((x) => P._pics.set(url, x)); } return im || null; };
   P._pics = new Map();
 
   // ---- elements
@@ -204,10 +206,10 @@
     return [(m[0] * size) / 100, (m[1] * size) / 100];
   };
 
-  /// A picture from Resources/Prologue (key without ".jpg"). opts: {fit: 'fill' (aspect fill, the default) | 'fit' | 'stretch', position, style}.
+  /// A picture from Resources/Prologue (key without ".jpg", or with ".png"). opts: {fit: 'fill' (aspect fill, the default) | 'fit' | 'stretch', position, style}.
   /// Give it a size through style (or let a flex/grid parent size it).
   P.Img = (key, o = {}) => P.el('div', { class: 'img', 'data-img': key, style: Object.assign({
-    backgroundImage: `url("${P.asset('img/' + key + '.jpg')}")`, backgroundRepeat: 'no-repeat', backgroundPosition: o.position || 'center',
+    backgroundImage: `url("${P.asset(P.imgPath(key))}")`, backgroundRepeat: 'no-repeat', backgroundPosition: o.position || 'center',
     backgroundSize: o.fit === 'fit' ? 'contain' : o.fit === 'stretch' ? '100% 100%' : 'cover',
   }, o.style) });
 

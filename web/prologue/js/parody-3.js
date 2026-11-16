@@ -1,6 +1,6 @@
 // CosmicParodyApps3.swift: a spreadsheet, a work anniversary, an air-quality alert, a step counter, a flight
-// tracker, a relatives match, a slides app, a subscription offer, a database console, a closed place, a
-// streaming service, a tool catalogue, a creature-collecting game (and its transfers), scareware, a lecture,
+// tracker, a slides app, a subscription offer, a database console, a closed place, a
+// streaming service, a tool catalogue, a creature-collecting game (Cambréon GO, and its transfers), scareware, a lecture,
 // a payments feed. (GlyphKeyboard isn't used any more.)
 (function () {
   const P = window.P, { V, H, Spacer, div, smooth } = P;
@@ -350,27 +350,6 @@
       Spacer());
   };
 
-  // ---- RelativeMatch
-  P.artifacts.relativeMatch = (a, t) => {
-    const purple = P.rgb(0.45, 0.25, 0.6);
-    const row = (name, relation, note, pct, picture, symbol) => H({ spacing: 10, style: { padding: 10, borderRadius: 8, background: '#fff', alignSelf: 'stretch' } },
-      picture ? photo(picture, { width: 42, height: 42, borderRadius: 21 }) : fr({ width: 42, height: 42, borderRadius: 21, background: P.white(0.85) }, Sym(symbol, { color: faint })),
-      V({ align: 'leading', spacing: 1 }, T(name, { size: 12.5, weight: 'semibold', color: ink }), T(relation, { size: 10.5, color: purple }), T(note, { size: 9.5, color: faint })),
-      Spacer(),
-      V({ align: 'trailing', spacing: 3 },
-        div({ width: 70, height: 5, borderRadius: 2.5, background: P.white(0.88), flex: 'none', position: 'relative' }, div({ position: 'absolute', left: 0, top: 0, height: 5, width: 70 * pct, borderRadius: Math.min(2.5, 35 * pct), background: P.rgb(0.55, 0.3, 0.7) })),
-        T(pct > 0 ? 'same branch' : 'no match', { size: 9, color: faint })));
-    const second = t > 0.55 ? row('Every dinosaur', 'Not your family. Common mistake', 'Split from your line 20 million years before this', 0, null, 'xmark') : null;
-    if (second) second.style.opacity = smooth(t, 0.55, 0.65);
-    return V({ align: 'leading', spacing: 9, style: { padding: 16, background: P.rgb(0.96, 0.94, 0.98) } },
-      H({ style: { alignSelf: 'stretch' } }, T('23andUs', { size: 15, weight: 'heavy', color: purple }), Spacer(), T('DNA Relatives', { size: 10.5, color: faint })),
-      T('You have 1 new relative', { size: 17, weight: 'bold', color: ink }),
-      row('Dimetrodon', 'Great-uncle, about 100 million times removed', 'Synapsid · Texas · 295 million years ago · has a sail', 0.6 * smooth(t, 0.15, 0.5), 'dimetrodon', 'pawprint.fill'),
-      second,
-      t > 0.78 ? T('What you share: one opening in the skull behind each eye, and teeth of different shapes for different jobs. It\'s why you have incisors and molars.', { size: 10.5, color: ink, lineSpacing: 2, opacity: smooth(t, 0.78, 0.88), style: { paddingTop: 2 } }) : null,
-      Spacer());
-  };
-
   // ---- LaunchSlide
   const Launch = {
     specs: [['1,350 cc', 'brain'], ['20 W', 'to run it'], ['∞', 'things to say'], ['0', 'fur, mostly']],
@@ -658,63 +637,184 @@
   };
 
   // ---- CreatureDex
+  // In the order they're caught: four as the game opens, the trilobite (which then asks for the camera), three more
+  // with the first vertebrates, and the last four in the Burgess Shale.
   const creatures = [
-    ['dex-trilobite', 'Trilobite', 'Arthropod', 70, 'Armoured, with eyes of calcite crystal. Will be around for 270 million years.'],
     ['dex-sponge', 'Vauxia', 'Sponge', 80, 'Does not move. Does not need to.'],
     ['dex-brachiopod', 'Lamp Shell', 'Brachiopod', 30, 'Two shells on a stalk. Filters the water for a living.'],
     ['dex-combjelly', 'Comb Jelly', 'Ctenophore', 40, 'Rows of beating combs that shimmer. Possibly the oldest animal line of all.'],
     ['dex-priapulid', 'Ottoia', 'Priapulid', 80, 'Lives in a burrow. Ambush predator. Occasional cannibal.'],
+    ['dex-trilobite', 'Trilobite', 'Arthropod', 70, 'Armoured, with eyes of calcite crystal. Will be around for 270 million years.'],
+    ['dex-pikaia', 'Pikaia', 'Chordate', 40, 'Has a rod down its back. Evolves into fish, and eventually you.'],
     ['dex-lobopodian', 'Aysheaia', 'Lobopodian', 50, 'A worm with legs. Cousin of the velvet worms.'],
     ['dex-anomalocaris', 'Anomalocaris', 'Arthropod kin', 380, 'Apex predator, the size of a house cat. Everything else here is prey.'],
-    ['dex-pikaia', 'Pikaia', 'Chordate', 40, 'Has a rod down its back. Evolves into fish, and eventually you.'],
     ['dex-wiwaxia', 'Wiwaxia', 'Mollusc kin', 50, 'A slug in scale armour with blades on top.'],
     ['dex-hallucigenia', 'Hallucigenia', 'Lobopodian', 30, 'First reconstructed upside down and back to front. Sorry.'],
     ['dex-opabinia', 'Opabinia', 'Arthropod kin', 70, 'Five eyes and a claw on a hose. The room laughed when it was first shown, in 1972.'],
     ['dex-marrella', 'Marrella', 'Arthropod', 20, 'The lace crab: the most common animal in the Burgess Shale.'],
   ].map(([key, name, kind, cp, about]) => ({ key, name, kind, cp, about }));
-  const Dex = {
-    teal: [0.1, 0.62, 0.62], navy: P.rgb(0.08, 0.2, 0.35),
-    columns: [[0.022, 0.246], [0.261, 0.488], [0.502, 0.735], [0.750, 0.978]],
-    rows: [[0.164, 0.352], [0.361, 0.539], [0.547, 0.728]],
-    card: { x: 0.022, y: 0.739, width: 0.956, height: 0.155 },
-    pill: { x: 0.325, y: 0.110, width: 0.363, height: 0.044 },
+  // Cambréon GO: every screen the same size (350 x 525), with the game's logo at its top. The creatures are
+  // cut-out pictures (dex-*.png) standing on the map or glowing on a card.
+  const Go = {
+    ink: P.rgb(0.27, 0.4, 0.44), soft: P.rgb(0.27, 0.4, 0.44, 0.6), teal: P.rgb(0.2, 0.62, 0.6),
+    green: 'linear-gradient(90deg, rgb(168, 226, 160), rgb(62, 198, 170))', bar: P.rgb(0.42, 0.85, 0.66),
+    mint: 'linear-gradient(180deg, rgb(222, 243, 228), rgb(246, 251, 248) 45%, rgb(236, 248, 241))',
+    logoW: 101, logoH: 64,
+    // Where the wild ones stand on the map (their feet), round the player at (175, 352).
+    spots: [[82, 300], [272, 322], [112, 432], [246, 440]],
+    // Weight and length, for the creature's page.
+    sizes: { 'dex-marrella': ['0.5 g', '0.02 m'], 'dex-trilobite': ['45 g', '0.05 m'], 'dex-opabinia': ['8 g', '0.06 m'], 'dex-hallucigenia': ['0.1 g', '0.02 m'] },
+    cp: { 'dex-graptolite': 25, 'dex-conodont': 60, 'dex-coral': 90, 'dex-blastoid': 45, 'dex-synapsid': 410, 'dex-griffinfly': 230 },
   };
+  const cutout = (key) => key + '.png';
+  const abs = (style, ...kids) => div(Object.assign({ position: 'absolute' }, style), ...kids);
+  /// The logo, centred at the top of every screen.
+  const goLogo = (w) => photo('cambreon-logo.png', { position: 'absolute', left: (w - Go.logoW) / 2, top: 5, width: Go.logoW, height: Go.logoH, filter: 'drop-shadow(0 2px 3px rgba(0, 0, 0, 0.35))' }, { fit: 'fit' });
+  const goText = (s, size, weight, color, o = {}) => T(s, Object.assign({ size, weight, design: 'rounded', color, nowrap: true }, o));
+  /// A pill button, the game's green.
+  const goButton = (label, width, o = {}) => fr({ width, height: 34, borderRadius: 17, background: o.off ? P.white(0.8) : o.outline ? '#fff' : Go.green, position: 'relative',
+    boxShadow: o.outline ? `inset 0 0 0 1.5px ${P.rgb(0.24, 0.77, 0.66)}` : '0 1px 2px rgba(0,0,0,0.15)', transform: o.pressed ? 'scale(0.94)' : null },
+    goText(label, 11.5, 'heavy', o.outline ? P.rgb(0.2, 0.66, 0.58) : '#fff', { tracking: 1 }));
+  /// A creature in a list: its CP, the creature on a glow, its name and its health bar.
+  const goCard = (key, name, cp, width, o = {}) => div({ position: 'relative', width, height: o.note ? 96 : 86, flex: 'none', borderRadius: 6, background: o.selected ? P.rgb(0.8, 0.92, 0.82) : null, opacity: o.opacity },
+    V({ spacing: 0, style: { position: 'absolute', left: 0, top: 3, width } },
+      H({ align: 'firstTextBaseline', spacing: 2 }, goText('CP', 8.5, 'heavy', Go.soft), goText(String(cp), 16, 'heavy', Go.ink)),
+      div({ position: 'relative', width, height: 42, flex: 'none' },
+        abs({ left: width / 2 - 24, top: -3, width: 48, height: 48, borderRadius: 24, background: 'radial-gradient(closest-side, rgba(110, 226, 236, 0.7), rgba(110, 226, 236, 0))' }),
+        photo(cutout(key), { position: 'absolute', left: width / 2 - 21, top: 0, width: 42, height: 42 }, { fit: 'fit' })),
+      goText(name, 11, 'bold', Go.ink, { lineLimit: 1, minScale: 0.75, fitWidth: width - 6, style: { marginTop: 2 } }),
+      o.note ? goText(o.note, 8.5, 'bold', P.rgb(0.85, 0.3, 0.25), { style: { marginTop: 1 } })
+        : div({ width: width * 0.55, height: 3, flex: 'none', marginTop: 3, borderRadius: 1.5, background: Go.bar })),
+    o.badge ? abs({ right: 4, top: 4, padding: '1px 5px', borderRadius: 99, background: P.rgb(1, 0.78, 0.2) }, goText(o.badge, 7.5, 'black', '#fff')) : null,
+    o.selected ? abs({ right: 4, top: 4, borderRadius: 99, background: '#fff' }, Sym('checkmark.circle.fill', { size: 12, color: Go.teal })) : null);
+  /// The search field at the top of a list.
+  const goSearch = (top, w) => fr({ position: 'absolute', left: 14, top, width: w - 28, height: 26, borderRadius: 13, background: P.rgb(0.86, 0.94, 0.88), gap: 5 },
+    Sym('magnifyingglass', { size: 10, weight: 'bold', color: Go.ink }), goText('Search', 11, 'bold', Go.ink));
+  /// The amber orb the game catches with (and its menu button).
+  const goOrb = (size, style) => div(Object.assign({ position: 'absolute', width: size, height: size, borderRadius: size / 2,
+    background: 'radial-gradient(circle at 35% 30%, rgb(255, 236, 160), rgb(244, 168, 40) 45%, rgb(170, 90, 10))',
+    boxShadow: `0 0 0 ${size > 30 ? 3 : 1.5}px #fff, 0 2px 6px rgba(0,0,0,0.35)` }, style));
+
+  /// args[0]: 0, the game opening and the first four catches; 2, a trilobite turns up and is caught; 3, three more; 1, the
+  /// collection filling up to twelve.
   P.artifacts.creatureDex = (a, t) => {
     const stage = a.args[0], w = a.size[0], h = a.size[1];
-    const caught = stage === 0 ? Math.min(8, 1 + Math.floor(7.99 * smooth(t, 0.05, 0.9))) : Math.min(12, 9 + Math.floor(3.99 * smooth(t, 0.05, 0.75)));
-    const latest = creatures[caught - 1];
-    const kids = [photo('cambrian-go', { position: 'absolute', left: 0, top: 0, width: w, height: h }, { fit: 'stretch' })];
-    for (let k = caught; k < 12; k++) {
-      const c = Dex.columns[k % 4], r = Dex.rows[Math.floor(k / 4)];
-      kids.push(fr({ position: 'absolute', left: w * c[0], top: h * r[0], width: w * (c[1] - c[0]), height: h * (r[1] - r[0]), borderRadius: w * 0.03, background: P.rgb(0.8, 0.93, 0.94) },
-        TF('?', { size: w * 0.11, weight: 'black', design: 'rounded', color: P.arr(Dex.teal, 0.45), nowrap: true, style: { top: 0 } }),
-        TF('#' + String(k + 1).padStart(3, '0'), { size: w * 0.03, weight: 'bold', design: 'rounded', color: P.arr(Dex.teal, 0.6), nowrap: true, style: { position: 'absolute', left: '50%', bottom: h * 0.012 + 0.5, top: 'auto', transform: 'translateX(-50%)' } })));
-    }
-    if (caught < 12) {
-      const ph = h * Dex.pill.height, tag = (s, c) => div({ padding: '2px 6px', borderRadius: 99, background: c, flex: 'none' }, TF(s, { size: w * 0.026, weight: 'heavy', design: 'rounded', color: '#fff', nowrap: true }));
-      kids.push(fr({ position: 'absolute', left: w * Dex.pill.x, top: h * Dex.pill.y, width: w * Dex.pill.width, height: ph, borderRadius: ph / 2, background: P.rgb(0.07, 0.5, 0.56) },
-        stroke(P.rgb(0.6, 0.9, 0.9), 1.5, ph / 2),
-        TF(`CAUGHT ${caught} / 12`, { size: w * 0.042, weight: 'heavy', design: 'rounded', color: '#fff', nowrap: true })));
-      const textW = w * (Dex.card.width - 0.06 - 0.2 - 0.03);
-      // Three rows, which is what the card is tall enough for with room round them: "Gotcha!" and the points, the name with
-      // its kind beside it, and two lines about the creature. (As four, with the kind on a row of its own, the first touched
-      // the card's top and the last line was cut off at its bottom.) The name shrinks to leave the kind its room.
-      const about = { size: w * 0.028, weight: 'medium', design: 'rounded' };
-      const kinds = [latest.kind.toUpperCase(), 'WATER'];
-      const kindsW = kinds.reduce((sum, s) => sum + Math.ceil(P.textWidth(s, w * 0.026, 'heavy', 'rounded')) + 12, 0) + 4;
-      kids.push(H({ spacing: w * 0.03, style: { position: 'absolute', left: w * Dex.card.x, top: h * Dex.card.y, width: w * Dex.card.width, height: h * Dex.card.height, padding: `0 ${w * 0.03}px`, borderRadius: w * 0.035, background: '#fff' } },
-        photo(latest.key, { width: w * 0.2, height: w * 0.2 }, { fit: 'fit' }),
-        V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0 } },
-          H({ align: 'firstTextBaseline', style: { alignSelf: 'stretch' } },
-            TF('Gotcha!', { size: w * 0.038, weight: 'heavy', design: 'rounded', color: P.arr(Dex.teal), nowrap: true }), Spacer(),
-            TF('CP ' + latest.cp, { size: w * 0.044, weight: 'heavy', design: 'rounded', color: Dex.navy, nowrap: true })),
-          H({ spacing: 7, style: { alignSelf: 'stretch' } },
-            TF(latest.name, { size: w * 0.054, weight: 'heavy', design: 'rounded', color: Dex.navy, lineLimit: 1, minScale: 0.7, fitWidth: textW - kindsW - 7, style: { flex: 'none' } }),
-            H({ spacing: 4, style: { flex: 'none' } }, tag(kinds[0], P.rgb(0.93, 0.55, 0.2)), tag(kinds[1], P.rgb(0.25, 0.6, 0.9)))),
-          TF(noOrphan(latest.about, about, textW), { size: w * 0.028, weight: 'medium', design: 'rounded', color: ink, lineLimit: 2, style: { marginTop: 1 } }))));
-    }
-    return div({ position: 'relative', overflow: 'hidden' }, kids);
+    if (stage === 1) return goCollection(w, h, t);
+    return goMap(w, h, t, stage === 0 ? { from: 0, to: 4, splash: true } : stage === 2 ? { from: 4, to: 5, start: 0.3, appeared: true } : { from: 5, to: 8 });
   };
+
+  /// The map: the player on the Cambrian sea floor, catching what's about. (First the loading screen.)
+  function goMap(w, h, t, o) {
+    const f = o.from + (o.to - o.from) * smooth(t, o.start || (o.splash ? 0.17 : 0.06), 0.97), caught = Math.min(Math.floor(f), o.to), u = f - caught;
+    const kids = [photo('cambreon-map', { position: 'absolute', left: 0, top: 0, width: w, height: h }),
+      abs({ left: 0, top: 0, width: w, height: 100, background: 'linear-gradient(180deg, rgba(8, 20, 60, 0.6), rgba(8, 20, 60, 0))' })];
+    // The wild ones: the next three not yet caught, each in its ring.
+    // (Not the trilobite while the game is opening: it turns up on its own, next.)
+    const wild = [];
+    for (let k = caught; wild.length < 3 && k < 12; k++) if (!(o.to === 4 && k === 4)) wild.push(k);
+    for (const k of wild) {
+      const [x, y] = Go.spots[k % 4], c = creatures[k], now = k === caught;
+      const shrink = now ? smooth(u, 0.58, 0.72) : 0, arrive = k === wild[2] && caught < o.to ? smooth(u, 0.85, 1) : 1;
+      kids.push(abs({ left: x - 29, top: y - 11, width: 58, height: 22, borderRadius: '50%', border: '2px solid rgba(255,255,255,0.85)', background: 'rgba(255,255,255,0.18)', opacity: arrive * (1 - smooth(u, 0.7, 0.8) * (now ? 1 : 0)) }));
+      if (now && u > 0.1 && u < 0.6) {
+        // The target ring closing in on it.
+        const r = 26 - 14 * smooth(u, 0.1, 0.55), col = u < 0.3 ? 'rgb(120, 230, 90)' : u < 0.45 ? 'rgb(250, 210, 60)' : 'rgb(250, 120, 60)';
+        kids.push(abs({ left: x - r, top: y - 20 - r, width: 2 * r, height: 2 * r, borderRadius: r, border: `2.5px solid ${col}` }));
+      }
+      kids.push(photo(cutout(c.key), { position: 'absolute', left: x - 24, top: y - 44, width: 48, height: 44, opacity: arrive * (1 - shrink), transform: `scale(${1 - 0.8 * shrink})`, transformOrigin: '50% 60%', filter: 'drop-shadow(0 3px 2px rgba(0,0,0,0.3))' }, { fit: 'fit', position: 'center bottom' }));
+      if (now && u > 0.42 && u < 0.92) {
+        // The orb: thrown from the bottom, it takes the creature in, wobbles and clicks shut.
+        const fly = smooth(u, 0.42, 0.58), ox = P.mix(175, x, fly), oy = P.mix(h - 46, y - 20, fly) - 70 * Math.sin(Math.PI * fly);
+        const wobble = u > 0.72 ? Math.sin((u - 0.72) * 60) * 14 * (1 - smooth(u, 0.82, 0.88)) : 0;
+        kids.push(goOrb(18, { left: ox - 9, top: oy - 9, transform: `rotate(${wobble}deg)`, opacity: 1 - smooth(u, 0.88, 0.92) }));
+      }
+      if (now && u > 0.86) {
+        const s = smooth(u, 0.86, 0.98);
+        for (let j = 0; j < 5; j++) {
+          const ang = (j / 5) * 2 * Math.PI - Math.PI / 2;
+          kids.push(abs({ left: x + Math.cos(ang) * 22 * s - 4, top: y - 20 + Math.sin(ang) * 22 * s - 4, opacity: 1 - s }, Sym('sparkles', { size: 8, color: P.rgb(1, 0.9, 0.4) })));
+        }
+      }
+    }
+    // The player.
+    kids.push(abs({ left: 175 - 22, top: 346, width: 44, height: 12, borderRadius: '50%', background: 'rgba(0, 10, 40, 0.35)' }),
+      photo('cambreon-player.png', { position: 'absolute', left: 175 - 19, top: 352 - 98, width: 38, height: 100 }, { fit: 'fit', position: 'center bottom' }));
+    // "Gotcha!", over the map's top, after each catch.
+    // (Or, as one turns up, that it has. The last catch's stays: it's what the window shows once it's done.)
+    const toast = u > 0.9 ? caught : caught > o.from && (u < 0.4 || caught === o.to) ? caught - 1 : -1;
+    const banner = (text, opacity) => fr({ position: 'absolute', left: 0, top: 104, width: w, opacity },
+      div({ padding: '4px 11px', borderRadius: 99, background: 'rgba(30, 40, 70, 0.72)' }, goText(text, 11, 'bold', '#fff')));
+    if (toast >= 0) kids.push(banner(`Gotcha! ${creatures[toast].name} was caught!`, u > 0.9 ? smooth(u, 0.9, 0.95) : caught === o.to ? 1 : 1 - smooth(u, 0.32, 0.4)));
+    else if (o.appeared && t < 0.3) kids.push(banner(`A wild ${creatures[o.from].name} appeared!`, smooth(t, 0.04, 0.08) * (1 - smooth(t, 0.24, 0.29))));
+    // The buttons: night (top right), the player and their level (bottom left), the menu orb, what's nearby.
+    kids.push(fr({ position: 'absolute', right: 10, top: 82, width: 30, height: 30, borderRadius: 15, background: 'rgba(30, 40, 80, 0.55)' }, Sym('moon.stars.fill', { size: 13, color: P.rgb(0.95, 0.92, 0.7) })),
+      fr({ position: 'absolute', right: 10, top: 120, width: 30, height: 30, borderRadius: 15, background: 'rgba(255, 255, 255, 0.85)' }, Sym('globe', { size: 14, color: Go.teal })),
+      div({ position: 'absolute', left: 12, bottom: 36, width: 46, height: 46, borderRadius: 23, overflow: 'hidden', background: 'rgba(120, 200, 220, 0.55)', boxShadow: '0 0 0 2px #fff' },
+        photo('cambreon-player.png', { position: 'absolute', left: -6, top: 3, width: 58, height: 151 }, { fit: 'fit', position: 'center top' })),
+      abs({ left: 12, bottom: 14, width: 120 },
+        goText(String(5 + caught), 15, 'heavy', '#fff', { style: { textShadow: '0 1px 2px rgba(0,0,0,0.6)' } }),
+        goText('BurgessShale', 9, 'bold', '#fff', { style: { textShadow: '0 1px 2px rgba(0,0,0,0.6)' } })),
+      goOrb(46, { left: 175 - 23, bottom: 18 }),
+      H({ spacing: 3, style: { position: 'absolute', right: 10, bottom: 18, padding: '3px 7px', borderRadius: 10, background: 'rgba(255, 255, 255, 0.88)' } },
+        [3, 4, 5].map((d) => creatures[Math.min(11, caught + d)]).map((c) => photo(cutout(c.key), { width: 22, height: 22, filter: 'brightness(0) opacity(0.55)' }, { fit: 'fit' }))));
+    kids.push(goLogo(w));
+    // The loading screen, as the game opens.
+    const splash = o.splash ? 1 - smooth(t, 0.1, 0.15) : 0;
+    if (splash > 0) kids.push(div({ position: 'absolute', left: 0, top: 0, width: w, height: h, opacity: splash },
+      photo('cambreon-splash', { position: 'absolute', left: 0, top: 0, width: w, height: h }),
+      photo('cambreon-logo.png', { position: 'absolute', left: 35, top: 120, width: 280, height: 177, filter: 'drop-shadow(0 4px 8px rgba(0, 0, 0, 0.5))' }, { fit: 'fit' }),
+      fr({ position: 'absolute', left: 30, bottom: 26, width: w - 60 },
+        goText('Remember to be alert at all times. Stay aware of your surroundings: Anomalocaris is.', 10, 'semibold', P.white(1, 0.85), { nowrap: false, align: 'center' }))));
+    return div({ position: 'relative', overflow: 'hidden', width: w, height: h }, kids);
+  }
+
+  /// The collection: everything caught, newest first, filling in; then the latest one's page.
+  function goCollection(w, h, t) {
+    const caught = 8 + Math.floor(4 * smooth(t, 0.06, 0.72)), cw = (w - 28 - 12) / 3;
+    const list = creatures.slice(0, caught).reverse();
+    const kids = [goLogo(w),
+      H({ spacing: 0, style: { position: 'absolute', left: 0, top: 74, width: w, alignItems: 'flex-start' } },
+        ['TAGS', 'CREATURES', 'EGGS'].map((s, k) => V({ spacing: 1, style: { flex: '1 1 0' } },
+          goText(s, 11, 'heavy', k === 1 ? Go.ink : Go.soft, { tracking: 0.5 }),
+          goText(k === 1 ? `${caught} / 12` : k === 2 ? '3 / 9' : ' ', 9.5, 'bold', k === 1 ? Go.ink : Go.soft),
+          k === 1 ? div({ width: 84, height: 2, flex: 'none', marginTop: 2, borderRadius: 1, background: Go.ink }) : null))),
+      goSearch(114, w),
+      div({ position: 'absolute', left: 14, top: 148, display: 'grid', gridTemplateColumns: `repeat(3, ${cw}px)`, gap: 6 },
+        list.map((c, k) => goCard(c.key, c.name, c.cp, cw, { badge: k === 0 && caught > 8 ? 'NEW' : null }))),
+      fr({ position: 'absolute', left: 175 - 20, bottom: 12, width: 40, height: 40, borderRadius: 20, background: P.rgb(0.22, 0.6, 0.58), boxShadow: '0 0 0 2px #fff, 0 2px 5px rgba(0,0,0,0.25)' },
+        Sym('xmark', { size: 14, weight: 'bold', color: '#fff' }))];
+    const page = smooth(t, 0.78, 0.84);
+    if (page > 0) kids.push(div({ position: 'absolute', left: 0, top: 0, width: w, height: h, opacity: page }, goPage(creatures[caught - 1], w, h)));
+    return div({ position: 'relative', overflow: 'hidden', width: w, height: h, background: Go.mint }, kids);
+  }
+
+  /// A creature's own page: its CP over it on an arc, and a card of what it is.
+  function goPage(c, w, h) {
+    const [weight, length] = Go.sizes[c.key] || ['5 g', '0.04 m'];
+    const stat = (value, label) => V({ spacing: 1, style: { flex: '1 1 0' } }, goText(value, 14, 'bold', Go.ink), goText(label, 8, 'heavy', Go.soft, { tracking: 0.5 }));
+    const type = (s, color) => V({ spacing: 2 }, div({ width: 18, height: 18, flex: 'none', borderRadius: 9, background: color }), goText(s, 8, 'heavy', Go.soft, { tracking: 0.5 }));
+    const arc = 0.78 * Math.PI, R = 118;
+    return div({ position: 'relative', width: w, height: h, background: 'radial-gradient(circle at 50% 32%, rgb(120, 214, 220), rgb(30, 110, 150) 55%, rgb(20, 70, 110))' },
+      P.el('div', { style: { position: 'absolute', left: 0, top: 0, width: w, height: 260, pointerEvents: 'none' }, html:
+        `<svg width="${w}" height="260"><path d="M${175 - R} 228 A${R} ${R} 0 0 1 ${175 + R} 228" fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="2"/>` +
+        `<circle cx="${175 - R * Math.cos(arc)}" cy="${228 - R * Math.sin(arc)}" r="4" fill="#fff"/></svg>` }),
+      goLogo(w),
+      fr({ position: 'absolute', left: 0, top: 74, width: w }, H({ align: 'firstTextBaseline', spacing: 2 }, goText('CP', 12, 'heavy', '#fff'), goText(String(c.cp), 26, 'heavy', '#fff'))),
+      photo(cutout(c.key), { position: 'absolute', left: 175 - 62, top: 118, width: 124, height: 110, filter: 'drop-shadow(0 6px 6px rgba(0,0,0,0.3))' }, { fit: 'fit' }),
+      V({ spacing: 0, style: { position: 'absolute', left: 10, right: 10, top: 236, bottom: 0, padding: '12px 16px 0', borderRadius: '12px 12px 0 0', background: '#fff', alignItems: 'stretch' } },
+        H({ spacing: 5, style: { justifyContent: 'center' } }, goText(c.name, 21, 'bold', Go.ink), Sym('pencil', { size: 12, color: Go.soft })),
+        fr({ alignSelf: 'stretch', marginTop: 4 }, div({ width: 150, height: 5, borderRadius: 2.5, background: Go.bar })),
+        fr({ alignSelf: 'stretch', marginTop: 2 }, goText('20 / 20 HP', 9, 'bold', Go.soft)),
+        H({ spacing: 0, style: { marginTop: 10, alignItems: 'flex-end' } },
+          stat(weight, 'WEIGHT'),
+          H({ spacing: 10, style: { flex: '1 1 0', justifyContent: 'center' } }, type(c.kind.toUpperCase().replace(' KIN', ''), P.rgb(0.93, 0.55, 0.2)), type('WATER', P.rgb(0.35, 0.62, 0.92))),
+          stat(length, 'LENGTH')),
+        div({ height: 1, flex: 'none', margin: '10px 0 8px', background: P.white(0.9) }),
+        goText(c.about, 10, 'medium', Go.soft, { nowrap: false, align: 'center', style: { alignSelf: 'center', maxWidth: 280 } }),
+        V({ spacing: 7, style: { marginTop: 10, alignItems: 'stretch' } },
+          H({ spacing: 8 }, goButton('POWER UP', 150), Spacer(), goText('🪨 3,000', 11, 'bold', Go.ink)),
+          H({ spacing: 8 }, goButton('EVOLVE', 150), Spacer(), goText('needs a mutation', 10, 'bold', Go.soft)))));
+  }
 
   // ---- PlaguePopup
   const cities = [['Caffa', '1346'], ['Messina', 'Oct 1347'], ['Marseille', 'Jan 1348'], ['Florence', 'Mar 1348'], ['Paris', 'Jun 1348'], ['London', 'Sep 1348'], ['Bergen', '1349'], ['Moscow', '1352']];
@@ -892,50 +992,57 @@
     ['Fish with jaws: the seas are yours', 'Reefs: rebuilding, new management', 'Plants: try the land'],
     ['Archosaurs: dinosaurs start here', 'A few small synapsids: become mammals', 'Recovery time: about 10 million years'],
   ];
+  /// The ones each transfer leaves.
+  const keeps = [[['dex-combjelly', 'Comb Jellies'], ['dex-sponge', 'Sponges']], [['dex-combjelly', 'Comb Jellies']]];
   P.artifacts.dexTransfer = (a, t) => {
-    const stage = Math.min(a.args[0], 1), W = a.size[0];
-    const teal = P.arr(Dex.teal), navy = Dex.navy;
-    const e = transfers[stage], pressed = t > 0.5, gone = smooth(t, 0.55, 0.85);
-    const n = e.going.length > 4 ? 5 : 4, cw = (W - 24 - 6 * (n - 1)) / n;
-    const after = vacancies[stage], shown = smooth(t, 0.82, 0.9);
-    return V({ spacing: 9, style: { background: linear('180deg', [0.16, 0.66, 0.75], [0.05, 0.42, 0.55]) } },
-      div({ height: 56, alignSelf: 'stretch', flex: 'none', overflow: 'hidden' }, photo('cambrian-go', { width: W, height: W * 1.5 }, { fit: 'stretch' })),
-      H({ align: 'top', spacing: 8, style: { padding: '0 12px', alignSelf: 'stretch' } },
-        div({ position: 'relative', width: 60, height: 60, flex: 'none' }, photo('dex-professor', { width: 60, height: 60, borderRadius: 30 }), stroke('#fff', 2.5, 30)),
-        V({ align: 'leading', spacing: 2, style: { padding: 8, flex: '1 1 0', minWidth: 0, borderRadius: 11, background: '#fff' } },
-          T('PROFESSOR EXTINCTION', { size: 8.5, weight: 'heavy', design: 'rounded', color: teal }),
-          T(pressed && gone >= 1 ? "Wonderful. You won't be seeing these again. Lots of vacancies now!" : e.line, { size: 10.5, weight: 'medium', design: 'rounded', color: navy }))),
-      V({ spacing: 2, style: { padding: '0 12px' } },
-        T(`Transfer ${e.share}?`, { size: 13.5, weight: 'heavy', design: 'rounded', color: '#fff', align: 'center', style: { top: 0 } }),
-        T(e.cause, { size: 9, weight: 'semibold', design: 'rounded', color: P.white(1, 0.8) })),
-      div({ display: 'grid', gridTemplateColumns: `repeat(${n}, ${cw}px)`, gap: 6, padding: '0 12px', alignSelf: 'stretch', flex: 'none' },
-        e.going.map((c, k) => {
-          const out = P.clamp(gone * e.going.length - k, 0, 1);
-          return div({ position: 'relative' },
-            out > 0 ? div({ position: 'absolute', inset: 0, opacity: out, color: P.white(1, 0.75), display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2 },
-              Sym('plus', { size: 13, weight: 'heavy', style: { position: 'relative', top: 0.5 } }), T('VACANT', { size: 7.5, weight: 'heavy', design: 'rounded', nowrap: true, style: { top: 0 } }),
-              dashed(cw, 9, 5 + 46 + 1 + P.lineHeight(8.5) + 1 + P.lineHeight(7.5) + 5)) : null,
-            // (SwiftUI's opacity fades each layer on its own, not the card as one picture: the creature's white square
-            // and the tick show against the fading card.)
-            V({ spacing: 1, style: { position: 'relative', padding: '5px 2px', borderRadius: 9, background: P.white(1, 1 - out), alignItems: 'center', transform: `translateY(${-30 * out}px) scale(${1 - 0.5 * out})` } },
-              photo(c[0], { alignSelf: 'stretch', height: 46, opacity: 1 - out }, { fit: 'fit' }),
-              T(c[1], { size: 8.5, weight: 'bold', design: 'rounded', color: navy, lineLimit: 1, minScale: 0.7, fitWidth: cw - 4, opacity: 1 - out }),
-              T(c[2], { size: 7.5, weight: 'medium', design: 'rounded', color: P.rgb(0.8, 0.25, 0.2), nowrap: true, opacity: 1 - out }),
-              div({ position: 'absolute', right: 3, top: 3, borderRadius: 99, background: P.white(1, 1 - out) }, Sym('checkmark.circle.fill', { size: 11, color: teal, style: { opacity: 1 - out } }))));
-        })),
-      V({ align: 'leading', spacing: 4, style: { padding: 9, margin: '0 12px', alignSelf: 'stretch', borderRadius: 11, background: '#fff', opacity: shown, transform: `translateY(${8 * (1 - shown)}px)` } },
-        T('NOW HIRING', { size: 8.5, weight: 'heavy', design: 'rounded', color: teal }),
-        after.map((line) => H({ align: 'firstTextBaseline', spacing: 5.5 },
-          Sym('sparkles', { size: 8, color: P.sys('orange'), style: { marginBottom: -1.5 } }),
-          T(line, { size: 10, weight: 'medium', design: 'rounded', color: navy })))),
-      Spacer(),
-      T('You will receive:  🍬 0 Candy.   This cannot be undone.', { size: 9.5, weight: 'semibold', design: 'rounded', color: P.white(1, 0.9) }),
-      fr({ position: 'relative', width: 180, height: 34, borderRadius: 17, marginBottom: 12, background: gone >= 1 ? P.white(0.5) : P.rgb(0.9, 0.25, 0.25), transform: t > 0.47 && t < 0.53 ? 'scale(0.94)' : null, clipPath: 'inset(-3px 0px)' },   // (the app's picture has the outline cut off flat at the sides)
-        stroke('#fff', 2, 17),
-        T(gone >= 1 ? 'TRANSFERRED' : 'TRANSFER', { size: 13, weight: 'heavy', design: 'rounded', color: '#fff', nowrap: true, style: { position: 'relative' } })));
+    const stage = Math.min(a.args[0], 1), w = a.size[0], h = a.size[1];
+    const e = transfers[stage], n = e.going.length, cw = (w - 28 - 12) / 3;
+    const pressed = t > 0.47 && t < 0.53, gone = smooth(t, 0.58, 0.8), done = gone >= 1;
+    const cpOf = (key) => Go.cp[key] || (creatures.find((c) => c.key === key) || { cp: 50 }).cp;
+    // The list, with the ones going selected.
+    const cards = e.going.map((c, k) => {
+      const out = P.clamp(gone * n - k, 0, 1);
+      return div({ position: 'relative', width: cw, height: 96 },
+        out > 0 ? div({ position: 'absolute', inset: 0, opacity: out, color: Go.soft, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2 },
+          Sym('plus', { size: 13, weight: 'heavy' }), goText('VACANT', 8, 'heavy', Go.soft), dashed(cw, 6, 96, 'rgba(69, 102, 112, 0.5)')) : null,
+        div({ position: 'absolute', inset: 0, opacity: 1 - out, transform: `translateY(${-30 * out}px) scale(${1 - 0.5 * out})` },
+          goCard(c[0], c[1], cpOf(c[0]), cw, { selected: true, note: c[2] })));
+    }).concat(keeps[stage].map((c) => goCard(c[0], c[1], cpOf(c[0]), cw)));
+    const list = [
+      H({ spacing: 0, style: { position: 'absolute', left: 14, right: 14, top: 80 } },
+        Sym('xmark', { size: 13, weight: 'bold', color: Go.teal }), Spacer(),
+        goText(done ? 'TRANSFERRED' : `${n} SELECTED`, 10.5, 'heavy', Go.teal, { tracking: 0.5 })),
+      goSearch(104, w),
+      div({ position: 'absolute', left: 14, top: 140, display: 'grid', gridTemplateColumns: `repeat(3, ${cw}px)`, gap: 6, alignItems: 'start' }, cards),
+      V({ spacing: 9, style: { position: 'absolute', left: 0, right: 0, bottom: 22 } },
+        goButton(`TAG (${done ? 0 : n})`, w - 60),
+        goButton(done ? 'TRANSFERRED' : `TRANSFER (${n})`, w - 60, { outline: !done, off: done }))];
+    // "Do you want to transfer…?"
+    const ask = smooth(t, 0.3, 0.34) * (1 - smooth(t, 0.54, 0.58));
+    const dialog = ask > 0 ? div({ position: 'absolute', left: 0, top: 0, width: w, height: h, opacity: ask, background: 'linear-gradient(170deg, rgb(86, 186, 140), rgb(40, 110, 124))' },
+      goLogo(w),
+      V({ spacing: 0, style: { position: 'absolute', left: 18, right: 18, top: 150, padding: '20px 18px 14px', borderRadius: 4, background: P.white(0.98) } },
+        T(`Do you want to transfer ${e.share} to the professor?`, { size: 14, weight: 'bold', design: 'rounded', color: Go.ink, align: 'center' }),
+        goText(e.cause, 9.5, 'semibold', Go.soft, { style: { marginTop: 6 } }),
+        T('You cannot undo this action once you transfer. You will receive 0 Candy.', { size: 11, weight: 'medium', design: 'rounded', color: Go.soft, align: 'center', style: { marginTop: 12 } }),
+        div({ height: 18, flex: 'none' }),
+        goButton('TRANSFER', 170, { pressed }),
+        goText('CANCEL', 11, 'heavy', Go.teal, { tracking: 1, style: { marginTop: 12 } }))) : null;
+    // Professor Extinction, before and after.
+    const talk = (1 - smooth(t, 0.25, 0.3)) + smooth(t, 0.82, 0.87);
+    const prof = talk > 0 ? div({ position: 'absolute', left: 0, top: 0, width: w, height: h, opacity: Math.min(1, talk) },
+      // (What's behind fades back while the professor talks.)
+      abs({ left: 0, top: 76, width: w, height: h - 76, background: 'rgba(240, 250, 244, 0.6)' }),
+      photo('cambreon-professor.png', { position: 'absolute', right: -24, top: 196, width: 200, height: 311 }, { fit: 'fit', position: 'center top' }),
+      V({ align: 'leading', spacing: 3, style: { position: 'absolute', left: 10, right: 10, bottom: 10, padding: '10px 12px', borderRadius: 6, background: P.white(0.98), boxShadow: '0 2px 8px rgba(0,0,0,0.2)' } },
+        goText('PROFESSOR EXTINCTION', 8.5, 'heavy', Go.teal, { tracking: 0.5 }),
+        T(done ? "Wonderful. You won't be seeing these again. Lots of vacancies now!" : e.line, { size: 11.5, weight: 'medium', design: 'rounded', color: Go.ink }),
+        done ? [goText('NOW HIRING', 8.5, 'heavy', Go.teal, { tracking: 0.5, style: { marginTop: 5 } }),
+          vacancies[stage].map((line) => H({ align: 'firstTextBaseline', spacing: 5 }, Sym('sparkles', { size: 8, color: P.sys('orange') }), T(line, { size: 10, weight: 'medium', design: 'rounded', color: Go.ink })))] : null)) : null;
+    return div({ position: 'relative', overflow: 'hidden', width: w, height: h, background: Go.mint }, goLogo(w), list, prof, dialog);
   };
   /// RoundedRectangle(cornerRadius: r).stroke(.white.opacity(0.6), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])) over the whole of its (positioned) parent.
-  function dashed(width, r, height) {
+  function dashed(width, r, height, color = 'rgba(255,255,255,0.6)') {
     const w = width, h = height || 0;
     // The outline as a path that starts where SwiftUI's does, so the dashes fall in the same places.
     const seg = {
@@ -946,12 +1053,12 @@
       bm: [`M${w / 2} ${h}`, 'bottom', 'left', 'top', 'right', `L${w / 2} ${h}`], lm: [`M0 ${h / 2}`, 'left', 'top', 'right', 'bottom', `L0 ${h / 2}`], tr: [`M${w} ${r}`, 'right', 'bottom', 'left', 'top'], br: [`M${w - r} ${h}`, 'bottom', 'left', 'top', 'right'], bl: [`M0 ${h - r}`, 'left', 'top', 'right', 'bottom'] };
     const d = starts.rm.map((k) => seg[k] || k).join('');
     return P.el('div', { style: { position: 'absolute', inset: 0, pointerEvents: 'none' }, html:
-      `<svg width="${w}" height="${h}" style="position:absolute;left:0;top:0;overflow:visible"><path d="${d}" fill="none" stroke="rgba(255,255,255,0.6)" stroke-width="1.5" stroke-dasharray="4 3"/></svg>` });
+      `<svg width="${w}" height="${h}" style="position:absolute;left:0;top:0;overflow:visible"><path d="${d}" fill="none" stroke="${color}" stroke-width="1.5" stroke-dasharray="4 3"/></svg>` });
   }
 
   // The app's pictures of these windows (build/web-ref/art) have macOS's font smoothing in their text: slightly
   // heavier strokes than the page's default (antialiased) gives. Every window here matches better with it.
-  for (const name of ['ledger', 'workAnniversary', 'airQuality', 'stepCounter', 'relativeMatch', 'launchSlide', 'farmingPaywall', 'oracleConsole', 'closedPlace',
+  for (const name of ['ledger', 'workAnniversary', 'airQuality', 'stepCounter', 'launchSlide', 'farmingPaywall', 'oracleConsole', 'closedPlace',
     'revolutionShows', 'toolCatalog', 'creatureDex', 'plaguePopup', 'newtonLecture', 'landPayment', 'plagueMini', 'dexTransfer']) {
     const make = P.artifacts[name];
     P.artifacts[name] = (a, t) => { const node = make(a, t); node.style.webkitFontSmoothing = 'subpixel-antialiased'; return node; };
@@ -960,11 +1067,12 @@
 
   // ---- what other files read
   P.x.PlagueMini = { all: minis };
-  P.x.CreatureDex = { creatures, images: creatures.map((c) => c.key).concat(['cambrian-go']) };
-  P.x.DexTransfer = { events: transfers, vacancies, images: ['dex-professor', 'cambrian-go'].concat(...transfers.map((e) => e.going.map((g) => g[0]))) };
+  const goImages = ['cambreon-logo.png', 'cambreon-splash', 'cambreon-map', 'cambreon-player.png', 'cambreon-professor.png'];
+  P.x.CreatureDex = { creatures, images: creatures.map((c) => c.key + '.png').concat(goImages) };
+  P.x.DexTransfer = { events: transfers, vacancies, images: goImages.concat(...transfers.map((e) => e.going.map((g) => g[0] + '.png')), 'dex-sponge.png', 'dex-combjelly.png') };
   P.x.RevolutionShows = { shows, images: shows.map((s) => s.key) };
   P.x.ToolCatalog = { families, images: families.map((f) => f.key) };
   P.x.NewtonLecture = { images: ['newton-lecture'] };
   // (So pictures a later moment shows are already loaded when it comes.)
-  for (const key of [...P.x.CreatureDex.images, ...P.x.DexTransfer.images, ...P.x.RevolutionShows.images, ...P.x.ToolCatalog.images, 'newton-lecture', 'stromatolites', 'dimetrodon', 'tikal']) P.asset('img/' + key + '.jpg');
+  for (const key of [...P.x.CreatureDex.images, ...P.x.DexTransfer.images, ...P.x.RevolutionShows.images, ...P.x.ToolCatalog.images, 'newton-lecture', 'stromatolites', 'tikal']) P.asset(P.imgPath(key));
 })();
