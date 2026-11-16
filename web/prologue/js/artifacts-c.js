@@ -443,25 +443,91 @@
       }))));
   };
 
-  // ---- MusicApp
+  // ---- MusicApp: the first music there's any trace of, in Winamp (2.x, its classic skin): the player, and its playlist.
+  const WA = {
+    lcd: '#00e000', dim: '#1d5c1d', mono: '600 12px ui-monospace, SFMono-Regular, Menlo, monospace',
+    body: 'linear-gradient(180deg, #44445c 0%, #2a2a3e 45%, #1c1c2b 100%)',
+    ridges: 'repeating-linear-gradient(180deg, #c9a95a 0 1px, #5e4c22 1px 2px, transparent 2px 4px)',
+    key: 'linear-gradient(180deg, #e2e2ea 0%, #b6b6c4 55%, #8e8e9e 100%)',
+  };
+  const waBox = (style, ...kids) => div(Object.assign({ position: 'absolute', boxSizing: 'border-box' }, style), ...kids);
+  /// A sunken black panel, as the skin draws its displays.
+  const waWell = (style, ...kids) => waBox(Object.assign({ background: '#000', boxShadow: 'inset 1px 1px 0 #0b0b12, inset -1px -1px 0 #6a6a84', overflow: 'hidden' }, style), ...kids);
+  /// The skin's title bars: ridged gold either side of the name.
+  const waTitle = (name, style) => waBox(Object.assign({ left: 0, right: 0, top: 0, height: 16, background: 'linear-gradient(180deg, #2f2f45, #1b1b28)', display: 'flex', alignItems: 'center', gap: 8, padding: '0 6px' }, style),
+    div({ flex: '1 1 0', height: 8, background: WA.ridges }),
+    div({ font: '700 9px Helvetica, Arial, sans-serif', letterSpacing: '2.5px', color: '#e6e6ee', whiteSpace: 'pre' }, name),
+    div({ flex: '1 1 0', height: 8, background: WA.ridges }),
+    ...[0, 1, 2].map(() => div({ width: 8, height: 8, flex: 'none', background: WA.key, boxShadow: 'inset -1px -1px 0 #55556a' })));
+  /// The transport buttons' glyphs, drawn (the skin's are a few pixels each).
+  const waGlyph = (kind) => {
+    const ink = '#1a1a26', tri = (w, h, left) => div({ width: w, height: h, background: ink, clipPath: left ? 'polygon(100% 0, 0 50%, 100% 100%)' : 'polygon(0 0, 100% 50%, 0 100%)' });
+    const bar = (w, h) => div({ width: w, height: h, background: ink });
+    const row = (...kids) => div({ display: 'flex', alignItems: 'center', gap: 1 }, ...kids);
+    return { prev: row(bar(2, 10), tri(7, 10, true), tri(7, 10, true)), play: tri(9, 11), pause: row(bar(3, 10), div({ width: 2 }), bar(3, 10)), stop: bar(10, 10),
+      next: row(tri(7, 10), tri(7, 10), bar(2, 10)), eject: div({ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }, div({ width: 10, height: 6, background: ink, clipPath: 'polygon(50% 0, 100% 100%, 0 100%)' }), bar(10, 2)) }[kind];
+  };
   P.artifacts.music = (a, t) => {
     const [track, artist, photo] = a.args;
-    const pink = P.sys('pink');
-    return H({ spacing: 20, style: { padding: 22, background: P.Desk.gray(0.12), justifyContent: 'center' } },
-      P.Img(photo, { style: { width: 190, height: 190, borderRadius: 10, flex: 'none', boxShadow: '0 0 20px rgba(0,0,0,0.33)' } }),
-      V({ align: 'leading', spacing: 8, style: { color: P.Desk.text(), flex: '1 1 0', minWidth: 0 } },
-        T(track, { size: 22, weight: 'semibold' }),
-        T(artist, { size: 12, color: P.sys('secondary') }),
-        H({ align: 'bottom', spacing: 3, style: { height: 40, alignItems: 'center' } },
-          H({ align: 'bottom', spacing: 3 }, Array.from({ length: 26 }, (_, k) => div({ width: 4, borderRadius: 1.5, background: pink, flex: 'none',
-            height: 6 + 30 * Math.abs(Math.sin(t * 40 + k * 0.7) * Math.sin(k * 1.3 + t * 13)) })))),
-        // ProgressView(value: t).tint(.pink): a bar 8 high in a box 20 high. (In the app's own pictures the fill is grey, as
-        // it is in a window that isn't the key one; in the history's window it takes the tint.)
-        div({ alignSelf: 'stretch', height: 20, position: 'relative' },
-          div({ position: 'absolute', left: 0, right: 0, top: 6.5, height: 8, borderRadius: 4, background: P.dark ? P.white(1, 0.08) : P.white(0, 0.08), overflow: 'hidden' },
-            div({ width: `${P.clamp(t, 0, 1) * 100}%`, height: 8, borderRadius: 4, background: pink }))),
-        H({ spacing: 26, style: { alignSelf: 'stretch', justifyContent: 'center' } },
-          Sym('backward.fill'), Sym('pause.fill', { size: 24 }), Sym('forward.fill'))));
+    const who = artist.split(',')[0], where = artist.slice(who.length + 2);
+    const W = a.size[0], H = a.size[1], main = 172;
+    // What it says, scrolling along its display, as Winamp's title does.
+    const title = `1. ${who} - ${track} (${where}) *** `;
+    const cw = 7.2, tw = title.length * cw, shift = (t * 900) % tw;
+    const secs = Math.floor(t * 192), clock = `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+    // The spectrum analyser: 19 bars, a falling peak over each.
+    const bars = Array.from({ length: 19 }, (_, k) => {
+      const v = Math.abs(Math.sin(t * 47 + k * 0.61) * Math.sin(k * 1.27 + t * 17)) * (1 - k / 30);
+      const h = Math.round(2 + 30 * v), peak = Math.round(2 + 30 * Math.max(v, Math.abs(Math.sin(t * 47 + k * 0.61 - 0.4) * Math.sin(k * 1.27 + t * 17 - 0.15)) * (1 - k / 30)));
+      return div({ position: 'relative', width: 6, height: 32, flex: 'none' },
+        div({ position: 'absolute', left: 0, bottom: 0, width: 6, height: h, background: 'linear-gradient(0deg, #13a313 0%, #c8d81c 60%, #e8401c 100%)', backgroundSize: '6px 32px', backgroundPosition: 'bottom' }),
+        div({ position: 'absolute', left: 0, bottom: peak + 1, width: 6, height: 1, background: '#9a9aaa' }));
+    });
+    const field = (value, unit, width) => div({ display: 'flex', alignItems: 'center', gap: 4 },
+      waWell({ position: 'relative', width, height: 15, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', padding: '0 4px', font: WA.mono, fontSize: 11, color: WA.lcd }, value),
+      div({ font: '700 9px Helvetica, Arial, sans-serif', color: '#cfcfdc', letterSpacing: '0.5px' }, unit));
+    const lamp = (text, lit) => div({ font: '700 9px Helvetica, Arial, sans-serif', letterSpacing: '0.5px', color: lit ? WA.lcd : WA.dim, textShadow: lit ? '0 0 4px rgba(0,224,0,0.6)' : 'none' }, text);
+    const slider = (left, top, width, at, colour) => waBox({ left, top, width, height: 12 },
+      waBox({ left: 0, right: 0, top: 3, height: 6, background: colour, boxShadow: 'inset 1px 1px 0 rgba(0,0,0,0.6)' }),
+      waBox({ left: (width - 14) * at, top: 0, width: 14, height: 12, background: WA.key, boxShadow: 'inset -1px -1px 0 #55556a, inset 1px 1px 0 #fff' }));
+    const toggle = (text, lit) => div({ width: 26, height: 13, display: 'flex', alignItems: 'center', justifyContent: 'center', background: WA.key, boxShadow: 'inset -1px -1px 0 #55556a, inset 1px 1px 0 #fff', font: '700 8px Helvetica, Arial, sans-serif', color: lit ? '#0a7a0a' : '#3a3a4a' }, text);
+    const key = (kind, pressed, width = 34) => div({ width, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', background: pressed ? 'linear-gradient(180deg, #8e8e9e, #b6b6c4)' : WA.key,
+      boxShadow: pressed ? 'inset 1px 1px 0 #55556a' : 'inset -1px -1px 0 #55556a, inset 1px 1px 0 #fff' }, waGlyph(kind));
+    // The playlist: the one track there is, and what was (or wasn't) around it.
+    const rows = [[`1. ${who} - ${track}`, clock + '/03:12', true], ['2. Unknown - Drum (none survives)', '--:--'], ['3. Neanderthals - Untitled (no recordings)', '--:--'], ['4. Everyone - Singing (older than anyone knows)', '??:??']];
+    const list = H - main - 16;
+    return div({ position: 'relative', width: W, height: H, background: '#0d0d16', overflow: 'hidden', userSelect: 'none' },
+      // The player.
+      waBox({ left: 0, top: 0, width: W, height: main, background: WA.body, boxShadow: 'inset 0 -1px 0 #0b0b12' },
+        waTitle('WINAMP'),
+        waWell({ left: 10, top: 24, width: 188, height: 80 },
+          waBox({ left: 9, top: 13, width: 0, height: 0, borderLeft: '7px solid ' + WA.lcd, borderTop: '4.5px solid transparent', borderBottom: '4.5px solid transparent' }),
+          waBox({ left: 26, top: 2, font: '700 32px ui-monospace, SFMono-Regular, Menlo, monospace', letterSpacing: '1px', color: WA.lcd, textShadow: '0 0 6px rgba(0,224,0,0.55)', lineHeight: '38px' }, clock),
+          waBox({ left: 8, bottom: 5, display: 'flex', alignItems: 'flex-end', gap: 3 }, bars)),
+        waWell({ left: 208, top: 24, width: W - 218, height: 20 },
+          waBox({ left: 4 - shift, top: 0, height: 20, display: 'flex', alignItems: 'center', font: WA.mono, color: WA.lcd, whiteSpace: 'pre' }, title + title)),
+        waBox({ left: 208, top: 52, display: 'flex', alignItems: 'center', gap: 12 },
+          field('1', 'kbps', 30), field('40', 'kHz', 26), lamp('mono', true), lamp('stereo', false)),
+        slider(208, 78, 150, 0.74, 'linear-gradient(90deg, #13a313, #c8d81c 70%, #e8401c)'),
+        slider(366, 78, 64, 0.5, 'linear-gradient(90deg, #c8d81c, #13a313 50%, #c8d81c)'),
+        waBox({ left: W - 70, top: 77, display: 'flex', gap: 4 }, toggle('EQ', false), toggle('PL', true)),
+        // The seek bar.
+        waBox({ left: 10, top: 112, width: W - 20, height: 12, background: '#11111c', boxShadow: 'inset 1px 1px 0 #000, inset -1px -1px 0 #55556a' },
+          waBox({ left: (W - 20 - 44) * P.clamp(t, 0, 1), top: 0, width: 44, height: 12, background: WA.key, boxShadow: 'inset -1px -1px 0 #55556a, inset 1px 1px 0 #fff' })),
+        waBox({ left: 10, top: 134, display: 'flex', alignItems: 'center', gap: 2 },
+          key('prev'), key('play', t < 0.97), key('pause'), key('stop'), key('next'), div({ width: 8 }), key('eject', false, 30)),
+        waBox({ left: 262, top: 139, display: 'flex', gap: 4 }, toggle('SHUF', false), toggle('REP', true)),
+        // The logo's place, bottom right: a bolt.
+        waBox({ right: 12, top: 132, width: 28, height: 28, borderRadius: 14, background: 'radial-gradient(circle at 35% 30%, #fff3b0, #e0a020 60%, #8a5a0a)', boxShadow: '0 0 0 2px #1b1b28, 0 0 0 3px #6a6a84', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          div({ width: 10, height: 16, background: '#2a1a00', clipPath: 'polygon(60% 0, 0 58%, 45% 58%, 30% 100%, 100% 38%, 55% 38%)' }))),
+      // The playlist editor.
+      waBox({ left: 0, top: main, width: W, height: H - main, background: WA.body },
+        waTitle('WINAMP PLAYLIST'),
+        waWell({ left: 8, top: 20, width: list - 8, height: list - 8 }, P.Img(photo, { style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block', opacity: 0.92 } })),
+        waWell({ left: list + 6, top: 20, right: 8, height: list - 8, padding: '3px 0' },
+          rows.map(([name, time, current]) => div({ display: 'flex', alignItems: 'center', height: 18, padding: '0 6px', gap: 8, background: current ? '#0000c6' : 'transparent', font: '600 11px Helvetica, Arial, sans-serif', color: current ? '#fff' : WA.lcd },
+            div({ flex: '1 1 0', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, name),
+            div({ flex: 'none', font: WA.mono, fontSize: 11 }, time))))));
   };
 
   // ---- VoiceMemoApp

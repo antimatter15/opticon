@@ -127,19 +127,6 @@
   };
   const setupNoise = (i, salt) => mixer(BigInt.asUintN(64, BigInt(i) * 7919n + BigInt(salt) * 104729n + 4321n));
 
-  /// Two colours ([r, g, b] 0…1, sRGB) mixed in Oklab, as SwiftUI's gradients are.
-  const toLin = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)), toS = (v) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
-  const oklab = (c) => {
-    const r = toLin(c[0]), g = toLin(c[1]), b = toLin(c[2]);
-    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
-  };
-  const oklabMix = (c1, c2, f) => {
-    const A = oklab(c1), B = oklab(c2), L = A[0] + (B[0] - A[0]) * f, a = A[1] + (B[1] - A[1]) * f, b = A[2] + (B[2] - A[2]) * f;
-    const l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3), m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3), s = Math.pow(L - 0.0894841775 * a - 1.291485548 * b, 3);
-    return P.rgb(toS(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), toS(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), toS(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s));
-  };
-
   // ---- AnimalCaptcha
   const captchaBlue = (a = 1) => P.rgb(0.29, 0.56, 0.89, a);
   P.artifacts.captcha = (a, t) => {
@@ -177,52 +164,6 @@
         Spacer(),
         H({ style: { width: 78, height: 30, justifyContent: 'center', borderRadius: 3, background: captchaBlue(flash ? 0.6 : 1) } },
           C(picked === 0 ? 'SKIP' : 'VERIFY', { size: 12, weight: 'bold', color: '#fff', style: down }))));
-  };
-
-  // ---- CoalAir
-  const coalRows = [
-    ['flame.fill', [0.9, 0.3, 0.1], 'Fire danger: Extreme', 'Wet wood burns. Lightning starts fires in swamps.'],
-    ['ant.fill', [0.55, 0.35, 0.7], 'Insect size: Very large', 'Griffinflies 70 cm across. Millipedes 2.5 m long.'],
-    ['tree.fill', [0.15, 0.55, 0.3], 'Trees: falling over, not rotting', 'Nothing can digest wood yet. Expect coal.'],
-    ['camera.macro', [0.85, 0.6, 0.1], 'Pollen: None', 'Flowers are 200 million years away.'],
-  ];
-  P.artifacts.coalAir = (a, t) => {
-    const f = P.smooth(t, 0.06, 0.5);
-    const oxygen = 21 + 14 * f;
-    const off = f > 0.62;
-    const pad = 8, G = 138 + pad * 2;
-    const gauge = P.Canvas(G, G, (ctx) => {
-      const c = G / 2, r = 69, a0 = (135 * Math.PI) / 180, full = 1.5 * Math.PI;
-      ctx.translate(0, -0.5);   // (the column lands on a half point; a canvas only on whole ones)
-      ctx.lineWidth = 12; ctx.lineCap = 'round';
-      ctx.strokeStyle = P.white(1, 0.18);
-      ctx.beginPath(); ctx.arc(c, c, r, a0, a0 + full); ctx.stroke();
-      const g = ctx.createConicGradient(a0, c, c);
-      // (SwiftUI mixes a gradient's colours perceptually, in Oklab; a canvas mixes them in sRGB. So: many stops.)
-      const cols = ['Green', 'Yellow', 'Orange', 'Red'].map((n) => P.data.systemColors[P.dark ? 'dark' : 'light']['swiftui' + n]);
-      for (let k = 0; k < 3; k++) for (let j = 0; j <= 12; j++) g.addColorStop(Math.min(0.75, 0.25 * (k + j / 12)), oklabMix(cols[k], cols[k + 1], j / 12));
-      g.addColorStop(0.875, P.arr(cols[3])); g.addColorStop(0.875, P.arr(cols[0])); g.addColorStop(1, P.arr(cols[0]));
-      ctx.strokeStyle = g;
-      ctx.beginPath(); ctx.arc(c, c, r, a0, a0 + full * Math.min(1, oxygen / 30)); ctx.stroke();
-    }, { position: 'absolute', left: -pad, top: -pad });
-    return H({ spacing: 16, style: Object.assign({ padding: 16, background: `linear-gradient(180deg, ${P.rgb(0.12, 0.3, 0.24)}, ${P.rgb(0.3, 0.36, 0.16)})` }, smooth) },
-      V({ spacing: 8, style: { width: 160 } },
-        div({ position: 'relative', width: 138, height: 138, display: 'flex', alignItems: 'center', justifyContent: 'center' },
-          gauge,
-          V({ spacing: 0, style: { position: 'relative' } },
-            C(oxygen.toFixed(0) + '%', { size: 38, weight: semibold, design: 'rounded', digits: true, color: '#fff', style: down }),
-            C('oxygen', { size: 12, color: P.white(1, 0.75), style: { top: 0 } }))),
-        H({ style: { height: 20, padding: '0 9px', borderRadius: 10, background: off ? P.sys('red', 0.8) : P.white(1, 0.18) } },
-          C(off ? 'Off the scale' : 'Today: 21%', { size: 11, weight: semibold, color: '#fff', style: down })),
-        C('Good day to be an arthropod.', { size: 10.5, italic: true, color: P.white(1, 0.8), opacity: P.smooth(t, 0.8, 0.9) })),
-      // (In the middle of the window's height, like the dial beside it: at the top, a quarter of the window was empty under it.)
-      V({ align: 'leading', spacing: 9, style: { flex: '1 1 0', minWidth: 0 } },
-        T('AIR · COAL SWAMP, PANGAEA', { size: 10, weight: semibold, color: P.white(1, 0.65) }),
-        coalRows.map((row, k) => H({ align: 'top', spacing: 9, style: { alignSelf: 'stretch', padding: 8, borderRadius: 9, background: P.rgb(0, 0, 0, 0.22), opacity: P.smooth(t, 0.3 + 0.11 * k, 0.38 + 0.11 * k) } },
-          H({ style: { width: 26, height: 26, justifyContent: 'center', borderRadius: 13, background: P.arr(row[1]) } }, Sym(row[0], { size: 13, color: '#fff' })),
-          V({ align: 'leading', spacing: 1, style: { flex: '0 1 auto', minWidth: 0 } },
-            T(row[2], { size: 12, weight: semibold, color: '#fff', style: down }),
-            T(row[3], { size: 10.5, color: P.white(1, 0.75) }))))));
   };
 
   // ---- BridgeStatus

@@ -32,7 +32,6 @@ arrowtriangle.right.fill@regular.svg
 arrowtriangle.up.fill@medium.svg
 arrowtriangle.up.fill@regular.svg
 atom@regular.svg
-backward.fill@regular.svg
 battery.100@regular.svg
 battery.50@regular.svg
 battery.75@regular.svg
@@ -54,7 +53,6 @@ building.columns.fill@regular.svg
 calendar@regular.svg
 calendar@semibold.svg
 camera.fill@regular.svg
-camera.macro@regular.svg
 capsule@regular.svg
 captions.bubble@medium.svg
 captions.bubble@regular.svg
@@ -139,7 +137,6 @@ flame@regular.svg
 folder.fill@medium.svg
 folder.fill@regular.svg
 folder@regular.svg
-forward.fill@regular.svg
 function@regular.svg
 gearshape.2.fill@regular.svg
 gearshape@regular.svg

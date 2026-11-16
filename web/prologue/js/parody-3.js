@@ -239,35 +239,87 @@
   };
 
   // ---- AirQuality
-  const gases = [
-    ['METHANE', 'Falling', 'arrow.down.right', 'Oxygen destroys it. It was keeping Earth warm'],
-    ['OZONE', 'New', 'arrow.up.right', 'A sunscreen layer starts to form'],
-    ['FORECAST', 'Ice', 'snowflake', 'Less methane: a global freeze follows'],
+  // One window from the Great Oxidation to the Carboniferous (Scenes.air in scenes.js keeps it open): its reading follows
+  // the time on the screen (`a.ago`, years ago), and what it says, the age it's in.
+  /// Oxygen in the air, % (today 21), by millions of years ago: a rough line through the estimates, with the Boring
+  /// Billion's wobbles (it's poorly known; flat, the window would stop moving for a whole chapter).
+  const OXYGEN = [[2500, 0], [2430, 0], [2400, 2], [2300, 2.4], [2200, 3.1], [2050, 1.7], [1900, 1.3], [1750, 0.9], [1500, 1.4],
+    [1300, 1], [1100, 1.6], [1000, 1.2], [800, 1.9], [717, 3.5], [635, 9], [575, 12], [539, 13], [500, 14], [445, 15.5], [420, 17],
+    [375, 19.5], [358, 21], [350, 29], [336, 35], [0, 35]];
+  const oxygenAt = (ago) => {
+    const m = ago / 1e6;
+    if (m >= OXYGEN[0][0]) return OXYGEN[0][1];
+    for (let k = 1; k < OXYGEN.length; k++) {
+      const [m1, o1] = OXYGEN[k], [m0, o0] = OXYGEN[k - 1];
+      if (m >= m1) return o0 + (o1 - o0) * ((m0 - m) / (m0 - m1));
+    }
+    return OXYGEN[OXYGEN.length - 1][1];
+  };
+  /// What the window says in each age: [from (years ago, inclusive), level, its colour, line, panels, alert].
+  /// (The ages start where the history's events do: the first eukaryotes, the first animals, the Cambrian, the coal forests.)
+  const AIR_AGES = [
+    [Infinity, null, null, 'Primary pollutant: O₂, a waste gas from cyanobacteria. It is corrosive and poisons most existing life. Sensitive groups (all anaerobes) should move to mud, deep water, or somebody\'s gut.',
+      [['METHANE', 'Falling', 'arrow.down.right', 'bold', 'Oxygen destroys it. It was keeping Earth warm'],
+        ['OZONE', 'New', 'arrow.up.right', 'bold', 'A sunscreen layer starts to form'],
+        ['FORECAST', 'Ice', 'snowflake', 'bold', 'Less methane: a global freeze follows']],
+      'Also: the iron dissolved in the oceans is rusting out and settling as red bands. Forecast: this continues for 200 million years.'],
+    [1.9e9, 'Unhealthy for anaerobes', 'orange',   // (as the Great Oxidation left it: Unhealthy)
+      'Stuck at a few percent of today\'s, and it will be for a billion years. The deep ocean has none at all and smells of rotten eggs. Complex cells cope; nothing bigger has tried.',
+      [['METHANE', 'Low', 'arrow.down.right', 'bold', 'Mostly gone since the Great Oxidation'],
+        ['OZONE', 'Thin', 'sun.max.fill', 'medium', 'Takes the edge off the Sun'],
+        ['FORECAST', 'Same', 'arrow.left.and.right', 'regular', 'No change expected for ages']],
+      'Also: the new complex cells breathe it, with mitochondria. Forecast: little happens until about 800 million years ago.'],
+    [0.8e9, 'Moderate, and rising', [0.75, 0.6, 0.1, 0.75], 'Oxygen is climbing again, and some of it is reaching the deep sea. For the first time there is enough to run something with muscles.',
+      [['OXYGEN', 'Rising', 'arrow.up.right', 'bold', 'Several times the Boring Billion\'s'],
+        ['ICE', 'Twice', 'snowflake', 'bold', 'Two Snowball Earths, then a thaw'],
+        ['OCEANS', 'Breathable', 'drop.fill', 'regular', 'Even the deep sea gets some']],
+      'Forecast: an explosion of animal life, about 539 million years ago.'],
+    [538.8e6, 'Good for animals', [0.15, 0.55, 0.3, 0.75], 'Close to today\'s. Big, busy animals breathe easily, and the ozone layer is thick enough to make the land safe to live on.',
+      [['OZONE', 'Thick', 'sun.max.fill', 'medium', 'The land is safe from ultraviolet'],
+        ['LAND', 'Green', 'leaf.fill', 'semibold', 'Plants, then forests, come ashore'],
+        ['FORECAST', 'Rising', 'arrow.up.right', 'bold', 'The forests are on their way']],
+      'Forecast: nothing can rot wood yet. Expect the forests to pile up, and oxygen to go off the scale.'],
+    [358e6, 'Off the scale', [0.8, 0.3, 0.1, 0.8], 'Coal swamp, Pangaea. Higher than at any time since, and far above today\'s 21%. Good day to be an arthropod.',
+      [['FIRE', 'Extreme', 'flame.fill', 'semibold', 'Even wet wood burns'],
+        ['INSECTS', 'Huge', 'ant.fill', 'regular', 'Griffinflies 70 cm across'],
+        ['TREES', 'Not rotting', 'tree.fill', 'regular', 'Nothing can digest wood yet']],
+      'Also: millipedes 2.5 m long. Pollen: none. Flowers are 200 million years away.'],
   ];
+  P.x.AirQuality = { oxygenAt, ages: AIR_AGES };
   P.artifacts.airQuality = (a, t) => {
     // (Every text here sits where CSS puts it, half a point under P.T's place: read off the app's picture.)
     const U = (text, o) => T(text, Object.assign({}, o, { style: Object.assign({ top: 0 }, o.style) }));
-    const f = smooth(t, 0.1, 0.85);
-    const level = f < 0.25 ? ['Good', sysRGB('green', 0.75)] : f < 0.5 ? ['Moderate', sysRGB('yellow', 0.75)] : f < 0.75 ? ['Unhealthy', sysRGB('orange', 0.75)] : ['Hazardous', [0.6, 0.1, 0.35, 0.75]];
+    // (Drawn on its own, as in artifact.html, it plays the Great Oxidation over `t`.)
+    const ago = a.ago !== undefined ? a.ago : 2.43e9 - 0.03e9 * smooth(t, 0.1, 0.85);
+    const oxygen = oxygenAt(ago);
+    const age = AIR_AGES.filter((x) => ago <= x[0] || x[0] === Infinity).pop();
+    const [, label, colour, line, panels, alertText] = age;
+    // In the Great Oxidation the level is for the life there was (anaerobes): it goes from Good to Hazardous by 2%.
+    const level = label ? [label, typeof colour === 'string' ? sysRGB(colour, 0.75) : colour] : oxygen < 0.5 ? ['Good', sysRGB('green', 0.75)] : oxygen < 1 ? ['Moderate', sysRGB('yellow', 0.75)] : oxygen < 1.5 ? ['Unhealthy', sysRGB('orange', 0.75)] : ['Hazardous', [0.6, 0.1, 0.35, 0.75]];
     const W = 360 - 36;
-    const alertText = 'Also: the iron dissolved in the oceans is rusting out and settling as red bands. Forecast: this continues for 200 million years.';
+    // The bar is the oxygen itself, from none to the Carboniferous's 35% (square-rooted: the first 2% get a fair share).
+    const along = Math.sqrt(Math.min(1, oxygen / 35)), today = Math.sqrt(21 / 35);
+    // (Things fade in only the first time it opens; after that it's open, and they're there.)
+    const first = a.ago === undefined || a.opening;
     return V({ align: 'leading', spacing: 10, style: { padding: 18, background: linear('180deg', [0.25, 0.4, 0.55], level[1]) } },
       T('AIR QUALITY · EARTH', { size: 10, weight: 'semibold', color: P.white(1, 0.7) }),
       H({ align: 'firstTextBaseline', spacing: 8, style: { paddingTop: 0.5, marginBottom: -0.5 } },   // (where the app puts a 44 pt line)
-        U((2 * f).toFixed(2) + '%', { size: 44, weight: 'light', digits: true, color: '#fff', nowrap: true }),
+        U(oxygen.toFixed(2) + '%', { size: 44, weight: 'light', digits: true, color: '#fff', nowrap: true }),
         U('oxygen', { size: 15, color: P.white(1, 0.8), nowrap: true })),
-      U(level[0] + (f < 0.25 ? '' : ' for nearly everything alive'), { size: 15, weight: 'semibold', color: '#fff' }),
+      U(level[0] + (label || oxygen < 0.5 ? '' : ' for nearly everything alive'), { size: 15, weight: 'semibold', color: '#fff' }),
       div({ position: 'relative', height: 12, alignSelf: 'stretch', flex: 'none' },
-        div({ position: 'absolute', left: 0, right: 0, top: 3, height: 6, borderRadius: 3, background: linear('90deg', sysRGB('green'), sysRGB('yellow'), sysRGB('orange'), sysRGB('red'), [0.5, 0.1, 0.4]) }),
-        div({ position: 'absolute', left: (W - 12) * f, top: 0, width: 12, height: 12, borderRadius: 6, background: '#fff' }, stroke(P.rgb(0, 0, 0, 0.3), 1, 6))),
-      U('Primary pollutant: O₂, a waste gas from cyanobacteria. It is corrosive and poisons most existing life. Sensitive groups (all anaerobes) should move to mud, deep water, or somebody\'s gut.', { size: 11, color: P.white(1, 0.85), lineSpacing: 2 }),
+        div({ position: 'absolute', left: 0, right: 0, top: 3, height: 6, borderRadius: 3, background: linear('90deg', [0.35, 0.45, 0.6], sysRGB('blue'), sysRGB('green'), sysRGB('yellow'), sysRGB('red')) }),
+        // (Today's level, for comparison.)
+        div({ position: 'absolute', left: (W - 2) * today, top: 0, width: 2, height: 12, borderRadius: 1, background: P.white(1, 0.55) }),
+        div({ position: 'absolute', left: (W - 12) * along, top: 0, width: 12, height: 12, borderRadius: 6, background: '#fff' }, stroke(P.rgb(0, 0, 0, 0.3), 1, 6))),
+      U(line, { size: 11, color: P.white(1, 0.85), lineSpacing: 2 }),
       H({ spacing: 7, style: { alignSelf: 'stretch' } },
-        gases.map((gas, k) => V({ align: 'leading', spacing: 2, style: { padding: 8, flex: 'none', width: Math.round(((k + 1) * (W + 7)) / 3 * 2) / 2 - Math.round((k * (W + 7)) / 3 * 2) / 2 - 7, minWidth: 0, minHeight: 64, justifyContent: 'flex-start', borderRadius: 9, background: P.white(1, 0.14), opacity: smooth(t, 0.3 + 0.1 * k, 0.4 + 0.1 * k) } },
+        panels.map((gas, k) => V({ align: 'leading', spacing: 2, style: { padding: 8, flex: 'none', width: Math.round(((k + 1) * (W + 7)) / 3 * 2) / 2 - Math.round((k * (W + 7)) / 3 * 2) / 2 - 7, minWidth: 0, minHeight: 64, justifyContent: 'flex-start', borderRadius: 9, background: P.white(1, 0.14), opacity: first ? smooth(t, 0.3 + 0.1 * k, 0.4 + 0.1 * k) : 1 } },
           U(gas[0], { size: 9, weight: 'semibold', color: P.white(1, 0.7) }),
-          H({ spacing: 3 }, U(gas[1], { size: 14, weight: 'semibold', color: '#fff', nowrap: true }), Sym(gas[2], { size: 9, weight: 'bold', color: P.white(1, 0.8) })),
-          U(gas[3], { size: 8.5, color: P.white(1, 0.8), lineLimit: 2 })))),
+          H({ spacing: 3 }, U(gas[1], { size: 14, weight: 'semibold', color: '#fff', nowrap: true }), Sym(gas[2], { size: 9, weight: gas[3], color: P.white(1, 0.8) })),
+          U(gas[4], { size: 8.5, color: P.white(1, 0.8), lineLimit: 2 })))),
       Spacer(),
-      H({ spacing: 6, style: { padding: 9, borderRadius: 8, background: P.rgb(0, 0, 0, 0.25), opacity: smooth(t, 0.6, 0.72) } },
+      H({ spacing: 6, style: { padding: 9, borderRadius: 8, background: P.rgb(0, 0, 0, 0.25), opacity: first ? smooth(t, 0.6, 0.72) : 1 } },
         Sym('exclamationmark.triangle.fill', { color: P.sys('yellow'), wider: 0.5 }),
         TW(alertText, { size: 10.5, color: '#fff' }, W - 18 - 6 - P.symSize('exclamationmark.triangle.fill')[0])));
   };
@@ -296,38 +348,6 @@
           T('New record: most steps by a vertebrate', { size: 11.5, weight: 'semibold', color: '#fff' }),
           T('Previous record: 0. Achieved with fins, wrists, a neck and lungs.', { size: 10, color: P.white(1, 0.65) }))) : null,
       Spacer());
-  };
-
-  // ---- FlightTracker
-  P.artifacts.flightTracker = (a, t) => {
-    const gold = P.rgb(1, 0.8, 0.2);
-    return H({ spacing: 0, style: { alignItems: 'stretch' } },
-      V({ align: 'leading', spacing: 9, style: { padding: 14, width: 190, flex: 'none', background: P.white(0.13) } },
-        T('MGN300', { size: 20, weight: 'heavy', color: '#fff' }),
-        T('Meganeura monyi', { size: 11, color: gold }),
-        [['FROM', 'Coal swamp'], ['TO', 'Other coal swamp'], ['ALTITUDE', '3 m'], ['WINGSPAN', '70 cm'], ['AIRFRAME', 'Griffinfly, 4 wings'], ['OXYGEN', 'about 30% (today: 21%)']].map(([k, v]) => V({ align: 'leading', spacing: 0 },
-          T(k, { size: 8, weight: 'semibold', color: P.white(1, 0.45) }), T(v, { size: 11.5, weight: 'medium', color: '#fff' }))),
-        Spacer(),
-        T('Aircraft in the sky: insects only.\nBirds: due in 150 million years.', { size: 9.5, color: P.white(1, 0.6) })),
-      P.Canvas(a.size[0] - 190, a.size[1], (c, w, h) => {
-        c.fillStyle = P.rgb(0.16, 0.3, 0.24); c.fillRect(0, 0, w, h);
-        c.fillStyle = P.rgb(0.12, 0.24, 0.3);
-        for (let k = 0; k < 9; k++) {
-          const x = (w * ((k * 37) % 100)) / 100, y = (h * ((k * 61) % 100)) / 100, ew = 70 + (k % 3) * 20, eh = 30 + (k % 2) * 14;
-          c.beginPath(); c.ellipse(x - 30 + ew / 2, y - 14 + eh / 2, ew / 2, eh / 2, 0, 0, Math.PI * 2); c.fill();
-        }
-        const at = (u) => [w * (0.1 + 0.8 * u), h * (0.7 - 0.4 * u + 0.12 * Math.sin(u * 9))];
-        const f = smooth(t, 0.05, 0.95);
-        c.beginPath(); c.moveTo(...at(0));
-        for (let k = 1; k <= 60; k++) if (k / 60 <= f) c.lineTo(...at(k / 60));
-        c.strokeStyle = gold; c.lineWidth = 2; c.lineCap = 'round'; c.lineJoin = 'miter'; c.stroke();
-        const p = at(f), q = at(Math.min(f + 0.02, 1));
-        c.save(); c.translate(p[0], p[1]); c.rotate(Math.atan2(q[1] - p[1], q[0] - p[0]));
-        c.fillStyle = gold;
-        c.beginPath(); c.roundRect(-16, -1.5, 28, 3, 1.5); c.fill();
-        for (const dx of [2, 8]) { c.beginPath(); c.ellipse(dx, 0, 3, 17, 0, 0, Math.PI * 2); c.fill(); }
-        c.restore();
-      }));
   };
 
   // ---- RelativeMatch
@@ -931,7 +951,7 @@
 
   // The app's pictures of these windows (build/web-ref/art) have macOS's font smoothing in their text: slightly
   // heavier strokes than the page's default (antialiased) gives. Every window here matches better with it.
-  for (const name of ['ledger', 'workAnniversary', 'airQuality', 'stepCounter', 'flightTracker', 'relativeMatch', 'launchSlide', 'farmingPaywall', 'oracleConsole', 'closedPlace',
+  for (const name of ['ledger', 'workAnniversary', 'airQuality', 'stepCounter', 'relativeMatch', 'launchSlide', 'farmingPaywall', 'oracleConsole', 'closedPlace',
     'revolutionShows', 'toolCatalog', 'creatureDex', 'plaguePopup', 'newtonLecture', 'landPayment', 'plagueMini', 'dexTransfer']) {
     const make = P.artifacts[name];
     P.artifacts[name] = (a, t) => { const node = make(a, t); node.style.webkitFontSmoothing = 'subpixel-antialiased'; return node; };
@@ -945,7 +965,6 @@
   P.x.RevolutionShows = { shows, images: shows.map((s) => s.key) };
   P.x.ToolCatalog = { families, images: families.map((f) => f.key) };
   P.x.NewtonLecture = { images: ['newton-lecture'] };
-  P.x.AirQuality = { gases };
   // (So pictures a later moment shows are already loaded when it comes.)
   for (const key of [...P.x.CreatureDex.images, ...P.x.DexTransfer.images, ...P.x.RevolutionShows.images, ...P.x.ToolCatalog.images, 'newton-lecture', 'stromatolites', 'dimetrodon', 'tikal']) P.asset('img/' + key + '.jpg');
 })();

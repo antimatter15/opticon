@@ -489,6 +489,32 @@
     const fit = Math.min(0.76, (s.area.maxY - s.map.minY) / film.size[1]), w = film.size[0] * fit, h = film.size[1] * fit;
     return R(s.map.minX - 12 - w, s.map.minY, w, h);
   };
+  // The Air Quality window (airQuality, parody-3.js) stays open, in a place of its own at the left of the desk, from the
+  // Great Oxidation to the Carboniferous, its reading following the time: one window, where there were two. It opens
+  // at the `airQuality` artifact and comes forward again at the `coalAir` one (its last stage, and what search finds
+  // there), and closes as the event after that begins: {artifact, from: [chapter, event], to, gone}.
+  let airFound;
+  Scenes.air = () => {
+    if (airFound !== undefined) return airFound;
+    airFound = null;
+    let from = null, to = null;
+    for (const c of Object.keys(D().artifacts).map(Number).sort((a, b) => a - b)) for (const e of Object.keys(D().artifacts[c]).map(Number).sort((a, b) => a - b)) {
+      const a = D().artifacts[c][e];
+      if (a.case === 'airQuality' && !from) from = { artifact: a, at: [c, e] };
+      if (a.case === 'coalAir') to = [c, e];
+    }
+    if (!from) return airFound;
+    if (!to) to = from.at;
+    const gone = to[1] + 1 < CP().chapters[to[0]].events.length ? [to[0], to[1] + 1] : [to[0] + 1, 0];
+    airFound = { artifact: from.artifact, from: from.at, to, gone };
+    return airFound;
+  };
+  Scenes.airPlace = (s, air) => {
+    const size = air.artifact.size, k = s.fit(size), w = size[0] * k, h = size[1] * k, room = s.area;
+    // (On a small screen there's no room for it to stay: it's shown at its own two events, where a window would be.)
+    if (s.compact) return s.mode === 'narrow' ? R(room.midX - w / 2, room.maxY - h, w, h) : R(room.midX - w / 2, room.minY, w, h);
+    return R(room.minX, room.midY - h / 2, w, h);
+  };
   Scenes.wallpapers = {
     9: 'wall-microbial', 10: 'wall-cells', 11: 'wall-paleozoic', 12: 'wall-mesozoic', 13: 'wall-mammals',
     14: 'wall-hominins', 15: 'wall-sapiens', 16: 'wall-farming', 17: 'wall-bronze', 18: 'wall-antiquity',
@@ -533,7 +559,7 @@
     const uses = [];
     for (const c of chapters) {
       const t = table(c);
-      for (const e of Object.keys(t).map(Number).sort((a, b) => a - b)) if (t[e].app !== carriedApp && t[e].case !== 'cinematok') uses.push({ chapter: c, event: e, artifact: t[e] });   // (the film has a place of its own: Scenes.film)
+      for (const e of Object.keys(t).map(Number).sort((a, b) => a - b)) if (t[e].app !== carriedApp && t[e].case !== 'cinematok' && t[e].case !== 'airQuality' && t[e].case !== 'coalAir') uses.push({ chapter: c, event: e, artifact: t[e] });   // (the film and the air have places of their own: Scenes.film, Scenes.air)
     }
     const early = chapters.length === 2 && chapters[0] === 8 && chapters[1] === 9;
     const journeys = uses.filter((u) => u.artifact.app === 'maps');
@@ -655,6 +681,7 @@
     if (climate) fixed.push(s.climate);
     if (chapters.some((c) => Diorama.gadget(c) !== null)) fixed.push(climate ? s.lowerGadget : s.gadget);
     if (early && s.weather) fixed.push(s.weather);
+    const air = Scenes.air(), airRect = air && !s.compact && chapters.some((c) => c >= air.from[0] && c <= air.to[0]) ? Scenes.airPlace(s, air) : null;
     const placed = {};
     for (const app of firstOrder) {
       const first = uses.findIndex((u) => u.artifact.app === app);
@@ -670,6 +697,7 @@
       if (s.mode === 'narrow') { placed[app] = R(room.midX - w / 2, room.maxY - h, w, h); continue; }
       const open = use.event > 0 ? onScreen(use.chapter, use.event - 1, false) : use.chapter > chapters[0] ? onScreen(use.chapter - 1, Infinity, false) : [];
       const busy = fixed.map((r) => [r, 8.0]);
+      if (airRect && (use.chapter < air.to[0] || (use.chapter === air.to[0] && use.event <= air.to[1]))) busy.push([airRect, 8.0]);
       // (The charts along the bottom of a tablet's desk: better left showing, where there's the room.)
       if (s.mode === 'tablet') for (const r of [s.population, s.mammals]) if (r) busy.push([r, 1.5]);
       for (const a of open) if (placed[a]) busy.push([placed[a], 1.0]);
@@ -873,6 +901,18 @@
         if (first) cursorTo = pt(r.midX + r.width * 0.3, r.midY + r.height * 0.1);
       }
     }
+    // The Air Quality window, open from the Great Oxidation to the Carboniferous (Scenes.air): in front at its two events.
+    const air = Scenes.air();
+    if (air && since(air.from) && (until(air.to) || (i === air.gone[0] && k === air.gone[1]))) {
+      const opening = i === air.from[0] && k === air.from[1], last = i === air.to[0] && k === air.to[1], going = !until(air.to);
+      if (!s.compact || opening || last) {
+        const r = Scenes.airPlace(s, air);
+        const open = (opening ? smooth(lu, 0, 0.06) : 1) * (going ? 1 - glide : 1) * (s.compact ? 1 - smooth(lu, 0.94, 1) : 1);
+        const shown = Object.assign({}, air.artifact, { ago: CP().yearsAgo(CP().position(i, k, lu)), opening });
+        put('app-air', air.artifact.title, air.artifact.size, C('artifact', shown, opening || last ? lu : 1, null), r, open, opening || last,
+          chapters.includes(air.from[0]) ? ordinal(air.from[0], air.from[1]) : -1);
+      }
+    }
     idle.map((x, n) => [x, n]).sort((a, b) => (a[0].rank !== b[0].rank ? (a[0].rank < b[0].rank ? -1 : 1) : a[1] - b[1])).forEach((x) => f.windows.push(x[0].win));
     for (const w of top) f.windows.push(w);
     const here = table(i)[k] || null;
@@ -984,6 +1024,7 @@
     if (closing > 0) {
       for (let x = start; x < f.windows.length; x++) {
         if (i === Scenes.carriedFrom && f.windows[x].id === 'app-latex') continue;
+        if (f.windows[x].id === 'app-air' && air && i < air.to[0]) continue;
         f.windows[x].opacity *= 1 - closing;
         f.windows[x].scale *= 1 - 0.12 * closing;
       }
