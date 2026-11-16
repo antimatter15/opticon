@@ -952,7 +952,7 @@
         el('img', { src: ICON, width: 96, height: 96, draggable: 'false', class: 'ld-icon' }),
         p('ld-name', 'Opticon'),
         el('div', { class: 'ld-title ld-hero', style: short ? { fontSize: P.clamp(Math.min(0.06 * S.w, 0.09 * S.h), 34, 72) } : null }, 'You Can See', el('br'), el('span', { class: 'ld-grad' }, 'Everything.')),
-        p('ld-lead', 'Scroll back to any moment, or search for anything you’ve ever seen on your screen. It all stays on your Mac.'),
+        p('ld-lead', 'Scroll back to any moment, or search for anything you’ve ever seen on your screen, or heard on a call. It all stays private on your Mac.'),
         el('div', { class: 'ld-row' }, downloadButton('Download for Mac', true), p('ld-note', 'macOS 14 or later')),
         el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang'))]),
       // (A picture's key has how far it has played, in 400ths: off the screen that's 0 or 1, and it's left alone.
