@@ -43,7 +43,8 @@
   #static .st-hero { min-height: max(520px, 100vh); display: flex; flex-direction: column; justify-content: center; padding: 34px 0 150px; box-sizing: border-box; }
   #static .st-icon { display: block; margin-left: -8px; }
   #static .st-name { font-size: 15px; font-weight: 600; letter-spacing: 0.02em; color: rgba(255, 255, 255, 0.55); margin-top: 18px; }
-  #static h1 { font-size: clamp(34px, 5.2vw, 60px); line-height: 1.05; font-weight: 700; letter-spacing: -0.02em; margin-top: 8px; text-wrap: balance; }
+  #static h1 { font-size: clamp(40px, 6vw, 72px); line-height: 0.98; font-weight: 800; letter-spacing: -0.035em; margin-top: 8px; }
+  #static h1 span { background: linear-gradient(90deg, #ffd98c, #f2805c 55%, #c58cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
   #static .st-lead { font-size: clamp(16px, 1.6vw, 20px); line-height: 1.5; color: rgba(255, 255, 255, 0.7); margin-top: 20px; max-width: 640px; text-wrap: pretty; }
   #static .st-row { display: flex; align-items: center; gap: 16px; margin-top: 30px; flex-wrap: wrap; }
   #static .st-note { font-size: 13px; color: rgba(255, 255, 255, 0.45); }
@@ -74,8 +75,8 @@ document.documentElement.classList.add('js');   // (the plain landing page, #sta
   <section class="st-col st-hero">
     <svg class="st-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="96" height="96" role="img" aria-label="Opticon’s icon"><defs><linearGradient id="st-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2e3045"/><stop offset="1" stop-color="#0d0d17"/></linearGradient></defs><rect x="10" y="10" width="80" height="80" rx="18" fill="url(#st-g)"/><circle cx="50" cy="50" r="24" fill="none" stroke="#fff" stroke-opacity="0.92" stroke-width="4.4"/><g stroke="#fff" stroke-width="1.76" stroke-linecap="round"><path d="M79.28 50.00L82.64 50.00" stroke-opacity="0.35"/><path d="M75.36 35.36L78.27 33.68" stroke-opacity="0.35"/><path d="M64.64 24.64L66.32 21.73" stroke-opacity="0.35"/><path d="M50.00 20.72L50.00 17.36" stroke-opacity="0.9"/><path d="M35.36 24.64L33.68 21.73" stroke-opacity="0.35"/><path d="M24.64 35.36L21.73 33.68" stroke-opacity="0.35"/><path d="M20.72 50.00L17.36 50.00" stroke-opacity="0.35"/><path d="M24.64 64.64L21.73 66.32" stroke-opacity="0.35"/><path d="M35.36 75.36L33.68 78.27" stroke-opacity="0.35"/><path d="M50.00 79.28L50.00 82.64" stroke-opacity="0.35"/><path d="M64.64 75.36L66.32 78.27" stroke-opacity="0.35"/><path d="M75.36 64.64L78.27 66.32" stroke-opacity="0.35"/></g><circle cx="50" cy="50" r="10.2" fill="#ff4745"/></svg>
     <p class="st-name">Opticon</p>
-    <h1>You Can See Everything.</h1>
-    <p class="st-lead">Opticon sits in the menu bar and quietly records your screen every few seconds. Scroll back to any moment, or search for anything you have ever seen. It all stays on your Mac.</p>
+    <h1>You Can See<br><span>Everything.</span></h1>
+    <p class="st-lead">Scroll back to any moment, or search for anything you’ve ever seen on your screen. It all stays on your Mac.</p>
     <div class="st-row"><a class="st-button" href="https://opticon-updates.s3.amazonaws.com/Opticon.dmg"><span class="st-sym" style="--m: url(sym/arrow.down.circle.fill@regular.svg); width: 17px; height: 17px" aria-hidden="true"></span>Download for Mac</a><p class="st-note">macOS 14 or later</p></div>
   </section>
   <ol class="st-col st-features">

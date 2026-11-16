@@ -575,6 +575,10 @@
     .ld-icon { width: 96px; height: 96px; display: block; margin-left: -8px; }
     .ld-name { font-size: 15px; font-weight: 600; letter-spacing: 0.02em; color: rgba(255, 255, 255, 0.55); margin-top: 18px; }
     .ld-title { font-size: clamp(34px, 5.2vw, 60px); line-height: 1.05; font-weight: 700; letter-spacing: -0.02em; margin-top: 8px; text-wrap: balance; }
+    /* The first section's heading, as the link preview has it (scripts/og-image.html): heavier, tighter, "Everything." in the timeline's colours. */
+    .ld-title.ld-hero { font-size: clamp(40px, 6vw, 72px); line-height: 0.98; font-weight: 800; letter-spacing: -0.035em; }
+    .ld-grad { background: linear-gradient(90deg, #ffd98c, #f2805c 55%, #c58cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .ld-grad::selection { color: #fff; }
     .ld-title.ld-small { font-size: clamp(28px, 3.8vw, 44px); margin-top: 0; }
     .ld-lead { font-size: clamp(16px, 1.6vw, 20px); line-height: 1.5; color: rgba(255, 255, 255, 0.7); margin-top: 20px; max-width: 640px; text-wrap: pretty; }
     .ld-row { display: flex; align-items: center; gap: 16px; margin-top: 30px; flex-wrap: wrap; }
@@ -937,8 +941,8 @@
       section(z.hero, () => [
         el('img', { src: ICON, width: 96, height: 96, draggable: 'false', class: 'ld-icon' }),
         p('ld-name', 'Opticon'),
-        p('ld-title', 'You Can See Everything.'),
-        p('ld-lead', 'Opticon sits in the menu bar and quietly records your screen every few seconds. Scroll back to any moment, or search for anything you have ever seen. It all stays on your Mac.'),
+        el('div', { class: 'ld-title ld-hero' }, 'You Can See', el('br'), el('span', { class: 'ld-grad' }, 'Everything.')),
+        p('ld-lead', 'Scroll back to any moment, or search for anything you’ve ever seen on your screen. It all stays on your Mac.'),
         el('div', { class: 'ld-row' }, downloadButton('Download for Mac', true), p('ld-note', 'macOS 14 or later')),
         el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang'))]),
       // (A picture's key has how far it has played, in 400ths: off the screen that's 0 or 1, and it's left alone.
