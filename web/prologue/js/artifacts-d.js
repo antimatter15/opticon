@@ -357,90 +357,164 @@
   // ---- Goggle SketchUp, 1791: Bentham's Panopticon
 
   // The 3D modelling program, with his prison in it: a ring of cells round an inspector's lodge, cut open in front
-  // (a section plane) so the inside shows. It's pulled up out of its plan as the event goes (the ring, then the
-  // lodge), and then the inspector's gaze goes round the cells.
+  // (a section plane) so the inside shows. The plan is drawn with the Circle tool, the ring is pulled up out of it
+  // storey by storey, then the lodge, and then the inspector's gaze goes round the cells, a beam from the lodge's
+  // blinds to the column it's on.
   const Panopticon = (P.x.Panopticon = { storeys: 6, cells: 24 });
+  /// What the window is doing at `t`: drawing the plan, pulling up the ring, pulling up the lodge, or looking.
+  Panopticon.step = (t) => (t < 0.08 ? 'plan' : t < 0.37 ? 'ring' : t < 0.64 ? 'lodge' : 'look');
   const drawPanopticon = (ctx, w, h, t) => {
-    const cx = w * 0.5, cy = h * 0.66, R = Math.min(w * 0.36, h * 0.62), squash = 0.4, r1 = R * 0.76, rt = R * 0.2;
-    const up = smooth(t, 0.08, 0.36), tower = smooth(t, 0.38, 0.56), roof = smooth(t, 0.54, 0.64), H = h * 0.3 * up, low = Math.min(H, h * 0.035);
-    const stone = '#e9e2d3', shade = '#d2c8b2', edge = 'rgba(40,38,34,0.85)';
+    const cx = w * 0.5, cy = h * 0.68, R = Math.min(w * 0.36, h * 0.62), squash = 0.4, r1 = R * 0.76, rt = R * 0.2;
+    const plan = smooth(t, 0.005, 0.07), up = smooth(t, 0.08, 0.36), tower = smooth(t, 0.38, 0.56), roof = smooth(t, 0.54, 0.62);
+    const H = h * 0.3 * up, low = Math.min(H, h * 0.035), step = Panopticon.step(t);
+    const stone = '#e9e2d3', shade = '#d2c8b2', cut = '#3f3b35', edge = 'rgba(40,38,34,0.85)', pick = 'rgba(70,120,230,';
+    const N = Panopticon.cells, F = Panopticon.storeys;
     const at = (r, a, z) => [cx + r * Math.cos(a), cy + r * squash * Math.sin(a) - z];
     /// The edge of a circle of radius `r` at height `z`, from angle a0 to a1 (0 to the right, π/2 nearest the eye).
     const arc = (r, z, a0, a1, move) => { for (let n = 0; n <= 40; n++) { const p = at(r, a0 + ((a1 - a0) * n) / 40, z); if (n === 0 && move) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); } };
-    const band = (ra, za, rb, zb, a0, a1, fill) => { ctx.beginPath(); arc(ra, za, a0, a1, true); arc(rb, zb, a1, a0, false); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke(); };
+    const band = (ra, za, rb, zb, a0, a1, fill, lw = 0.8) => { ctx.beginPath(); arc(ra, za, a0, a1, true); arc(rb, zb, a1, a0, false); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = lw; ctx.stroke(); };
+    const poly = (pts, fill, stroke, lw = 0.8) => { ctx.beginPath(); pts.forEach((p, n) => (n ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); } };
+    /// SketchUp's cursors: an arrow with the tool's badge beside it.
+    const cursor = (x, y, badge) => {
+      poly([[x, y], [x, y + 13], [x + 3.4, y + 9.8], [x + 6, y + 15], [x + 8, y + 14], [x + 5.4, y + 9], [x + 9.6, y + 9]], '#fff', '#000', 1);
+      ctx.save(); ctx.translate(x + 12, y + 12); ctx.strokeStyle = '#000'; ctx.fillStyle = '#fff'; ctx.lineWidth = 1.1; badge(); ctx.restore();
+    };
     // Sky and ground, and the three axes from the middle.
     const horizon = h * 0.4;
     let g = ctx.createLinearGradient(0, 0, 0, horizon); g.addColorStop(0, '#9fc3e6'); g.addColorStop(1, '#e8f1f8'); ctx.fillStyle = g; ctx.fillRect(0, 0, w, horizon);
     g = ctx.createLinearGradient(0, horizon, 0, h); g.addColorStop(0, '#dfe6d6'); g.addColorStop(1, '#b7c6a4'); ctx.fillStyle = g; ctx.fillRect(0, horizon, w, h - horizon);
     const axis = (dx, dy, color) => { ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + dx, cy + dy); ctx.stroke(); ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx - dx, cy - dy); ctx.stroke(); ctx.setLineDash([]); };
     axis(w, w * 0.16, '#d4302b'); axis(-w * 0.9, h * 0.52 * 0.9, '#2e9e3a'); axis(0, -h, '#2b55d4');
-    // The plan on the ground: the ring and the lodge.
-    ctx.beginPath(); arc(R, 0, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = 'rgba(233,226,211,0.55)'; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke();
-    ctx.beginPath(); arc(r1, 0, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = '#c9cdbd'; ctx.fill(); ctx.stroke();
+    // The plan on the ground: the ring and the lodge, drawn round with the Circle tool to begin with.
+    const sweepPlan = 2 * Math.PI * plan;
+    if (plan < 1) {
+      ctx.beginPath(); arc(R, 0, -Math.PI / 2, -Math.PI / 2 + sweepPlan, true); ctx.strokeStyle = edge; ctx.lineWidth = 1; ctx.stroke();
+      ctx.beginPath(); arc(r1, 0, -Math.PI / 2, -Math.PI / 2 + sweepPlan * 0.98, true); ctx.stroke();
+      const o = at(0, 0, 0), e = at(R, -Math.PI / 2 + sweepPlan, 0);
+      ctx.setLineDash([2, 2]); ctx.strokeStyle = 'rgba(40,38,34,0.6)'; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(e[0], e[1]); ctx.stroke(); ctx.setLineDash([]);
+      cursor(e[0], e[1], () => { ctx.beginPath(); ctx.arc(4, 4, 4, 0, 2 * Math.PI); ctx.fill(); ctx.stroke(); });
+      ctx.font = `8.5px ${P.family ? P.family('default') : '-apple-system'}`; ctx.fillStyle = 'rgba(40,40,40,0.75)'; ctx.textBaseline = 'middle';
+      ctx.fillText('Center', o[0] + 5, o[1] - 7);
+    } else {
+      ctx.beginPath(); arc(R, 0, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = 'rgba(233,226,211,0.55)'; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke();
+      ctx.beginPath(); arc(r1, 0, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = '#c9cdbd'; ctx.fill(); ctx.stroke();
+      // Flagstones on the yard between the ring and the lodge.
+      ctx.strokeStyle = 'rgba(60,60,50,0.12)'; ctx.lineWidth = 0.6;
+      for (const r of [0.4, 0.58]) { ctx.beginPath(); arc(r1 * r / 0.76 * 0.76, 0, 0, 2 * Math.PI, true); ctx.stroke(); }
+    }
+    // The inspector's gaze: where it is on the far half, the column of cells it's on, and the storey it's on now.
+    const looking = smooth(t, 0.66, 0.72), phase = Math.max(0, (t - 0.68) / 0.3);
+    const sweep = Math.PI * (1.08 + 0.84 * (0.5 - 0.5 * Math.cos(2 * Math.PI * phase)));
+    const column = Math.min(N / 2 - 1, Math.floor((sweep - Math.PI) / (2 * Math.PI / N))), storey = (Math.floor(phase * 17) * 5) % F;
     if (H > 0.5) {
-      // The far half of the ring: the cells' open fronts, storey on storey, and the top of the wall.
+      // The far half of the ring: the cells' open fronts, storey on storey, each with its inmate.
       band(r1, 0, r1, H, Math.PI, 2 * Math.PI, stone);
-      const N = Panopticon.cells, F = Panopticon.storeys;
-      // The inspector's gaze: where it is on the far half, and the cell it's on.
-      const looking = smooth(t, 0.66, 0.72), sweep = Math.PI * (1.08 + 0.84 * (0.5 - 0.5 * Math.cos(2 * Math.PI * Math.max(0, (t - 0.68) / 0.3) * 1.0)));
       for (let k = 0; k < N / 2; k++) {
-        const a0 = Math.PI + (Math.PI * k) / (N / 2), a1 = Math.PI + (Math.PI * (k + 1)) / (N / 2), mid = (a0 + a1) / 2, seen = looking > 0 && Math.abs(mid - sweep) < Math.PI / N;
+        const a0 = Math.PI + (Math.PI * k) / (N / 2), a1 = Math.PI + (Math.PI * (k + 1)) / (N / 2), seen = looking > 0 && k === column;
         for (let f = 0; f < F; f++) {
-          const z0 = (H * f) / F, z1 = (H * (f + 1)) / F, pad = (a1 - a0) * 0.2;
+          const z0 = (H * f) / F, z1 = (H * (f + 1)) / F, pad = (a1 - a0) * 0.2, lit = seen && f === storey;
+          if (z1 - z0 < 2) continue;
           ctx.beginPath(); arc(r1, z0 + (z1 - z0) * 0.12, a0 + pad, a1 - pad, true); arc(r1, z1 - (z1 - z0) * 0.2, a1 - pad, a0 + pad, false); ctx.closePath();
-          ctx.fillStyle = seen ? `rgba(255,214,10,${0.85 * looking})` : 'rgba(52,48,42,0.72)'; ctx.fill();
+          ctx.fillStyle = lit ? `rgba(255,214,10,${0.95 * looking})` : seen ? `rgba(255,214,10,${0.4 * looking})` : 'rgba(52,48,42,0.72)'; ctx.fill();
+          // The inmate, standing in the door, the same in every cell (he can't tell either).
+          const s = z1 - z0, foot = at(r1, (a0 + a1) / 2 + ((k * 7 + f * 3) % 5 - 2) * 0.012, z0 + s * 0.12);
+          if (s > 9) {
+            ctx.fillStyle = lit ? 'rgba(60,40,0,0.9)' : 'rgba(225,215,195,0.55)';
+            ctx.fillRect(foot[0] - s * 0.07, foot[1] - s * 0.46, s * 0.14, s * 0.34);
+            ctx.beginPath(); ctx.arc(foot[0], foot[1] - s * 0.53, s * 0.08, 0, 2 * Math.PI); ctx.fill();
+          }
         }
         ctx.beginPath(); const p0 = at(r1, a0, 0), p1 = at(r1, a0, H); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.strokeStyle = 'rgba(40,38,34,0.5)'; ctx.lineWidth = 0.6; ctx.stroke();
       }
       for (let f = 1; f < F; f++) { ctx.beginPath(); arc(r1, (H * f) / F, Math.PI, 2 * Math.PI, true); ctx.strokeStyle = 'rgba(40,38,34,0.5)'; ctx.lineWidth = 0.6; ctx.stroke(); }
+      // The top of the wall: the face being pulled, picked in blue as SketchUp shows a selection.
       band(r1, H, R, H, Math.PI, 2 * Math.PI, shade);
-      // The outside of the wall where it shows at the two sides, down to the cut.
-      for (const [a0, a1] of [[Math.PI - 0.001, Math.PI], [0, 0.001]]) band(R, low, R, H, a0, a1, shade);
-      // What the inspector sees, on the floor: a wedge from the lodge to the cell.
+      if (step === 'ring') band(r1, H, R, H, Math.PI, 2 * Math.PI, pick + '0.28)', 1.2);
+      // Where the section plane cuts the ring at its two sides: the wall's thickness, from the cut up to the top.
+      for (const a of [Math.PI, 0]) poly([at(r1, a, low), at(R, a, low), at(R, a, H), at(r1, a, H)], cut, edge);
+      // What the inspector sees: a beam from the lodge's blinds to the cell he's on (drawn under the lodge).
       if (looking > 0) {
-        ctx.beginPath(); const o = at(0, 0, 0); ctx.moveTo(o[0], o[1]); arc(r1, 0, sweep - Math.PI / N, sweep + Math.PI / N, false); ctx.closePath();
-        ctx.fillStyle = `rgba(255,214,10,${0.3 * looking})`; ctx.fill();
+        const a0 = Math.PI + (Math.PI * column) / (N / 2), a1 = a0 + Math.PI / (N / 2), z0 = (H * storey) / F, z1 = (H * (storey + 1)) / F;
+        const o = at(0, 0, h * 0.3 * 0.8);
+        poly([o, at(r1, a0, z1), at(r1, a1, z1), at(r1, a1, z0), at(r1, a0, z0)], `rgba(255,214,10,${0.22 * looking})`);
+        ctx.beginPath(); const fo = at(0, 0, 0); ctx.moveTo(fo[0], fo[1]); arc(r1, 0, a0, a1, false); ctx.closePath(); ctx.fillStyle = `rgba(255,214,10,${0.25 * looking})`; ctx.fill();
       }
     }
-    // The inspector's lodge in the middle: a drum with a gallery of windows round the top, and a roof.
-    const Ht = h * 0.36 * tower;
+    // The inspector's lodge in the middle: a drum about as tall as the ring, a gallery of blinds round the top (he
+    // can see out, nobody can see in), and a low roof.
+    const Ht = h * 0.3 * 0.9 * tower;
     if (Ht > 0.5) {
       ctx.beginPath(); arc(rt, 0, 0, Math.PI, true); arc(rt, Ht, Math.PI, 0, false); ctx.closePath();
-      g = ctx.createLinearGradient(cx - rt, 0, cx + rt, 0); g.addColorStop(0, '#f4eee0'); g.addColorStop(1, '#c9bea6'); ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.9; ctx.stroke();
-      ctx.beginPath(); arc(rt, Ht, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = '#e2d9c4'; ctx.fill(); ctx.stroke();
-      for (let k = 0; k < 7; k++) { const a = (Math.PI * (k + 0.5)) / 7, p0 = at(rt, a, Ht * 0.74), p1 = at(rt, a, Ht * 0.92); ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.strokeStyle = 'rgba(30,28,26,0.85)'; ctx.lineWidth = 2.2; ctx.stroke(); }
+      g = ctx.createLinearGradient(cx - rt, 0, cx + rt, 0); g.addColorStop(0, '#f4eee0'); g.addColorStop(1, '#c9bea6'); ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke();
+      // Its floors, one to every two storeys of cells, as Bentham drew it.
+      for (let f = 1; f < 3; f++) { ctx.beginPath(); arc(rt, (Ht * f) / 3, 0, Math.PI, true); ctx.strokeStyle = 'rgba(40,38,34,0.35)'; ctx.lineWidth = 0.6; ctx.stroke(); }
+      ctx.beginPath(); arc(rt, Ht, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = '#e2d9c4'; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke();
+      if (step === 'lodge') { ctx.beginPath(); arc(rt, Ht, 0, 2 * Math.PI, true); ctx.closePath(); ctx.fillStyle = pick + '0.3)'; ctx.fill(); ctx.strokeStyle = pick + '0.9)'; ctx.lineWidth = 1.2; ctx.stroke(); }
+      // The gallery: a dark band of louvred blinds.
+      if (Ht > 12) {
+        ctx.beginPath(); arc(rt, Ht * 0.72, 0, Math.PI, true); arc(rt, Ht * 0.9, Math.PI, 0, false); ctx.closePath(); ctx.fillStyle = '#4a4339'; ctx.fill();
+        ctx.strokeStyle = 'rgba(220,210,190,0.55)'; ctx.lineWidth = 0.5;
+        for (let z = 0.75; z < 0.9; z += 0.035) { ctx.beginPath(); arc(rt, Ht * z, 0, Math.PI, true); ctx.stroke(); }
+        for (let k = 1; k < 8; k++) { const a = (Math.PI * k) / 8, p0 = at(rt, a, Ht * 0.72), p1 = at(rt, a, Ht * 0.9); ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.strokeStyle = '#d9cfba'; ctx.lineWidth = 1; ctx.stroke(); }
+      }
       if (roof > 0) {
-        const tip = [cx, cy - Ht - h * 0.09 * roof], l = at(rt * 1.12, Math.PI, Ht), r = at(rt * 1.12, 0, Ht);
-        ctx.beginPath(); ctx.moveTo(l[0], l[1]); arc(rt * 1.12, Ht, Math.PI, 0, false); ctx.lineTo(tip[0], tip[1]); ctx.closePath(); ctx.fillStyle = '#9a6a4a'; ctx.fill(); ctx.strokeStyle = edge; ctx.stroke();
-        void r;
+        // A cone: the eaves' near half, up to the tip, with a slate line or two down it.
+        const rr = rt * 1.15, tip = [cx, cy - Ht - h * 0.09 * roof];
+        ctx.beginPath(); arc(rr, Ht, 0, Math.PI, true); ctx.lineTo(tip[0], tip[1]); ctx.closePath();
+        g = ctx.createLinearGradient(cx - rr, 0, cx + rr, 0); g.addColorStop(0, '#b0825e'); g.addColorStop(1, '#74492f'); ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = edge; ctx.lineWidth = 0.8; ctx.stroke();
+        ctx.strokeStyle = 'rgba(40,25,15,0.3)'; ctx.lineWidth = 0.5;
+        for (let k = 1; k < 6; k++) { const p = at(rr, (Math.PI * k) / 6, Ht); ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(tip[0], tip[1]); ctx.stroke(); }
       }
     }
     // The near half of the ring, cut off low by the section plane: its outside, and the cut itself.
     if (H > 0.5) {
       band(R, 0, R, low, 0, Math.PI, shade);
-      band(r1, low, R, low, 0, Math.PI, '#4a463f');
+      band(r1, low, R, low, 0, Math.PI, cut);
+      // The section plane's own marker, at its left: the orange square SketchUp draws, with its arrows.
+      const m = at(R * 1.12, Math.PI * 0.94, low), s = 9, o = smooth(t, 0.2, 0.3);
+      ctx.globalAlpha = o; poly([[m[0] - s, m[1] - s], [m[0] + s, m[1] - s], [m[0] + s, m[1] + s], [m[0] - s, m[1] + s]], 'rgba(240,140,30,0.18)', '#e8821e', 1.2);
+      for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(m[0] + d * s, m[1]); ctx.lineTo(m[0] + d * (s + 4), m[1] - 3); ctx.lineTo(m[0] + d * (s + 4), m[1] + 3); ctx.closePath(); ctx.fillStyle = '#e8821e'; ctx.fill(); }
+      ctx.globalAlpha = 1;
     }
-    // A figure for scale, as every new model has.
-    const foot = at(R * 1.18, Math.PI * 0.32, 0), tall = h * 0.3 * 0.2;
-    ctx.fillStyle = '#3d5a80'; ctx.fillRect(foot[0] - 1.6, foot[1] - tall * 0.72, 3.2, tall * 0.72);
-    ctx.beginPath(); ctx.arc(foot[0], foot[1] - tall * 0.86, tall * 0.14, 0, 2 * Math.PI); ctx.fillStyle = '#e8c9a8'; ctx.fill();
+    // Push/Pull's cursor on the face it's pulling; the eye of Look Around, last.
+    if (step === 'ring') { const p = at((r1 + R) / 2, Math.PI * 1.32, H); cursor(p[0], p[1], () => { ctx.fillRect(0, 2, 9, 7); ctx.strokeRect(0, 2, 9, 7); ctx.beginPath(); ctx.moveTo(4.5, 2); ctx.lineTo(4.5, -4); ctx.moveTo(2, -1.5); ctx.lineTo(4.5, -4); ctx.lineTo(7, -1.5); ctx.stroke(); }); }
+    if (step === 'lodge') { const p = at(rt * 0.5, Math.PI * 1.5, Ht); cursor(p[0], p[1], () => { ctx.fillRect(0, 2, 9, 7); ctx.strokeRect(0, 2, 9, 7); ctx.beginPath(); ctx.moveTo(4.5, 2); ctx.lineTo(4.5, -4); ctx.moveTo(2, -1.5); ctx.lineTo(4.5, -4); ctx.lineTo(7, -1.5); ctx.stroke(); }); }
+    // A figure for scale, as every new model has: Jeremy, in his coat, breeches and wig, about a storey tall.
+    const foot = at(R * 1.16, Math.PI * 0.3, 0), tall = h * 0.3 * 0.2;
+    const u = tall / 10, X = foot[0], Y = foot[1];
+    ctx.fillStyle = '#efe6d6'; ctx.fillRect(X - 1.5 * u, Y - 3.6 * u, 1.2 * u, 3.4 * u); ctx.fillRect(X + 0.3 * u, Y - 3.6 * u, 1.2 * u, 3.4 * u);   // stockings
+    ctx.fillStyle = '#2b2620'; ctx.fillRect(X - 1.8 * u, Y - 0.5 * u, 1.6 * u, 0.6 * u); ctx.fillRect(X + 0.2 * u, Y - 0.5 * u, 1.6 * u, 0.6 * u);   // shoes
+    poly([[X - 2 * u, Y - 8 * u], [X + 2 * u, Y - 8 * u], [X + 2.6 * u, Y - 3.2 * u], [X - 2.6 * u, Y - 3.2 * u]], '#3d5a80', 'rgba(20,30,50,0.8)', 0.5);   // coat
+    ctx.fillStyle = '#e8c9a8'; ctx.beginPath(); ctx.arc(X, Y - 9 * u, 1.15 * u, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillStyle = '#f2f0ea'; ctx.beginPath(); ctx.arc(X, Y - 9.5 * u, 1.2 * u, Math.PI, 2 * Math.PI); ctx.fill(); ctx.fillRect(X - 1.35 * u, Y - 9.6 * u, 0.6 * u, 1.4 * u); ctx.fillRect(X + 0.75 * u, Y - 9.6 * u, 0.6 * u, 1.4 * u);   // wig
+    ctx.strokeStyle = '#5b4632'; ctx.lineWidth = 0.9; ctx.beginPath(); ctx.moveTo(X + 3 * u, Y - 4.8 * u); ctx.lineTo(X + 3.4 * u, Y); ctx.stroke();   // his walking stick, Dapple
     ctx.font = `8.5px ${P.family ? P.family('default') : '-apple-system'}`; ctx.fillStyle = 'rgba(40,40,40,0.7)'; ctx.textBaseline = 'middle';
-    ctx.fillText('Jeremy (for scale)', foot[0] + 7, foot[1] - tall * 0.5);
-    if (H > 0.5) { ctx.globalAlpha = smooth(t, 0.2, 0.3); ctx.fillText('Section plane', at(R, Math.PI * 0.86, low)[0] - 62, at(R, Math.PI * 0.86, low)[1] + 14); ctx.globalAlpha = 1; }
+    ctx.fillText('Jeremy (for scale)', X + 4.5 * u + 4, Y - tall * 0.5);
+    if (H > 0.5) { const m = at(R * 1.12, Math.PI * 0.94, low); ctx.globalAlpha = smooth(t, 0.2, 0.3); ctx.fillText('Section plane', m[0] - 26, m[1] + 18); ctx.globalAlpha = 1; }
   };
   P.artifacts.panopticon = (a, t) => {
-    const W = a.size[0], Hh = a.size[1] - BAR, side = 168, bar = 30, status = 22;
-    const ink = P.white(0.15), faint = P.white(0.45), line = P.white(0.78);
+    const W = a.size[0], side = 168, bar = 30, status = 22;
+    const ink = P.white(0.15), faint = P.white(0.45), line = P.white(0.78), step = Panopticon.step(t);
     const tool = (name, on) => div({ width: 24, height: 22, borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', background: on ? P.rgb(0.75, 0.84, 0.97) : null,
       boxShadow: on ? `inset 0 0 0 1px ${P.rgb(0.4, 0.58, 0.9)}` : null }, Sym(name, { size: 12, color: P.white(0.25) }));
-    const building = t < 0.64, using = t < 0.08 ? 'circle' : building ? 'square.3.layers.3d' : 'eye';
+    const using = { plan: 'circle', ring: 'square.3.layers.3d', lodge: 'square.3.layers.3d', look: 'eye' }[step];
     const tools = ['cursorarrow', 'eraser', 'pencil', 'rectangle', 'circle', 'square.3.layers.3d', 'arrow.up.and.down.and.arrow.left.and.right', 'arrow.triangle.2.circlepath', 'ruler', 'paintbrush', 'hand.raised', 'magnifyingglass', 'eye'];
     const row = (label, value, o = {}) => H({ align: 'top', spacing: 6, style: { alignSelf: 'stretch', opacity: o.opacity === undefined ? 1 : o.opacity } },
-      T(label, { size: 9.5, color: faint, style: { width: 58, flex: 'none' } }), T(value, { size: 9.5, color: ink, weight: o.weight || 'regular' }));
-    const storeys = Math.round(Panopticon.storeys * smooth(t, 0.08, 0.36));
-    const measure = t < 0.08 ? ['Radius', '50 ft'] : t < 0.38 ? ['Height', `${storeys} storey${storeys === 1 ? '' : 's'}`] : t < 0.64 ? ['Height', 'lodge'] : ['Inspectors', '1 : everyone'];
+      T(label, { size: 9.5, color: faint, style: { width: 46, flex: 'none' } }), T(value, { size: 9.5, color: ink, weight: o.weight || 'regular', style: { flex: '1 1 0', minWidth: 0 } }));
+    const storeys = Math.round(Panopticon.storeys * smooth(t, 0.08, 0.36)), floors = Math.round(3 * smooth(t, 0.38, 0.56));
+    const measure = { plan: ['Radius', `${Math.round(50 * smooth(t, 0.005, 0.07))}'`], ring: ['Height', `${storeys} storey${storeys === 1 ? '' : 's'}`], lodge: ['Lodge', `${floors} floor${floors === 1 ? '' : 's'}`], look: ['Inspectors', '1 : everyone'] }[step];
     const panel = (title, ...kids) => V({ align: 'leading', spacing: 4, style: { alignSelf: 'stretch', padding: '7px 9px 9px', borderBottom: '1px solid ' + line } },
-      T(title, { size: 10, weight: 'bold', color: ink }), ...kids);
+      H({ spacing: 4 }, T('▾', { size: 8, color: faint }), T(title, { size: 10, weight: 'bold', color: ink })), ...kids);
+    // Tags, as SketchUp calls its layers: an eye for each, and the inspector's is hidden.
+    const tag = (name, shown, o = 1) => H({ spacing: 6, style: { alignSelf: 'stretch', opacity: o } },
+      div({ width: 14, display: 'flex', justifyContent: 'center', flex: 'none' }, Sym(shown ? 'eye' : 'eye.slash', { size: 9.5, weight: shown ? 'regular' : 'medium', color: shown ? P.white(0.3) : P.white(0.55) })),
+      T(name, { size: 9.5, color: shown ? ink : faint }));
+    // The scenes, tabs along the top of the view: one for each thing done, the current one picked.
+    const scene = { plan: 0, ring: 1, lodge: 1, look: 2 }[step];
+    const tabs = div({ position: 'absolute', left: 8, top: 0, display: 'flex', gap: 2 },
+      ['Plan', 'Section', "Inspector's View"].map((s, k) => div({ padding: '2px 9px 3px', borderRadius: '0 0 4px 4px', background: k === scene ? P.white(0.97) : P.white(0.86, 0.85),
+        boxShadow: `0 0 0 0.5px ${P.white(0.6)}` }, T(s, { size: 9, weight: k === scene ? 'semibold' : 'regular', color: k === scene ? ink : faint, nowrap: true }))));
+    const hint = { plan: 'Click a center point, then a radius.', ring: 'Select a face, then pull. Each storey snaps to 10\'.', lodge: 'Select a face, then pull.', look: 'Drag to look around. Nobody can tell.' }[step];
     return V({ align: 'leading', spacing: 0, style: Object.assign({ background: P.white(0.93), color: ink, alignItems: 'stretch' }, full) },
       H({ spacing: 3, style: { height: bar, padding: '0 8px', flex: 'none', borderBottom: '1px solid ' + line, background: P.white(0.95) } },
         tools.map((n, k) => [k === 1 || k === 6 || k === 8 || k === 10 ? div({ width: 1, height: 16, background: line, margin: '0 3px', flex: 'none' }) : null, tool(n, n === using)]),
@@ -449,19 +523,25 @@
       H({ spacing: 0, align: 'top', style: { flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } },
         div({ position: 'relative', flex: '1 1 0', minWidth: 0, overflow: 'hidden' },
           P.Canvas(W - side, a.size[1] - bar - status, (ctx, w, h) => drawPanopticon(ctx, w, h, t), { position: 'absolute', left: 0, top: 0 }),   // (a little taller than the room, which cuts it off)
-          null),
+          tabs),
         V({ align: 'leading', spacing: 0, style: { width: side, flex: 'none', borderLeft: '1px solid ' + line, background: P.white(0.96) } },
+          div({ alignSelf: 'stretch', padding: '4px 9px', borderBottom: '1px solid ' + line, background: P.white(0.9) }, T('Default Tray', { size: 9, weight: 'semibold', color: faint })),
           panel('Entity Info',
             row('Model', 'Panopticon, or the Inspection-House', { weight: 'semibold' }),
             row('Author', 'Jeremy Bentham, 1791'),
             row('Cells', `${Panopticon.cells} round × ${Panopticon.storeys} storeys`, { opacity: smooth(t, 0.3, 0.38) }),
             row('Lodge', 'Inspection lodge, in the middle. Blinds: nobody can see in', { opacity: smooth(t, 0.5, 0.58) }),
             row('Status', 'Never built. Parliament paid Bentham £23,000 instead', { opacity: smooth(t, 0.8, 0.88) })),
+          panel('Tags',
+            tag('Ring of cells', true, smooth(t, 0.08, 0.12)),
+            tag('Inmates', true, smooth(t, 0.2, 0.26)),
+            tag('Inspection lodge', true, smooth(t, 0.38, 0.44)),
+            tag('Inspector', false, smooth(t, 0.6, 0.66))),
           panel('Instructor',
-            T(building ? 'Push/Pull: drag a face to give it height.' : "Look Around: the inmates can't tell when the tool is in use. That is the feature.", { size: 9.5, color: P.white(0.3) })),
+            T({ plan: 'Circle: click a center, then drag out the radius. Draw one inside it for the yard.', ring: 'Push/Pull: drag a face to give it height.', lodge: 'Push/Pull: drag a face to give it height.', look: "Look Around: the inmates can't tell when the tool is in use. That is the feature." }[step], { size: 9.5, color: P.white(0.3) })),
           Spacer())),
       H({ spacing: 8, style: { height: status, padding: '0 9px', flex: 'none', borderTop: '1px solid ' + line, background: P.white(0.95) } },
-        T(building ? 'Select a face, then pull.' : 'Select the inspector.', { size: 9.5, color: faint, nowrap: true }),
+        T(hint, { size: 9.5, color: faint, nowrap: true }),
         Spacer(),
         T('Measurements', { size: 9.5, color: faint, nowrap: true }),
         div({ padding: '1px 7px', minWidth: 96, background: '#fff', boxShadow: `inset 0 0 0 1px ${line}`, flex: 'none' }, T(`${measure[0]}  ${measure[1]}`, { size: 9.5, digits: true, nowrap: true }))));

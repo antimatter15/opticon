@@ -306,29 +306,92 @@
   };
 
   // ---- ActivityApp
+  // Britain's work, 1700 to 1840, as Activity Monitor's Energy tab: who does it (a rough share of the country's
+  // mechanical work, in per cent), the processes that start as the event goes (the cotton mills from Arkwright's
+  // Cromford, 1771; the railways from the Liverpool and Manchester, 1830), and along the bottom the graph of it,
+  // steam climbing past the horses about 1820.
+  const Activity = (P.x.Activity = {
+    years: [1700, 1760, 1790, 1810, 1830, 1840],
+    rows: [
+      ['Steam engines (coal)', 'flame.fill', [0, 5, 12, 22, 38, 46], 1712],
+      ['Horses', 'hare.fill', [45, 45, 40, 34, 26, 20], 0],
+      ['People', 'figure.walk', [30, 25, 20, 16, 12, 10], 0],
+      ['Water wheels', 'drop.fill', [15, 15, 15, 12, 9, 7], 0],
+      ['Windmills', 'wind', [10, 10, 7, 6, 4, 3], 0],
+      ['Cotton mills (Manchester)', 'gearshape.2.fill', [0, 0, 6, 10, 9, 9], 1771],
+      ['Railways', 'smoke.fill', [0, 0, 0, 0, 2, 5], 1830],
+    ],
+  });
+  /// The year at `t`: 1700 at the start, 1840 by the end.
+  Activity.year = (t) => 1700 + 140 * smooth(t, 0.06, 0.86);
+  /// A row's share (per cent) in `year`.
+  Activity.share = (row, year) => {
+    const ys = Activity.years, v = row[2];
+    if (year <= ys[0]) return v[0];
+    for (let k = 1; k < ys.length; k++) if (year <= ys[k]) { const f = (year - ys[k - 1]) / (ys[k] - ys[k - 1]); return v[k - 1] + (v[k] - v[k - 1]) * f; }
+    return v[v.length - 1];
+  };
   P.artifacts.activity = (a, t) => {
-    const f = smooth(t, 0.1, 0.85), W = a.size[0];
-    const rows = [['Steam engines (coal)', 'flame.fill', 0.05, 0.6], ['Horses', 'hare.fill', 0.45, 0.2], ['People', 'figure.walk', 0.25, 0.1], ['Water wheels', 'drop.fill', 0.15, 0.07], ['Windmills', 'wind', 0.1, 0.03]];
-    const share = (r) => r[2] + (r[3] - r[2]) * f;
-    const sorted = rows.slice().sort((x, y) => share(y) - share(x));
-    const bar = W - 28 - 18 - 164 - 100 - 24;
-    const head = { size: 11, weight: 'semibold', color: P.Desk.text(0.6), nowrap: true };
+    const W = a.size[0], year = Activity.year(t), Y = Math.floor(year);
+    const running = Activity.rows.filter((r) => year >= r[3]);
+    const sorted = running.slice().sort((x, y) => Activity.share(y, year) - Activity.share(x, year));
+    const bar = W - 28 - 18 - 8 - 168 - 8 - 44 - 8;
+    const head = { size: 10.5, weight: 'semibold', color: P.Desk.text(0.6), nowrap: true };
+    const steamColor = P.sys('orange'), horseColor = P.sys('blue');
+    // The graph: every process's share from 1700 to now, steam and horses bold, the rest faint.
+    const gw = W - 28, gh = 64;
+    const graph = P.Canvas(gw, gh + 12, (ctx) => {
+      const x = (y) => ((y - 1700) / 140) * gw, y = (s) => gh - (s / 50) * (gh - 4);
+      ctx.strokeStyle = P.Desk.text(0.08); ctx.lineWidth = 1;
+      for (const s of [0, 25, 50]) { ctx.beginPath(); ctx.moveTo(0, y(s) + 0.5); ctx.lineTo(gw, y(s) + 0.5); ctx.stroke(); }
+      for (const yr of [1700, 1750, 1800, 1840]) {
+        ctx.beginPath(); ctx.moveTo(x(yr) + 0.5, 0); ctx.lineTo(x(yr) + 0.5, gh); ctx.stroke();
+        ctxText(ctx, String(yr), Math.min(gw - 2, Math.max(2, x(yr))), gh + 6, { size: 8, color: P.Desk.text(0.45), digits: true, anchor: yr === 1700 ? 'leading' : yr === 1840 ? 'trailing' : 'center' });
+      }
+      for (const r of Activity.rows.slice().reverse()) {
+        const steam = r === Activity.rows[0], horse = r === Activity.rows[1];
+        ctx.beginPath();
+        for (let yr = 1700, n = 0; yr <= year; yr += 1, n++) { const px = x(yr), py = y(Activity.share(r, yr)); if (n) ctx.lineTo(px, py); else ctx.moveTo(px, py); }
+        ctx.strokeStyle = steam ? steamColor : horse ? horseColor : P.Desk.text(0.25); ctx.lineWidth = steam || horse ? 1.8 : 1; ctx.lineJoin = 'round'; ctx.stroke();
+        if (steam) {   // (and the area under it, as the app fills its graph)
+          ctx.lineTo(x(year), gh); ctx.lineTo(0, gh); ctx.closePath(); ctx.fillStyle = P.sys('orange', 0.18); ctx.fill();
+        }
+      }
+      // Where steam passes the horses.
+      if (year > 1822) {
+        ctx.globalAlpha = smooth(year, 1822, 1828);
+        ctx.beginPath(); ctx.arc(x(1820), y(30), 3, 0, 2 * Math.PI); ctx.fillStyle = steamColor; ctx.fill();
+        ctxText(ctx, 'steam passes horses', x(1820) - 6, y(30) + 8, { size: 8.5, weight: 'semibold', color: P.Desk.text(0.7), anchor: 'trailing' });
+        ctx.globalAlpha = 1;
+      }
+      ctx.beginPath(); ctx.moveTo(x(year), 0); ctx.lineTo(x(year), gh); ctx.strokeStyle = P.Desk.text(0.4); ctx.lineWidth = 1; ctx.stroke();
+    });
     return V({ spacing: 0, style: { background: P.Desk.gray(0.12), alignItems: 'stretch', justifyContent: 'flex-start' } },
-      H({ style: { padding: 8, justifyContent: 'center', background: P.Desk.gray(0.2) } },
+      H({ style: { padding: 4, justifyContent: 'center', background: P.Desk.gray(0.2) } },
         ['CPU', 'Memory', 'Energy', 'Disk', 'Network'].map((tab) => T(tab, { size: 11, weight: tab === 'Energy' ? 'semibold' : 'regular', nowrap: true,
-          style: { padding: '4px 10px', borderRadius: 5, background: tab === 'Energy' ? P.Desk.text(0.15) : 'transparent' } }))),
-      H({ style: { padding: '6px 14px' } },
-        T('Process Name', Object.assign({ style: { width: 190 } }, head)), T('Energy Impact', Object.assign({ style: { width: 100 }, align: 'trailing' }, head))),
+          style: { padding: '3px 10px', borderRadius: 5, background: tab === 'Energy' ? P.Desk.text(0.15) : 'transparent' } }))),
+      H({ spacing: 8, style: { padding: '3px 14px' } },
+        div({ width: 18, flex: 'none' }), T('Process Name', Object.assign({ style: { width: 168, flex: 'none' } }, head)), T('Energy Impact', Object.assign({ style: { width: 70, flex: 'none' }, align: 'trailing' }, head)),
+        Spacer(), T('Since', Object.assign({}, head))),
       sorted.map((r, k) => {
-        const steam = r[0].startsWith('Steam');
-        return H({ spacing: 8, style: { padding: '6px 14px', background: k % 2 === 0 ? P.Desk.text(0.04) : 'transparent', color: P.Desk.text() } },
-          div({ width: 18, display: 'flex', justifyContent: 'center', flex: 'none' }, Sym(r[1], { size: 12, color: steam ? P.sys('orange') : P.Desk.text(0.7) })),
-          T(r[0], { size: 12, nowrap: true, style: { width: 164, flex: 'none' } }),
-          T((share(r) * 100).toFixed(0), { size: 12, digits: true, align: 'trailing', nowrap: true, style: { width: 100, flex: 'none' } }),
-          div({ width: bar, height: 10, flex: 'none' }, div({ width: bar * share(r), height: 10, borderRadius: 3, background: steam ? P.sys('orange') : P.sys('blue', 0.7) })));
+        const steam = r === Activity.rows[0], share = Activity.share(r, year);
+        const fresh = r[3] > 1700 && year - r[3] < 8;   // (a process just started is picked, a moment, as a new one is)
+        return H({ spacing: 8, style: { padding: '2px 14px', background: fresh ? P.sys('blue', 0.35 * (1 - (year - r[3]) / 8)) : k % 2 === 0 ? P.Desk.text(0.04) : 'transparent', color: P.Desk.text() } },
+          div({ width: 18, display: 'flex', justifyContent: 'center', flex: 'none' }, Sym(r[1], { size: 11, weight: r[1] === 'smoke.fill' ? 'medium' : 'regular', color: steam ? steamColor : P.Desk.text(0.7) })),
+          T(r[0], { size: 11.5, nowrap: true, style: { width: 168, flex: 'none' } }),
+          T(share.toFixed(0), { size: 11.5, digits: true, align: 'trailing', nowrap: true, style: { width: 44, flex: 'none' } }),
+          div({ width: bar - 26, height: 8, flex: 'none' }, div({ width: (bar - 26) * share / 50, height: 8, borderRadius: 3, background: steam ? steamColor : r === Activity.rows[1] ? horseColor : P.Desk.text(0.3) })),
+          T(r[3] > 1700 ? String(r[3]) : '—', { size: 10, digits: true, color: P.Desk.text(0.45), nowrap: true, align: 'trailing', style: { width: 26, flex: 'none' } }));
       }),
       Spacer(),
-      T(f < 0.5 ? '1760 · Britain' : '1840 · Britain: coal output up about fivefold', { size: 11, color: P.Desk.text(0.55), nowrap: true, style: { padding: 10, alignSelf: 'center' } }));
+      V({ align: 'leading', spacing: 2, style: { padding: '4px 14px 3px', borderTop: '1px solid ' + P.Desk.text(0.1), background: P.Desk.gray(0.16) } },
+        H({ spacing: 8, style: { alignSelf: 'stretch' } },
+          T('ENERGY IMPACT', { size: 9, weight: 'semibold', color: P.Desk.text(0.5), nowrap: true }),
+          H({ spacing: 3 }, div({ width: 7, height: 7, borderRadius: 2, background: steamColor }), T('Steam', { size: 9, color: P.Desk.text(0.6), nowrap: true })),
+          H({ spacing: 3 }, div({ width: 7, height: 7, borderRadius: 2, background: horseColor }), T('Horses', { size: 9, color: P.Desk.text(0.6), nowrap: true })),
+          Spacer(),
+          T(year >= 1838 ? '1840 · Britain: coal output up about fivefold' : `${Y} · Britain`, { size: 9.5, digits: true, color: P.Desk.text(0.6), nowrap: true })),
+        graph));
   };
 
   // ---- NewsApp
@@ -723,26 +786,87 @@
       ctx.strokeStyle = color(0.12 + 0.3 * (k / 7)); ctx.lineWidth = side * 0.1; ctx.lineCap = 'round'; ctx.stroke();
     }
   });
+  // Boltzmann's paper as a TeX document: the source typed in, a compile (its log scrolling where the PDF will be),
+  // then the page: a title, the formula, a few lines of what it says, and his grave in Vienna's Zentralfriedhof,
+  // drawn, with the formula carved over his bust. (He never wrote it in this form: Planck did, in 1900, and named k.)
+  const Latex = (P.x.Latex = {
+    title: 'On the Relation between the Second Law and Probability',
+    body: [
+      'A gas can be arranged, molecule by molecule, in W different ways that look the same from outside.',
+      'The more ways a state can happen, the likelier it is; so the gas drifts toward the states with the most.',
+      'Entropy measures that count: S grows as its logarithm, and heat runs downhill because disorder is the likely thing.',
+    ],
+    note: 'Written this way by Planck in 1900, who named the constant k after him.',
+    log: ['This is TeX, Version 3.141592653', '(./entropy.tex', 'LaTeX2e <1877-10-11>', '(article.cls  Document Class: article)', '(amsmath.sty)', '(./grave.tex', ' Zentralfriedhof, Vienna: 1 bust, marble)', 'Overfull \\hbox (molecules) in paragraph 2', '[1]', 'Output written on entropy.pdf (1 page).'],
+  });
+  Latex.typed = (t) => smooth(t, 0.03, 0.5);
+  Latex.compiling = (t) => t > 0.5 && t < 0.66;
+  /// His grave: a tall plinth, his bust on it, and the formula on the stone above.
+  const grave = (w, h, formula) => P.Canvas(w, h, (ctx) => {
+    const cx = w / 2, stone = '#e9e7e2', shade = '#c9c5bd', ink = 'rgba(40,36,30,0.85)';
+    // The tall stone behind, with the formula across its top.
+    ctx.fillStyle = '#d8d4cc'; ctx.fillRect(cx - w * 0.36, 6, w * 0.72, h - 22);
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 0.6; ctx.strokeRect(cx - w * 0.36 + 0.5, 6.5, w * 0.72 - 1, h - 23);
+    ctx.font = `italic ${Math.round(w * 0.105)}px ${P.family('serif')}`; ctx.fillStyle = 'rgba(30,30,30,0.8)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(formula, cx, 20);
+    // The bust: shoulders, neck, head with his beard.
+    const by = h * 0.47;
+    ctx.fillStyle = stone; ctx.strokeStyle = ink; ctx.lineWidth = 0.7;
+    ctx.beginPath(); ctx.moveTo(cx - w * 0.24, by + h * 0.12); ctx.quadraticCurveTo(cx - w * 0.22, by - h * 0.02, cx - w * 0.07, by - h * 0.03);
+    ctx.lineTo(cx + w * 0.07, by - h * 0.03); ctx.quadraticCurveTo(cx + w * 0.22, by - h * 0.02, cx + w * 0.24, by + h * 0.12); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(cx, by - h * 0.13, w * 0.1, h * 0.1, 0, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    // His hair, swept back, and the full beard down over his collar.
+    ctx.fillStyle = shade; ctx.beginPath(); ctx.ellipse(cx, by - h * 0.19, w * 0.1, h * 0.045, 0, Math.PI, 2 * Math.PI); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(cx - w * 0.095, by - h * 0.13); ctx.quadraticCurveTo(cx - w * 0.1, by + h * 0.02, cx, by + h * 0.05); ctx.quadraticCurveTo(cx + w * 0.1, by + h * 0.02, cx + w * 0.095, by - h * 0.13);
+    ctx.quadraticCurveTo(cx, by - h * 0.08, cx - w * 0.095, by - h * 0.13); ctx.fill(); ctx.strokeStyle = 'rgba(40,36,30,0.35)'; ctx.stroke();
+    ctx.fillStyle = 'rgba(40,36,30,0.45)'; ctx.fillRect(cx - w * 0.05, by - h * 0.145, w * 0.025, 1); ctx.fillRect(cx + w * 0.025, by - h * 0.145, w * 0.025, 1);
+    // The plinth, and the name on it.
+    const py = by + h * 0.12;
+    const g = ctx.createLinearGradient(cx - w * 0.27, 0, cx + w * 0.27, 0); g.addColorStop(0, '#f2f0eb'); g.addColorStop(1, shade);
+    ctx.fillStyle = g; ctx.fillRect(cx - w * 0.27, py, w * 0.54, h - 16 - py); ctx.strokeRect(cx - w * 0.27 + 0.5, py + 0.5, w * 0.54 - 1, h - 17 - py);
+    ctx.font = `600 ${Math.max(5.5, w * 0.06)}px ${P.family('serif')}`; ctx.fillStyle = 'rgba(40,36,30,0.75)';
+    ctx.fillText('LUDWIG', cx, py + 10); ctx.fillText('BOLTZMANN', cx, py + 18);
+    ctx.font = `${Math.max(5, w * 0.05)}px ${P.family('serif')}`; ctx.fillText('1844 – 1906', cx, py + 26);
+    // The gravel, and a little green either side.
+    ctx.fillStyle = '#b9b3a6'; ctx.fillRect(0, h - 16, w, 16);
+    ctx.fillStyle = '#7f9a6a'; for (const x of [6, w - 20]) { ctx.beginPath(); ctx.ellipse(x + 7, h - 18, 9, 7, 0, 0, 2 * Math.PI); ctx.fill(); }
+  });
   P.artifacts.latex = (a, t) => {
     const [file, author, source, typeset, caption] = a.args;
-    const code = ['\\documentclass{article}', '\\begin{document}', '\\begin{align*}'].concat(source.map((s) => '  ' + s + ' \\\\'), ['\\end{align*}', '\\end{document}']).join('\n');
+    const code = ['\\documentclass{article}', '\\usepackage{amsmath}', `\\title{${Latex.title}}`, `\\author{${author}}`, '\\begin{document}', '\\maketitle', '',
+      Latex.body[0].slice(0, 34) + '…', '', '\\begin{align*}'].concat(source.map((s) => '  ' + s + ' \\\\'),
+      ['\\end{align*}', '', `\\footnote{${Latex.note.slice(0, 26)}…}`, '\\input{grave}  % Zentralfriedhof', '\\end{document}']).join('\n');
     const cs = chars(code);
-    const typed = cs.slice(0, Math.trunc(cs.length * smooth(t, 0.03, 0.55))).join('');
-    const compiling = t > 0.55 && t < 0.65, compiled = t >= 0.65, half = a.size[0] / 2;
+    const typed = cs.slice(0, Math.trunc(cs.length * Latex.typed(t))).join('');
+    const compiling = Latex.compiling(t), compiled = t >= 0.66, half = a.size[0] / 2, paneH = a.size[1] - 38;
+    // The log, a line at a time, scrolled to its end.
+    const logLines = Latex.log.slice(0, Math.max(1, Math.ceil(Latex.log.length * smooth(t, 0.5, 0.64))));
+    const log = V({ align: 'leading', spacing: 2, style: { padding: 10, alignSelf: 'stretch', flex: '1 1 0', justifyContent: 'flex-end', overflow: 'hidden', background: P.rgb(0.1, 0.1, 0.12) } },
+      logLines.map((l) => T(l, { size: 9.5, design: 'monospaced', nowrap: true, color: /^Overfull/.test(l) ? P.rgb(0.95, 0.75, 0.3) : /^Output/.test(l) ? P.rgb(0.5, 0.9, 0.55) : P.white(0.75) })));
+    const serif = (s, size, o = {}) => T(s, Object.assign({ size, design: 'serif', color: '#000' }, o));
+    const textW = half - 28 - 96 - 10;
+    const page = H({ spacing: 10, align: 'top', style: { width: '50%', flex: 'none', padding: '12px 14px 0', background: paper, opacity: smooth(t, 0.66, 0.7) } },
+      V({ align: 'leading', spacing: 5, style: { width: textW, flex: 'none' } },
+        serif(Latex.title, 11, { weight: 'bold', style: { width: textW } }),
+        T(author, { size: 9, design: 'serif', color: P.white(0.35), nowrap: true }),
+        div({ alignSelf: 'center', padding: '3px 0' }, typeset.map((line) => math(line, 19, { color: '#000' }))),
+        Latex.body.map((s) => serif(s, 8.5, { color: P.white(0.15), style: { width: textW } })),
+        div({ width: 40, height: 0.5, background: P.white(0.5), marginTop: 2 }),
+        serif('¹ ' + Latex.note, 7, { color: P.white(0.4), style: { width: textW } })),
+      V({ spacing: 3, style: { width: 96, flex: 'none' } },
+        grave(96, 150, typeset[0] || 'S = k log W'),
+        serif(caption, 7, { color: P.white(0.4), italic: true, align: 'center', style: { width: 96 } })));
     return V({ spacing: 0, style: { alignItems: 'stretch' } },
       H({ style: { padding: 10, background: P.Desk.gray(0.2), color: P.Desk.text() } },
         T(file, { size: 12, weight: 'semibold', nowrap: true }), Spacer(),
+        compiled ? T('1 page · 1 warning', { size: 10.5, color: P.Desk.text(0.55), nowrap: true, style: { marginRight: 10 } }) : null,
         H({ spacing: 6, style: { padding: '5px 10px', borderRadius: 6, background: P.rgb(0.2, 0.55, 0.3, compiling ? 0.6 : 1) } },
-          compiling ? spinner(10, (o) => P.Desk.text(o)) : Sym('arrow.clockwise', { size: 12, weight: 'semibold' }), T('Recompile', { size: 12, weight: 'semibold', nowrap: true }))),
+          compiling ? spinner(10, (o) => P.Desk.text(o)) : Sym('arrow.clockwise', { size: 12, weight: 'semibold' }), T(compiling ? 'Compiling…' : 'Recompile', { size: 12, weight: 'semibold', nowrap: true }))),
       H({ spacing: 0, style: { flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } },
-        div({ width: '50%', flex: 'none', padding: 10, background: P.rgb(0.12, 0.13, 0.17), overflow: 'hidden' },
-          T(typed + (compiled || Math.trunc(t * 24) % 2 === 1 ? '' : '▍'), { size: 11, design: 'monospaced', color: P.rgb(0.85, 0.9, 1) })),
-        V({ spacing: 14, style: { width: '50%', flex: 'none', padding: '26px 14px 0', background: paper, justifyContent: 'flex-start' } },
-          compiled ? [
-            T(author, { size: 11, design: 'serif', color: P.white(0.35), style: { width: wrappedWidth(author, half - 28, 11, 'regular', 'serif') } }),
-            typeset.map((line) => math(line, typeset.length > 2 ? 17 : 24, { color: '#000' })),
-            T(caption, { size: 11, design: 'serif', color: P.white(0.4), style: { paddingTop: 6, width: wrappedWidth(caption, half - 28, 11, 'regular', 'serif') } }),
-          ] : T('PDF', { size: 11, color: P.white(0.6) }))));
+        div({ width: '50%', flex: 'none', padding: 10, background: P.rgb(0.12, 0.13, 0.17), overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'flex-start' },
+          T(typed + (compiled || compiling || Math.trunc(t * 24) % 2 === 1 ? '' : '▍'), { size: 9.5, design: 'monospaced', color: P.rgb(0.85, 0.9, 1), style: { maxHeight: paneH - 20 } })),
+        compiled ? page : compiling ? V({ spacing: 0, style: { width: '50%', flex: 'none', alignItems: 'stretch' } }, log)
+          : V({ spacing: 0, style: { width: '50%', flex: 'none', background: paper, justifyContent: 'center' } }, T('PDF', { size: 11, color: P.white(0.6) }))));
   };
 
   // ---- CallApp

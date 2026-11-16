@@ -229,7 +229,7 @@
   P.x.DatingCard = { swipe: swipeAt };
   const fill = { position: 'absolute', inset: 0 };
   P.artifacts.datingCard = (a, t) => {
-    const matched = t > 0.6, swipe = swipeAt(t);
+    const matched = t > 0.54, swipe = swipeAt(t);
     const W = a.size[0] - 20, Hh = a.size[1] - 20 - P.lineHeight(18) - 8 - 8 - 48;
     // (Its profile photo: tindr-bangio.jpg.)
     const alga = P.Img('tindr-bangio', { style: fill });
@@ -245,11 +245,12 @@
           H({ spacing: 5 }, ['Multicellular', 'Two kinds of cell', 'Stays put'].map((s) => Pill(T(s, { size: 9, weight: 'semibold' }), 7, 17, { borderRadius: 9, background: 'rgba(255,255,255,0.22)' })))),
         div({ position: 'absolute', left: 18, top: 18, opacity: smooth(t, 0.38, 0.46), transform: 'rotate(-16deg)', padding: '0 10px' },
           T('LIKE', { size: 30, weight: 'heavy', color: likeGreen }), Stroke(likeGreen, 4, 6))));
-    const match = matched && div(Object.assign({ borderRadius: 12, overflow: 'hidden', opacity: smooth(t, 0.6, 0.68) }, fill),
+    // (The match comes up as the card goes, so the empty deck behind it isn't left showing between the two.)
+    const match = matched && div(Object.assign({ borderRadius: 12, overflow: 'hidden', opacity: smooth(t, 0.54, 0.6) }, fill),
       div(Object.assign({ background: flame, opacity: 0.9 }, fill)),
       div(Object.assign({ background: 'rgba(0,0,0,0.55)' }, fill)),
       V({ spacing: 6, style: Object.assign({ justifyContent: 'center' }, fill) },
-        H({ spacing: 0, style: { transform: `scale(${0.7 + 0.3 * smooth(t, 0.6, 0.7)})`, marginBottom: 4 } },
+        H({ spacing: 0, style: { transform: `scale(${0.7 + 0.3 * smooth(t, 0.56, 0.68)})`, marginBottom: 4 } },
           ['tindr-you', 'tindr-bangio'].map((key, k) => div({ width: 54, height: 54, borderRadius: 27, position: 'relative', flex: 'none', marginLeft: k ? -10 : 0 },
             P.Img(key, { style: { position: 'absolute', inset: 0, borderRadius: 27 } }), Stroke(white, 3, 'capsule')))),
         T("It's a Match!", { size: 30, weight: 'heavy', design: 'rounded', style: flameText }),   // (.italic() does nothing to the rounded face in the app)
@@ -262,7 +263,7 @@
         T('tindr', { size: 18, weight: 'heavy', design: 'rounded', style: flameText })),
       div({ alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, position: 'relative', overflow: 'hidden' },
         div(Object.assign({ borderRadius: 12, background: g(0.94), display: 'flex', alignItems: 'center', justifyContent: 'center' }, fill),
-          V({ spacing: 6 },
+          V({ spacing: 6, style: { opacity: 1 - smooth(t, 0.5, 0.55) } },
             Sym('dot.radiowaves.left.and.right', { size: 26, color: g(0.7) }),
             T("There's no one else around you.\nEveryone else is still a single cell.", { size: 11, align: 'center', color: g(0.55), dy: 0.5 }))),
         card, match),
@@ -414,10 +415,10 @@
       H({ style: { alignSelf: 'stretch' } }, T('Total', { size: 20, weight: 'bold', color: black }), Spacer(), T('26 tons of cloves', { size: 20, weight: 'bold', color: black })),
       T('(which paid for all five ships)', { size: 10, color: g(0.45), style: { alignSelf: 'flex-end' } }),
       Divider(),
-      receiptRows.map((r, k) => H({ align: 'top', style: { opacity: smooth(t, 0.05 + 0.07 * k, 0.12 + 0.07 * k) } },
+      receiptRows.map((r, k) => H({ align: 'top', style: { opacity: smooth(t, 0.1 + 0.045 * k, 0.12 + 0.045 * k) } },
         div({ width: 78, flex: 'none' }, T(r[0], { size: 11, color: g(0.4) })), T(r[1], { size: 11, color: black }))),
       Divider(),
-      receiptStops.map((s, k) => H({ spacing: 8, style: { alignSelf: 'stretch', opacity: smooth(t, 0.4 + 0.07 * k, 0.47 + 0.07 * k) } },
+      receiptStops.map((s, k) => H({ spacing: 8, style: { alignSelf: 'stretch', opacity: smooth(t, 0.4 + 0.05 * k, 0.42 + 0.05 * k) } },
         Fr({ w: 12 }, Sym(s[0], { size: 8, color: black })), T(s[1], { size: 11, color: black }), Spacer(), T(s[2], { size: 10, color: g(0.45) }))),
       Spacer(),
       H({ spacing: 4, style: { alignSelf: 'stretch' } },
@@ -426,9 +427,12 @@
         Spacer(),
         Pill(T('Tip', { size: 10, weight: 'semibold', color: white }), 12, 22, { borderRadius: 11, background: black }))));
   P.artifacts.tripReceipt = (a, t) => {
+    // The receipt comes up over the trip as a sheet, whole (fading it in let the map show through it, and the rows
+    // not yet printed looked like a fault); then its lines print, one at a time.
     const page = t >= arrives && tripReceiptPage((t - arrives) / (1 - arrives));
-    if (page) page.style.opacity = smooth(t, arrives, arrives + 0.06);
-    return div({ position: 'relative', overflow: 'hidden' }, t < arrives + 0.06 && tripMap(a, Math.min(1, t / arrives)), page);
+    const up = smooth(t, arrives, arrives + 0.05);
+    if (page) { page.style.transform = `translateY(${((1 - up) * 100).toFixed(2)}%)`; page.style.boxShadow = '0 -6px 18px rgba(0,0,0,0.25)'; }
+    return div({ position: 'relative', overflow: 'hidden' }, t < arrives + 0.05 && tripMap(a, Math.min(1, t / arrives)), page);
   };
 
   // ---- CaravanOrder
@@ -655,7 +659,7 @@
     }
     return pts;
   })();
-  let paintScratch = null;
+  let paintScratch = null, paintWall = null;
   P.artifacts.cavePaint = (a, t) => {
     const f = smooth(t, 0.06, 0.9);
     const cw = a.size[0] - 52 - 4 - 4, ch = a.size[1] - 20 - 40 - 22;
@@ -664,7 +668,27 @@
     const head = [pts[k][0] + (pts[k + 1][0] - pts[k][0]) * r, pts[k][1] + (pts[k + 1][1] - pts[k][1]) * r];
     const painting = P.Canvas(cw, ch, (ctx, w, h) => {
       const img = P.picture('lascaux');
-      if (!img || f <= 0) return;
+      if (!img) return;
+      const scale0 = Math.max(w / img.naturalWidth, h / img.naturalHeight), iw0 = img.naturalWidth * scale0, ih0 = img.naturalHeight * scale0;
+      // The bare wall the brush hasn't reached: the same rock, its bumps and colour but none of the animals (blurred out,
+      // pale), lit from one side by the lamp. (A flat colour here looked like a hole in the picture.)
+      // (Blurred by drawing it tiny and back up: WebKit's canvas has no filter.)
+      if (!paintWall) paintWall = document.createElement('canvas');
+      const tiny = paintWall; tiny.width = 24; tiny.height = Math.max(4, Math.round(24 * h / w));
+      const tc = tiny.getContext('2d'); tc.imageSmoothingQuality = 'high';
+      tc.drawImage(img, (tiny.width - iw0 * tiny.width / w) / 2, (tiny.height - ih0 * tiny.height / h) / 2, iw0 * tiny.width / w, ih0 * tiny.height / h);
+      ctx.save(); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(tiny, 0, 0, w, h); ctx.restore();
+      ctx.fillStyle = 'rgba(214,190,150,0.55)'; ctx.fillRect(0, 0, w, h);
+      // Grain in the limestone (the same specks every time).
+      for (let n = 0; n < 900; n++) {
+        const r = (k) => { const v = Math.sin(n * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
+        const x = r(1) * w, y = r(2) * h, d = Math.floor(r(3) * 7);
+        ctx.fillStyle = d < 3 ? 'rgba(70,50,30,0.18)' : 'rgba(255,245,225,0.22)'; ctx.fillRect(x, y, 1 + (d % 2), 1 + ((d >> 1) % 2));
+      }
+      const lamp = ctx.createRadialGradient(w * 0.2, h * 0.3, 0, w * 0.2, h * 0.3, w * 0.95);
+      lamp.addColorStop(0, 'rgba(255,200,120,0.12)'); lamp.addColorStop(1, 'rgba(40,20,5,0.35)');
+      ctx.fillStyle = lamp; ctx.fillRect(0, 0, w, h);
+      if (f <= 0) return;
       // The picture, through a mask: the brush's path so far (by length), stroked wide with round ends.
       if (!paintScratch) paintScratch = document.createElement('canvas');
       const s = paintScratch; s.width = Math.round(w * 2); s.height = Math.round(h * 2);

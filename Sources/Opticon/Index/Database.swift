@@ -290,6 +290,16 @@ final class TextDatabase: @unchecked Sendable {
         updated REAL NOT NULL
       );
       CREATE INDEX IF NOT EXISTS meetings_start ON meetings(start);
+      CREATE TABLE IF NOT EXISTS sounds(
+        id INTEGER PRIMARY KEY,  -- what kind of sound a source was hearing, from the built-in classifier
+        start REAL NOT NULL,     -- (readings every ~3 s, joined into stretches; one stretch can overlap
+        end REAL NOT NULL,       -- others: music and speech at once). No silence: it's what's left
+        source TEXT NOT NULL,    -- system | microphone
+        label TEXT NOT NULL,     -- SoundAnalysis's names: music, speech, singing, laughter, typing, dog_bark, …
+        confidence REAL NOT NULL -- the most sure it was over the stretch, 0–1 (at least 0.5)
+      );
+      CREATE INDEX IF NOT EXISTS sounds_start ON sounds(start);
+      CREATE INDEX IF NOT EXISTS sounds_label ON sounds(label, start);
       CREATE TABLE IF NOT EXISTS idle_periods(
         segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
         start REAL NOT NULL,   -- first and last kept frame of a stretch where the screen didn't change
@@ -1716,8 +1726,35 @@ final class TextDatabase: @unchecked Sendable {
   func deleteCaptions(from: TimeInterval, to: TimeInterval) {
     queue.sync {
       run("DELETE FROM captions WHERE end >= ? AND start <= ?", [from, to])
+      run("DELETE FROM sounds WHERE end >= ? AND start <= ?", [from, to])
       // (A meeting's title and summary tell what was said: they go with any of it.)
       run("DELETE FROM meetings WHERE start <= ? AND (end IS NULL OR end >= ?)", [to, from])
+    }
+  }
+
+  // MARK: Sounds
+
+  func addSounds(_ spans: [SoundSpan]) {
+    guard !spans.isEmpty else { return }
+    queue.sync {
+      exec("BEGIN")
+      for sp in spans {
+        run("INSERT INTO sounds(start, end, source, label, confidence) VALUES (?,?,?,?,?)",
+            [sp.start, sp.end, sp.source.rawValue, sp.label, sp.confidence])
+      }
+      exec("COMMIT")
+    }
+  }
+
+  /// Stretches of sound overlapping a time range (of one kind, if `label` is given), oldest first.
+  func sounds(from: TimeInterval, to: TimeInterval, label: String? = nil) -> [SoundSpan] {
+    if let reader { return reader.sounds(from: from, to: to, label: label) }
+    return queue.sync {
+      query("SELECT start, end, source, label, confidence FROM sounds WHERE end >= ? AND start <= ? AND (? IS NULL OR label = ?) ORDER BY start",
+            [from, to, label, label]) {
+        SoundSpan(start: double($0, 0), end: double($0, 1), source: Caption.Source(rawValue: string($0, 2) ?? "") ?? .system,
+                  label: string($0, 3) ?? "", confidence: double($0, 4))
+      }
     }
   }
 

@@ -89,111 +89,233 @@
 
   // ---- FlyerCAD
 
+  // The Flyer as a CAD assembly that the window puts together: the launch rail, then each component inserted from
+  // above into its place (picked in blue as it lands, and its row in the tree), then a flow simulation over it, and
+  // then a motion study of the first flight, along the rail into the wind and up.
+  // Metres: x along the span, y forward (into the wind), z up.
   const FlyerCAD = (() => {
-    const fabric = [0.93, 0.9, 0.8], wood = P.rgb(0.55, 0.42, 0.28);
+    const fabric = [0.93, 0.9, 0.8], wood = P.rgb(0.55, 0.42, 0.28), spruce = [0.72, 0.58, 0.4];
     const p = [];
-    const panel = (x0, x1, y0, y1, z) => p.push({ points: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], fill: fabric, width: 1 });
-    const rod = (a, b, w = 1) => p.push({ points: [a, b], fill: null, width: w });
-    for (let bay = 0; bay < 8; bay++) {
-      const x0 = -6.15 + bay * 12.3 / 8, x1 = x0 + 12.3 / 8;
-      panel(x0, x1, -1, 1, 0);
-      panel(x0, x1, -1, 1, 1.9);
-    }
-    for (let k = 0; k <= 8; k++) {
-      const x = -6 + k * 1.5;
-      rod([x, 0.85, 0], [x, 0.85, 1.9]);
-      rod([x, -0.85, 0], [x, -0.85, 1.9]);
-    }
-    panel(-2.4, 2.4, 2.7, 3.4, 0.45);
-    panel(-2.4, 2.4, 2.7, 3.4, 1.05);
+    let group = null;
+    const panel = (x0, x1, y0, y1, z) => p.push({ group, points: [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], fill: fabric, width: 1 });
+    const rod = (a, b, w = 1, color) => p.push({ group, points: [a, b], fill: null, width: w, color });
+    const box = (x0, x1, y0, y1, z0, z1, c) => {
+      const s = (k) => c.map((v) => v * k);
+      p.push({ group, points: [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], fill: s(1.1), width: 1 });
+      p.push({ group, points: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], fill: s(0.9), width: 1 });
+      p.push({ group, points: [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], fill: s(0.95), width: 1 });
+      p.push({ group, points: [[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]], fill: s(0.8), width: 1 });
+      p.push({ group, points: [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], fill: s(0.85), width: 1 });
+    };
+    // The launch rail: 60 feet of two-by-fours on the sand, which they called the Grand Junction Railroad.
+    group = 'rail';
+    rod([0, -5.5, -0.62], [0, 7.5, -0.62], 3.5, P.rgb(0.62, 0.5, 0.36));
+    for (let y = -5; y <= 7; y += 1.5) rod([-0.25, y, -0.66], [0.25, y, -0.66], 1.2, P.rgb(0.45, 0.36, 0.26));
+    // The lower wing, a bay at a time, and the skids under it.
+    group = 'lower';
+    for (let bay = 0; bay < 8; bay++) { const x0 = -6.15 + bay * 12.3 / 8; panel(x0, x0 + 12.3 / 8, -1, 1, 0); }
     for (const x of [-0.75, 0.75]) {
-      rod([x, 3.05, 0.45], [x, 3.05, 1.05]);
-      rod([x, 1, 1.9], [x, 3.05, 1.05]);
       rod([x, 3.05, 0.45], [x, 2.2, -0.55], 1.5);
       rod([x, 2.2, -0.55], [x, -1.2, -0.55], 1.5);
       rod([x, 0.85, 0], [x, 0.85, -0.55]);
       rod([x, -0.85, 0], [x, -0.85, -0.55]);
     }
-    for (const x of [-0.3, 0.3]) p.push({ points: [[x, -3.0, 0.2], [x, -3.6, 0.2], [x, -3.6, 1.9], [x, -3.0, 1.9]], fill: fabric, width: 1 });
+    group = 'struts';
+    for (let k = 0; k <= 8; k++) {
+      const x = -6 + k * 1.5;
+      rod([x, 0.85, 0], [x, 0.85, 1.9], 1.2, P.arr(spruce));
+      rod([x, -0.85, 0], [x, -0.85, 1.9], 1.2, P.arr(spruce));
+    }
+    group = 'upper';
+    for (let bay = 0; bay < 8; bay++) { const x0 = -6.15 + bay * 12.3 / 8; panel(x0, x0 + 12.3 / 8, -1, 1, 1.9); }
+    group = 'elevator';
+    panel(-2.4, 2.4, 2.7, 3.4, 0.45);
+    panel(-2.4, 2.4, 2.7, 3.4, 1.05);
+    for (const x of [-0.75, 0.75]) { rod([x, 3.05, 0.45], [x, 3.05, 1.05]); rod([x, 1, 1.9], [x, 3.05, 1.05]); }
+    group = 'rudder';
+    for (const x of [-0.3, 0.3]) p.push({ group, points: [[x, -3.0, 0.2], [x, -3.6, 0.2], [x, -3.6, 1.9], [x, -3.0, 1.9]], fill: fabric, width: 1 });
     rod([0, -1, 0], [0, -3.3, 0.2]);
     rod([0, -1, 1.9], [0, -3.3, 1.9]);
-    const g = (w) => [w, w, w];
-    p.push({ points: [[0.25, -0.35, 0.02], [0.85, -0.35, 0.02], [0.85, 0.4, 0.02], [0.25, 0.4, 0.02]], fill: g(0.45), width: 1 });
-    p.push({ points: [[0.25, -0.35, 0.45], [0.85, -0.35, 0.45], [0.85, 0.4, 0.45], [0.25, 0.4, 0.45]], fill: g(0.55), width: 1 });
-    p.push({ points: [[0.25, -0.35, 0.02], [0.85, -0.35, 0.02], [0.85, -0.35, 0.45], [0.25, -0.35, 0.45]], fill: g(0.5), width: 1 });
-    p.push({ points: [[0.85, -0.35, 0.02], [0.85, 0.4, 0.02], [0.85, 0.4, 0.45], [0.85, -0.35, 0.45]], fill: g(0.4), width: 1 });
-    for (const x of [-1.6, 1.6]) rod([0.55, -0.2, 0.3], [x, -1.25, 0.95]);
+    // The engine, right of the middle, and the radiator standing on it.
+    group = 'engine';
+    box(0.25, 0.85, -0.35, 0.4, 0.02, 0.45, [0.45, 0.45, 0.47]);
+    box(0.35, 0.75, 0.4, 0.48, 0.02, 0.75, [0.55, 0.5, 0.42]);
+    // The chains, from the engine to the propellers (one crossed, so they turn opposite ways).
+    group = 'props';
+    for (const x of [-1.6, 1.6]) rod([0.55, -0.2, 0.3], [x, -1.25, 0.95], 0.8, P.white(0.25));
+    // Orville, lying in the cradle left of the middle, so that his weight balances the engine's.
+    group = 'pilot';
+    box(-0.62, -0.18, -0.85, 0.55, 0.02, 0.24, [0.24, 0.24, 0.28]);
+    box(-0.52, -0.28, 0.55, 0.8, 0.04, 0.28, [0.85, 0.7, 0.58]);
+    box(-0.55, -0.25, 0.53, 0.84, 0.24, 0.32, [0.2, 0.18, 0.18]);
     return { parts: p, fabric, wood };
   })();
+  // The tree's rows, and the component each inserts. The first eight are the document's own, there at the start.
+  FlyerCAD.rows = [
+    ['cube.fill', 'Flyer I  (Default)', 0], ['clock', 'History', 1], ['ruler', 'Sensors', 1], ['a.square', 'Annotations', 1],
+    ['square', 'Front Plane', 1], ['square', 'Top Plane', 1], ['square', 'Right Plane', 1], ['scope', 'Origin', 1],
+    ['line.3.horizontal', 'Launch rail, 18 m', 1, 'rail'], ['rectangle.fill', 'Wing, lower', 1, 'lower'], ['line.3.horizontal', 'Strut ×18', 1, 'struts'],
+    ['rectangle.fill', 'Wing, upper <spruce, muslin>', 1, 'upper'], ['rectangle.fill', 'Elevator (canard)', 1, 'elevator'], ['rectangle.portrait.fill', 'Rudder ×2', 1, 'rudder'],
+    ['engine.combustion.fill', 'Engine, 4 cyl, 12 hp', 1, 'engine'], ['fanblades.fill', 'Propeller ×2', 1, 'props'], ['figure.pool.swim', 'Pilot (prone)', 1, 'pilot'], ['link', 'Mates', 1],
+  ];
+  /// When row `k` is inserted (the document's own rows come in at once, at the start).
+  FlyerCAD.at = (k) => (k < 8 ? 0.01 * k : 0.08 + (k - 8) * 0.042);
+  /// What the window is doing at `t`.
+  FlyerCAD.step = (t) => (t < 0.08 ? 'open' : t < FlyerCAD.at(17) + 0.02 ? 'insert' : t < 0.8 ? 'flow' : 'fly');
+  /// The component just inserted, picked while it's the newest.
+  FlyerCAD.picked = (t) => { for (let k = 16; k >= 8; k--) if (t >= FlyerCAD.at(k)) return t < FlyerCAD.at(k + 1) ? k : null; return null; };
 
-  const cadRed = P.rgb(0.75, 0.2, 0.15);
-  const cadRibbon = () => V({ spacing: 0, style: { alignSelf: 'stretch', background: P.white(0.9) } },
-    H({ spacing: 14, style: { alignSelf: 'stretch', padding: '0 8px', height: 50 } },
-      [['cube', 'Insert\nComponents'], ['link', 'Mate'], ['square.grid.3x3', 'Linear\nPattern'], ['arrow.up.and.down.and.arrow.left.and.right', 'Move\nComponent'],
-        ['scissors', 'Section\nView'], ['ruler', 'Measure'], ['scalemass', 'Mass\nProperties'], ['wind', 'Flow\nSimulation']].map(([symbol, label]) =>
-        V({ spacing: 2, style: { width: 58 } },
-          frame(null, 18, Sym(symbol, { size: 15, color: cadRed })),
-          T(label, { size: 8.5, align: 'center', color: P.white(0.2) }))),
-      Spacer()),
-    H({ spacing: 0, style: { alignSelf: 'stretch', background: P.white(0.8) } },
-      ['Assembly', 'Layout', 'Sketch', 'Evaluate', 'Simulation'].map((tab) =>
-        frame(null, 18, Tn(tab, { size: 10, weight: tab === 'Assembly' ? 'semibold' : 'regular', color: P.white(0.15) }), { padding: '0 10px', background: tab === 'Assembly' ? P.white(0.97) : 'transparent' })),
-      Spacer()));
+  const cadRed = P.rgb(0.75, 0.2, 0.15), cadPick = P.rgb(0.2, 0.5, 0.95);
+  const cadRibbon = (t) => {
+    const step = FlyerCAD.step(t), active = step === 'insert' ? 0 : step === 'flow' ? 7 : -1;
+    const tab = step === 'flow' ? 'Simulation' : step === 'fly' ? 'Evaluate' : 'Assembly';
+    return V({ spacing: 0, style: { alignSelf: 'stretch', background: P.white(0.9) } },
+      H({ spacing: 14, style: { alignSelf: 'stretch', padding: '0 8px', height: 50 } },
+        [['cube', 'Insert\nComponents'], ['link', 'Mate'], ['square.grid.3x3', 'Linear\nPattern'], ['arrow.up.and.down.and.arrow.left.and.right', 'Move\nComponent'],
+          ['scissors', 'Section\nView'], ['ruler', 'Measure'], ['scalemass', 'Mass\nProperties'], ['wind', 'Flow\nSimulation']].map(([symbol, label], k) =>
+          V({ spacing: 2, style: { width: 58, padding: '3px 0', borderRadius: 4, background: k === active ? P.rgb(0.85, 0.9, 0.98) : null, boxShadow: k === active ? `inset 0 0 0 1px ${P.rgb(0.55, 0.7, 0.95)}` : null } },
+            frame(null, 18, Sym(symbol, { size: 15, color: cadRed })),
+            T(label, { size: 8.5, align: 'center', color: P.white(0.2) }))),
+        Spacer()),
+      H({ spacing: 0, style: { alignSelf: 'stretch', background: P.white(0.8) } },
+        ['Assembly', 'Layout', 'Sketch', 'Evaluate', 'Simulation'].map((s) =>
+          frame(null, 18, Tn(s, { size: 10, weight: s === tab ? 'semibold' : 'regular', color: P.white(0.15) }), { padding: '0 10px', background: s === tab ? P.white(0.97) : 'transparent' })),
+        Spacer()));
+  };
 
   const cadTree = (t) => {
-    const rows = [
-      ['cube.fill', 'Flyer I  (Default)', 0], ['clock', 'History', 1], ['ruler', 'Sensors', 1], ['a.square', 'Annotations', 1],
-      ['square', 'Front Plane', 1], ['square', 'Top Plane', 1], ['square', 'Right Plane', 1], ['scope', 'Origin', 1],
-      ['rectangle.fill', 'Wing, upper <spruce, muslin>', 1], ['rectangle.fill', 'Wing, lower', 1], ['line.3.horizontal', 'Strut ×18', 1],
-      ['rectangle.fill', 'Elevator (canard)', 1], ['rectangle.portrait.fill', 'Rudder ×2', 1], ['fanblades.fill', 'Propeller ×2', 1],
-      ['engine.combustion.fill', 'Engine, 4 cyl, 12 hp', 1], ['figure.pool.swim', 'Pilot (prone)', 1], ['link', 'Mates', 1],
-    ];
+    const picked = FlyerCAD.picked(t);
     // (Wide enough for its longest name, which was cut short.)
     return V({ align: 'leading', spacing: 3, style: { padding: 8, width: 194, alignSelf: 'stretch', background: P.white(0.97), position: 'relative', flex: 'none' } },
-      rows.map((row, k) => H({ spacing: 5, style: { paddingLeft: row[2] * 10, maxWidth: '100%', opacity: smooth(t, 0.02 * k, 0.02 * k + 0.1) } },
+      FlyerCAD.rows.map((row, k) => H({ spacing: 5, style: { paddingLeft: row[2] * 10 + 3, marginLeft: -3, alignSelf: 'stretch', borderRadius: 3,
+        background: k === picked ? P.rgb(0.8, 0.88, 1) : null, opacity: smooth(t, FlyerCAD.at(k), FlyerCAD.at(k) + 0.03) } },
         frame(13, null, Sym(row[0], { size: 9, color: k === 0 ? cadRed : P.rgb(0.2, 0.4, 0.7) })),
         T(row[1], { size: 10, weight: k === 0 ? 'semibold' : 'regular', color: P.white(0.12), lineLimit: 1, style: { flex: '0 1 auto' } }))),
       div({ position: 'absolute', right: 0, top: 0, bottom: 0, width: 1, background: P.white(0.75) }));
   };
 
+  /// A velocity's colour on the simulation's scale, blue (slow) through green to red (fast), for v from 0 to 1.
+  const jet = (v) => {
+    const c = (x) => Math.max(0, Math.min(1, 1.5 - Math.abs(4 * v - x)));
+    return P.rgb(c(3), c(2), c(1));
+  };
+
   const cadViewport = (t, W, Hh) => P.Canvas(W, Hh, (ctx, w, h) => {
-    const yaw = 0.55 + 0.9 * t, pitch = 0.42;
-    const scale = Math.min(w / 14, h / 8.4);
-    const cx = w / 2, cy = h * 0.6;
+    const step = FlyerCAD.step(t), picked = FlyerCAD.picked(t), pickedGroup = picked === null ? null : FlyerCAD.rows[picked][3];
+    const yaw = 0.55 + 0.75 * t, pitch = 0.42;
+    const scale = Math.min(w / 15, h / 9);
+    const cx = w / 2, cy = h * 0.58;
+    // The first flight: along the rail into the wind, then up off it, nose a little high.
+    const fly = smooth(t, 0.82, 1), lift = smooth(t, 0.9, 1);
     const turned = (q) => {
       const x = q[0] * Math.cos(yaw) - q[1] * Math.sin(yaw), y = q[0] * Math.sin(yaw) + q[1] * Math.cos(yaw);
       return { x, depth: y * Math.cos(pitch) - q[2] * Math.sin(pitch), up: q[2] * Math.cos(pitch) + y * Math.sin(pitch) };
     };
     const point = (q) => { const v = turned(q); return [cx + v.x * scale, cy - v.up * scale]; };
-    const parts = FlyerCAD.parts.slice();
-    for (const x of [-1.6, 1.6]) {
-      const a = t * 40 * (x < 0 ? 1 : -1);
-      parts.push({ points: [[x + 1.3 * Math.cos(a), -1.3, 0.95 + 1.3 * Math.sin(a)], [x - 1.3 * Math.cos(a), -1.3, 0.95 - 1.3 * Math.sin(a)]], fill: null, width: 3 });
+    const flown = (q) => [q[0], q[1] + 3.2 * fly + 0.08 * q[2] * lift, q[2] + 1.1 * lift - 0.08 * q[1] * lift];
+    // Each component drops into place from above as it's inserted.
+    const placed = (g) => { const k = FlyerCAD.rows.findIndex((r) => r[3] === g); return smooth(t, FlyerCAD.at(k), FlyerCAD.at(k) + 0.03); };
+    const shown = {};
+    for (const r of FlyerCAD.rows) if (r[3]) shown[r[3]] = placed(r[3]);
+    const parts = [];
+    for (const part of FlyerCAD.parts) {
+      const s = shown[part.group]; if (!s) continue;
+      const drop = 1.8 * (1 - s) * (1 - s);
+      parts.push(Object.assign({}, part, { alpha: s, points: part.points.map((q) => (part.group === 'rail' ? [q[0], q[1], q[2] + drop] : flown([q[0], q[1], q[2] + drop]))) }));
+    }
+    // The propellers: two blades each, turning opposite ways, a blur of a disc once the engine's running.
+    if (shown.props) {
+      const s = shown.props, drop = 1.8 * (1 - s) * (1 - s), spin = t * (step === 'fly' ? 160 : 40);
+      for (const x of [-1.6, 1.6]) {
+        const a = spin * (x < 0 ? 1 : -1);
+        for (const b of [0, Math.PI]) {
+          const blade = (r, wd) => [x + r * Math.cos(a + b) - wd * Math.sin(a + b), -1.3, 0.95 + drop + r * Math.sin(a + b) + wd * Math.cos(a + b)];
+          parts.push({ group: 'props', alpha: s, fill: [0.62, 0.46, 0.3], width: 1, points: [blade(0.08, -0.05), blade(0.8, -0.13), blade(1.3, -0.04), blade(1.3, 0.04), blade(0.8, 0.1), blade(0.08, 0.05)].map(flown) });
+        }
+      }
+    }
+    // The rail's shadow of the Flyer, on the sand, falling behind as it climbs.
+    if (shown.lower) {
+      const z = -0.64, dy = 3.2 * fly, s = [[-6.15, -1 + dy, z], [6.15, -1 + dy, z], [6.15, 1 + dy, z], [-6.15, 1 + dy, z]].map(point);
+      ctx.save(); ctx.globalAlpha = 0.12 * shown.lower * (1 - 0.6 * lift); ctx.filter = 'blur(3px)';
+      ctx.beginPath(); s.forEach((q, k) => (k ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath(); ctx.fillStyle = '#000'; ctx.fill(); ctx.restore();
     }
     const sorted = parts.map((part) => [part, part.points.map((q) => turned(q).depth).reduce((a, b) => a + b, 0) / part.points.length]).sort((a, b) => (a[1] > b[1] ? -1 : b[1] > a[1] ? 1 : 0));
     const edge = P.white(0.18);
     for (const [part] of sorted) {
+      const pick = part.group === pickedGroup;
+      ctx.globalAlpha = part.alpha;
       ctx.beginPath();
       part.points.map(point).forEach((q, k) => (k ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])));
       if (part.fill) {
         ctx.closePath();
-        ctx.fillStyle = P.arr(part.fill, 0.92); ctx.fill();
-        ctx.strokeStyle = P.white(0.18, 0.7); ctx.lineWidth = 0.7; ctx.lineCap = 'butt'; ctx.stroke();
+        ctx.fillStyle = pick ? P.rgb(0.62, 0.78, 1, 0.92) : P.arr(part.fill, 0.92); ctx.fill();
+        ctx.strokeStyle = pick ? cadPick : P.white(0.18, 0.7); ctx.lineWidth = pick ? 1 : 0.7; ctx.lineCap = 'butt'; ctx.stroke();
       } else {
-        ctx.strokeStyle = part.width > 2 ? FlyerCAD.wood : edge; ctx.lineWidth = part.width; ctx.lineCap = 'round'; ctx.stroke();
+        ctx.strokeStyle = pick ? cadPick : part.color || (part.width > 2 ? FlyerCAD.wood : edge); ctx.lineWidth = part.width; ctx.lineCap = 'round'; ctx.stroke();
       }
     }
-    ctx.lineCap = 'butt';
-    const a = point([-6.15, 1.5, 1.9]), b = point([6.15, 1.5, 1.9]);
-    ctx.beginPath();
-    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
-    for (const [tip, e] of [[a, point([-6.15, 1.05, 1.9])], [b, point([6.15, 1.05, 1.9])]]) { ctx.moveTo(tip[0], tip[1]); ctx.lineTo(e[0], e[1]); }
-    ctx.strokeStyle = P.rgb(0.2, 0.35, 0.7); ctx.lineWidth = 0.8; ctx.stroke();
-    const mid = point([0, 1.5, 1.9]);
-    const bw = measured('12.29 m', 10, 'regular', 'default', { digits: true }), bh = P.lineHeight(10);
-    ctx.beginPath(); ctx.roundRect(mid[0] - bw / 2 - 3, mid[1] - bh / 2 - 1, bw + 6, bh + 2, 2);
-    ctx.fillStyle = P.rgb(0.94, 0.96, 1); ctx.fill();
-    ctext(ctx, '12.29 m', mid[0], mid[1], { size: 10, digits: true, color: P.rgb(0.15, 0.3, 0.65), anchor: 'center' });
+    ctx.globalAlpha = 1; ctx.lineCap = 'butt';
+    // The span, measured, once the upper wing is on.
+    if (shown.upper && step !== 'flow') {
+      ctx.globalAlpha = shown.upper * (1 - smooth(t, 0.8, 0.83));
+      const a = point(flown([-6.15, 1.5, 1.9])), b = point(flown([6.15, 1.5, 1.9]));
+      ctx.beginPath();
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      for (const [tip, e] of [[a, point(flown([-6.15, 1.05, 1.9]))], [b, point(flown([6.15, 1.05, 1.9]))]]) { ctx.moveTo(tip[0], tip[1]); ctx.lineTo(e[0], e[1]); }
+      ctx.strokeStyle = P.rgb(0.2, 0.35, 0.7); ctx.lineWidth = 0.8; ctx.stroke();
+      const mid = point(flown([0, 1.5, 1.9]));
+      const bw = measured('12.29 m', 10, 'regular', 'default', { digits: true }), bh = P.lineHeight(10);
+      ctx.beginPath(); ctx.roundRect(mid[0] - bw / 2 - 3, mid[1] - bh / 2 - 1, bw + 6, bh + 2, 2);
+      ctx.fillStyle = P.rgb(0.94, 0.96, 1); ctx.fill();
+      ctext(ctx, '12.29 m', mid[0], mid[1], { size: 10, digits: true, color: P.rgb(0.15, 0.3, 0.65), anchor: 'center' });
+      ctx.globalAlpha = 1;
+    }
+    // The flow simulation: streamlines of the headwind coming over the wings, faster over the top, turned down behind.
+    const flow = smooth(t, 0.5, 0.55) * (1 - smooth(t, 0.8, 0.84));
+    if (flow > 0) {
+      ctx.save(); ctx.globalAlpha = flow * 0.9; ctx.lineWidth = 1.3; ctx.lineCap = 'round';
+      const grown = smooth(t, 0.5, 0.62);
+      for (const x of [-5.2, -3.4, -1.1, 1.1, 3.4, 5.2]) for (const z0 of [-0.35, 0.95, 2.35]) {
+        const pts = [];
+        for (let n = 0; n <= 48; n++) {
+          const y = 6 - 12 * (n / 48) * grown, over = Math.exp(-y * y * 1.4), behind = smooth(-y, 0.6, 4);
+          const z = z0 + (z0 > 2 ? 0.25 : z0 > 0 ? 0.1 : -0.1) * over - 0.35 * behind;
+          pts.push({ p: point([x, y, z]), v: 0.35 + (z0 > 2 ? 0.6 : z0 > 0 ? 0.35 : 0.1) * over + 0.05 * Math.sin(n) * 0 });
+        }
+        for (let n = 1; n < pts.length; n++) {
+          ctx.strokeStyle = jet(pts[n].v); ctx.beginPath(); ctx.moveTo(pts[n - 1].p[0], pts[n - 1].p[1]); ctx.lineTo(pts[n].p[0], pts[n].p[1]); ctx.stroke();
+        }
+        // A particle riding each line.
+        const k = Math.floor(((t * 30 + (x + z0) * 0.37) % 1 + 1) % 1 * (pts.length - 1));
+        if (k < pts.length * grown) { ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(pts[k].p[0], pts[k].p[1], 1.8, 0, 2 * Math.PI); ctx.fill(); }
+      }
+      ctx.restore();
+      // The scale, down the left, and the result, at the top right.
+      ctx.save(); ctx.globalAlpha = flow;
+      const lx = 14, ly = 16, lh = Math.min(120, h * 0.42);
+      ctext(ctx, 'Velocity [m/s]', lx, ly, { size: 9, weight: 'semibold', color: P.white(0.25) });
+      for (let n = 0; n < lh; n++) { ctx.fillStyle = jet(1 - n / lh); ctx.fillRect(lx, ly + 10 + n, 10, 1.2); }
+      ctx.strokeStyle = P.white(0.4); ctx.lineWidth = 0.5; ctx.strokeRect(lx, ly + 10, 10, lh);
+      [['24', 0], ['18', 0.25], ['12', 0.5], ['6', 0.75], ['0', 1]].forEach(([s, f]) => ctext(ctx, s, lx + 14, ly + 10 + f * lh, { size: 8.5, digits: true, color: P.white(0.3) }));
+      const solved = smooth(t, 0.6, 0.66);
+      const bx = w - 176, by = 10, rows = [['Headwind', '12 m/s'], ['Lift', solved < 1 ? 'solving…' : '3.3 kN'], ['Weight, with Orville', '3.3 kN']];
+      ctx.beginPath(); ctx.roundRect(bx, by, 166, 78, 4); ctx.fillStyle = P.white(1, 0.92); ctx.fill(); ctx.strokeStyle = P.white(0.75); ctx.lineWidth = 0.6; ctx.stroke();
+      ctext(ctx, 'Flow Simulation · Goals', bx + 8, by + 11, { size: 9, weight: 'semibold', color: P.white(0.2) });
+      rows.forEach(([k, v], n) => { ctext(ctx, k, bx + 8, by + 26 + n * 12, { size: 9, color: P.white(0.4) }); ctext(ctx, v, bx + 158, by + 26 + n * 12, { size: 9, digits: true, color: P.white(0.15), anchor: 'trailing' }); });
+      if (solved >= 1) ctext(ctx, '✓ Lift ≥ weight: it flies', bx + 8, by + 66, { size: 9, weight: 'semibold', color: P.rgb(0.1, 0.55, 0.25), });
+      ctx.restore();
+    }
+    // The motion study's clock.
+    if (step === 'fly') {
+      const s = Math.min(12, Math.max(0, (t - 0.82) / 0.18 * 12)), m = s * 37 / 12;
+      ctx.save(); ctx.globalAlpha = smooth(t, 0.8, 0.83);
+      ctx.beginPath(); ctx.roundRect(w - 176, 10, 166, 40, 4); ctx.fillStyle = P.white(1, 0.92); ctx.fill(); ctx.strokeStyle = P.white(0.75); ctx.lineWidth = 0.6; ctx.stroke();
+      ctext(ctx, 'Motion Study · Flight 1', w - 168, 21, { size: 9, weight: 'semibold', color: P.white(0.2) });
+      ctext(ctx, `${s.toFixed(1)} s   ${m.toFixed(1)} m`, w - 168, 37, { size: 10, digits: true, color: P.white(0.15) });
+      const bar = w - 168 + 88, len = 66; ctx.fillStyle = P.white(0.85); ctx.fillRect(bar, 34, len, 4); ctx.fillStyle = cadPick; ctx.fillRect(bar, 34, len * s / 12, 4);
+      ctx.restore();
+    }
     const o = [30, h - 30];
     for (const [axis, color, name] of [[[1, 0, 0], P.sys('red'), 'X'], [[0, 1, 0], P.sys('green'), 'Y'], [[0, 0, 1], P.sys('blue'), 'Z']]) {
       const v = turned(axis);
@@ -205,12 +327,13 @@
   }, { background: `linear-gradient(180deg, ${P.rgb(0.86, 0.9, 0.96)}, ${P.rgb(0.97, 0.98, 1)})` });
 
   P.artifacts.flyerCAD = (a, t) => {
-    const [W, Hh] = a.size;
+    const [W, Hh] = a.size, step = FlyerCAD.step(t);
+    const status = { open: 'Opening Flyer I.asm…', insert: 'Editing Assembly', flow: t < 0.66 ? 'Flow Simulation: solving…' : 'Flow Simulation: converged', fly: 'Motion Study: playing' }[step];
     return V({ spacing: 0, style: { background: P.white(0.92) } },
-      cadRibbon(),
+      cadRibbon(t),
       H({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } }, cadTree(t), cadViewport(t, W - 194, Hh - 68 - 20)),
       H({ spacing: 14, style: { alignSelf: 'stretch', padding: '0 10px', height: 20, background: P.white(0.86), color: P.white(0.3) } },
-        Tn('Fully Defined', { size: 10 }), Tn('Editing Assembly', { size: 10 }), Spacer(),
+        Tn(t < FlyerCAD.at(17) ? 'Under Defined' : 'Fully Defined', { size: 10 }), Tn(status, { size: 10 }), Spacer(),
         Tn('Span 12.29 m · Mass 274 kg · 12 hp', { size: 10 }), Tn('MKS', { size: 10 })));
   };
 
@@ -397,12 +520,17 @@
   /// gitk's graph: newest at the top, one lane per line of descent. A commit marked `alive` is a lineage still going
   /// today: its lane runs on up past the newest commit, off the top, with an arrow, the way gitk shows a line that
   /// continues out of view. The others (extinct) stop at their last commit, and their names are greyed.
-  const GitGraph = (commits, shownIn, size) => {
+  /// `rows`: how many commits the graph is laid out for (the most this window will show), so that its rows stay put as
+  /// commits come in. `details` (optional): gitk's lower pane, for the newest commit; the graph is as tall as its rows
+  /// need, and the pane has the rest.
+  const GitGraph = (commits, shownIn, size, rows, details) => {
     const [W, Hh] = size;
-    const graph = P.Canvas(W, Hh - 20, (ctx, w, h) => {
+    const layout = Math.max(1, rows || commits.length);
+    const paneMin = 112, graphH = details ? Math.max(60, Math.min(Hh - 20 - paneMin, 12 + layout * 21 + 8)) : Hh - 20;
+    const graph = P.Canvas(W, graphH, (ctx, w, h) => {
       const all = commits, lanes = gitLanes();
       const shown = Math.max(1, Math.min(all.length, shownIn));
-      const top = 12, row = Math.min(21, (h - top - 4) / all.length);
+      const top = 12, row = Math.min(21, (h - top - 4) / layout);
       const lane = 13;
       const y = (k) => top + (shown - 1 - k + 0.5) * row;
       const x = (l) => 14 + l * lane;
@@ -478,7 +606,8 @@
       H({ spacing: 14, style: { alignSelf: 'stretch', padding: '0 8px', height: 20, background: P.white(0.9), position: 'relative', flex: 'none' } },
         ['File', 'Edit', 'View', 'Help'].map((s) => Tn(s, { size: 11, color: '#000' })), Spacer(),
         div({ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, background: P.white(0.6) })),
-      graph);
+      graph,
+      details && details(Math.max(1, Math.min(commits.length, shownIn)) - 1));
   };
 
   const gc = (lane, parents, message, author, tag, branch, alive) => ({ lane, parents, message, author, tag: tag || null, branch: branch || null, alive: !!alive });
@@ -505,6 +634,56 @@
       gc(1, [17], 'Fork: chimpanzees (bonobos fork from these, ~2 Ma)', 'Panini', null, 'chimps-bonobos', true),
       gc(0, [17], 'WIP: stand up', 'Hominini', 'hominins', 'main'),
     ],
+    /// What each commit changed, as gitk shows it under the graph: file, then its lines (+ added, - removed).
+    diffs: [
+      [['body.txt', ['+size: squirrel', '+diet: insects, fruit', '+lives: up a tree']]],
+      [['hands.txt', ['-claws: 5 per hand', '+nails: 5 per hand', '+grip: grasping']], ['eyes.txt', ['-facing: sideways', '+facing: forward (depth vision)']]],
+      [['nose.txt', [' wet: true']], ['teeth.txt', ['+toothcomb: lower incisors, for grooming']]],
+      [['nose.txt', ['-wet: true', '+wet: false']], ['metabolism.c', ['-make_vitamin_c();', '+/* eat fruit instead */']]],
+      [['eyes.txt', ['-size: normal', '+size: each as big as the brain']], ['schedule.txt', ['+awake: night']]],
+      [['brain.txt', ['-size: small', '+size: bigger']], ['social.txt', ['+group: troop']], ['schedule.txt', ['-awake: night', '+awake: day']]],
+      [['range.txt', ['-continent: Africa', '+continent: South America (by raft)']]],
+      [['eyes.txt', ['-cones: 2', '+cones: 3 (ripe red against green)']]],
+      [['tail.txt', [' tail: true']], ['face.txt', ['+cheek_pouches: true']]],
+      [['tail.txt', ['-tail: true', '+tail: false (coccyx kept for compatibility)']]],
+      [['range.txt', ['+range: East Africa']], ['STATUS', ['+abandoned']]],
+      [['arms.txt', ['-length: normal', '+length: very long', '+locomotion: brachiation']], ['voice.txt', ['+duets: true']]],
+      [['body.txt', ['-size: medium', '+size: large']], ['childhood.txt', ['+length: slower, longer']]],
+      [['range.txt', ['-range: Africa', '+range: Asia']], ['habitat.txt', ['+lives: in the trees, mostly alone']]],
+      [['body.txt', ['+height: 3 m']], ['diet.txt', ['+diet: bamboo']], ['STATUS', ['+abandoned ~300 ka']]],
+      [['range.txt', ['+range: Africa']], ['locomotion.txt', ['+knuckle_walking: true']]],
+      [['body.txt', ['+size: largest primate alive']], ['diet.txt', ['+diet: mostly salad']]],
+      [['README', ['+details lost: almost no fossils']]],
+      [['tools.txt', ['+tools: sticks, stones']], ['social.txt', ['+politics: yes']]],
+      [['posture.txt', ['-stance: four limbs', '+stance: two legs (WIP)']], ['hands.txt', ['+free: true']]],
+    ],
+    /// A commit's ID: 40 hex digits, the same each time.
+    sha(k) { let x = (k + 1) * 2654435761 >>> 0, out = ''; for (let n = 0; n < 40; n++) { x = (x * 1103515245 + 12345) >>> 0; out += ((x >>> 16) & 15).toString(16); } return out; },
+    /// gitk's lower pane for commit `k`: its ID, then its details and diff, and the files it touched.
+    details(k, size, total) {
+      const c = this.commits[k], diff = this.diffs[k] || [], mono = (str, o = {}) => T(str, Object.assign({ size: 9.5, design: 'monospaced', nowrap: true, color: '#000' }, o));
+      const parent = c.parents.length ? c.parents[0] : null, compact = total >= 17;   // (a short pane under a tall graph: just what matters)
+      let follows = null; for (let j = k - 1; j >= 0; j--) if (this.commits[j].tag) { follows = this.commits[j].tag; break; }
+      const line = (l) => mono(l, { color: l[0] === '+' ? P.rgb(0, 0.5, 0) : l[0] === '-' ? P.rgb(0.75, 0, 0) : P.white(0.3) });
+      const bar = H({ spacing: 6, style: { alignSelf: 'stretch', height: 22, padding: '0 8px', flex: 'none', background: P.white(0.92), borderTop: '1px solid ' + P.white(0.6), borderBottom: '1px solid ' + P.white(0.75) } },
+        Tn('SHA1 ID:', { size: 10, color: '#000' }),
+        div({ padding: '1px 4px', background: '#fff', boxShadow: `inset 0 0 0 1px ${P.white(0.65)}`, flex: 'none' }, mono(this.sha(k))),
+        Sym('chevron.left', { size: 9, color: P.white(0.35) }), Sym('chevron.right', { size: 9, color: P.white(0.35) }),
+        Spacer(),
+        Tn(`Row ${k + 1} / ${total}`, { size: 10, color: P.white(0.3) }));
+      const left = V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0, padding: '5px 8px', overflow: 'hidden', background: '#fff' } },
+        mono(`Author: ${c.author}` + (compact ? `    Branch: ${c.branch || 'main'}` : '')), !compact && mono('Committer: natural selection'),
+        !compact && parent !== null && mono(`Parent: ${this.sha(parent).slice(0, 12)} (${this.commits[parent].message.slice(0, 48)}${this.commits[parent].message.length > 48 ? '…' : ''})`, { color: P.rgb(0, 0.3, 0.75) }),
+        !compact && mono(`Branch: ${c.branch || 'main'}${c.branch && !c.alive && c.lane ? ' (extinct)' : ''}`), !compact && follows && mono(`Follows: ${follows}`),
+        !compact && [div({ height: 4 }), mono('    ' + c.message, { nowrap: false })], div({ height: 4 }),
+        diff.map(([file, lines]) => [mono(`diff --git a/${file} b/${file}`, { weight: 'bold' }), lines.map(line)]));
+      const right = V({ align: 'leading', spacing: 2, style: { width: 150, flex: 'none', padding: '5px 8px', borderLeft: '1px solid ' + P.white(0.75), background: '#fff' } },
+        H({ spacing: 8 }, H({ spacing: 3 }, Sym('smallcircle.filled.circle', { size: 9, color: P.rgb(0.1, 0.45, 0.9) }), Tn('Patch', { size: 10, color: '#000' })),
+          H({ spacing: 3 }, Sym('circle', { size: 9, color: P.white(0.4) }), Tn('Tree', { size: 10, color: '#000' }))),
+        div({ height: 2 }), mono('Comments', { color: P.rgb(0, 0.3, 0.75) }), diff.map(([file]) => mono(file)));
+      return V({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0 } },
+        bar, H({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } }, left, right));
+    },
     /// How many commits there are by the end of each event the graph is shown at.
     stages: { 0: 1, 5: 7, 7: 10, 8: 11, 9: 12, 10: 15, 11: 17, 12: 20 },
     range(stage) {
@@ -524,7 +703,7 @@
 
   P.artifacts.primateGit = (a, t) => {
     const [from, to] = PrimateGit.range(a.args[0]);
-    return GitGraph(PrimateGit.commits, from + Math.ceil((to - from) * Math.min(1, t / 0.7)), a.size);
+    return GitGraph(PrimateGit.commits, from + Math.ceil((to - from) * Math.min(1, t / 0.7)), a.size, to, (k) => PrimateGit.details(k, a.size, to));
   };
 
   // ---- WallAlert

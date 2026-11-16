@@ -296,7 +296,7 @@
     const [, label, colour, line, panels, alertText] = age;
     // In the Great Oxidation the level is for the life there was (anaerobes): it goes from Good to Hazardous by 2%.
     const level = label ? [label, typeof colour === 'string' ? sysRGB(colour, 0.75) : colour] : oxygen < 0.5 ? ['Good', sysRGB('green', 0.75)] : oxygen < 1 ? ['Moderate', sysRGB('yellow', 0.75)] : oxygen < 1.5 ? ['Unhealthy', sysRGB('orange', 0.75)] : ['Hazardous', [0.6, 0.1, 0.35, 0.75]];
-    const W = 360 - 36;
+    const W = (a.size ? a.size[0] : 360) - 36;   // (360 wide on the desk; wider on its own, as coalAir)
     // The bar is the oxygen itself, from none to the Carboniferous's 35% (square-rooted: the first 2% get a fair share).
     const along = Math.sqrt(Math.min(1, oxygen / 35)), today = Math.sqrt(21 / 35);
     // (Things fade in only the first time it opens; after that it's open, and they're there.)
@@ -324,29 +324,83 @@
         TW(alertText, { size: 10.5, color: '#fff' }, W - 18 - 6 - P.symSize('exclamationmark.triangle.fill')[0])));
   };
 
+  // The coal forests' reading on its own (as artifact.html draws it, or anything else asking for the `coalAir` window):
+  // the same window at its last stage, oxygen climbing from today's 21% at the start of the Carboniferous to its peak.
+  // On the desk the Air Quality window that opened at the Great Oxidation is carried here instead (Scenes.air).
+  P.artifacts.coalAir = (a, t) => P.artifacts.airQuality(Object.assign({}, a, { ago: 358e6 - 22e6 * smooth(t, 0.05, 0.6), opening: true }), t);
+
   // ---- StepCounter
+  // Tiktaalik's day: four steps out of a shallow stream onto the mud, on the ring and on the map of the walk, a chart
+  // of steps by period (the first ever, in the Devonian), and the badges for what made the steps possible, each earned
+  // in turn. The record comes up once the fourth step is down.
   P.artifacts.stepCounter = (a, t) => {
-    const steps = Math.floor(4 * smooth(t, 0.15, 0.75) + 0.3);
-    // (The stack's parts are 10 apart, not 12: at 12 the record's second line had 2 points too few for its two lines
-    // on the desk, and was cut short with an ellipsis.)
-    return V({ spacing: 10, style: { padding: 18, background: '#000' } },
-      H({ style: { alignSelf: 'stretch' } }, T('Activity', { size: 19, weight: 'bold', color: '#fff' }), Spacer(), T('Tiktaalik · 375 Ma', { size: 10.5, color: P.white(1, 0.5) })),
-      fr({ width: 150, height: 150, position: 'relative' },
-        P.Canvas(170, 170, (c) => {
-          c.lineWidth = 16;
-          c.strokeStyle = P.sys('red', 0.2); c.beginPath(); c.arc(85, 85, 75, 0, Math.PI * 2); c.stroke();
-          c.strokeStyle = P.rgb(1, 0.2, 0.35); c.lineCap = 'round'; c.beginPath();
-          c.arc(85, 85, 75, -Math.PI / 2, -Math.PI / 2 + ((steps / 4) * 0.04 + 0.002) * Math.PI * 2); c.stroke();
-        }, { position: 'absolute', left: -10, top: -10 }),
-        V({ spacing: 0, style: { position: 'relative' } },
-          T(String(steps), { size: 54, weight: 'bold', design: 'rounded', color: '#fff', nowrap: true, style: { top: 0 } }),
-          T('STEPS', { size: 11, weight: 'semibold', color: P.white(1, 0.6), nowrap: true }))),
-      T('Goal: 10,000', { size: 11, color: P.white(1, 0.5) }),
-      steps >= 4 ? H({ spacing: 8, style: { padding: 10, alignSelf: 'stretch', borderRadius: 10, background: P.white(1, 0.1) } },
+    const walked = 4 * smooth(t, 0.15, 0.75), steps = Math.floor(walked + 0.3), ink = P.white(1, 0.5), red = P.rgb(1, 0.2, 0.35);
+    const card = (style, ...kids) => V(Object.assign({ align: 'leading', spacing: 4, style: Object.assign({ padding: 8, borderRadius: 10, background: P.white(1, 0.1), minWidth: 0 }, style) }), ...kids);
+    // The walk: water at the left, the mud flat at the right, the prints going up the bank, and where it is now.
+    const map = P.Canvas(184, 112, (c, w, h) => {
+      c.fillStyle = '#3b2a1a'; c.fillRect(0, 0, w, h);
+      c.fillStyle = 'rgba(120,90,55,0.35)'; for (let k = 0; k < 40; k++) c.fillRect((k * 37) % w, (k * 53) % h, 2, 1);   // (grit)
+      const shore = (y) => 56 + 10 * Math.sin(y / 16) + 4 * Math.sin(y / 5);
+      c.beginPath(); c.moveTo(0, 0); for (let y = 0; y <= h; y += 2) c.lineTo(shore(y), y); c.lineTo(0, h); c.closePath();
+      const g = c.createLinearGradient(0, 0, 60, 0); g.addColorStop(0, '#1d4f7a'); g.addColorStop(1, '#2f77a8'); c.fillStyle = g; c.fill();
+      c.strokeStyle = 'rgba(255,255,255,0.35)'; c.lineWidth = 1; c.beginPath(); for (let y = 0; y <= h; y += 2) (y ? c.lineTo : c.moveTo).call(c, shore(y) + 1, y); c.stroke();
+      // The route, as far as it's gone: from the water, up the bank, to where it stops.
+      const path = [[21, 80], [58, 70], [94, 62], [126, 54], [156, 46]];
+      const along = Math.min(path.length - 1, walked);
+      c.setLineDash([3, 3]); c.strokeStyle = red; c.lineWidth = 2; c.beginPath(); c.moveTo(path[0][0], path[0][1]);
+      for (let k = 1; k <= Math.ceil(along); k++) { const f = Math.min(1, along - (k - 1)), p0 = path[k - 1], p1 = path[k]; c.lineTo(p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f); }
+      c.stroke(); c.setLineDash([]);
+      // A print for each step down: a pair, left fin and right.
+      c.fillStyle = 'rgba(255,235,210,0.8)';
+      for (let k = 1; k <= steps; k++) { const [x, y] = path[k]; c.beginPath(); c.ellipse(x - 2, y - 4, 2.2, 1.4, -0.3, 0, 2 * Math.PI); c.ellipse(x + 2, y + 4, 2.2, 1.4, -0.3, 0, 2 * Math.PI); c.fill(); }
+      const k = Math.floor(along), f = along - k, p0 = path[k], p1 = path[Math.min(path.length - 1, k + 1)], at = [p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f];
+      c.fillStyle = '#fff'; c.beginPath(); c.arc(at[0], at[1], 4.5, 0, 2 * Math.PI); c.fill(); c.fillStyle = red; c.beginPath(); c.arc(at[0], at[1], 3, 0, 2 * Math.PI); c.fill();
+      c.font = `600 7.5px ${P.family('default')}`; c.fillStyle = 'rgba(255,255,255,0.75)'; c.textBaseline = 'top';
+      c.fillText('STREAM', 5, 5); c.textAlign = 'right'; c.fillText('MUD FLAT', w - 5, 5);
+      c.textAlign = 'left'; c.textBaseline = 'bottom'; c.fillStyle = 'rgba(255,255,255,0.55)'; c.fillText(`${(walked * 0.3).toFixed(1)} m`, w - 34, h - 4);
+    }, { borderRadius: 8 });
+    // Steps by period: nothing on land with a backbone in the Cambrian, the Ordovician or the Silurian.
+    const periods = [['Cambrian', 0], ['Ordovician', 0], ['Silurian', 0], ['Devonian', steps]];
+    const chart = card({ alignSelf: 'stretch', padding: '7px 9px' },
+      H({ style: { alignSelf: 'stretch' } }, T('Steps by period', { size: 9.5, weight: 'semibold', color: P.white(1, 0.8) }), Spacer(), T('vertebrates, on land', { size: 8.5, color: ink })),
+      H({ spacing: 6, align: 'bottom', style: { alignSelf: 'stretch', height: 40 } },
+        periods.map(([name, n]) => V({ spacing: 2, style: { flex: '1 1 0', minWidth: 0 } },
+          Spacer(),
+          div({ alignSelf: 'stretch', height: n ? 4 + 22 * n / 4 : 2, borderRadius: 2, background: n ? red : P.white(1, 0.2) }),
+          T(name + (n ? ` · ${n}` : ' · 0'), { size: 8, color: n ? '#fff' : ink, nowrap: true, digits: true })))));
+    // The badges: the parts the walk needed, each earned as the walk gets to it.
+    const badges = [['wind', 'First lungful', 'Air, gulped at the surface', 0.1], ['hand.raised', 'Wrists unlocked', 'Fin bones that bend, and push up', 0.32], ['eye.fill', 'Neck turned', 'Head moves without the body', 0.54]];
+    const badgeRow = H({ spacing: 6, style: { alignSelf: 'stretch', alignItems: 'stretch' } },
+      badges.map(([sym, name, note, at]) => {
+        const got = smooth(t, at, at + 0.06);
+        return card({ flex: '1 1 0', padding: '6px 7px', spacing: 2, background: P.white(1, 0.06 + 0.06 * got) },
+          H({ spacing: 5 },
+            fr({ width: 20, height: 20, borderRadius: 10, background: got > 0.5 ? P.sys('green') : P.white(1, 0.15) }, Sym(got > 0.5 ? sym : 'lock.fill', { size: 10, color: got > 0.5 ? '#000' : ink })),
+            T(name, { size: 8.5, weight: 'semibold', color: got > 0.5 ? '#fff' : ink, lineLimit: 2, style: { flex: '1 1 0', minWidth: 0 } })),
+          T(got > 0.5 ? note : 'Locked', { size: 7.5, color: ink, lineLimit: 2 }));
+      }));
+    const record = steps >= 4;
+    return V({ spacing: 8, style: { padding: 16, background: '#000' } },
+      H({ style: { alignSelf: 'stretch' } }, T('Activity', { size: 19, weight: 'bold', color: '#fff' }), Spacer(), T('Tiktaalik · 375 Ma', { size: 10.5, color: ink })),
+      H({ spacing: 12, style: { alignSelf: 'stretch' } },
+        fr({ width: 112, height: 112, position: 'relative' },
+          P.Canvas(124, 124, (c) => {
+            c.lineWidth = 12;
+            c.strokeStyle = P.sys('red', 0.2); c.beginPath(); c.arc(62, 62, 54, 0, Math.PI * 2); c.stroke();
+            c.strokeStyle = red; c.lineCap = 'round'; c.beginPath();
+            c.arc(62, 62, 54, -Math.PI / 2, -Math.PI / 2 + ((steps / 4) * 0.04 + 0.002) * Math.PI * 2); c.stroke();
+          }, { position: 'absolute', left: -6, top: -6 }),
+          V({ spacing: 0, style: { position: 'relative' } },
+            T(String(steps), { size: 40, weight: 'bold', design: 'rounded', color: '#fff', nowrap: true, style: { top: 0 } }),
+            T('STEPS', { size: 9, weight: 'semibold', color: P.white(1, 0.6), nowrap: true }),
+            T('Goal: 10,000', { size: 8, color: ink, nowrap: true }))),
+        V({ spacing: 0, style: { flex: '1 1 0', minWidth: 0, alignItems: 'stretch' } }, map)),
+      record ? H({ spacing: 8, style: { padding: '7px 10px', alignSelf: 'stretch', borderRadius: 10, background: P.white(1, 0.1), opacity: smooth(t, 0.72, 0.78) } },
         Sym('trophy.fill', { color: P.sys('yellow'), wider: -0.5 }),
         V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0 } },
-          T('New record: most steps by a vertebrate', { size: 11.5, weight: 'semibold', color: '#fff' }),
-          T('Previous record: 0. Achieved with fins, wrists, a neck and lungs.', { size: 10, color: P.white(1, 0.65) }))) : null,
+          T('New record: most steps by a vertebrate', { size: 11, weight: 'semibold', color: '#fff' }),
+          T('Previous record: 0. Achieved with fins, wrists, a neck and lungs.', { size: 9.5, color: P.white(1, 0.65) }))) : chart,
+      badgeRow,
       Spacer());
   };
 

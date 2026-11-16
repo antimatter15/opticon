@@ -57,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
         DispatchQueue.main.async { NotificationCenter.default.post(name: .opticonCaptionsAdded, object: nil) }
       }
     }
+    audioCaptions.storeSounds = { [indexBox, captionWrites] spans in
+      let db = indexBox.indexer?.db
+      captionWrites.async { db?.addSounds(spans) }
+    }
     audioCaptions.storedCaptions = { [indexBox] from, to in indexBox.indexer?.db.captions(from: from, to: to) }
     audioCaptions.start()
     playback.onVisibilityChange = { [weak self] visible in

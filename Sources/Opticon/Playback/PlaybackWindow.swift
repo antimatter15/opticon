@@ -435,7 +435,7 @@ final class PlaybackModel: ObservableObject {
       // (The same day, with more said: everyone keeps the color they have.)
       let shown = speakerSlots
       let (captions, slots, meetings) = await Task.detached(priority: .userInitiated) {
-        let captions = db.captions(from: range.lo, to: range.hi)
+        let captions = Caption.markingMusic(db.captions(from: range.lo, to: range.hi), sounds: db.sounds(from: range.lo, to: range.hi))
         return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count, keeping: shown),
                 db.meetings(from: range.lo, to: range.hi))
       }.value
@@ -478,7 +478,7 @@ final class PlaybackModel: ObservableObject {
     dayMeetings = []
     Task {
       let (captions, slots, named, meetings) = await Task.detached(priority: .userInitiated) {
-        let captions = db.captions(from: lo, to: hi)
+        let captions = Caption.markingMusic(db.captions(from: lo, to: hi), sounds: db.sounds(from: lo, to: hi))
         let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
                                   + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
         return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named,
@@ -1753,7 +1753,7 @@ final class PlaybackModel: ObservableObject {
         let samples = db.appSamples(from: from, to: to)
         let r = PlaybackModel.buildRuns(samples)
         let l = PlaybackModel.busiestKeys(r)
-        let captions = db.captions(from: lo, to: hi)
+        let captions = Caption.markingMusic(db.captions(from: lo, to: hi), sounds: db.sounds(from: lo, to: hi))
         let meetings = db.meetings(from: lo, to: hi)
         // Read and condensed here, off the main thread: only the profiles are kept.
         // Before the day and after it: naming someone later also suggests their name on earlier days.
@@ -3360,7 +3360,8 @@ struct SpeakerColors: Equatable {
 
 /// Caption text in its speaker's color, with search words picked out.
 enum CaptionText {
-  /// Your side of a meeting: a mic, in white. What the Mac played: no icon, in the speaker's color
+  /// Your side of a meeting: a mic, in white. What the Mac played: no icon, in the speaker's color. A line that
+  /// was sung (`Caption.isMusic`) has a note before it.
   /// (gray when the speaker isn't known). With a `name`, it comes first ("Priya: …"): solid when the
   /// user gave it, faded when it's suggested (or an agent's guess). Refined text replaces the original.
   /// `showsName` false: the name only sets the color, and there's no mic (the transcript shows names, and
@@ -3372,6 +3373,8 @@ enum CaptionText {
     if c.source == .microphone, showsName {
       out = Text(Image(systemName: "mic.fill")).foregroundColor(Color.white.opacity(0.7)) + Text(" ")
     }
+    // Sung, not said (lyrics): a note before it, in the line's own color.
+    if c.isMusic { out = out + Text(Image(systemName: "music.note")).foregroundColor(color.opacity(0.75)) + Text(" ") }
     if let name, showsName { out = out + label(name.name, kind: name.kind, color: color) + Text(" ") }
     return out + highlighted(c.text, terms: terms, color: color)
   }

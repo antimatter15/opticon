@@ -37,12 +37,39 @@ struct Caption: Sendable, Equatable, Identifiable {
   /// Still being said: what's been heard of it so far, shown in an open transcript and never stored
   /// (the finished line replaces it; `LiveCaptions`).
   var isLive = false
+  /// Sung, not said: music was playing through most of it (`sounds`; `markingMusic`). Shown, never stored.
+  var isMusic = false
   var id: String { "\(start)-\(source.rawValue)" }
 
   enum NameSource: String, Sendable { case user, agent }
 
   /// An agent refined this line (Refine Transcript).
   var isRefined: Bool { originalText != nil || refineTask != nil }
+
+  /// `lines` with `isMusic` set from what the sound classifier heard then (from the same source): music or
+  /// singing through at least half of a line, unless it was speech through half of it too and nobody was
+  /// singing (talk over music: a podcast's music bed, a video's soundtrack).
+  static func markingMusic(_ lines: [Caption], sounds: [SoundSpan]) -> [Caption] {
+    guard !sounds.isEmpty else { return lines }
+    func covered(_ c: Caption, by labels: Set<String>) -> Double {
+      let length = max(c.end - c.start, 0.01)
+      // (Stretches of different labels can overlap: the union of the line's time they cover.)
+      var spans = sounds.filter { $0.source == c.source && labels.contains($0.label) && $0.end > c.start && $0.start < c.end }
+        .map { (max($0.start, c.start), min($0.end, c.end)) }.sorted { $0.0 < $1.0 }
+      var total = 0.0, reach = c.start
+      while !spans.isEmpty {
+        let (a, b) = spans.removeFirst()
+        if b > reach { total += b - max(a, reach); reach = b }
+      }
+      return total / length
+    }
+    return lines.map { c in
+      var c = c
+      let music = covered(c, by: ["music", "singing"]), singing = covered(c, by: ["singing"])
+      c.isMusic = music >= 0.5 && (covered(c, by: ["speech"]) < 0.5 || singing >= 0.5)
+      return c
+    }
+  }
 }
 
 /// What's being said right now, before it's finished and stored: each source's lines so far (`Caption.isLive`),
@@ -93,6 +120,8 @@ extension Caption {
     for c in lines {
       if var last = out.last, last.source == c.source, c.start - last.end <= maxGap,
         c.end - last.start <= maxLength,
+        // (Sung lines and said ones stay apart: the note is on the whole line.)
+        last.isMusic == c.isMusic,
         // Lines named differently are different people, whatever their voices.
         last.speakerName == nil || c.speakerName == nil || last.speakerName == c.speakerName,
         last.speaker != nil && c.speaker != nil ? last.speaker == c.speaker : sameVoice(voice, c.embedding, minSimilarity)
@@ -813,6 +842,12 @@ final class AudioCaptions {
   private let archiveFolder = OSAllocatedUnfairLock<URL?>(initialState: nil)
   private lazy var systemArchive = AudioArchive(source: .system) { [archiveFolder] in archiveFolder.withLock { $0 } }
   private lazy var micArchive = AudioArchive(source: .microphone) { [archiveFolder] in archiveFolder.withLock { $0 } }
+  /// What each source is hearing (music, speech, laughter…), worked out whenever its audio is captured;
+  /// stored like captions, through `storeSounds`.
+  private let systemSounds = SoundClassifier(source: .system)
+  private let micSounds = SoundClassifier(source: .microphone)
+  /// Where stretches of sound go (the current index), set by the app.
+  var storeSounds: (([SoundSpan]) -> Void)?
 
   static let stopAfterQuiet: TimeInterval = 8
 
@@ -828,6 +863,11 @@ final class AudioCaptions {
       t.wantsLive = { LiveCaptions.shared.hasViewers }
       t.onLive = { lines in DispatchQueue.main.async { LiveCaptions.shared.set(lines, for: source) } }
     }
+    for classifier in [systemSounds, micSounds] {
+      classifier.onSpans = { [weak self] spans in
+        DispatchQueue.main.async { MainActor.assumeIsolated { self?.hold(spans) } }
+      }
+    }
   }
 
   /// Lines transcribed since the last check, stored at the next one if captions are still allowed
@@ -841,6 +881,16 @@ final class AudioCaptions {
     guard acceptingCaptions else { return }
     let current = lines.filter { $0.start >= acceptAfter }
     if timer == nil { store?(current) } else { held += current }
+  }
+
+  /// Stretches of sound, held and checked the same way as captions.
+  private var heldSounds: [SoundSpan] = []
+
+  private func hold(_ spans: [SoundSpan]) {
+    guard acceptingCaptions else { return }
+    let current = spans.filter { $0.start >= acceptAfter }
+    guard !current.isEmpty else { return }
+    if timer == nil { storeSounds?(current) } else { heldSounds += current }
   }
 
   func start() {
@@ -864,9 +914,11 @@ final class AudioCaptions {
     // (Allowed as of the last check.)
     if keep, !held.isEmpty { store?(held) }
     held.removeAll()
+    if keep, !heldSounds.isEmpty { storeSounds?(heldSounds) }
+    heldSounds.removeAll()
     stopCapture(keep: keep)
     stopMic(keep: keep)
-    if !keep { transcriber.discard(); micTranscriber.discard() }
+    if !keep { transcriber.discard(); micTranscriber.discard(); systemSounds.discard(); micSounds.discard() }
   }
 
   /// Stops and waits until kept audio files are finished (quitting).
@@ -900,6 +952,7 @@ final class AudioCaptions {
       guard let activity else {
         // Unknown activity must not keep capture running indefinitely after a failed poll.
         held.removeAll()
+        heldSounds.removeAll()
         stopCapture(keep: false)
         stopMic(keep: false)
         return
@@ -912,7 +965,7 @@ final class AudioCaptions {
     let keep = settings.keepRawAudio ? AudioArchive.folder(in: settings.storageFolder) : nil
     archiveFolder.withLock { $0 = keep }
     // Nothing to do with both kinds of captions off (and nothing running from when they were on).
-    guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil || !held.isEmpty else { return }
+    guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil || !held.isEmpty || !heldSounds.isEmpty else { return }
     // (Asked once for both kinds: it looks at every browser and Finder window.)
     let permitted = privacyAllowed && isAllowed()
     acceptingCaptions = permitted
@@ -920,6 +973,10 @@ final class AudioCaptions {
     if !held.isEmpty {
       if permitted { store?(held) }
       held.removeAll()
+    }
+    if !heldSounds.isEmpty {
+      if permitted { storeSounds?(heldSounds) }
+      heldSounds.removeAll()
     }
     tickMeeting(permitted: permitted, activity: activity)
     writeStatus()
@@ -965,11 +1022,12 @@ final class AudioCaptions {
   @available(macOS 14.2, *)
   private func startCapture(excluding excluded: Set<pid_t>) {
     let c = SystemAudioCapture()
-    let transcriber = transcriber, archive = systemArchive, echo = echo
+    let transcriber = transcriber, archive = systemArchive, echo = echo, sounds = systemSounds
     let captionsOn = systemCaptionsOn, echoOn = echoOn
     c.onBuffer = { buffer, time in
       if captionsOn.withLock({ $0 }) { transcriber.append(buffer, at: time) }
       if echoOn.withLock({ $0 }) { echo?.addReference(buffer, at: time) }
+      sounds.append(buffer, at: time)
       archive.append(buffer, at: time)
     }
     do {
@@ -990,6 +1048,7 @@ final class AudioCaptions {
     capture = nil
     quietSince = nil
     keep ? transcriber.flush() : transcriber.discard()
+    keep ? systemSounds.flush() : systemSounds.discard()
     keep ? systemArchive.close() : systemArchive.discard()
   }
 
@@ -1096,16 +1155,22 @@ final class AudioCaptions {
 
   private func startMic(_ mode: MicrophoneMode, recorders: [String]) {
     let m: MicrophoneSource = mode == .voiceProcessed ? VoiceProcessedMicrophone() : MicrophoneCapture()
-    let t = micTranscriber, archive = micArchive, echo = echo
+    let t = micTranscriber, archive = micArchive, echo = echo, sounds = micSounds
     let cancel = echo != nil  // always on when the library loaded
     echo?.reset()
     echoOn.withLock { $0 = cancel }
+    // (Sounds are classified from what the transcriber hears: with the speakers' sound taken out, so music
+    // playing on the Mac is the system's, not the microphone's.)
     m.onBuffer = { buffer, time in
       archive.append(buffer, at: time)  // kept raw (testing): the echo canceller's input
       if cancel {
-        if let (clean, start) = echo?.process(buffer, at: time) { t.append(clean, at: start) }
+        if let (clean, start) = echo?.process(buffer, at: time) {
+          t.append(clean, at: start)
+          sounds.append(clean, at: start)
+        }
       } else {
         t.append(buffer, at: time)
+        sounds.append(buffer, at: time)
       }
     }
     do {
@@ -1137,6 +1202,7 @@ final class AudioCaptions {
       echoOn.withLock { $0 = false }
     }
     keep ? micTranscriber.flush() : micTranscriber.discard()
+    keep ? micSounds.flush() : micSounds.discard()
     keep ? micArchive.close() : micArchive.discard()
   }
 

@@ -202,6 +202,11 @@ enum AgentSkill {
                                    -- action items, by speaker
              task TEXT,            -- the Refine Transcript task that set it (agent_tasks.id)
              updated REAL)
+    sounds(start REAL, end REAL,   -- what kind of sound was playing whenever audio was captured, from the
+           source TEXT,            --   Mac's built-in classifier: readings every ~3 s
+           label TEXT,             --   joined into stretches. label: 'music', 'speech', 'singing', 'laughter',
+           confidence REAL)        --   'typing', 'applause', 'dog_bark', … (~300 kinds); a stretch can overlap
+                                   --   others (music under speech). source 'system' | 'microphone'. No silence rows.
     agent_tasks(id TEXT,           -- questions asked of an agent from Opticon (Playback's search bar, suggestions)
                 prompt TEXT,       -- the question
                 agent TEXT,        -- 'claudeCode' | 'codex'
@@ -376,6 +381,15 @@ enum AgentSkill {
     Transcript has run, `meetings` says what the stretches really are: each has a title, a start and end, and a
     summary (`summary` blocks: start from it when asked about a meeting, and check the captions for detail).
     Captions outside every meeting are still grouped by the 2-minute rule.
+
+    **Sounds.** `sounds` says what kind of sound was playing, whether or not anything was said: when music was on
+    (`label = 'music'`), laughter, applause, typing. Captions are only speech; a song's lyrics may show up as
+    captions, and `sounds` tells you it was music. When music was playing today, and for how long:
+    ```sql
+    SELECT datetime(start,'unixepoch','localtime') AS from_, datetime(end,'unixepoch','localtime') AS to_,
+           round((end - start) / 60, 1) AS minutes, source FROM sounds
+    WHERE label = 'music' AND start >= strftime('%s','now','start of day','utc') ORDER BY start;
+    ```
 
     What was being said around a moment, and what was on screen then:
     ```sql
