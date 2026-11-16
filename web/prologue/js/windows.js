@@ -449,8 +449,12 @@
     const C = { rail: '#1e1f22', side: '#2b2d31', chat: '#313338', line: '#26272b', card: '#2b2d31', edge: '#3f4147', field: '#383a40',
       text: '#dbdee1', bright: '#f2f3f5', muted: '#949ba4', dim: '#80848e', brand: '#5865f2', green: '#23a55a', gold: '#f0b232' };
     const text = (str, o = {}) => T(str, Object.assign({ size: 11, color: C.text }, o));
-    const avatar = (letter, color, size = 30) => frame({ width: size, height: size, borderRadius: size / 2, background: color },
-      T(letter, { size: size * 0.42, weight: 'semibold', color: '#fff', nowrap: true, style: { top: 0 } }));
+    // (The people have pictures, discord-*.jpg; the other servers keep their letters.)
+    const faces = { Cleisthenes: 'cleisthenes', farmer_from_the_hills: 'farmer', Aristides: 'aristides', metic_from_miletus: 'metic' };
+    const avatar = (letter, color, size = 30, who) => faces[who]
+      ? P.Img('discord-' + faces[who], { style: { width: size, height: size, borderRadius: size / 2, flex: 'none', backgroundColor: color } })
+      : frame({ width: size, height: size, borderRadius: size / 2, background: color },
+        T(letter, { size: size * 0.42, weight: 'semibold', color: '#fff', nowrap: true, style: { top: 0 } }));
 
     // The servers: this one (picked: a white pill beside it), a few others, and the button for another.
     const rail = V({ spacing: 7, style: { width: 50, flex: 'none', background: C.rail, padding: '9px 0', alignItems: 'center' } },
@@ -478,7 +482,7 @@
           list.map(channel)])),
       // You, at the bottom: here, but not somebody who gets a say.
       H({ spacing: 7, style: { height: 40, padding: '0 8px', background: '#232428', flex: 'none' } },
-        div({ position: 'relative', display: 'flex', flex: 'none' }, avatar('M', '#b5727c', 24),
+        div({ position: 'relative', display: 'flex', flex: 'none' }, avatar('M', '#b5727c', 24, 'metic_from_miletus'),
           div({ position: 'absolute', right: -2, bottom: -2, width: 9, height: 9, borderRadius: 5, background: C.green, border: '2px solid #232428' })),
         V({ align: 'leading', spacing: 0 },
           text('metic_from_miletus', { size: 10, weight: 'semibold', color: C.bright, nowrap: true }),
@@ -487,7 +491,7 @@
 
     // A message: who, when, and what they said (or anything else under their name).
     const message = (letter, color, name, tag, when, body, opacity = 1) => H({ spacing: 10, align: 'top', style: { alignItems: 'flex-start', opacity } },
-      avatar(letter, color),
+      avatar(letter, color, 30, name),
       V({ align: 'leading', spacing: 3, style: { flex: '1 1 0', minWidth: 0, alignItems: 'stretch' } },
         H({ spacing: 5 },
           text(name, { size: 11.5, weight: 'semibold', color, nowrap: true }),

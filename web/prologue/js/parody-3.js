@@ -1,6 +1,6 @@
 // CosmicParodyApps3.swift: a spreadsheet, a work anniversary, an air-quality alert, a step counter, a flight
 // tracker, a slides app, a subscription offer, a database console, a closed place, a
-// streaming service, a tool catalogue, a creature-collecting game (Cambréon GO, and its transfers), scareware, a lecture,
+// streaming service, a tool catalogue, a stone-tool first-person shooter (OLDUVAI), a creature-collecting game (Cambréon GO, and its transfers), scareware, a lecture,
 // a payments feed. (GlyphKeyboard isn't used any more.)
 (function () {
   const P = window.P, { V, H, Spacer, div, smooth } = P;
@@ -434,7 +434,11 @@
   P.artifacts.farmingPaywall = (a, t) => {
     const subscribed = t > 0.55, gold = P.rgb(1, 0.85, 0.3);
     const W = a.size[0] - 40;
-    return V({ spacing: 11, style: { padding: 20, background: linear('180deg', [0.25, 0.4, 0.2], [0.1, 0.16, 0.1]) } },
+    return V({ spacing: 11, style: { padding: 20, paddingTop: 0, background: linear('180deg', [0.16, 0.25, 0.13], [0.1, 0.16, 0.1]) } },
+      // (Its picture, paywall-hero.jpg, fading into the page below it.)
+      div({ position: 'relative', alignSelf: 'stretch', height: 150, margin: '0 -20px -24px', flex: 'none' },
+        P.Img('paywall-hero', { style: { position: 'absolute', inset: 0 } }),
+        div({ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, rgba(41,64,33,0) 45%, rgb(41,64,33) 100%)' })),
       T([span('Farming', { weight: 'semibold', color: P.white(1, 0.7) }), span(' PLUS', { weight: 'heavy', color: gold })], { size: 13, nowrap: true, style: { top: 0 } }),
       T('Get more from your animals', { size: 21, weight: 'bold', color: '#fff' }),
       V({ align: 'leading', spacing: 7, style: { padding: '4px 0' } },
@@ -597,6 +601,7 @@
     ['tool-needle', 'Needles, Eyed', 'Bone, with a drilled eye. For fitted clothing; opens up cold climates. About 40,000 years ago.',
       [['0040K71', '7 cm', 'Bird bone', '1 evening']]],
   ].map(([key, name, about, rows]) => ({ key, name, about, rows }));
+  // ---- McMastodon-Carve: the tool catalogue (the Homo sapiens chapter)
   P.artifacts.toolCatalog = (a, t) => {
     const yellow = [1, 0.86, 0.2], green = P.rgb(0.16, 0.32, 0.24), link = P.rgb(0.1, 0.3, 0.6);
     const count = Math.min(Math.max(a.args[0], 1), families.length), fresh = smooth(t, 0.15, 0.45);
@@ -636,6 +641,95 @@
         V({ align: 'leading', spacing: 0, style: { flex: '1 1 0', minWidth: 0, alignItems: 'stretch', background: '#fff' } }, list, Spacer())));
   };
 
+
+  // ---- OLDUVAI: a 1990s first-person shooter, one level per new kind of stone tool in the hominins' chapter (pictures:
+  // fps-*.png, pixel art at a true low resolution). args[0] is how many kinds of tool there are by then (families above);
+  // each level hands you the newest.
+  const Fps = {
+    levels: {
+      2: { map: 'E1M1: LOMEKWI 3', when: '3.3 MILLION YEARS AGO', weapon: 'hammerstone', foe: 'hyena', face: 1, era: '3.3 MA',
+        got: 'You got the HAMMERSTONE! (and a sharp flake)', after: 'The hyena backs off. You got MARROW! +25 health' },
+      4: { map: 'E1M2: KOKISELEI', when: '1.76 MILLION YEARS AGO', weapon: 'handaxe', foe: 'sabretooth', face: 2, era: '1.76 MA',
+        got: 'You got the HANDAXE! No upgrades for 1.5 million years', after: 'The sabre-tooth gives up. You got MEAT!' },
+    },
+    tools: ['hammerstone', 'flake', 'chopper', 'handaxe', 'levallois', 'point', 'needle'],
+  };
+  Fps.searchText = ['OLDUVAI', 'HEALTH', 'AMMO', 'ARMS', 'ERA', 'FOOD', ...Object.values(Fps.levels).flatMap((l) => [l.map, l.when, l.got, l.after])];
+  /// The game's font: 5 x 7 pixel capitals, digits and a little punctuation, a row of bits per line.
+  const pixFont = {
+    A: '01110,10001,10001,11111,10001,10001,10001', B: '11110,10001,10001,11110,10001,10001,11110', C: '01110,10001,10000,10000,10000,10001,01110',
+    D: '11110,10001,10001,10001,10001,10001,11110', E: '11111,10000,10000,11110,10000,10000,11111', F: '11111,10000,10000,11110,10000,10000,10000',
+    G: '01110,10001,10000,10111,10001,10001,01111', H: '10001,10001,10001,11111,10001,10001,10001', I: '01110,00100,00100,00100,00100,00100,01110',
+    J: '00111,00010,00010,00010,00010,10010,01100', K: '10001,10010,10100,11000,10100,10010,10001', L: '10000,10000,10000,10000,10000,10000,11111',
+    M: '10001,11011,10101,10101,10001,10001,10001', N: '10001,10001,11001,10101,10011,10001,10001', O: '01110,10001,10001,10001,10001,10001,01110',
+    P: '11110,10001,10001,11110,10000,10000,10000', Q: '01110,10001,10001,10001,10101,10010,01101', R: '11110,10001,10001,11110,10100,10010,10001',
+    S: '01111,10000,10000,01110,00001,00001,11110', T: '11111,00100,00100,00100,00100,00100,00100', U: '10001,10001,10001,10001,10001,10001,01110',
+    V: '10001,10001,10001,10001,10001,01010,00100', W: '10001,10001,10001,10101,10101,10101,01010', X: '10001,10001,01010,00100,01010,10001,10001',
+    Y: '10001,10001,10001,01010,00100,00100,00100', Z: '11111,00001,00010,00100,01000,10000,11111',
+    0: '01110,10001,10011,10101,11001,10001,01110', 1: '00100,01100,00100,00100,00100,00100,01110', 2: '01110,10001,00001,00010,00100,01000,11111',
+    3: '11111,00010,00100,00010,00001,10001,01110', 4: '00010,00110,01010,10010,11111,00010,00010', 5: '11111,10000,11110,00001,00001,10001,01110',
+    6: '00110,01000,10000,11110,10001,10001,01110', 7: '11111,00001,00010,00100,01000,01000,01000', 8: '01110,10001,10001,01110,10001,10001,01110',
+    9: '01110,10001,10001,01111,00001,00010,01100', '!': '00100,00100,00100,00100,00100,00000,00100', '(': '00010,00100,01000,01000,01000,00100,00010',
+    ')': '01000,00100,00010,00010,00010,00100,01000', '+': '00000,00100,00100,11111,00100,00100,00000', '%': '11000,11001,00010,00100,01000,10011,00011',
+    ':': '00000,01100,01100,00000,01100,01100,00000', '.': '00000,00000,00000,00000,00000,01100,01100', ',': '00000,00000,00000,00000,01100,00100,01000',
+    "'": '01100,00100,01000,00000,00000,00000,00000', '-': '00000,00000,00000,11111,00000,00000,00000', '∞': '00000,00000,11011,10101,11011,00000,00000',
+    ' ': '00000,00000,00000,00000,00000,00000,00000',
+  };
+  /// Text as the game draws it, in that font (in capitals), each of its pixels `k` points square, with a hard shadow
+  /// one pixel down and to the right.
+  const pixText = (text, k, color, o = {}) => {
+    const chars = [...text.toUpperCase()].map((c) => (pixFont[c] || pixFont[' ']).split(','));
+    const cols = chars.length * 6, rows = 8;
+    return P.Canvas(cols * k, rows * k, (ctx) => {
+      for (const [dx, dy, fill] of [[1, 1, '#000'], [0, 0, color]]) {
+        ctx.fillStyle = fill;
+        chars.forEach((g, n) => g.forEach((line, y) => { for (let x = 0; x < 5; x++) if (line[x] === '1') ctx.fillRect((n * 6 + x + dx) * k, (y + dy) * k, k, k); }));
+      }
+    }, Object.assign({ imageRendering: 'pixelated' }, o.style));
+  };
+  P.artifacts.olduvai = (a, t) => {
+    const count = Math.min(Math.max(a.args[0], 1), families.length), L = Fps.levels[count] || Fps.levels[2];
+    const w = a.size[0], h = a.size[1], hud = 62, view = h - hud;
+    const px = { imageRendering: 'pixelated' };
+    const walk = t < 0.55 ? Math.sin(t * 60) : 0;
+    // The creature: far off, then charging; struck at 0.58, it falls and is gone by 0.75.
+    const near = smooth(t, 0.08, 0.56), hit = t > 0.58, down = smooth(t, 0.6, 0.74);
+    const fh = view * 0.62 * (0.3 + 0.75 * near), fx = w / 2 + Math.sin(t * 9) * 40 * (1 - near), fy = view * (0.58 + 0.3 * near);
+    const foe = down < 1 ? P.Img('fps-' + L.foe + '.png', { fit: 'fit', position: 'center bottom', style: Object.assign({ position: 'absolute', left: fx - fh * 0.6, top: fy - fh, width: fh * 1.2, height: fh,
+      opacity: 1 - down, transform: `translateY(${down * 40}px) rotate(${down * 18}deg)`, filter: hit && t < 0.64 ? 'brightness(1.8) sepia(1) hue-rotate(-40deg) saturate(4)' : null }, px) }) : null;
+    // The weapon: bobbing as you walk, then the strike.
+    const strike = smooth(t, 0.5, 0.56) * (1 - smooth(t, 0.58, 0.66));
+    const ws = view * 0.62;
+    const weapon = P.Img('fps-' + L.weapon + '.png', { fit: 'fit', position: 'center bottom', style: Object.assign({ position: 'absolute', left: w / 2 - ws / 2 + 60, top: view - ws + 14 + Math.abs(walk) * 6, width: ws, height: ws,
+      transform: `translate(${-60 * strike}px, ${-50 * strike}px) rotate(${-25 * strike}deg)`, transformOrigin: '70% 100%' }, px) });
+    const flash = hit && t < 0.63 ? div({ position: 'absolute', left: 0, top: 0, width: w, height: view, background: 'rgba(255,240,180,0.25)' }) : null;
+    // Messages, top left, the way the genre does them; the level's name as it starts.
+    const msg = (text, from, to) => t > from && t < to ? pixText(text, 1.5, P.rgb(1, 0.85, 0.3)) : null;
+    const banner = 1 - smooth(t, 0.12, 0.18);
+    // The bar along the bottom: ammo, health, the arms you've got, the face, food, the era.
+    const box = (label, value, o = {}) => V({ spacing: 0, style: { width: o.w, height: hud - 10, flex: o.w ? 'none' : '1 1 0', justifyContent: 'center', background: 'linear-gradient(180deg, rgb(70,58,44), rgb(48,39,29))', boxShadow: 'inset 2px 2px 0 rgba(255,255,255,0.12), inset -2px -2px 0 rgba(0,0,0,0.5)' } },
+      value, pixText(label, 1.25, P.rgb(0.85, 0.78, 0.6), { style: { marginTop: 3 } }));
+    const big = (s) => pixText(s, 3, P.rgb(0.85, 0.12, 0.08));
+    const health = Math.round(100 - 38 * smooth(t, 0.4, 0.56) + (count === 2 ? 25 * smooth(t, 0.78, 0.82) : 0));
+    const food = (count === 2 ? 0 : 1) + (t > 0.78 ? 1 : 0);
+    const arms = H({ spacing: 3, style: { flexWrap: 'wrap', width: 74, justifyContent: 'center' } }, Fps.tools.map((_, k) => pixText(String(k + 1), 1.75, k < count ? P.rgb(1, 0.85, 0.3) : P.rgb(0.45, 0.4, 0.33))));
+    const hurt = t > 0.4 && t < 0.56 && Math.floor(t * 40) % 2 === 0;
+    const face = div({ width: 52, height: hud - 10, flex: 'none', position: 'relative', overflow: 'hidden', background: '#000', boxShadow: 'inset 0 0 0 2px rgb(40,32,24)' },
+      P.Img('fps-face' + L.face + '.png', { style: Object.assign({ position: 'absolute', inset: 0, filter: hurt ? 'sepia(1) hue-rotate(-50deg) saturate(5)' : null }, px) }));
+    const bar = H({ spacing: 4, style: { position: 'absolute', left: 0, right: 0, bottom: 0, height: hud, padding: '0 5px', background: 'repeating-linear-gradient(90deg, rgb(92,78,60) 0 3px, rgb(84,70,54) 3px 6px)', borderTop: '2px solid rgb(30,24,18)' } },
+      box('AMMO', big('∞'), { w: 86 }), box('HEALTH', big(health + '%'), { w: 100 }), box('ARMS', arms, { w: 84 }), face,
+      box('FOOD', big(String(food)), { w: 100 }),
+      box('ERA', pixText(L.era, 2.5, P.rgb(0.85, 0.12, 0.08))));
+    return div({ position: 'relative', overflow: 'hidden', width: w, height: h, background: '#000' },
+      P.Img('fps-level' + (Object.keys(Fps.levels).indexOf(String(count)) + 1) + '.png', { style: Object.assign({ position: 'absolute', left: -10 + walk * 3, top: 0, width: w + 20, height: view }, px) }),
+      foe, flash, weapon,
+      V({ align: 'leading', spacing: 2, style: { position: 'absolute', left: 8, top: 6 } }, msg(L.got, 0.04, 0.45), msg(L.after, 0.74, 1.01)),
+      banner > 0 ? V({ spacing: 4, style: { position: 'absolute', left: 0, right: 0, top: view * 0.3, opacity: banner } },
+        pixText(L.map, 4, P.rgb(0.9, 0.15, 0.1)),
+        pixText(L.when, 2, P.rgb(1, 0.85, 0.3))) : null,
+      bar);
+  };
+
   // ---- CreatureDex
   // In the order they're caught: four as the game opens, the trilobite (which then asks for the camera), three more
   // with the first vertebrates, and the last four in the Burgess Shale.
@@ -653,7 +747,7 @@
     ['dex-opabinia', 'Opabinia', 'Arthropod kin', 70, 'Five eyes and a claw on a hose. The room laughed when it was first shown, in 1972.'],
     ['dex-marrella', 'Marrella', 'Arthropod', 20, 'The lace crab: the most common animal in the Burgess Shale.'],
   ].map(([key, name, kind, cp, about]) => ({ key, name, kind, cp, about }));
-  // Cambréon GO: every screen the same size (350 x 525), with the game's logo at its top. The creatures are
+  // Cambréon GO: every screen the same size (350 x 525 inside, under a 22-point title bar), with the game's logo at its top. The creatures are
   // cut-out pictures (dex-*.png) standing on the map or glowing on a card.
   const Go = {
     ink: P.rgb(0.27, 0.4, 0.44), soft: P.rgb(0.27, 0.4, 0.44, 0.6), teal: P.rgb(0.2, 0.62, 0.6),
@@ -1072,7 +1166,8 @@
   P.x.DexTransfer = { events: transfers, vacancies, images: goImages.concat(...transfers.map((e) => e.going.map((g) => g[0] + '.png')), 'dex-sponge.png', 'dex-combjelly.png') };
   P.x.RevolutionShows = { shows, images: shows.map((s) => s.key) };
   P.x.ToolCatalog = { families, images: families.map((f) => f.key) };
+  P.x.Olduvai = { images: ['fps-level1.png', 'fps-level2.png', 'fps-face1.png', 'fps-face2.png', ...['hammerstone', 'handaxe', 'hyena', 'sabretooth'].map((k) => 'fps-' + k + '.png')], searchText: Fps.searchText };
   P.x.NewtonLecture = { images: ['newton-lecture'] };
   // (So pictures a later moment shows are already loaded when it comes.)
-  for (const key of [...P.x.CreatureDex.images, ...P.x.DexTransfer.images, ...P.x.RevolutionShows.images, ...P.x.ToolCatalog.images, 'newton-lecture', 'stromatolites', 'tikal']) P.asset(P.imgPath(key));
+  for (const key of [...P.x.CreatureDex.images, ...P.x.DexTransfer.images, ...P.x.RevolutionShows.images, ...P.x.ToolCatalog.images, ...P.x.Olduvai.images, 'newton-lecture', 'stromatolites', 'tikal']) P.asset(P.imgPath(key));
 })();

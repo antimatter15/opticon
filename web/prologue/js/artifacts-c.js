@@ -104,96 +104,100 @@
       Spacer());
   };
 
-  // ---- FarmGame
-  const crops = [['Wheat', '🌾'], ['Barley', '🌾'], ['Lentils', '🫘'], ['Peas', '🫛']];
-  const animals = [['Sheep', '🐑'], ['Goat', '🐐'], ['Cattle', '🐄'], ['Pig', '🐖']];
+  // ---- FarmGame: FertileCrescent, a social farming game with the Neolithic for its farm (pictures: crescent-*.png)
+  const crops = [['Wheat', 'wheat'], ['Barley', 'barley'], ['Lentils', 'lentils'], ['Peas', 'peas']];
+  const animals = [['Sheep', 'sheep'], ['Goat', 'goat'], ['Cattle', 'cattle'], ['Pig', 'pig']];
+  const Farm = {
+    brown: P.rgb(0.36, 0.2, 0.07), wood: 'linear-gradient(180deg, rgb(176, 112, 56), rgb(122, 72, 32))', cream: P.rgb(1, 0.96, 0.82),
+    // The plots: a 4 x 4 diamond grid on the lawn (its centre, and half a plot's width and height).
+    ox: 292, oy: 150, hw: 36, hh: 18,
+    // Where the animals stand (their feet), in and by the pen at the right.
+    pen: [[520, 150, 40], [574, 140, 38], [532, 196, 48], [580, 198, 42]],
+  };
+  const sprite = (key, x, feet, h, style) => {
+    const [iw, ih] = Farm.sizes[key] || [128, 128], w = (h * iw) / ih;
+    return P.Img('crescent-' + key + '.png', { fit: 'fit', style: Object.assign({ position: 'absolute', left: x - w / 2, top: feet - h, width: w, height: h }, style) });
+  };
+  Farm.sizes = { sprout: [134, 128], wheat: [128, 128], barley: [133, 128], lentils: [127, 128], peas: [113, 128], sheep: [156, 150], goat: [129, 150], cattle: [212, 150], pig: [181, 150], farmer: [177, 320] };
   P.artifacts.farmGame = (a, t) => {
-    const stage = a.args[0], [w, h] = a.size;
+    const stage = a.args[0], w = a.size[0], h = a.size[1];
+    // How far each plot has grown: 0 bare, 1 and 2 sprouting, 3 ripe. (Row j is one crop; they come up a row at a time.)
     const growth = (i, j) => {
       if (stage > 0) return 3;
       const start = 0.05 + 0.1 * j + 0.03 * i;
       return Math.max(0, Math.min(3, Math.trunc((t - start) / 0.14) + (t > start ? 1 : 0) - 1));
     };
     const ready = stage > 0 || growth(3, 0) === 3;
-    const brown = P.rgb(0.35, 0.2, 0.05), edge = P.rgb(0.6, 0.4, 0.1);
-    const pill = (icon, text) => H({ spacing: 4, style: { padding: '4px 8px', background: P.rgb(0.2, 0.4, 0.75), borderRadius: 99, position: 'relative' } },
-      T(icon, { size: 12, nowrap: true }), T(text, { size: 10, weight: 'heavy', color: '#fff', nowrap: true }), stroke(P.white(1, 0.8), 1.5, 99));
-    const tool = (icon, name, opacity) => V({ spacing: 1, style: { width: stage > 0 ? 42 : 46, height: 40, justifyContent: 'center', background: P.rgb(1, 0.93, 0.7), borderRadius: 8, position: 'relative', opacity } },
-      T(icon, { size: 18, nowrap: true }), T(name, { size: 8, weight: 'heavy', color: brown, nowrap: true }), stroke(edge, 1.5, 8));
-    const field = P.Canvas(w, h, (ctx) => {
-      const g = ctx.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, P.rgb(0.55, 0.82, 0.3)); g.addColorStop(1, P.rgb(0.4, 0.7, 0.22));
-      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = P.rgb(0.35, 0.65, 0.2, 0.5);
-      for (let k = 0; k < 40; k++) { ellipse(ctx, (((k * 97) % 600) / 600) * w, (((k * 53) % 430) / 430) * h, 14, 5); ctx.fill(); }
-      const hw = 46, hh = 23, ox = w * 0.36, oy = h * 0.22;
-      const center = (i, j) => [ox + (i - j) * hw, oy + (i + j) * hh];
-      const diamond = (c, inset = 3) => {
-        ctx.beginPath(); ctx.moveTo(c[0], c[1] - hh + inset); ctx.lineTo(c[0] + hw - inset * 2, c[1]);
-        ctx.lineTo(c[0], c[1] + hh - inset); ctx.lineTo(c[0] - hw + inset * 2, c[1]); ctx.closePath();
-      };
-      for (let j = 0; j < 4; j++) {
-        for (let i = 0; i < 4; i++) {
-          const c = center(i, j), gr = growth(i, j);
-          diamond(c); ctx.fillStyle = P.rgb(0.5, 0.33, 0.16); ctx.fill();
-          diamond(c); ctx.strokeStyle = P.rgb(0.36, 0.22, 0.1); ctx.lineWidth = 1.5; ctx.stroke();
-          for (const f of [-0.4, 0.0, 0.4]) {
-            ctx.beginPath();
-            ctx.moveTo(c[0] - hw * 0.5 + f * hw * 0.6, c[1] - hh * 0.5 * (1 - f));
-            ctx.lineTo(c[0] + hw * 0.5 + f * hw * 0.6, c[1] + hh * 0.5 * (1 + f));
-            ctx.strokeStyle = P.rgb(0.36, 0.22, 0.1, 0.5); ctx.lineWidth = 1; ctx.stroke();
-          }
-          if (gr <= 0) continue;
-          const icon = gr === 1 ? '🌱' : gr === 2 ? '🌿' : crops[j][1];
-          for (const [dx, dy] of [[-14, 0], [10, -5], [0, 7]]) ctxText(ctx, icon, c[0] + dx, c[1] + dy - 8, { size: gr === 3 ? 19 : 15, color: '#fff' });
+    const { ox, oy, hw, hh } = Farm;
+    const center = (i, j) => [ox + (i - j) * hw, oy + (i + j) * hh];
+    // The soil: diamonds with furrows, drawn under everything that stands on it.
+    const soil = P.Canvas(w, h, (ctx) => {
+      for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+        const [cx, cy] = center(i, j);
+        const d = (inset) => { ctx.beginPath(); ctx.moveTo(cx, cy - hh + inset); ctx.lineTo(cx + hw - inset * 2, cy); ctx.lineTo(cx, cy + hh - inset); ctx.lineTo(cx - hw + inset * 2, cy); ctx.closePath(); };
+        d(1); ctx.fillStyle = P.rgb(0.36, 0.22, 0.1); ctx.fill();
+        d(2.5); ctx.fillStyle = P.rgb(0.55, 0.35, 0.17); ctx.fill();
+        for (const f of [-0.5, -0.17, 0.17, 0.5]) {
+          ctx.beginPath(); ctx.moveTo(cx - hw * 0.5 + f * hw, cy - hh * 0.5 + f * hh); ctx.lineTo(cx + hw * 0.5 + f * hw, cy + hh * 0.5 + f * hh);
+          ctx.strokeStyle = P.rgb(0.4, 0.24, 0.1, 0.6); ctx.lineWidth = 1.2; ctx.stroke();
         }
-        const end = center(0, j);
-        ctxText(ctx, crops[j][0], end[0] - hw * 0.62, end[1] - hh * 0.62, { size: 9, weight: 'heavy', color: '#fff', anchor: 'trailing' });
-      }
-      ctxText(ctx, '🧑‍🌾', ox + 4.6 * hw, oy + 1.2 * hh, { size: 30 });
-      if (stage > 0) {
-        const px = w * 0.66, py = h * 0.5, pw = 170, ph = 110;
-        roundRect(ctx, px, py, pw, ph, 10); ctx.fillStyle = P.rgb(0.62, 0.85, 0.4, smooth(t, 0, 0.2)); ctx.fill();
-        roundRect(ctx, px, py, pw, ph, 10);
-        for (let k = 1; k < 8; k++) { ctx.moveTo(px + (k * pw) / 8, py - 5); ctx.lineTo(px + (k * pw) / 8, py + 6); }
-        ctx.strokeStyle = P.rgb(0.5, 0.33, 0.16, smooth(t, 0, 0.2)); ctx.lineWidth = 3; ctx.stroke();
-        animals.forEach((an, k) => {
-          const shown = smooth(t, 0.12 + 0.12 * k, 0.22 + 0.12 * k);
-          if (shown <= 0) return;
-          ctx.save(); ctx.globalAlpha = shown;
-          ctxText(ctx, an[1], px + 36 + (k % 2) * 84 + Math.sin(t * 20 + k) * 4, py + 32 + Math.floor(k / 2) * 46, { size: 30 });
-          ctx.restore();
-        });
       }
     }, { position: 'absolute', left: 0, top: 0 });
-    const issue = 'Known issue: you can\'t stop playing';
-    const tools = (stage > 0 ? 8 * 42 + 7 * 6 : 4 * 46 + 3 * 6);
-    // (.shadow on the bubble falls from each thing in it: the card's edge, the words, the button.)
-    const shade = { filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.25))' };
-    const bubble = ready && V({ spacing: 5, style: {
-      padding: 10,
-      position: 'absolute', left: 470, top: 120, transform: `translate(-50%, -50%) scale(${0.9 + 0.1 * smooth(t, stage > 0 ? 0.3 : 0.55, stage > 0 ? 0.4 : 0.65)})`,
-    } },
-      div(Object.assign({ position: 'absolute', inset: 0, background: P.rgb(1, 0.95, 0.75), borderRadius: 12 }, shade)),
-      P.style(stroke(edge, 2, 12), shade),
-      T(stage > 0 ? 'New neighbors moved in!' : 'Your wheat is ready!', { size: 12, weight: 'heavy', color: brown, nowrap: true, style: shade }),
-      T(stage > 0 ? 'Sheep, goats, cattle and pigs' : 'Harvest, and stay for next year?', { size: 10, color: brown, nowrap: true, style: shade }),
-      div(Object.assign({ padding: '4px 16px', background: P.rgb(0.3, 0.7, 0.15), borderRadius: 99, position: 'relative' }, shade),
-        T(stage > 0 ? 'Feed' : 'Harvest', { size: 11, weight: 'heavy', color: '#fff', nowrap: true }), stroke('#fff', 1.5, 99)));
-    return div({ position: 'relative', overflow: 'hidden' },
-      field,
-      V({ spacing: 8, style: { position: 'absolute', inset: 0, padding: 10, alignItems: 'stretch' } },
-        H({ spacing: 8 },
-          pill('🪙', 'not invented yet'), pill('⭐', stage > 0 ? 'Level 3 · Herder' : ready ? 'Level 2 · Farmer' : 'Level 1 · Forager'),
-          Spacer(), pill('👥', '5,000,000'), pill('📅', stage > 0 ? '~8500 BCE' : '~9500 BCE')),
-        Spacer(),
-        H({ spacing: 6 },
-          crops.map((c) => tool(c[1], c[0])),
-          stage > 0 && animals.map((an) => tool(an[1], an[0], smooth(t, 0.1, 0.3))),
-          Spacer(),
-          T(issue, { size: 9, weight: 'semibold', color: P.white(1, 0.85), nowrap: true, minScale: 0.6, fitWidth: w - 20 - tools - 6 - 8 - 8, style: { paddingRight: 8, flex: 'none' } }))),
-      bubble);
+    // What grows on it, back to front.
+    const plants = [];
+    for (let s = 0; s <= 6; s++) for (let j = 0; j < 4; j++) {
+      const i = s - j;
+      if (i < 0 || i > 3) continue;
+      const g = growth(i, j), [cx, cy] = center(i, j);
+      if (g <= 0) continue;
+      const key = g === 3 ? crops[j][1] : 'sprout', size = g === 1 ? 16 : g === 2 ? 24 : 36;
+      for (const [dx, dy] of [[-12, -2], [12, -2], [0, 6]]) plants.push(sprite(key, cx + dx, cy + dy + 4, size));
+    }
+    const labels = crops.map((c, j) => { const [cx, cy] = center(0, j);
+      return T(c[0], { size: 9, weight: 'heavy', color: '#fff', nowrap: true, style: { position: 'absolute', right: w - (cx - hw * 0.75), top: cy - hh - 8, textShadow: '0 1px 2px rgba(0,0,0,0.7)' } }); });
+    // The animals, when they move in.
+    const herd = stage > 0 ? animals.map((an, k) => { const [x, y, size] = Farm.pen[k], shown = smooth(t, 0.12 + 0.12 * k, 0.22 + 0.12 * k);
+      return shown > 0 ? sprite(an[1], x + Math.sin(t * 20 + k) * 2, y, size, { opacity: shown, filter: 'drop-shadow(0 2px 1px rgba(0,0,0,0.3))' }) : null; }) : [];
+    const farmer = sprite('farmer', 470, 262, 84, { filter: 'drop-shadow(0 3px 2px rgba(0,0,0,0.3))' });
+    // The bar along the top: the logo, coins and level on the left, the population and the year on the right.
+    const bar = (icon, text, o = {}) => H({ spacing: 5, style: { height: 22, padding: '0 9px 0 4px', borderRadius: 11, background: 'linear-gradient(180deg, rgb(70, 140, 220), rgb(30, 90, 170))', boxShadow: '0 0 0 1.5px #fff, 0 2px 3px rgba(0,0,0,0.3)', flex: 'none' } },
+      fr({ width: 18, height: 18 }, T(icon, { size: 13, nowrap: true })), T(text, { size: 10.5, weight: 'heavy', color: '#fff', nowrap: true, style: { textShadow: '0 1px 1px rgba(0,0,0,0.4)' } }), o.after || null);
+    const level = stage > 0 ? 'Level 3 · Herder' : ready ? 'Level 2 · Farmer' : 'Level 1 · Forager';
+    const top = H({ spacing: 7, style: { position: 'absolute', left: 6, right: 8, top: 4, alignItems: 'flex-start' } },
+      P.Img('crescent-logo.png', { fit: 'fit', style: { width: 120, height: 61, flex: 'none', filter: 'drop-shadow(0 2px 2px rgba(0,0,0,0.35))' } }),
+      V({ align: 'leading', spacing: 6, style: { paddingTop: 6 } },
+        H({ spacing: 7 }, bar('🪙', 'not invented yet'), bar('⭐', level))),
+      Spacer(),
+      H({ spacing: 7, style: { paddingTop: 6 } }, bar('👥', '5,000,000'), bar('📅', stage > 0 ? '~8500 BCE' : '~9500 BCE')));
+    // The tutorial's farmer, with what's new.
+    const pop = smooth(t, stage > 0 ? 0.3 : 0.55, stage > 0 ? 0.4 : 0.65);
+    const bubble = ready ? H({ align: 'top', spacing: 0, style: { position: 'absolute', left: 8, bottom: 72, opacity: Math.min(1, pop * 3), transform: `scale(${0.9 + 0.1 * pop})`, transformOrigin: '0 100%' } },
+      div({ width: 54, height: 54, flex: 'none', borderRadius: 27, overflow: 'hidden', background: 'linear-gradient(180deg, rgb(255, 236, 170), rgb(240, 190, 90))', boxShadow: '0 0 0 2.5px #fff, 0 2px 4px rgba(0,0,0,0.35)', position: 'relative', zIndex: 1 },
+        P.Img('crescent-farmer.png', { fit: 'fill', position: 'center top', style: { position: 'absolute', left: -4, top: 4, width: 62, height: 112 } })),
+      V({ align: 'leading', spacing: 4, style: { marginLeft: -8, marginTop: 6, padding: '7px 11px 8px 16px', borderRadius: 10, background: Farm.cream, boxShadow: `0 0 0 2px ${P.rgb(0.6, 0.4, 0.15)}, 0 3px 6px rgba(0,0,0,0.3)` } },
+        T(stage > 0 ? 'New neighbors moved in!' : 'Your wheat is ready!', { size: 12, weight: 'heavy', color: Farm.brown, nowrap: true }),
+        T(stage > 0 ? 'Sheep, goats, cattle and pigs' : 'Harvest, and stay for next year?', { size: 10, color: Farm.brown, nowrap: true }),
+        div({ padding: '3px 16px', marginTop: 2, borderRadius: 99, background: 'linear-gradient(180deg, rgb(120, 200, 60), rgb(60, 150, 30))', boxShadow: '0 0 0 1.5px #fff' },
+          T(stage > 0 ? 'Feed' : 'Harvest', { size: 11, weight: 'heavy', color: '#fff', nowrap: true })))) : null;
+    // The wooden bar along the bottom: neighbours (the animals, once they've come), then the seeds.
+    const card = (k) => {
+      const an = stage > 0 ? animals[k] : null, shown = an ? smooth(t, 0.12 + 0.12 * k, 0.22 + 0.12 * k) : 0;
+      const tint = ['rgb(255, 214, 230)', 'rgb(214, 240, 200)', 'rgb(214, 232, 255)', 'rgb(255, 240, 200)'][k];
+      return V({ spacing: 0, style: { width: 50, height: 46, flex: 'none', borderRadius: 5, background: tint, boxShadow: '0 0 0 1.5px rgb(90, 50, 20)', justifyContent: 'center', position: 'relative' } },
+        shown > 0 ? [P.Img('crescent-' + an[1] + '.png', { fit: 'fit', style: { width: 40, height: 30, flex: 'none', opacity: shown } }), T(an[0], { size: 8, weight: 'heavy', color: Farm.brown, nowrap: true, opacity: shown })]
+          : [T('Add', { size: 8, weight: 'heavy', color: P.rgb(0.55, 0.45, 0.35), nowrap: true }), T('Neighbor', { size: 8, weight: 'heavy', color: P.rgb(0.55, 0.45, 0.35), nowrap: true })]);
+    };
+    const seed = (c) => V({ spacing: 0, style: { width: 42, height: 46, flex: 'none', borderRadius: 5, background: Farm.cream, boxShadow: '0 0 0 1.5px rgb(90, 50, 20)', justifyContent: 'center' } },
+      P.Img('crescent-' + c[1] + '.png', { fit: 'fit', style: { width: 30, height: 30, flex: 'none' } }), T(c[0], { size: 8, weight: 'heavy', color: Farm.brown, nowrap: true }));
+    const tray = H({ spacing: 5, style: { position: 'absolute', left: 6, right: 6, bottom: 5, height: 58, padding: '0 6px', borderRadius: 8, background: Farm.wood, boxShadow: 'inset 0 0 0 2px rgb(90, 50, 20), 0 2px 5px rgba(0,0,0,0.35)' } },
+      [0, 1, 2, 3].map(card), Spacer(), crops.map(seed));
+    const issue = div({ position: 'absolute', right: 12, bottom: 68 }, T('Known issue: you can\'t stop playing', { size: 9, weight: 'semibold', color: '#fff', nowrap: true, style: { textShadow: '0 1px 2px rgba(0,0,0,0.7)' } }));
+    return div({ position: 'relative', overflow: 'hidden', width: w, height: h, flex: 'none' },
+      P.Img('crescent-farm', { style: { position: 'absolute', left: 0, top: 0, width: w, height: h } }),
+      soil, plants, labels, herd, farmer, top, bubble, issue, tray);
   };
+  /// .frame(width:height:) around one thing, centred.
+  const fr = (style, ...kids) => div(Object.assign({ display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }, style), ...kids);
 
   // ---- MegafaunaTerminal
   const megafauna = [

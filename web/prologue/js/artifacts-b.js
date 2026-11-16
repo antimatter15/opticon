@@ -391,17 +391,30 @@
 
   // ---- GitGraph, PrimateGit
 
-  const gitLanes = () => [P.sys('red'), P.rgb(0.85, 0, 0.85), P.rgb(1, 0.55, 0), P.rgb(0, 0.6, 0.1)];
+  // Each lineage its own colour (the main line red, as gitk draws its first lane).
+  const gitLanes = () => [P.sys('red'), P.rgb(0.1, 0.45, 0.9), P.rgb(0, 0.6, 0.25), P.rgb(0.85, 0, 0.75), P.rgb(0.95, 0.5, 0),
+    P.rgb(0, 0.6, 0.65), P.rgb(0.55, 0.35, 0.15), P.rgb(0.5, 0.3, 0.85), P.rgb(0.8, 0.65, 0)];
+  /// gitk's graph: newest at the top, one lane per line of descent. A commit marked `alive` is a lineage still going
+  /// today: its lane runs on up past the newest commit, off the top, with an arrow, the way gitk shows a line that
+  /// continues out of view. The others (extinct) stop at their last commit, and their names are greyed.
   const GitGraph = (commits, shownIn, size) => {
     const [W, Hh] = size;
     const graph = P.Canvas(W, Hh - 20, (ctx, w, h) => {
       const all = commits, lanes = gitLanes();
       const shown = Math.max(1, Math.min(all.length, shownIn));
-      const row = Math.min(21, (h - 6) / all.length);
-      const lane = 15;
-      const y = (k) => 4 + (shown - 1 - k + 0.5) * row;
-      const x = (l) => 13 + l * lane;
-      const authorX = w - 150;
+      const top = 12, row = Math.min(21, (h - top - 4) / all.length);
+      const lane = 13;
+      const y = (k) => top + (shown - 1 - k + 0.5) * row;
+      const x = (l) => 14 + l * lane;
+      // (An extinct lineage is grey: its lane is free again afterwards, for a later one in colour.)
+      const extinct = (c) => !!(c.branch && !c.alive && c.lane);
+      const color = (l, c) => (c && extinct(c) ? P.white(0.62) : lanes[l % lanes.length]);
+      const authorX = w - 140;
+      // (The main line is still going too: its newest commit so far runs on up, under any newer side branch.)
+      let lastMain = 0;
+      for (let c = 0; c < shown; c++) if (all[c].lane === 0) lastMain = c;
+      const going = (commit, c) => commit.alive || c === lastMain;
+      // How far right the lines reach at each row: the text starts beyond them.
       const reach = all.map((c) => c.lane);
       all.forEach((commit, c) => {
         if (c >= shown) return;
@@ -409,37 +422,44 @@
           const far = Math.max(commit.lane, all[p].lane);
           for (let k = p; k <= c; k++) reach[k] = Math.max(reach[k], far);
         }
+        if (going(commit, c)) for (let k = c; k < shown; k++) reach[k] = Math.max(reach[k], commit.lane);
       });
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = 2.2;
       all.forEach((commit, c) => {
         if (c >= shown) return;
-        commit.parents.forEach((p, n) => {
-          const parent = all[p];
-          ctx.beginPath();
-          ctx.moveTo(x(commit.lane), y(c));
-          if (parent.lane === commit.lane) ctx.lineTo(x(parent.lane), y(p));
-          else if (n === 0) { ctx.lineTo(x(commit.lane), y(p) - row); ctx.lineTo(x(parent.lane), y(p)); }
-          else { ctx.lineTo(x(parent.lane), y(c) + row); ctx.lineTo(x(parent.lane), y(p)); }
-          ctx.strokeStyle = lanes[Math.max(commit.lane, parent.lane) % lanes.length];
-          ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.stroke();
+        const cx = x(commit.lane), cy = y(c);
+        // Down to each parent: straight along its lane, then a curve across into the parent's.
+        commit.parents.forEach((p) => {
+          const parent = all[p], px = x(parent.lane), py = y(p);
+          ctx.beginPath(); ctx.moveTo(cx, cy);
+          if (parent.lane === commit.lane) ctx.lineTo(px, py);
+          else { ctx.lineTo(cx, py - row); ctx.bezierCurveTo(cx, py - row * 0.45, px, py - row * 0.55, px, py); }
+          ctx.strokeStyle = color(commit.lane || parent.lane, commit); ctx.stroke();   // (a fork's line in the fork's colour)
         });
+        // Still going: on up and out of view.
+        if (going(commit, c) && c < shown - 1) {
+          ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, 3);
+          ctx.strokeStyle = color(commit.lane); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(cx - 4, 7); ctx.lineTo(cx, 1.5); ctx.lineTo(cx + 4, 7); ctx.stroke();
+        }
       });
-      ctx.lineJoin = 'miter';
+      ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
       all.forEach((commit, c) => {
         if (c >= shown) return;
-        const head = c === shown - 1;
+        const head = c === shown - 1, dead = extinct(commit);
         const ax = x(commit.lane), ay = y(c);
-        ctx.beginPath(); ctx.arc(ax, ay, 4, 0, Math.PI * 2);
-        ctx.fillStyle = head ? P.sys('yellow') : P.rgb(0, 0, 0.9); ctx.fill();
+        ctx.beginPath(); ctx.arc(ax, ay, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = head ? P.sys('yellow') : color(commit.lane, commit); ctx.fill();
         ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.stroke();
-        let textX = x(reach[c]) + 12;
-        const box = (s, color) => {
+        let textX = x(reach[c]) + 13;
+        const box = (s, fill, ink) => {
           const bw = measured(s, 10, 'semibold');
-          rect(ctx, textX, ay - 7.5, bw + 8, 15, color, '#000', 1);
-          ctext(ctx, s, textX + 4, ay, { size: 10, weight: 'semibold', color: '#000' });
+          rect(ctx, textX, ay - 7.5, bw + 8, 15, fill, dead ? P.white(0.6) : '#000', 1);
+          ctext(ctx, s, textX + 4, ay, { size: 10, weight: 'semibold', color: ink || '#000' });
           textX = textX + bw + 8 + 6;
         };
         if (commit.tag) box(commit.tag, P.rgb(1, 1, 0.2));
-        if (commit.branch) box(commit.branch, P.rgb(0.2, 0.9, 0.2));
+        if (commit.branch) box(commit.branch, dead ? P.white(0.88) : P.rgb(0.2, 0.9, 0.2), dead ? P.white(0.45) : null);
         if (head) {
           const mw = measured(commit.message, 11);
           ctx.fillStyle = P.rgb(0.2, 0.4, 0.75);
@@ -447,7 +467,7 @@
         }
         ctx.save();
         ctx.beginPath(); ctx.rect(0, 0, authorX - 6, h); ctx.clip();
-        ctext(ctx, commit.message, textX, ay, { size: 11, color: head ? '#fff' : '#000' });
+        ctext(ctx, commit.message, textX, ay, { size: 11, color: head ? '#fff' : dead ? P.white(0.45) : '#000' });
         ctx.restore();
         ctext(ctx, commit.author, authorX + 6, ay, { size: 10, color: P.white(0.25) });
       });
@@ -461,28 +481,28 @@
       graph);
   };
 
-  const gc = (lane, parents, message, author, tag, branch) => ({ lane, parents, message, author, tag: tag || null, branch: branch || null });
+  const gc = (lane, parents, message, author, tag, branch, alive) => ({ lane, parents, message, author, tag: tag || null, branch: branch || null, alive: !!alive });
   const PrimateGit = {
     commits: [
       gc(0, [], 'Initial commit: Purgatorius, squirrel-sized, up a tree (~66 Ma)', 'a K–Pg survivor', 'primates'),
       gc(0, [0], 'Add grasping hands, nails for claws, eyes that face forward (~56 Ma)', 'the first true primates'),
-      gc(1, [1], 'Fork: keep the wet nose; add a comb made of teeth', 'Strepsirrhini', null, 'lemurs-lorises'),
+      gc(8, [1], 'Fork: keep the wet nose; add a comb made of teeth', 'Strepsirrhini', null, 'lemurs-lorises', true),
       gc(0, [1], 'Dry nose. Remove vitamin C synthesis (known issue: scurvy)', 'Haplorhini', 'dry-noses'),
-      gc(2, [3], 'Fork: eyes each as big as the brain; night shift', 'Tarsiiformes', null, 'tarsiers'),
+      gc(7, [3], 'Fork: eyes each as big as the brain; night shift', 'Tarsiiformes', null, 'tarsiers', true),
       gc(0, [3], 'Bigger brain; daytime; live in troops (~45–40 Ma)', 'Anthropoidea', 'monkeys'),
-      gc(3, [5], 'Fork: raft across the Atlantic to South America (~35 Ma)', 'Platyrrhini', null, 'new-world-monkeys'),
+      gc(6, [5], 'Fork: raft across the Atlantic to South America (~35 Ma)', 'Platyrrhini', null, 'new-world-monkeys', true),
       gc(0, [5], 'Full colour vision, to tell ripe fruit from unripe', 'Catarrhini'),
-      gc(1, [7], 'Fork: keep the tail (~30–25 Ma)', 'Cercopithecoidea', null, 'old-world-monkeys'),
+      gc(5, [7], 'Fork: keep the tail (~30–25 Ma)', 'Cercopithecoidea', null, 'old-world-monkeys', true),
       gc(0, [7], 'Remove tail (~25 Ma)', 'Hominoidea', 'apes'),
-      gc(2, [9], 'Fork: Proconsul and kin, across Africa (~20 Ma; abandoned)', 'Proconsulidae', null, 'proconsul'),
-      gc(3, [9], 'Fork: very long arms; swing, and sing duets (~20–17 Ma)', 'Hylobatidae', null, 'gibbons'),
+      gc(1, [9], 'Fork: Proconsul and kin, across Africa (~20 Ma; abandoned)', 'Proconsulidae', null, 'proconsul'),
+      gc(4, [9], 'Fork: very long arms; swing, and sing duets (~20–17 Ma)', 'Hylobatidae', null, 'gibbons', true),
       gc(0, [9], 'Bigger body, bigger brain, slower childhood', 'Hominidae', 'great-apes'),
-      gc(1, [12], 'Fork: stay in Asia, stay in the trees (~16–13 Ma)', 'Ponginae', null, 'orangutans'),
+      gc(3, [12], 'Fork: stay in Asia, stay in the trees (~16–13 Ma)', 'Ponginae', null, 'orangutans', true),
       gc(2, [13], 'Fork: Gigantopithecus, 3 m tall, eats bamboo (abandoned ~300 ka)', 'Ponginae', null, 'gigantopithecus'),
       gc(0, [12], 'The African apes (~10 Ma)', 'Homininae'),
-      gc(3, [15], 'Fork: the largest primate alive; mostly salad (~10–8 Ma)', 'Gorillini', null, 'gorillas'),
+      gc(2, [15], 'Fork: the largest primate alive; mostly salad (~10–8 Ma)', 'Gorillini', null, 'gorillas', true),
       gc(0, [15], 'Last ancestor shared with the chimpanzees (~7–6 Ma)', 'unknown'),
-      gc(1, [17], 'Fork: chimpanzees (bonobos fork from these, ~2 Ma)', 'Panini', null, 'chimps-bonobos'),
+      gc(1, [17], 'Fork: chimpanzees (bonobos fork from these, ~2 Ma)', 'Panini', null, 'chimps-bonobos', true),
       gc(0, [17], 'WIP: stand up', 'Hominini', 'hominins', 'main'),
     ],
     /// How many commits there are by the end of each event the graph is shown at.
@@ -593,47 +613,68 @@
         Tn('Before this: one Bible, one scribe, about three years', { size: 10, color: P.sys('secondary') })));
   };
 
-  // ---- WalletApp
+  // ---- WalletApp: the first coins (Lydia, ~600 BCE), as a card in a phone's wallet, the older kinds of money
+  // stacked behind it. (The cards' faces: wallet-*.jpg.)
 
-  /// LinearGradient(.topLeading → .bottomTrailing) on a w × h box: SwiftUI runs it along the diagonal itself
-  /// (CSS's "to bottom right" doesn't, unless the box is square).
-  const diagonal = (w, h, colors) => `linear-gradient(${(Math.atan2(w, -h) * 180) / Math.PI}deg, ${colors.join(', ')})`;
-  /// .shadow(color: .black.opacity(0.35), radius: 4, y: -1) falls from every layer of the card: the plate, its edge, the words, the symbol.
-  const walletShadow = '0 -1px 8px rgba(0,0,0,0.35)';
-  const walletCard = (title, detail, colors, dark, symbol, extra) => {
-    const node = H({ align: 'top', style: Object.assign({ color: dark ? 'rgba(0,0,0,0.8)' : '#fff', padding: '10px 14px 0', minHeight: 150, alignSelf: 'stretch', borderRadius: 12, position: 'relative',
-      background: diagonal(328, 150, colors), boxShadow: walletShadow, textShadow: walletShadow }, extra) },
-      V({ align: 'leading', spacing: 2 }, Tn(title, { size: 13, weight: 'semibold' }), Tn(detail, { size: 10, opacity: 0.8 })),
-      Spacer(),
-      div({ filter: 'drop-shadow(0 -1px 8px rgba(0,0,0,0.35))', flex: 'none', width: P.symSize(symbol, 15)[0] * 1.04, display: 'flex', justifyContent: 'center' }, Sym(symbol, { size: 15 })),   // (around the symbol, not on it: a mask would cut the shadow off)
-      strokeOverlay('rgba(255,255,255,0.25)', 1, 12));
-    return node;
+  /// A card: its picture, with its name and what it is over the picture's quiet top left.
+  const walletCard = (title, detail, art, dark, symbol, h, extra) => {
+    const ink = dark ? 'rgba(30,20,5,0.88)' : '#fff';
+    return div(Object.assign({ position: 'relative', alignSelf: 'stretch', height: h, flex: 'none', borderRadius: 13, overflow: 'hidden', boxShadow: '0 -2px 10px rgba(0,0,0,0.45)' }, extra),
+      P.Img(art, { style: { position: 'absolute', inset: 0 } }),
+      div({ position: 'absolute', inset: 0, background: dark ? 'linear-gradient(180deg, rgba(255,255,255,0.18), rgba(255,255,255,0) 40%)' : 'linear-gradient(180deg, rgba(0,0,0,0.35), rgba(0,0,0,0) 45%)' }),
+      H({ align: 'top', style: { position: 'absolute', left: 14, right: 14, top: 10, color: ink } },
+        V({ align: 'leading', spacing: 2 }, Tn(title, { size: 13, weight: 'semibold' }), Tn(detail, { size: 10, opacity: 0.8 })),
+        Spacer(), Sym(symbol, { size: 15 })),
+      strokeOverlay('rgba(255,255,255,0.28)', 1, 13));
   };
-
+  const walletStack = [
+    ['Silver by weight: the shekel', 'Mesopotamia · from ~2500 BCE', 'wallet-shekel', true, 'scalemass.fill'],
+    ['Cowrie shells', 'China, India, Africa · from ~1200 BCE', 'wallet-cowrie', true, 'seal.fill'],
+    ['Spade and knife money', 'Bronze · Zhou China · ~650 BCE', 'wallet-spade', false, 'hammer.fill'],
+  ];
+  const walletPayments = [
+    ['Wine seller, Sardis market', 'Just now', '1 stater', 0.5],
+    ['Temple of Artemis, Ephesus', 'Offering · Yesterday', '⅓ stater', -1],
+    ['Royal mint, Sardis', 'Weighed and stamped · Monday', '−2% (the king\'s cut)', -1],
+  ];
   P.artifacts.wallet = (a, t) => {
-    // As the window opens the cards come up from its bottom edge, one after another: the front one first, then the stack.
+    const w = a.size[0], cardW = w - 32, cardH = Math.round(cardW / 1.6), peek = 44, top = 56;
+    // As the window opens the cards come up from its bottom edge, one after another: the stack first, then the front one.
     const rise = (k) => { const x = smooth(t, 0.03 + 0.045 * k, 0.2 + 0.045 * k); return 1 - (1 - x) * (1 - x); };
-    const photo = P.Img('lydian', { style: { width: 58, height: 58, borderRadius: '50%', position: 'relative', flex: 'none' } });
-    photo.appendChild(strokeOverlay('rgba(0,0,0,0.3)', 1, '50%'));
-    const front = div({ position: 'relative', alignSelf: 'stretch', transform: `translateY(${440 * (1 - rise(0))}px) scale(${0.96 + 0.04 * smooth(t, 0, 0.2)})`, transformOrigin: '50% 0', display: 'flex', flexDirection: 'column', flex: 'none' },
-      walletCard('Lydian stater', 'Electrum (gold and silver) · Sardis', [P.rgb(0.95, 0.82, 0.45), P.rgb(0.72, 0.55, 0.2)], true, 'wave.3.right'),
-      H({ align: 'bottom', style: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: 14, color: 'rgba(0,0,0,0.8)', textShadow: 'none' } },
-        V({ align: 'leading', spacing: 2 },
-          Tn('KING ALYATTES', { size: 9, weight: 'semibold', opacity: 0.7 }),
-          Tn('•••• ~600 BCE', { size: 14, weight: 'medium', digits: true }),
-          Tn('⅓ stater = 4.7 g, stamped with a lion', { size: 10, opacity: 0.8 })),
-        Spacer(),
-        photo));
-    const abs = (n, dy, k) => { P.style(n, { position: 'absolute', left: 0, right: 0, top: dy, height: 150, transform: `translateY(${(170 - dy) * (1 - rise(k))}px)` }); return n; };
-    return V({ align: 'leading', spacing: 10, style: { padding: '16px 16px 0', background: '#000' } },
-      H({ style: { alignSelf: 'stretch' } }, Tn('Wallet', { size: 24, weight: 'bold', color: '#fff' }), Spacer(), Sym('plus.circle.fill', { size: 22, color: 'rgba(255,255,255,0.85)' })),
-      front,
-      T(t > 0.5 ? 'Paid: 1 stater · about a month\'s pay' : 'Hold near a merchant in Sardis to pay', { size: 11, color: 'rgba(255,255,255,0.7)', align: 'center', style: { alignSelf: 'stretch' } }),
-      Spacer(),
-      div({ alignSelf: 'stretch', height: 150, position: 'relative', overflow: 'hidden', flex: 'none' },
-        abs(walletCard('Silver by weight: the shekel', 'Mesopotamia · from ~2500 BCE', [P.white(0.8), P.white(0.5)], true, 'scalemass.fill'), 0, 1),
-        abs(walletCard('Cowrie shells', 'China, India, Africa · from ~1200 BCE', [P.rgb(0.93, 0.88, 0.78), P.rgb(0.75, 0.65, 0.5)], true, 'seal.fill'), 44, 2),
-        abs(walletCard('Spade and knife money', 'Bronze · Zhou China · ~650 BCE', [P.rgb(0.25, 0.45, 0.4), P.rgb(0.12, 0.25, 0.22)], false, 'hammer.fill'), 88, 3)));
+    const stack = walletStack.map((c, k) => P.style(walletCard(c[0], c[1], c[2], c[3], c[4], cardH),
+      { position: 'absolute', left: 16, right: 16, top: top + k * peek, transform: `translateY(${500 * (1 - rise(k))}px)` }));
+    const frontTop = top + walletStack.length * peek, paid = t > 0.5;
+    const front = walletCard('Lydian stater', 'Electrum (gold and silver) · Sardis', 'wallet-stater', true, 'wave.3.right', cardH,
+      { position: 'absolute', left: 16, right: 16, top: frontTop, transform: `translateY(${500 * (1 - rise(3))}px)` });
+    front.appendChild(V({ align: 'leading', spacing: 2, style: { position: 'absolute', left: 14, bottom: 12, color: 'rgba(30,20,5,0.88)' } },
+      Tn('KING ALYATTES', { size: 9, weight: 'semibold', opacity: 0.7 }),
+      Tn('•••• ~600 BCE', { size: 14, weight: 'medium', digits: true }),
+      Tn('⅓ stater = 4.7 g, stamped with a lion', { size: 10, opacity: 0.8 })));
+    // Paying: hold it near, then done.
+    const hold = smooth(t, 0.22, 0.28) * (1 - smooth(t, 0.48, 0.5)), done = smooth(t, 0.5, 0.56);
+    const statusTop = frontTop + cardH + 12;
+    const status = div({ position: 'absolute', left: 0, right: 0, top: statusTop, height: 34 },
+      hold > 0 ? H({ spacing: 7, style: { position: 'absolute', left: 0, right: 0, top: 0, justifyContent: 'center', opacity: hold } },
+        div({ position: 'relative', width: 26, height: 26, flex: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          div({ position: 'absolute', inset: 0, borderRadius: 13, border: '2px solid rgba(10,132,255,0.9)', transform: `scale(${0.7 + 0.3 * ((t * 6) % 1)})`, opacity: 1 - ((t * 6) % 1) }),
+          Sym('wave.3.right', { size: 11, color: P.rgb(0.04, 0.52, 1) })),
+        Tn('Hold near a merchant in Sardis to pay', { size: 11.5, weight: 'medium', color: 'rgba(255,255,255,0.85)' })) : null,
+      done > 0 ? H({ spacing: 7, style: { position: 'absolute', left: 0, right: 0, top: 0, justifyContent: 'center', opacity: done } },
+        Sym('checkmark.circle.fill', { size: 24, color: P.rgb(0.2, 0.8, 0.35) }),
+        V({ align: 'leading', spacing: 0 }, Tn('Done', { size: 13, weight: 'semibold', color: '#fff' }),
+          Tn('Paid: 1 stater · about a month\'s pay', { size: 10.5, color: 'rgba(255,255,255,0.7)' }))) : null,
+      hold <= 0 && done <= 0 ? H({ style: { position: 'absolute', left: 0, right: 0, top: 6, justifyContent: 'center' } }, Tn('Hold near a merchant in Sardis to pay', { size: 11, color: 'rgba(255,255,255,0.7)' })) : null);
+    // What it's paid for lately.
+    const rows = walletPayments.filter((p) => p[3] < 0 || t > p[3]);
+    const panel = V({ align: 'leading', spacing: 0, style: { position: 'absolute', left: 16, right: 16, top: statusTop + 44, padding: '10px 12px 4px', borderRadius: 12, background: P.white(0.11), opacity: smooth(t, 0.12, 0.25) } },
+      Tn('Latest Transactions', { size: 13, weight: 'semibold', color: '#fff', style: { marginBottom: 4 } }),
+      rows.map((p, k) => H({ spacing: 9, style: { alignSelf: 'stretch', padding: '5px 0', borderTop: k ? '0.5px solid rgba(255,255,255,0.12)' : null, opacity: p[3] < 0 ? 1 : smooth(t, p[3], p[3] + 0.06) } },
+        P.Img('wallet-coin.png', { fit: 'fit', style: { width: 30, height: 30, flex: 'none', borderRadius: 7, backgroundColor: P.white(0.16), backgroundSize: '80%' } }),
+        V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0 } }, Tn(p[0], { size: 11.5, weight: 'semibold', color: '#fff', lineLimit: 1 }), Tn(p[1], { size: 9.5, color: 'rgba(255,255,255,0.55)', lineLimit: 1 })),
+        Tn(p[2], { size: 11, weight: 'medium', color: 'rgba(255,255,255,0.85)', nowrap: true }))));
+    return div({ position: 'relative', overflow: 'hidden', width: w, height: a.size[1], background: '#000' },
+      H({ style: { position: 'absolute', left: 16, right: 16, top: 14 } }, Tn('Wallet', { size: 24, weight: 'bold', color: '#fff' }), Spacer(), Sym('plus.circle.fill', { size: 22, color: 'rgba(255,255,255,0.85)' })),
+      stack, front, status, panel);
   };
 
   // The app's text is drawn with macOS's ordinary font smoothing (stems a touch heavier), where base.css asks for

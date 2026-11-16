@@ -240,7 +240,6 @@ scalemass@regular.svg
 scissors@regular.svg
 scope@regular.svg
 scribble@regular.svg
-scroll.fill@regular.svg
 seal.fill@regular.svg
 shield.lefthalf.filled@regular.svg
 sidebar.left@regular.svg

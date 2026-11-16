@@ -194,6 +194,14 @@
           H({ spacing: 6, style: { height: 32, padding: '0 14px', borderRadius: 6, background: P.rgb(0.1, 0.6, 0.3), color: '#fff' } },
             div({ width: 8, height: 8, borderRadius: 4, background: '#fff' }),
             L('OPEN', { size: 15, weight: heavy, style: down }))),
+        // The live camera over the crossing (bering-webcam.jpg), its clock ticking with the event.
+        div({ position: 'relative', alignSelf: 'stretch', height: 150, flex: 'none', borderRadius: 4, overflow: 'hidden', background: '#222' },
+          P.Img('bering-webcam', { position: '50% 62%', style: { position: 'absolute', inset: 0 } }),
+          H({ spacing: 5, style: { position: 'absolute', left: 8, top: 7, padding: '2px 6px', borderRadius: 3, background: 'rgba(0,0,0,0.55)', color: '#fff' } },
+            div({ width: 7, height: 7, borderRadius: 4, background: P.rgb(0.95, 0.2, 0.2), opacity: Math.floor(t * 30) % 2 ? 1 : 0.35 }),
+            T('LIVE · CAM 3 · Mid-span, facing east', { size: 9, weight: 'bold', design: 'monospaced', nowrap: true, style: { top: 0 } })),
+          div({ position: 'absolute', right: 8, bottom: 6, padding: '1px 5px', background: 'rgba(0,0,0,0.5)' },
+            T(`~20,000 BP  ${String(6 + Math.floor(t * 4)).padStart(2, '0')}:${String(Math.floor(t * 3600) % 60).padStart(2, '0')}`, { size: 9, design: 'monospaced', color: '#fff', nowrap: true, style: { top: 0 } }))),
         V({ spacing: 0, style: { alignSelf: 'stretch', position: 'relative' } },
           bridgeRows.map((row, k) => {
             const alert = k >= 5;

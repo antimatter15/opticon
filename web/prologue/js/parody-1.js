@@ -231,20 +231,8 @@
   P.artifacts.datingCard = (a, t) => {
     const matched = t > 0.6, swipe = swipeAt(t);
     const W = a.size[0] - 20, Hh = a.size[1] - 20 - P.lineHeight(18) - 8 - 8 - 48;
-    const alga = P.Canvas(W, Hh, (ctx, w, h) => {
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, P.rgb(0.1, 0.25, 0.3)); grad.addColorStop(1, P.rgb(0.03, 0.1, 0.14));
-      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
-      for (let f = 0; f < 7; f++) {
-        const x0 = w * (0.15 + 0.12 * f);
-        for (let c = 0; c < 14; c++) {
-          const y = h * 0.92 - c * 15, x = x0 + Math.sin(c * 0.5 + f) * 7;
-          ctx.beginPath(); ctx.ellipse(x, y, 6, 7, 0, 0, Math.PI * 2);
-          ctx.fillStyle = P.rgb(0.75, 0.2, 0.3, 0.85); ctx.fill();
-          ctx.strokeStyle = P.rgb(0.95, 0.5, 0.55); ctx.lineWidth = 0.8; ctx.stroke();
-        }
-      }
-    }, fill);
+    // (Its profile photo: tindr-bangio.jpg.)
+    const alga = P.Img('tindr-bangio', { style: fill });
     const likeGreen = P.rgb(0.2, 0.85, 0.5);
     const card = div({ position: 'absolute', inset: 0, transformOrigin: '50% 100%', transform: `translate(${460 * swipe}px, ${-30 * swipe}px) rotate(${16 * swipe}deg)`, filter: swipe > 0 ? 'drop-shadow(0 3px 6px rgba(0,0,0,0.25))' : null },
       div({ position: 'absolute', inset: 0, borderRadius: 12, overflow: 'hidden' },
@@ -262,7 +250,8 @@
       div(Object.assign({ background: 'rgba(0,0,0,0.55)' }, fill)),
       V({ spacing: 6, style: Object.assign({ justifyContent: 'center' }, fill) },
         H({ spacing: 0, style: { transform: `scale(${0.7 + 0.3 * smooth(t, 0.6, 0.7)})`, marginBottom: 4 } },
-          [P.rgb(0.75, 0.2, 0.3), P.rgb(0.3, 0.6, 0.9)].map((c, k) => div({ width: 54, height: 54, borderRadius: 27, background: c, position: 'relative', flex: 'none', marginLeft: k ? -10 : 0 }, Stroke(white, 3, 'capsule')))),
+          ['tindr-you', 'tindr-bangio'].map((key, k) => div({ width: 54, height: 54, borderRadius: 27, position: 'relative', flex: 'none', marginLeft: k ? -10 : 0 },
+            P.Img(key, { style: { position: 'absolute', inset: 0, borderRadius: 27 } }), Stroke(white, 3, 'capsule')))),
         T("It's a Match!", { size: 30, weight: 'heavy', design: 'rounded', style: flameText }),   // (.italic() does nothing to the rounded face in the app)
         T('You and Bangiomorpha have invented sex.', { size: 12, weight: 'semibold', color: white }),
         T('Offspring will no longer be copies. Evolution just got a lot faster.', { size: 10.5, color: P.white(1, 0.8), align: 'center', style: { padding: '0 20px' } })));
@@ -445,7 +434,28 @@
   // ---- CaravanOrder
   const navy = P.rgb(0.07, 0.1, 0.16), srOrange = P.rgb(1, 0.6, 0), teal = P.rgb(0, 0.55, 0.5);
   const orderStops = ['Ordered', "Chang'an", 'Dunhuang', 'Samarkand', 'Antioch', 'Rome'];
-  const alsoTravelling = [['🐎', 'Horses', 'from Ferghana'], ['🫙', 'Glass', 'from Rome'], ['📜', 'Paper', 'from China'], ['☸️', 'Buddhism', 'from India'], ['🦠', 'Plague', 'free with order']];
+  const alsoTravelling = [['horse', 'Horses', 'from Ferghana'], ['glass', 'Glass', 'from Rome'], ['paper', 'Paper', 'from China'], ['buddha', 'Buddhism', 'from India'], ['plague', 'Plague', 'free with order']];
+  // Where the stops are on the map (silkroad-map.jpg), as shares of its width and height, from east to west.
+  const mapStops = [[0.893, 0.743], [0.893, 0.743], [0.793, 0.429], [0.5, 0.486], [0.227, 0.6], [0.044, 0.214]];
+  /// The tracking map: the route from Chang'an to Rome, done in teal as far as the caravan has got, with the caravan on it.
+  const caravanMap = (w, h, at) => {
+    const pts = mapStops.map(([x, y]) => [x * w, y * h]);
+    const n = Math.min(Math.floor(at), pts.length - 2), f = at - n;
+    const here = [pts[n][0] + (pts[n + 1][0] - pts[n][0]) * f, pts[n][1] + (pts[n + 1][1] - pts[n][1]) * f];
+    const path = (list) => list.map((p, k) => (k ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
+    const done = pts.slice(1, n + 1).concat([here]);
+    const pins = pts.slice(1).map(([x, y], k) => `<circle cx="${x}" cy="${y}" r="4" fill="${k + 1 <= at ? 'rgb(0,140,128)' : '#fff'}" stroke="${k + 1 <= at ? '#fff' : 'rgb(120,120,120)'}" stroke-width="1.5"/>`).join('');
+    return div({ position: 'relative', width: w, height: h, flex: 'none', borderRadius: 6, overflow: 'hidden', boxShadow: `inset 0 0 0 1px ${g(0.85)}` },
+      P.Img('silkroad-map', { fit: 'stretch', style: { position: 'absolute', inset: 0 } }),
+      P.el('div', { style: { position: 'absolute', inset: 0 }, html: `<svg width="${w}" height="${h}" style="display:block">` +
+        `<path d="${path(pts.slice(1))}" fill="none" stroke="rgba(90,90,90,0.55)" stroke-width="2" stroke-dasharray="4 4" stroke-linejoin="round"/>` +
+        `<path d="${path(done)}" fill="none" stroke="rgb(0,140,128)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>${pins}</svg>` }),
+      orderStops.slice(1).map((s, k) => { const [x, y] = pts[k + 1];
+        return div({ position: 'absolute', left: x - 40, top: y + 5, width: 80, display: 'flex', justifyContent: 'center' },
+          T(s, { size: 8.5, weight: 'bold', color: P.rgb(0.25, 0.2, 0.1), nowrap: true, style: { textShadow: '0 0 2px #fff, 0 0 3px #fff' } })); }),
+      // (Walking west: the picture faces east, so it's turned round.)
+      P.Img('silkroad-camel.png', { fit: 'fit', style: { position: 'absolute', left: here[0] - 18, top: Math.max(2, here[1] - 30), width: 36, height: 27, transform: 'scaleX(-1)', filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.4))' } }));
+  };
   P.artifacts.caravanOrder = (a, t) => {
     const n = orderStops.length - 1;
     const at = Math.min(n, (t / 0.85) * n);
@@ -475,9 +485,10 @@
         T('Returns\n& Orders', { size: 9, weight: 'semibold', color: white, style: { flex: 'none' } })),
       V({ align: 'leading', spacing: 9, style: { padding: 14, flex: '1 1 0', minHeight: 0, background: white } },
         T(at >= 5 ? 'Delivered' : 'Arriving in about 18 months', { size: 18, weight: 'bold', color: at >= 5 ? P.rgb(0, 0.5, 0.25) : black }),
+        caravanMap(a.size[0] - 28, 128, at),
         tracker,
         H({ align: 'top', spacing: 12, style: { alignSelf: 'stretch' } },
-          Fr({ w: 74, h_: 74, style: { borderRadius: 4, background: `linear-gradient(to bottom right, ${P.rgb(0.75, 0.1, 0.2)}, ${P.rgb(0.95, 0.6, 0.3)})` } }, Sym('scroll.fill', { size: 28, color: P.white(1, 0.85) })),
+          P.Img('silkroad-silk', { style: { width: 74, height: 74, flex: 'none', borderRadius: 4, boxShadow: `inset 0 0 0 1px ${g(0.9)}` } }),
           flexV({ align: 'leading', spacing: 3, style: { flex: '0 1 auto' } },
             T('Silk, 1 bolt, plain weave, undyed', { size: 12, weight: 'semibold', color: P.rgb(0, 0.4, 0.6) }),
             T("Sold by: Chang'an Looms · Ships from: Han China · ~6,400 km", { size: 10, color: g(0.35) }),
@@ -490,7 +501,7 @@
         T('Also travelling this route', { size: 11, weight: 'bold', color: black }),
         H({ spacing: 8, style: { alignSelf: 'stretch' } },
           alsoTravelling.map((i, k) => V({ spacing: 2, style: { flex: '1 1 0', padding: '5px 0', position: 'relative', opacity: smooth(t, 0.3 + 0.08 * k, 0.38 + 0.08 * k) } },
-            T(i[0], { size: 20, style: { marginBottom: 0.5 } }),   // (a line of emoji is half a point taller in the app)
+            P.Img('silkroad-' + i[0], { style: { width: 44, height: 44, flex: 'none' } }),
             T(i[1], { size: 9, weight: 'semibold', color: black }),
             T(i[2], { size: 8, color: g(0.45) }),
             Stroke(g(0.85), 1, 5)))),
@@ -519,6 +530,12 @@
         T('Ea-nasir Fine Copper', { size: 20, weight: 'heavy', color: black }),
         H({ spacing: 6 }, stars(1, 15), T(`1.0 · ${t > 0.75 ? 3 : 2} tablets`, { size: 10.5, color: g(0.35) })),
         T('Metals importer · Dilmun trade · Ur · Unclaimed', { size: 10.5, color: g(0.4) })),
+      // Customers' photos (yalp-*.jpg).
+      H({ spacing: 4, style: { padding: '0 16px 12px', alignSelf: 'stretch', flex: 'none' } },
+        [['yalp-tablet', 'Nanni: “my complaint, in writing”'], ['yalp-ingots', '“not good” ingots'], ['yalp-shop', 'Storefront, Ur']].map(([key, caption], k) => div({ position: 'relative', flex: '1 1 0', height: 96, borderRadius: k === 0 ? '6px 0 0 6px' : k === 2 ? '0 6px 6px 0' : 0, overflow: 'hidden' },
+          P.Img(key, { style: { position: 'absolute', inset: 0 } }),
+          div({ position: 'absolute', left: 0, right: 0, bottom: 0, padding: '10px 6px 4px', background: 'linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,0.65))' }, T(caption, { size: 9, weight: 'semibold', color: white, nowrap: true })),
+          k === 2 ? div({ position: 'absolute', right: 6, top: 6, padding: '2px 6px', borderRadius: 3, background: 'rgba(0,0,0,0.6)' }, T('See all 3 photos', { size: 8.5, weight: 'semibold', color: white, nowrap: true })) : null))),
       Rule(g(0.88)),
       V({ align: 'leading', spacing: 10, style: { padding: 16, flex: '1 1 0', minHeight: 0 } },
         review('Nanni', 'Ur · 1 review · c. 1750 BCE', typed(complaint, smooth(t, 0.05, 0.7)), 'cuneiform on clay · 11.6 × 5 cm'),
