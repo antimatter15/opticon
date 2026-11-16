@@ -433,12 +433,13 @@ final class AgentRunner: ObservableObject {
   /// didn't finish) when the task ends. Returns the task, or nil if no agent is available.
   @discardableResult
   func submit(_ prompt: String, agent: AgentSkill.Agent? = nil, storage: URL, viewing: Date?,
+              selected: AgentPrompt.Selected = .init(),
               history: (position: Double, description: String)? = nil, title: String? = nil, purpose: String? = nil,
               transcript: TimeInterval? = nil, resultFile: String? = nil, onResult: ((Data?) -> Void)? = nil) -> AgentTask? {
     let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !prompt.isEmpty, let agent = agent ?? activeAgent, let exe = available[agent] else { return nil }
     let task = AgentTask(prompt: prompt, agent: agent, executable: exe, storage: storage, viewing: viewing,
-                         path: shellPath ?? Self.loginShellPath(), history: history, title: title, purpose: purpose,
+                         selected: selected, path: shellPath ?? Self.loginShellPath(), history: history, title: title, purpose: purpose,
                          transcript: transcript)
     task.resultFile = resultFile
     task.onResult = onResult
@@ -568,6 +569,8 @@ final class AgentTask: ObservableObject, Identifiable {
   private var executable: URL
   private var storage: URL
   private let viewing: Date?
+  /// What was selected in Playback as it was asked (a box on the frame, a range on the timeline).
+  private var selected = AgentPrompt.Selected()
   private var path: String
   /// A task restored after a relaunch has no agent to run with until it's given one again (a monitor
   /// that needs waking).
@@ -792,7 +795,8 @@ final class AgentTask: ObservableObject, Identifiable {
   private var rawAnswer: String?
   private var workDir: URL?
 
-  init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?, path: String,
+  init(prompt: String, agent: AgentSkill.Agent, executable: URL, storage: URL, viewing: Date?,
+       selected: AgentPrompt.Selected = .init(), path: String,
        history: (position: Double, description: String)? = nil, title: String? = nil, purpose: String? = nil,
        transcript: TimeInterval? = nil) {
     id = AgentTaskID()
@@ -808,6 +812,7 @@ final class AgentTask: ObservableObject, Identifiable {
     self.executable = executable
     self.storage = storage
     self.viewing = viewing
+    self.selected = selected
     self.path = path
   }
 
@@ -982,7 +987,7 @@ final class AgentTask: ObservableObject, Identifiable {
     stderrTail = Data()
     lastMessage = ""
     let sandbox = Settings.shared.agentSandbox
-    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, history: historyContext, purpose: purpose, sandbox: sandbox)
+    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, selected: selected, history: historyContext, purpose: purpose, sandbox: sandbox)
     let p = Process()
     p.executableURL = executable
     p.currentDirectoryURL = dir
@@ -1349,7 +1354,15 @@ enum AgentPrompt {
   }
 
   /// `sandbox`: how far the user lets agents and their monitors' checks reach (Settings › Agents).
-  static func instructions(storage: URL, workDir: URL, viewing: Date?, history: String? = nil, purpose: String? = nil,
+  /// What the user had selected in Playback when they asked.
+  struct Selected: Equatable {
+    /// A box drawn on the frame shown: normalized 0–1, top-left origin.
+    var region: CGRect?
+    /// A stretch of time picked on the timeline (Unix times).
+    var range: ClosedRange<TimeInterval>?
+  }
+
+  static func instructions(storage: URL, workDir: URL, viewing: Date?, selected: Selected = .init(), history: String? = nil, purpose: String? = nil,
                            sandbox: Settings.AgentSandbox = .full) -> String {
     let now = Date()
     let local = DateFormatter()
@@ -1366,6 +1379,18 @@ enum AgentPrompt {
     } else if let viewing {
       context += "\nIn Playback the user is looking at the frame captured at \(local.string(from: viewing)) "
         + "(Unix \(String(format: "%.3f", viewing.timeIntervalSince1970))). \"This\", \"here\" or \"now\" in the question may mean that moment."
+      if let r = selected.region {
+        let f = { (v: CGFloat) in String(format: "%.4f", Double(v)) }
+        context += "\nThey have drawn a box over part of that frame: x \(f(r.minX)), y \(f(r.minY)), w \(f(r.width)), h \(f(r.height)) "
+          + "(normalized 0–1, top-left origin, like `line_spans` and `bookmarks`). \"This\" or \"here\" most likely means what's in "
+          + "the box: read its text from the frame's `line_spans` that overlap it (as for a bookmarked region), and crop the "
+          + "frame to it (ffmpeg `crop=iw*w:ih*h:iw*x:ih*y`) to look at it."
+      }
+    }
+    if history == nil, let r = selected.range {
+      context += "\nThey have picked a stretch of time on the timeline: \(local.string(from: Date(timeIntervalSince1970: r.lowerBound))) "
+        + "to \(local.string(from: Date(timeIntervalSince1970: r.upperBound))) (Unix \(String(format: "%.3f", r.lowerBound))–"
+        + "\(String(format: "%.3f", r.upperBound))). A question about \"this\" stretch, period or clip most likely means that range."
     }
     return """
       # Answering from Opticon Playback

@@ -130,6 +130,19 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertTrue(s.contains("Unix 1762366512.000"))
   }
 
+  func testInstructionsIncludeSelection() {
+    let plain = AgentPrompt.instructions(storage: URL(fileURLWithPath: "/x"), workDir: URL(fileURLWithPath: "/tmp/w"),
+                                         viewing: Date(timeIntervalSince1970: 1_762_366_512))
+    XCTAssertFalse(plain.contains("drawn a box"))
+    XCTAssertFalse(plain.contains("stretch of time on the timeline"))
+    let s = AgentPrompt.instructions(storage: URL(fileURLWithPath: "/x"), workDir: URL(fileURLWithPath: "/tmp/w"),
+                                     viewing: Date(timeIntervalSince1970: 1_762_366_512),
+                                     selected: .init(region: CGRect(x: 0.1, y: 0.25, width: 0.5, height: 0.125),
+                                                     range: 1_762_366_000...1_762_367_000))
+    XCTAssertTrue(s.contains("x 0.1000, y 0.2500, w 0.5000, h 0.1250"))
+    XCTAssertTrue(s.contains("Unix 1762366000.000–1762367000.000"))
+  }
+
   /// Renders Playback over the real recordings with sample agent tasks to build/shots/playback-agent-real.png.
   /// Opt in: OPTICON_RENDER_REAL=1 (the image shows the user's own screen; it stays on this Mac).
   @MainActor
@@ -248,7 +261,7 @@ final class ChartColorTests: XCTestCase {
   }
 
   func testResolvesColors() {
-    let day = AppPalette.assign(["iTerm2", "github.com", "Messages"])
+    let day = Dictionary(uniqueKeysWithValues: ["iTerm2", "github.com", "Messages"].map { ($0, AppPalette.preferred($0)) })
     func c(_ d: AgentAnswer.Datum) -> Color? { ChartColors.color(for: d, dayColors: day) }
     // Explicit colors win.
     XCTAssertEqual(c(.init(label: "iTerm2", value: 1, color: "#ff9500")), Color(red: 1, green: 149.0 / 255, blue: 0))

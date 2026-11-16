@@ -324,10 +324,9 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(PlaybackModel.busiestKeys(runs).first, "iTerm2")
   }
 
-  func testPaletteHasNoCollisionsWithinADay() {
-    let keys = ["iTerm2", "docs.google.com", "x.com", "Messages", "turns.dev", "github.com", "Slack", "Figma"]
-    XCTAssertEqual(Set(AppPalette.assign(keys).values).count, keys.count)
-    XCTAssertEqual(AppPalette.assign(keys)[keys[0]], AppPalette.preferred(keys[0]))  // busiest keeps its color
+  func testPaletteColorIsTheKeysOwn() {
+    XCTAssertEqual(AppPalette.preferred("iTerm2"), AppPalette.preferred("iterm2"))
+    XCTAssertEqual(AppPalette.color(for: "Slack"), AppPalette.colors[AppPalette.preferred("Slack")])
   }
 
   func testBurstOfFramesIsFullyIndexedViaSpill() async throws {

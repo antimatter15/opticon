@@ -200,8 +200,14 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var dayIdle: [ClosedRange<TimeInterval>] = []
   /// Copying from a selection also bookmarks it (Settings).
   var bookmarkCopies = true
-  /// Palette index per key for the shown day (collision-free).
+  /// Palette index per key for the loaded runs: each one's own (`AppPalette.preferred`), the same every day.
   @Published private(set) var dayColors: [String: Int] = [:]
+  /// The clock time the runs before the latest load covered; runs outside it fade in (`runsArrived`).
+  private(set) var runsCoveredBefore: ClosedRange<TimeInterval>?
+  private var runsCovered: ClosedRange<TimeInterval>?
+  @Published private(set) var runsArrived: Date?
+  private var runsFadeTask: Task<Void, Never>?
+  nonisolated static let runsFade: TimeInterval = 0.3
   private var loadedRunsDay: TimeInterval?
   private var loadedRunsWide = false
   private var runsTask: Task<Void, Never>?
@@ -586,7 +592,7 @@ final class PlaybackModel: ObservableObject {
   func setTimelineSpan(_ span: TimeInterval) {
     timelineSpan = min(max(span, 10 * 60), maxTimelineSpan)
     // Zoomed out far enough to need the neighboring days (or back in): load them.
-    if (timelineSpan > Self.wideSpan) != loadedRunsWide { refreshRuns() }
+    if Self.loadsWide(timelineSpan), !loadedRunsWide { refreshRuns() }
   }
 
   /// Recorded time per local day (keyed by the day's midnight), for the calendar's shading.
@@ -685,6 +691,8 @@ final class PlaybackModel: ObservableObject {
     if clamped != position { selection = nil }
     position = clamped
     requestDecode(clamped)
+    // (Now, not once the frame has decoded: scrolling into another day starts loading its runs at once.)
+    refreshRuns()
   }
 
   func seek(toTime t: TimeInterval) {
@@ -909,7 +917,8 @@ final class PlaybackModel: ObservableObject {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let runner = AgentRunner.shared
     guard bookmarks == nil, !q.isEmpty, runner.activeAgent != nil else { return false }
-    runner.submit(q, storage: folder, viewing: viewedTime, history: historyContext)
+    let selected = prologue == nil ? AgentPrompt.Selected(region: selection, range: clipRange) : .init()
+    runner.submit(q, storage: folder, viewing: viewedTime, selected: selected, history: historyContext)
     query = ""  // sent: the bar is ready for the next search or question
     return true
   }
@@ -1710,13 +1719,15 @@ final class PlaybackModel: ObservableObject {
     let start = cal.startOfDay(for: t)
     let end = cal.date(byAdding: .day, value: 1, to: start)!
     let dayKey = start.timeIntervalSince1970
-    let wide = timelineSpan > Self.wideSpan
+    // Wide once zoomed out halfway to it, so the days are loading before they're on screen; and it
+    // stays wide for the day (zooming back in needs nothing more).
+    let wide = Self.loadsWide(timelineSpan) || (loadedRunsWide && loadedRunsDay == dayKey)
     guard force || loadedRunsDay != dayKey || loadedRunsWide != wide else { return }
     loadedRunsDay = dayKey
     loadedRunsWide = wide
     runsTask?.cancel()
     runsTask = Task { [weak self] in
-      let (runs, keys, marks, idle, captions) = await Task.detached(priority: .userInitiated) {
+      let (runs, keys, marks, idle, captions, covered) = await Task.detached(priority: .userInitiated) {
         let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
         // The timeline shows a window around the playhead, so it reaches into the neighboring
         // days (a week each way when zoomed out): load a margin on each side. Colors go by
@@ -1730,14 +1741,14 @@ final class PlaybackModel: ObservableObject {
         let to = max(hi, db.firstFrameTime(after: hi) ?? hi) + pad
         let samples = db.appSamples(from: from, to: to)
         let r = PlaybackModel.buildRuns(samples)
-        let l = PlaybackModel.busiestKeys(PlaybackModel.buildRuns(samples.filter { $0.time >= lo && $0.time < hi }))
+        let l = PlaybackModel.busiestKeys(r)
         let captions = db.captions(from: lo, to: hi)
         // Read and condensed here, off the main thread: only the profiles are kept.
         // Before the day and after it: naming someone later also suggests their name on earlier days.
         let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
                                   + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
         return (r, l, db.bookmarks(from: from, to: to), db.idlePeriods(from: from, to: to),
-                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named))
+                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named), from...to)
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
       if self.transcriptTime.map({ $0 >= start.timeIntervalSince1970 && $0 < end.timeIntervalSince1970 }) ?? true {
@@ -1750,8 +1761,29 @@ final class PlaybackModel: ObservableObject {
       self.dayIdle = idle
       self.dayRuns = runs
       self.activeTime = TimelineAxis.splitAtMidnights(TimelineAxis.activeTime(runs: runs.map { ($0.start, $0.end) }, idle: idle))
-      self.dayColors = AppPalette.assign(keys)
+      self.dayColors = Dictionary(keys.map { ($0, AppPalette.preferred($0)) }, uniquingKeysWith: { a, _ in a })
+      // What wasn't on the strip before fades in rather than popping in.
+      if !force, covered != self.runsCovered {
+        self.runsCoveredBefore = self.runsCovered
+        self.runsArrived = Date()
+        self.runsFadeTask?.cancel()
+        self.runsFadeTask = Task { [weak self] in
+          try? await Task.sleep(nanoseconds: UInt64(Self.runsFade * 1.2 * 1e9))
+          if !Task.isCancelled { self?.runsArrived = nil }
+        }
+      }
+      self.runsCovered = covered
     }
+  }
+
+  /// Zoomed out this far, the runs are loaded for the days around the shown one.
+  nonisolated static func loadsWide(_ span: TimeInterval) -> Bool { span > wideSpan / 2 }
+
+  /// How opaque a run is while new runs fade in: those over time the strip didn't have before, from 0 to 1.
+  func runOpacity(_ r: AppRun, now: Date) -> Double {
+    guard let arrived = runsArrived else { return 1 }
+    if let before = runsCoveredBefore, before.contains(r.start), before.contains(r.end) { return 1 }
+    return min(1, max(0, now.timeIntervalSince(arrived) / Self.runsFade))
   }
 
   /// Groups consecutive frames with the same app/site. A gap of over 2 minutes ends a run.
@@ -4854,13 +4886,17 @@ private struct DayTimeline: View {
             .allowsHitTesting(false)
         }
 
-        // Recorded time, colored by the app or site in front.
-        Canvas { ctx, size in
-          if !lumps.isEmpty { ctx.clip(to: lumpPath(size)) }
-          for r in model.dayRuns where r.end >= range.lowerBound && r.start <= range.upperBound {
-            let x0 = x(max(range.lowerBound, r.start)), x1 = x(min(range.upperBound, r.end))
-            let rect = CGRect(x: x0, y: (size.height - 18) / 2, width: max(1.5, x1 - x0), height: 18)
-            ctx.fill(Path(rect), with: .color(AppPalette.color(for: r.key, in: model.dayColors)))
+        // Recorded time, colored by the app or site in front. (Redrawn every frame only while new runs fade in.)
+        TimelineView(.animation(paused: model.runsArrived == nil)) { tl in
+          Canvas { ctx, size in
+            if !lumps.isEmpty { ctx.clip(to: lumpPath(size)) }
+            for r in model.dayRuns where r.end >= range.lowerBound && r.start <= range.upperBound {
+              let x0 = x(max(range.lowerBound, r.start)), x1 = x(min(range.upperBound, r.end))
+              let rect = CGRect(x: x0, y: (size.height - 18) / 2, width: max(1.5, x1 - x0), height: 18)
+              let o = model.runOpacity(r, now: tl.date)
+              guard o > 0 else { continue }
+              ctx.fill(Path(rect), with: .color(AppPalette.color(for: r.key, in: model.dayColors).opacity(o)))
+            }
           }
         }
         .allowsHitTesting(false)
@@ -5116,27 +5152,12 @@ enum AppPalette {
     Color(red: 0.45, green: 0.62, blue: 0.75), Color(red: 0.78, green: 0.63, blue: 0.47),
   ]
 
-  /// Each key's preferred color, from a stable hash so it's the same every day.
+  /// Each key's color, from a stable hash so it's the same every day (two apps can share one).
   static func preferred(_ key: String) -> Int {
     // FNV-1a so the color doesn't change between launches (Swift's hashValue is seeded).
     var h: UInt32 = 2_166_136_261
     for b in key.lowercased().utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
     return Int(h % UInt32(colors.count))
-  }
-
-  /// Gives each key (most-used first) its preferred color, or the next free one if a busier
-  /// key already took it, so no two of the day's top apps share a color.
-  static func assign(_ keysByUsage: [String]) -> [String: Int] {
-    var taken = Set<Int>(), out: [String: Int] = [:]
-    for key in keysByUsage {
-      var i = preferred(key)
-      if taken.count < colors.count {
-        while taken.contains(i) { i = (i + 1) % colors.count }
-      }
-      taken.insert(i)
-      out[key] = i
-    }
-    return out
   }
 
   static func color(for key: String, in map: [String: Int] = [:]) -> Color {
