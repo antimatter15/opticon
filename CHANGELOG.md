@@ -3,6 +3,30 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.3 — 2026-11-15
+
+- **Ask about a selection:** a box drawn on the frame, or a range picked on the timeline, goes to Claude with
+  the question, so "this" means what's selected.
+- **The timeline's colors stay put:** each app or site's color comes from its name, the same every day and
+  while scrubbing. A day's apps load as soon as the playhead reaches it, and the days around it from halfway to
+  zoomed out; they fade in instead of popping in.
+- **Private windows in any language:** private-window titles are matched in every language each browser has,
+  read from the browser itself, and Photos' Hidden and Recently Deleted albums too. One list of browsers for
+  excluded sites and private windows alike (Atlas, Comet, Firefox's forks and Chromium added).
+- **Recording:** a sleep, lock or display pause whose ending never arrives clears itself once the Mac is
+  plainly in use again. "Pause until sleep ends" survives a restart only if the Mac hasn't since slept or
+  started up. Fixes to privacy checks, indexing, deletion and Playback.
+- **Faster:** OCR only rereads the parts of the screen that changed, identical OCR and Accessibility merges are
+  reused, Core Audio is polled off the main thread, neighboring full-resolution frames stay cached at 5K, the
+  timeline's layout is reused while scrubbing, dense search results draw static outlines, and storage is only
+  measured when its Settings tab is shown.
+- Playback loads the recordings either side of a long gap, so the night before shows as a break with its
+  midnight. opticon:// links work while Opticon is still launching. The storage chart names days as their
+  folders are named.
+- **The history:** a layout for phones and upright tablets, and a desk drawn bigger than life on big screens;
+  23 windows with text cut off or hidden put right; 35 events that were only a line in Notes removed (222
+  remain); the dating app is Tindr. The site's landing page reads without JavaScript.
+
 ## 0.5.2 — 2026-11-14
 
 - **The history is one page, in the app and on the web:** the app shows the same history as
