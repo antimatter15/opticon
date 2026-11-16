@@ -890,7 +890,8 @@ struct MonitorsButton: View {
     .help(monitors.isEmpty ? "Daemons are agent tasks that keep watching for something. None yet: ask an agent to tell you whenever something happens."
           : watching == monitors.count ? "Daemons: agent tasks watching for something in the background" : "\(watching) of \(monitors.count) watching; the rest are paused")
     .popover(isPresented: $open, arrowEdge: .top) {
-      // (Dark like the rest of Playback, whatever the Mac's appearance: the text is light.)
+      // (Dark like the rest of Playback, whatever the Mac's appearance. The popover itself is made dark,
+      // not just given a dark background, so its arrow matches the rest of it.)
       MonitorList(runner: runner, show: { task in
         open = false
         withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
@@ -898,8 +899,7 @@ struct MonitorsButton: View {
         open = false
         runner.submit(prompt, storage: model.folder, viewing: nil)
       })
-      .environment(\.colorScheme, .dark)
-      .presentationBackground(Color(white: 0.13))
+      .preferredColorScheme(.dark)
     }
   }
 }
@@ -964,13 +964,15 @@ private struct SuggestedDaemonRow: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 8) {
-        Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(Color.accentColor).frame(width: 18)
+        // (White, not the accent: blue is too dark on the popover's translucent gray.)
+        Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(Color.white.opacity(0.85)).frame(width: 18)
         VStack(alignment: .leading, spacing: 2) {
           Text(title).font(.system(size: 13, weight: .semibold))
           Text(caption).font(.system(size: 11)).foregroundStyle(.secondary)
         }
         Spacer(minLength: 4)
-        Image(systemName: "plus.circle.fill").font(.system(size: 14)).foregroundStyle(Color.accentColor)
+        Image(systemName: "plus.circle.fill").font(.system(size: 14))
+          .foregroundStyle(Color.white.opacity(hovered && !disabled ? 1 : 0.8))
       }
       .padding(.horizontal, 10).padding(.vertical, 9)
       .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hovered ? 0.12 : 0.06)))
