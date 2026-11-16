@@ -1,0 +1,93 @@
+<!doctype html>
+<!-- The site's link preview (web/prologue/og.jpg, 1200 x 630): what a pasted link to opticon.observer shows.
+     Make it again after changing this file (WebKit, from the repository's folder; the tool reads nothing outside it):
+       build/webshot scripts/og-image.html 1200 630 build/og.png 2
+       magick build/og.png -resize 1200x630 -quality 90 web/prologue/og.jpg
+     The timeline's colours and lengths are the chapters' (data/prologue-data.js); the icon is timeline.js's ICON. -->
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+  body { position: relative; font-family: -apple-system, system-ui, sans-serif; color: #fff; -webkit-font-smoothing: antialiased;
+    background:
+      radial-gradient(900px 520px at 100% 0%, rgba(242, 140, 102, 0.42), transparent 70%),
+      radial-gradient(800px 600px at 78% 100%, rgba(115, 77, 153, 0.55), transparent 70%),
+      linear-gradient(122deg, #10122a 0%, #1f1c45 45%, #3a2752 100%); }
+  /* A few stars, faint, where the words are. */
+  .stars { position: absolute; inset: 0; background-image:
+      radial-gradient(1.2px 1.2px at 8% 14%, rgba(255,255,255,0.7), transparent),
+      radial-gradient(1px 1px at 22% 6%, rgba(255,255,255,0.5), transparent),
+      radial-gradient(1.4px 1.4px at 41% 11%, rgba(255,255,255,0.6), transparent),
+      radial-gradient(1px 1px at 33% 24%, rgba(255,255,255,0.35), transparent),
+      radial-gradient(1px 1px at 4% 46%, rgba(255,255,255,0.4), transparent),
+      radial-gradient(1.2px 1.2px at 47% 58%, rgba(255,255,255,0.35), transparent),
+      radial-gradient(1px 1px at 14% 74%, rgba(255,255,255,0.3), transparent),
+      radial-gradient(1px 1px at 52% 4%, rgba(255,255,255,0.45), transparent); }
+
+  .left { position: absolute; left: 72px; top: 64px; width: 560px; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand svg { width: 64px; height: 64px; margin: -6px; }
+  .brand b { font-size: 26px; font-weight: 700; letter-spacing: 0.01em; }
+  h1 { margin: 34px 0 0; font-size: 76px; line-height: 0.98; font-weight: 800; letter-spacing: -0.035em; }
+  h1 span { background: linear-gradient(90deg, #ffd98c, #f2805c 55%, #c58cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { margin: 26px 0 0; text-wrap: balance; font-size: 25px; line-height: 1.36; color: rgba(255, 255, 255, 0.74); letter-spacing: -0.005em; }
+
+  /* Playback's search, as a picture. */
+  .win { position: absolute; left: 676px; top: 72px; width: 470px; border-radius: 18px; background: rgba(24, 22, 34, 0.86);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12), 0 30px 80px rgba(0,0,0,0.55); overflow: hidden; }
+  .field { display: flex; align-items: center; gap: 12px; height: 62px; padding: 0 20px; border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 24px; font-weight: 500; }
+  .caret { width: 2px; height: 28px; background: #0a84ff; margin-left: -9px; }
+  .sym { flex: none; display: inline-block; background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; }
+  .hit { display: flex; gap: 14px; padding: 18px 20px; border-bottom: 1px solid rgba(255,255,255,0.06); }
+  .hit:last-child { border-bottom: 0; }
+  .hit.sel { background: rgba(10, 132, 255, 0.22); }
+  .app { flex: none; width: 38px; height: 38px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; }
+  .meta { font-size: 14px; color: rgba(255,255,255,0.55); font-weight: 500; }
+  .meta b { color: rgba(255,255,255,0.9); font-weight: 600; }
+  .snip { margin-top: 3px; font-size: 18px; line-height: 1.3; color: rgba(255,255,255,0.88); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 378px; }
+  mark { background: rgba(255, 214, 10, 0.9); color: #000; border-radius: 3px; padding: 0 2px; }
+
+  /* The timeline: the history's chapters, Big Bang to now, and a playhead at the asteroid. */
+  .tl { position: absolute; left: 72px; right: 72px; bottom: 50px; }
+  .tl-bar { display: flex; height: 16px; border-radius: 8px; overflow: hidden; gap: 2px; }
+  .tl-bar i { display: block; height: 100%; }
+  .tl-ends { display: flex; justify-content: space-between; margin-top: 12px; font-size: 17px; font-weight: 600; color: rgba(255,255,255,0.6); }
+  .tl-ends b { color: #fff; }
+  .head { position: absolute; top: -12px; width: 3px; height: 40px; border-radius: 2px; background: #fff; box-shadow: 0 0 12px rgba(255,255,255,0.8); }
+  .tip { position: absolute; top: -48px; transform: translateX(-50%); white-space: nowrap; font-size: 15px; font-weight: 600; padding: 6px 11px; border-radius: 8px; background: rgba(0,0,0,0.6); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.15); }
+</style>
+<body>
+<div class="stars"></div>
+<div class="left">
+  <div class="brand">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2e3045"/><stop offset="1" stop-color="#0d0d17"/></linearGradient></defs><rect x="10" y="10" width="80" height="80" rx="18" fill="url(#g)"/><circle cx="50" cy="50" r="24" fill="none" stroke="#fff" stroke-opacity="0.92" stroke-width="4.4"/><g stroke="#fff" stroke-width="1.76" stroke-linecap="round"><path d="M79.28 50.00L82.64 50.00" stroke-opacity="0.35"/><path d="M75.36 35.36L78.27 33.68" stroke-opacity="0.35"/><path d="M64.64 24.64L66.32 21.73" stroke-opacity="0.35"/><path d="M50.00 20.72L50.00 17.36" stroke-opacity="0.9"/><path d="M35.36 24.64L33.68 21.73" stroke-opacity="0.35"/><path d="M24.64 35.36L21.73 33.68" stroke-opacity="0.35"/><path d="M20.72 50.00L17.36 50.00" stroke-opacity="0.35"/><path d="M24.64 64.64L21.73 66.32" stroke-opacity="0.35"/><path d="M35.36 75.36L33.68 78.27" stroke-opacity="0.35"/><path d="M50.00 79.28L50.00 82.64" stroke-opacity="0.35"/><path d="M64.64 75.36L66.32 78.27" stroke-opacity="0.35"/><path d="M75.36 64.64L78.27 66.32" stroke-opacity="0.35"/></g><circle cx="50" cy="50" r="10.2" fill="#ff4745"/></svg>
+    <b>Opticon</b>
+  </div>
+  <h1>You Can See<br><span>Everything.</span></h1>
+  <p class="lead">Scroll back to any moment, or search for anything you’ve ever seen on your screen. It all stays on your Mac.</p>
+</div>
+
+<div class="win">
+  <div class="field"><span class="sym" style="--m: url(../web/prologue/sym/magnifyingglass@medium.svg); width: 24px; height: 24px; color: rgba(255,255,255,0.6)"></span>asteroid<span class="caret"></span></div>
+  <div class="hit sel"><div class="app" style="background: linear-gradient(#5ac8fa, #0a84ff)">✉︎</div><div><div class="meta"><b>Mail</b> · Yesterday, 9:14 AM</div><div class="snip">Re: the <mark>asteroid</mark> deck, final final v3</div></div></div>
+  <div class="hit"><div class="app" style="background: linear-gradient(#64d2ff, #0060df)">🧭</div><div><div class="meta"><b>Safari</b> · Last Tuesday, 2:40 PM</div><div class="snip">DART: how we moved an <mark>asteroid</mark>’s orbit</div></div></div>
+  <div class="hit"><div class="app" style="background: rgb(140, 178, 76)">🦖</div><div><div class="meta"><b>66 million years ago</b> · The age of dinosaurs</div><div class="snip">An <mark>asteroid</mark> 10 km wide hits the Yucatán</div></div></div>
+</div>
+
+<div class="tl">
+  <div class="tl-bar" id="bar"></div>
+  <div class="head" id="head"></div>
+  <div class="tip" id="tip">66 million years ago</div>
+  <div class="tl-ends"><span><b>The Big Bang</b> · 13.8 billion years ago</span><span><b>Now</b> · your own recordings</span></div>
+</div>
+<script>
+  // The chapters' lengths and colours (data/prologue-data.js), then Opticon's own blue for "now".
+  const chapters = [[6.34,'255,219,140'],[16.28,'245,115,76'],[9.9,'242,168,64'],[8.8,'229,133,140'],[11.44,'140,194,255'],[7.26,'168,128,242'],[10.12,'92,199,153'],[10.12,'255,199,51'],[11,'242,128,76'],[19.8,'64,178,191'],[17.6,'102,191,128'],[28.05,'76,153,217'],[36.3,'140,178,76'],[30.8,'217,166,89'],[22,'229,140,76'],[26.4,'204,115,89'],[26.4,'229,191,76'],[28.6,'204,140,76'],[29.92,'153,153,178'],[41.8,'191,153,102'],[33,'204,128,87'],[66,'224,148,89'],[49.5,'115,153,242'],[33.88,'178,128,255'],[14,'0,122,255']];
+  const total = chapters.reduce((n, c) => n + c[0], 0), bar = document.getElementById('bar');
+  for (const [n, c] of chapters) { const i = document.createElement('i'); i.style.flex = n + ' 1 0'; i.style.background = `rgb(${c})`; bar.appendChild(i); }
+  // The playhead at the end of the Mesozoic (chapter 12): the asteroid.
+  const before = chapters.slice(0, 13).reduce((n, c) => n + c[0], 0), x = (before / total) * 1056;
+  document.getElementById('head').style.left = x - 1.5 + 'px';
+  document.getElementById('tip').style.left = x + 'px';
+  window.__ready = true;   // (for build/webshot)
+</script>
+</body>

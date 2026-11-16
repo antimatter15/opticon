@@ -937,7 +937,7 @@
       section(z.hero, () => [
         el('img', { src: ICON, width: 96, height: 96, draggable: 'false', class: 'ld-icon' }),
         p('ld-name', 'Opticon'),
-        p('ld-title', 'See Everything.'),
+        p('ld-title', 'You Can See Everything.'),
         p('ld-lead', 'Opticon sits in the menu bar and quietly records your screen every few seconds. Scroll back to any moment, or search for anything you have ever seen. It all stays on your Mac.'),
         el('div', { class: 'ld-row' }, downloadButton('Download for Mac', true), p('ld-note', 'macOS 14 or later')),
         el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang'))]),
