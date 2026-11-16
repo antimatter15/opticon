@@ -308,7 +308,7 @@
       ['Copyright (C) 13,787,000,000 BCE, No One In Particular', 0],
       ['', 0],
       ['SINGULARITY(TM) CPU at 10^32 K', 0.05],
-      ['Memory Test :', 0.08],
+      ['Memory Test :  10^80 particles OK', 0.08],   // (all at once, as the other lines come)
       ['', 0.08],
       ['Detecting fundamental forces  ... 1 found (unified)', 0.17],
       ['Detecting dimensions          ... 3 space, 1 time', 0.20],
@@ -320,7 +320,7 @@
       ['Booting from hot, dense state ...', 0.36],
     ],
   };
-  BIOSBoot.searchText = BIOSBoot.lines.map((l) => l[0]).filter((s) => s).concat(['Memory Test: 10^80 particles OK', 'Press DEL to enter SETUP, ESC to skip inflation']);
+  BIOSBoot.searchText = BIOSBoot.lines.map((l) => l[0]).filter((s) => s).concat(['Press DEL to enter SETUP, ESC to skip inflation']);
 
   /// Swift's .rounded() (half away from zero), for non-negative numbers.
   const rounded = (x) => Math.floor(x + 0.5);
@@ -328,7 +328,6 @@
     const scale = Math.max(0.7, Math.min(1.5, width / 1400));
     const size = 16 * scale;
     const lh = BIOSBoot.lineHeight(size);
-    const counted = rounded(80 * smooth(u, 0.08, 0.16));
     // (Each line is put where SwiftUI puts it: at its place in the stack, rounded to the nearest pixel. Left to
     // a flexbox, WebKit rounds some of these fractions the other way.)
     const px = (y) => Math.round(y * 2) / 2;
@@ -342,7 +341,7 @@
       P.el('div', { class: 't', style: { font: `400 ${size}px ${P.family('monospaced')}`, lineHeight: lh + 'px', whiteSpace: 'pre' } }, text));
     // (It doesn't fade: the Big Bang comes up over it. scenes.js takes it away once it's covered.)
     return div({ position: 'relative', color: P.white(0.72), width, height, overflow: 'hidden' },
-      BIOSBoot.lines.map(([text, at], k) => line(text === 'Memory Test :' ? `Memory Test :  10^${counted} particles` + (counted === 80 ? ' OK' : '') : text === '' ? ' ' : text, padY + k * pitch, u >= at)),
+      BIOSBoot.lines.map(([text, at], k) => line(text === '' ? ' ' : text, padY + k * pitch, u >= at)),
       line('Press DEL to enter SETUP, ESC to skip inflation', height - padY - lh - pitch, u >= 0.01),
       line('13.787-Ga-LCDM-H0=67.4-00', height - padY - lh, u >= 0.01));
   };
