@@ -554,6 +554,7 @@
     .tl-ask.tl-lit { background: var(--tl-accent-40); }
     .tl-ask.tl-lit:hover { background: var(--tl-accent-55); }
     .tl-grab { cursor: grab; }
+    [data-act="band"] { touch-action: none; }
     /* On a touch screen: no blurring of what's behind (a phone redraws it for every frame of a scroll). */
     .tl-lite .tl-mat { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(40, 33, 33, 0.9); }
     .tl-lite .ld-panel, .tl-lite .tl-task { -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -1096,7 +1097,8 @@
       slot({ pointerEvents: 'none' }, clip),
       abs({ left: w / 2 - 1.5, top: 2, width: 3, height: 30, borderRadius: 1.5, background: '#fff', boxShadow: '0 0 4px rgba(0,0,0,0.33)', pointerEvents: 'none' }),
       tooltip), 'bar');
-    return abs({ left: 0, bottom: 0, width: w, height: hud(), pointerEvents: 'auto', color: m.primary }, material(0), timeRow, labels, bar);
+    // (The whole band can be dragged, not only the bar: 'band' is the bar's drag without its click, which jumps.)
+    return act(abs({ left: 0, bottom: 0, width: w, height: hud(), pointerEvents: 'auto', color: m.primary }, material(0), timeRow, labels, bar), 'band');
   };
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   /// DateFormatter "EEE MMM d"
@@ -1476,10 +1478,10 @@
     if (name !== 'field') e.preventDefault(); else S.focused = true;
     const local = root.getBoundingClientRect();
     const at = [e.clientX - local.left, e.clientY - local.top];
-    if (name === 'bar') {
+    if (name === 'bar' || name === 'band') {
       // PrologueTimeline's DragGesture(minimumDistance: 0): pans, or (shift held when it began) picks a range.
       const w = Math.max(1, S.w);
-      drag = { kind: 'bar', p0: axis(), startX: barX(e), startClient: e.clientX, panned: false, picking: e.shiftKey, w };
+      drag = { kind: 'bar', p0: axis(), startX: barX(e), startClient: e.clientX, panned: false, picking: e.shiftKey, w, band: name === 'band' };
       barChanged(e);
     } else if (name === 'desk') {
       drag = { kind: 'desk', start: at, moved: false };
@@ -1563,7 +1565,7 @@
       return;
     }
     if (d.kind === 'bar') {
-      if (!d.picking && !d.panned) goAxis(axis() - S.span / 2 + (barX(e) / d.w) * S.span);
+      if (!d.picking && !d.panned && !d.band) goAxis(axis() - S.span / 2 + (barX(e) / d.w) * S.span);
     } else if (d.kind === 'desk') {
       if (d.moved) endDragSelection(); else clickedScreen(d.start[0], d.start[1]);
     } else if (d.kind === 'search') {
