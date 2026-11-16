@@ -539,131 +539,87 @@
   const timesHeight = (size) => ({ 15: 16, 30: 33 }[size] || Math.round(size * 1.1));  // (measured from the app)
 
   // ---- WeatherApp
-  /// Each place's map, as the app's radar card: what's happening to the ice (or the land), drawn from the coastlines
-  /// in data/land.js, filling in as the event goes. [caption, draw(ctx, w, h, t, temp)].
-  const WEATHER_MAPS = (() => {
-    const land = () => (P.x.WorldLand && P.x.WorldLand.polygons) || [];
-    /// The coastlines through `project` ([lon, lat] → [x, y]), filled (not stroked: the land comes in tiles, and their
-    /// seams would show): only the ones with a point `near` ([lon, lat] →
-    /// whether it's in view). (Each whole: a coast cut where it leaves the map is closed across it, in stray lines.)
-    const coasts = (ctx, project, near, fill, stroke) => {
-      ctx.beginPath();
-      for (const poly of land()) {
-        if (!poly.points.some(([lon, lat]) => near(lon, lat))) continue;
-        poly.points.forEach(([lon, lat], n) => { const q = project(lon, lat); if (n) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); });
-        ctx.closePath();
+  /// The weather app's backdrop for each place, as the app draws its sky behind the reading: the sky's light, what's
+  /// falling, and a skyline of the place along the bottom, seen through the tiles' glass. Everything from `t`.
+  const weatherBackdrop = (place, cold, W, H, t) => P.Canvas(W, H, (ctx, w, h) => {
+    const rnd = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+    const fill = (c, path) => { ctx.beginPath(); path(); ctx.fillStyle = c; ctx.fill(); };
+    const ridge = (base, amp, seed, step, c) => fill(c, () => {
+      ctx.moveTo(0, h);
+      for (let x = 0; x <= w + step; x += step) ctx.lineTo(x, base - amp * (0.5 + 0.5 * Math.sin(x * 0.03 + seed) * Math.cos(x * 0.011 + seed * 2)) - amp * 0.4 * rnd(Math.floor(x / step) + seed * 50));
+      ctx.lineTo(w, h); ctx.closePath();
+    });
+    const glow = (x, y, r, c) => { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, c); g.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h); };
+    const snow = (n, speed) => {
+      for (let k = 0; k < n; k++) {
+        const r = 0.8 + 1.6 * rnd(k + 3), y = ((rnd(k + 7) + t * speed * (0.6 + r * 0.3)) % 1) * (h + 10) - 5, x = rnd(k + 11) * w + Math.sin(t * 9 + k) * 6;
+        ctx.globalAlpha = 0.3 + 0.35 * rnd(k + 13); fill('#fff', () => ctx.arc(x, y, r, 0, 2 * Math.PI));
       }
-      ctx.fillStyle = fill; ctx.fill();
+      ctx.globalAlpha = 1;
     };
-    /// Looking down on a pole: an azimuthal equidistant map to `reach` degrees from it, longitude `turn` at the bottom.
-    /// Its `near`: within the reach (a coast wholly on the far side, Antarctica from the north, would ring the map).
-    const polar = (w, h, north, reach, turn = 0) => {
-      const R = Math.min(w, h) * 0.5 * 1.15, cx = w / 2, cy = h / 2;
-      const project = (lon, lat) => {
-        const d = Math.min(150, north ? 90 - lat : 90 + lat), r = (d / reach) * R, a = ((lon - turn) * Math.PI) / 180;
-        return north ? [cx + r * Math.sin(a), cy + r * Math.cos(a)] : [cx + r * Math.sin(a), cy - r * Math.cos(a)];
-      };
-      project.near = (lon, lat) => (north ? 90 - lat : 90 + lat) < reach * 1.3;
-      return project;
+    const palm = (x, y, tall, lean, c) => {
+      ctx.strokeStyle = c; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + lean * 0.3, y - tall * 0.6, x + lean, y - tall); ctx.stroke();
+      const tx = x + lean, ty = y - tall, sway = Math.sin(t * 6) * 0.08;
+      ctx.lineWidth = 2.5;
+      for (let k = 0; k < 7; k++) {
+        const a = -Math.PI / 2 + (k - 3) * 0.55 + sway, len = tall * 0.42;
+        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.quadraticCurveTo(tx + Math.cos(a) * len * 0.6, ty + Math.sin(a) * len * 0.6 - 6, tx + Math.cos(a) * len, ty + Math.sin(a) * len + len * 0.45); ctx.stroke();
+      }
     };
-    const blob = (ctx, x, y, rx, ry, fill) => { ctx.beginPath(); ctx.ellipse(x, y, Math.max(0, rx), Math.max(0, ry), 0, 0, 2 * Math.PI); ctx.fillStyle = fill; ctx.fill(); };
-    const emoji = (ctx, s, x, y, size, o = 1) => { ctx.save(); ctx.globalAlpha = o; ctx.font = `${size}px "Apple Color Emoji"`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y); ctx.restore(); };
-    const ice = 'rgba(245,250,255,0.95)';
-    return {
-      // Snowball Earth: the ice comes down from both poles to meet at the equator. (The continents of 700 million years
-      // ago, Rodinia breaking up, as a few low blobs: today's coasts would be wrong.)
-      Earth: [(t) => `Ice line ${Math.round(90 - 90 * smooth(t, 0.05, 0.85))}°`, (ctx, w, h, t) => {
-        const cx = w / 2, cy = h / 2 + 2, R = h * 0.42;
-        ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.clip();
-        ctx.fillStyle = P.rgb(0.16, 0.32, 0.58); ctx.fillRect(0, 0, w, h);
-        for (const [x, y, rx, ry] of [[-0.35, 0.1, 0.3, 0.16], [0.2, -0.15, 0.25, 0.12], [0.3, 0.3, 0.18, 0.1], [-0.1, -0.45, 0.2, 0.08]]) blob(ctx, cx + x * R, cy + y * R, rx * R, ry * R, P.rgb(0.45, 0.4, 0.33));
-        const edge = 90 - 90 * smooth(t, 0.05, 0.85), y = R * Math.sin((edge * Math.PI) / 180);
-        // The ice: everything poleward of the line, with a ragged edge.
-        for (const s of [-1, 1]) {
-          ctx.beginPath(); ctx.moveTo(cx - R, cy + s * R);
-          for (let n = 0; n <= 24; n++) { const x = cx - R + (2 * R * n) / 24; ctx.lineTo(x, cy + s * (y - 1.5 * Math.sin(n * 2.3 + s))); }
-          ctx.lineTo(cx + R, cy + s * R); ctx.closePath(); ctx.fillStyle = ice; ctx.fill();
-        }
-        const g = ctx.createRadialGradient(cx - R * 0.4, cy - R * 0.4, R * 0.1, cx, cy, R); g.addColorStop(0, 'rgba(255,255,255,0.2)'); g.addColorStop(1, 'rgba(0,0,0,0.3)');
-        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h); ctx.restore();
-        ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1; ctx.stroke();
-      }],
-      // The Paleocene–Eocene Arctic: no ice at all, warm sea, forest round the shores, palms and a crocodile.
-      'Arctic Ocean': [(t, temp) => `Sea surface ${temp}°`, (ctx, w, h, t) => {
-        const warm = smooth(t, 0.1, 0.8);
-        ctx.fillStyle = `rgb(${Math.round(40 + 30 * warm)},${Math.round(110 + 40 * warm)},${Math.round(170 - 10 * warm)})`; ctx.fillRect(0, 0, w, h);
-        const proj = polar(w, h, true, 32, 30);
-        coasts(ctx, proj, proj.near, P.rgb(0.32, 0.55, 0.28), 'rgba(20,50,20,0.4)');
-        // Last of the sea ice, gone.
-        blob(ctx, w / 2, h / 2, 30 * (1 - warm), 30 * (1 - warm), 'rgba(245,250,255,0.85)');
-        for (const [lon, lat, s] of [[-80, 78, '🌴'], [15, 78, '🌴'], [120, 72, '🌴'], [-150, 70, '🐊'], [60, 70, '🌴']]) {
-          const q = proj(lon, lat); emoji(ctx, s, q[0], q[1], 12, smooth(t, 0.35, 0.6));
-        }
-      }],
-      // Antarctica: the ice sheet spreads out from the mountains in the middle until it covers the continent.
-      Antarctica: [(t) => `Ice sheet ${Math.round(100 * smooth(t, 0.1, 0.85))}%`, (ctx, w, h, t) => {
-        ctx.fillStyle = P.rgb(0.13, 0.3, 0.52); ctx.fillRect(0, 0, w, h);
-        const proj = polar(w, h, false, 34, 0);
-        // The cold current ringing it: a dashed circle that turns.
-        ctx.save(); ctx.setLineDash([4, 5]); ctx.lineDashOffset = -t * 60; ctx.strokeStyle = 'rgba(160,220,255,0.6)'; ctx.lineWidth = 1.2;
-        const ring = proj(0, -58); ctx.beginPath(); ctx.arc(w / 2, h / 2, Math.abs(ring[1] - h / 2), 0, 2 * Math.PI); ctx.stroke(); ctx.restore();
-        coasts(ctx, proj, proj.near, P.rgb(0.42, 0.45, 0.32), 'rgba(0,0,0,0.25)');
-        ctx.save(); coasts(ctx, proj, proj.near, 'rgba(0,0,0,0)'); ctx.clip();
-        const c = proj(75, -80), grow = smooth(t, 0.1, 0.85);
-        blob(ctx, c[0], c[1], w * 0.7 * grow, h * 0.7 * grow, ice); ctx.restore();
-      }],
-      // The Northern Hemisphere: the sea ice, then the ice sheets spreading over Canada and Scandinavia.
-      'Northern Hemisphere': [(t) => `Ice sheets ${t < 0.5 ? 'forming' : 'advancing'}`, (ctx, w, h, t) => {
-        ctx.fillStyle = P.rgb(0.18, 0.36, 0.6); ctx.fillRect(0, 0, w, h);
-        const proj = polar(w, h, true, 48, -10), grow = smooth(t, 0.1, 0.85);
-        coasts(ctx, proj, proj.near, P.rgb(0.45, 0.52, 0.38), 'rgba(0,0,0,0.25)');
-        ctx.save(); ctx.filter = 'blur(1.5px)'; blob(ctx, w / 2, h / 2, 12 + 6 * grow, 12 + 6 * grow, 'rgba(235,245,255,0.75)'); ctx.restore();
-        ctx.save(); coasts(ctx, proj, proj.near, 'rgba(0,0,0,0)'); ctx.clip();
-        ctx.filter = 'blur(1px)';
-        for (const [lon, lat, r] of [[-85, 60, 34], [18, 64, 20], [-45, 72, 16]]) { const q = proj(lon, lat); blob(ctx, q[0], q[1], r * grow, r * grow * 0.9, ice); }
-        ctx.restore();
-      }],
-      // The Fertile Crescent: the arc of farmland from the Nile up the Levant and down the Tigris and Euphrates.
-      'Fertile Crescent': [(t) => `Farmland ${t < 0.6 ? 'spreading' : 'everywhere'}`, (ctx, w, h, t) => {
-        const lo = [27, 49], la = [24.5, 39.5], k = Math.min(w / (lo[1] - lo[0]), h / (la[1] - la[0]));
-        const ox = (w - (lo[1] - lo[0]) * k) / 2, oy = (h - (la[1] - la[0]) * k) / 2;
-        const proj = (lon, lat) => [ox + (lon - lo[0]) * k, oy + (la[1] - lat) * k], near = (lon, lat) => lon > lo[0] - 10 && lon < lo[1] + 10 && lat > la[0] - 10 && lat < la[1] + 10;
-        ctx.fillStyle = P.rgb(0.25, 0.5, 0.75); ctx.fillRect(0, 0, w, h);
-        coasts(ctx, proj, near, P.rgb(0.86, 0.76, 0.56), 'rgba(90,60,30,0.35)');
-        const line = (pts, color, width) => { ctx.beginPath(); pts.forEach(([lon, lat], n) => { const q = proj(lon, lat); if (n) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke(); };
-        // The rivers: the Nile, the Euphrates and the Tigris.
-        const nile = [[31.2, 30.6], [31.3, 29], [30.9, 27.5], [31.8, 26.2], [32.8, 25]];
-        const euphrates = [[38.5, 38.4], [38.2, 37], [38.6, 36], [40.5, 35], [43.2, 33.4], [44.6, 32], [46.4, 31], [47.8, 30.4]];
-        const tigris = [[40.5, 38.1], [42.2, 37.1], [43.2, 36.2], [43.7, 34.6], [44.4, 33.3], [46.1, 32.1], [47.4, 31], [47.8, 30.4]];
-        for (const r of [nile, euphrates, tigris]) line(r, P.rgb(0.3, 0.55, 0.8), 1.4);
-        // The crescent, drawn along its arc as the farms spread.
-        const arc = [[31, 30.8], [34.6, 31.8], [35.6, 33.6], [36.4, 35.8], [37.6, 36.9], [40, 37.2], [42.6, 36.8], [44, 35], [44.8, 33.2], [46.2, 32], [47.5, 30.8]];
-        const grown = trim(arc, smooth(t, 0.1, 0.8));
-        if (grown.length > 1) { line(grown, 'rgba(70,150,50,0.55)', 12); line(grown, 'rgba(90,170,60,0.8)', 6); }
-        for (const [lon, lat, at] of [[35.4, 32.6, 0.25], [38.8, 37.1, 0.45], [44.3, 33.6, 0.65], [31.2, 30.3, 0.15]]) { const q = proj(lon, lat); emoji(ctx, '🌾', q[0], q[1], 10, smooth(t, at, at + 0.1)); }
-      }],
-    };
-  })();
+    const pine = (x, y, s, c) => fill(c, () => { for (let k = 0; k < 3; k++) { const top = y - s * (0.45 + 0.3 * k), wd = s * (0.32 - 0.07 * k); ctx.moveTo(x, top - s * 0.25); ctx.lineTo(x + wd, top + s * 0.18); ctx.lineTo(x - wd, top + s * 0.18); ctx.closePath(); } ctx.rect(x - s * 0.04, y - s * 0.3, s * 0.08, s * 0.3); });
+    if (place === 'Earth') {
+      // Snowball Earth: a low, pale sun and an ice plain to every horizon, with pressure ridges, and snow.
+      glow(w * 0.78, h * 0.5, w * 0.5, 'rgba(255,255,255,0.35)');
+      ridge(h * 0.62, 14, 1, 6, 'rgba(60,90,150,0.16)');
+      ridge(h * 0.72, 10, 4, 5, 'rgba(40,70,130,0.18)');
+      snow(60, 0.9);
+    } else if (place === 'Arctic Ocean') {
+      // The Arctic in the hot Paleocene–Eocene: a hazy sun over a warm sea, palms on its shores.
+      glow(w * 0.7, h * 0.3, w * 0.7, 'rgba(255,240,200,0.55)');
+      fill('rgba(255,200,140,0.35)', () => ctx.rect(0, h * 0.66, w, h));
+      for (let k = 0; k < 18; k++) { const y = h * 0.68 + k * 7, len = 30 + 40 * rnd(k); ctx.fillStyle = 'rgba(255,240,210,0.35)'; ctx.fillRect(w * 0.7 - len / 2 + Math.sin(t * 8 + k) * 6, y, len, 1.5); }
+      fill('rgba(150,80,40,0.35)', () => { ctx.moveTo(0, h * 0.7); ctx.quadraticCurveTo(w * 0.2, h * 0.64, w * 0.38, h * 0.72); ctx.lineTo(0, h * 0.8); ctx.closePath(); });
+      palm(w * 0.08, h * 0.74, 120, 26, 'rgba(110,55,25,0.3)');
+      palm(w * 0.22, h * 0.72, 90, -14, 'rgba(110,55,25,0.24)');
+      palm(w * 0.93, h * 0.8, 140, -30, 'rgba(110,55,25,0.3)');
+    } else if (place === 'Antarctica') {
+      // Antarctica as its ice sheet forms: mountains going white, the sheet in front of them, and snow.
+      ridge(h * 0.56, 60, 2, 9, 'rgba(45,70,120,0.28)');
+      ridge(h * 0.6, 36, 7, 7, `rgba(225,235,252,${0.12 + 0.18 * smooth(t, 0.1, 0.8)})`);
+      ridge(h * 0.72, 8, 3, 6, 'rgba(40,70,125,0.18)');
+      snow(70, 1.1);
+    } else if (place === 'Northern Hemisphere') {
+      // The ice ages begin: the edge of an ice sheet in the distance, the forest in front of it, and snow.
+      fill('rgba(235,242,255,0.22)', () => { ctx.moveTo(0, h * 0.5); ctx.lineTo(w * 0.35, h * 0.47); ctx.lineTo(w * 0.7, h * 0.49); ctx.lineTo(w, h * 0.46); ctx.lineTo(w, h * 0.6); ctx.lineTo(0, h * 0.6); ctx.closePath(); });
+      ridge(h * 0.66, 6, 5, 8, 'rgba(40,70,125,0.14)');
+      for (let k = 0; k < 14; k++) pine(w * (k + 0.3 * rnd(k)) / 13, h * 0.7 + 10 * rnd(k + 2), 50 + 40 * rnd(k + 5), 'rgba(30,55,90,0.26)');
+      snow(80, 1.2);
+    } else {
+      // The Fertile Crescent in the Holocene: a clear sun, rolling hills, and wheat in front, moving in the wind.
+      glow(w * 0.8, h * 0.18, w * 0.6, 'rgba(255,245,210,0.6)');
+      ridge(h * 0.6, 26, 3, 10, 'rgba(190,120,60,0.3)');
+      ridge(h * 0.7, 16, 8, 8, 'rgba(210,150,60,0.35)');
+      ctx.strokeStyle = 'rgba(140,90,30,0.4)'; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+      for (let k = 0; k < 46; k++) {
+        const x = (k + rnd(k)) * w / 45, base = h + 4, tall = 70 + 50 * rnd(k + 9), bend = Math.sin(t * 7 + k * 0.4) * 8;
+        ctx.beginPath(); ctx.moveTo(x, base); ctx.quadraticCurveTo(x, base - tall * 0.6, x + bend, base - tall); ctx.stroke();
+        fill('rgba(140,90,30,0.4)', () => ctx.ellipse(x + bend, base - tall - 7, 2.6, 8, bend * 0.03, 0, 2 * Math.PI));
+      }
+    }
+  }, { position: 'absolute', left: 0, top: 0, zIndex: -1 });
   P.artifacts.weather = (a, t) => {
     const [place, from, to, cold, note] = a.args;
     const temp = roundAway(from + (to - from) * smooth(t, 0.1, 0.8));
     const tiles = DETAILS[place];
     const glass = P.white(1, 0.15);
-    const map = WEATHER_MAPS[place];
-    const mw = 150, mh = 104;
     // (No taller than its window: the temperature a little smaller and the parts a little closer than they were, when
     // the page was 29 points too tall and stuck out above and below, the place's name against the title bar.)
-    return V({ spacing: 5, style: Object.assign({ paddingTop: 12, justifyContent: 'center', color: '#fff', background: cold ? `linear-gradient(180deg, ${P.rgb(0.45, 0.6, 0.85)}, ${P.rgb(0.75, 0.85, 0.95)})` : `linear-gradient(180deg, ${P.rgb(0.95, 0.5, 0.25)}, ${P.rgb(0.98, 0.75, 0.4)})` }, full) },
+    return V({ spacing: 5, style: Object.assign({ position: 'relative', isolation: 'isolate', overflow: 'hidden', paddingTop: 12, justifyContent: 'center', color: '#fff', background: cold ? `linear-gradient(180deg, ${P.rgb(0.45, 0.6, 0.85)}, ${P.rgb(0.75, 0.85, 0.95)})` : `linear-gradient(180deg, ${P.rgb(0.95, 0.5, 0.25)}, ${P.rgb(0.98, 0.75, 0.4)})` }, full) },
+      weatherBackdrop(place, cold, a.size[0], a.size[1], t),
       T(place, { size: 22, weight: 'medium' }),
-      // The temperature and the sky beside the place's map, as the app's radar card.
-      H({ spacing: 10, style: { alignSelf: 'stretch', padding: '0 16px' } },
-        V({ spacing: 2, style: { flex: '1 1 0', minWidth: 0 } },
-          T(`${temp}°`, { size: 62, weight: 'thin', digits: true }),
-          Label(cold ? 'Snow' : to >= 22 ? 'Hot and humid' : 'Clear and mild', cold ? 'snowflake' : 'sun.max.fill', { size: 14, weight: 'medium' })),
-        map && div({ position: 'relative', width: mw, height: mh, borderRadius: 12, overflow: 'hidden', flex: 'none', background: glass, boxShadow: `inset 0 0 0 0.5px ${P.white(1, 0.3)}` },
-          P.Canvas(mw, mh, (ctx, w, h) => map[1](ctx, w, h, t, temp), { position: 'absolute', left: 0, top: 0 }),
-          div({ position: 'absolute', left: 0, right: 0, bottom: 0, padding: '10px 8px 5px', background: `linear-gradient(180deg, transparent, ${P.rgb(0, 0, 0, 0.45)})` },
-            T(map[0](t, temp), { size: 9.5, weight: 'semibold', nowrap: true })))),
+      T(`${temp}°`, { size: 62, weight: 'thin', digits: true }),
+      Label(cold ? 'Snow' : to >= 22 ? 'Hot and humid' : 'Clear and mild', cold ? 'snowflake' : 'sun.max.fill', { size: 14, weight: 'medium' }),
       TW(note, 320, { size: 12, align: 'center', opacity: 0.85, style: { padding: '0 20px' } }),
       Spacer(2),
       tiles && div({ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, padding: '0 16px', alignSelf: 'stretch' },
