@@ -215,14 +215,14 @@
         H({ style: { height: 20, padding: '0 9px', borderRadius: 10, background: off ? P.sys('red', 0.8) : P.white(1, 0.18) } },
           C(off ? 'Off the scale' : 'Today: 21%', { size: 11, weight: semibold, color: '#fff', style: down })),
         C('Good day to be an arthropod.', { size: 10.5, italic: true, color: P.white(1, 0.8), opacity: P.smooth(t, 0.8, 0.9) })),
-      V({ align: 'leading', spacing: 9, style: { flex: '1 1 0', minWidth: 0, alignSelf: 'stretch' } },
+      // (In the middle of the window's height, like the dial beside it: at the top, a quarter of the window was empty under it.)
+      V({ align: 'leading', spacing: 9, style: { flex: '1 1 0', minWidth: 0 } },
         T('AIR · COAL SWAMP, PANGAEA', { size: 10, weight: semibold, color: P.white(1, 0.65) }),
         coalRows.map((row, k) => H({ align: 'top', spacing: 9, style: { alignSelf: 'stretch', padding: 8, borderRadius: 9, background: P.rgb(0, 0, 0, 0.22), opacity: P.smooth(t, 0.3 + 0.11 * k, 0.38 + 0.11 * k) } },
           H({ style: { width: 26, height: 26, justifyContent: 'center', borderRadius: 13, background: P.arr(row[1]) } }, Sym(row[0], { size: 13, color: '#fff' })),
           V({ align: 'leading', spacing: 1, style: { flex: '0 1 auto', minWidth: 0 } },
             T(row[2], { size: 12, weight: semibold, color: '#fff', style: down }),
-            T(row[3], { size: 10.5, color: P.white(1, 0.75) })))),
-        Spacer()));
+            T(row[3], { size: 10.5, color: P.white(1, 0.75) }))))));
   };
 
   // ---- BridgeStatus
@@ -381,7 +381,8 @@
         H({ spacing: 0 }, cell(T('UniqueID', { size: 9.5, weight: 'bold', nowrap: true })), cell(T('PIN', { size: 9.5, weight: 'bold', nowrap: true }))),
         H({ spacing: 0 }, cell(T(MoonClaim.id, { size: 9.5, digits: true, nowrap: true })), cell(div({ width: 40, height: 11, background: '#000', borderRadius: 2, transform: 'rotate(-2deg)' })))));
     // The payment.
-    const payment = V({ spacing: 0, style: { position: 'absolute', left: 0, right: 0, top: 0, opacity: done, alignItems: 'center' } },
+    // (In the middle of the room it shares with the reminder, which is taller: at the top, it left a blank under it.)
+    const payment = V({ spacing: 0, style: { position: 'absolute', left: 0, right: 0, top: '50%', transform: 'translateY(-50%)', opacity: done, alignItems: 'center' } },
       H({ spacing: 6 }, Sym('checkmark.circle.fill', { size: 15, color: green() }), T(MoonClaim.received, { size: 14, weight: 'bold', color: green(), nowrap: true })),
       mid(MoonClaim.thanks, { style: { marginTop: 8, maxWidth: 380 } }),
       H({ align: 'top', spacing: 12, style: { position: 'relative', padding: 10, marginTop: 12, width: 400, boxSizing: 'border-box', borderRadius: 7, background: P.rgb(0.93, 0.96, 0.93), flex: 'none',

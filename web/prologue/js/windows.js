@@ -152,12 +152,15 @@
           S.map((s, k) => {
             const l = levels[k];
             const label = l === 'down' ? 'Outage' : l === 'degraded' ? 'Degraded' : 'Operational';
-            return frame({ height: 30, padding: '0 10px', position: 'relative', alignItems: 'center' },
+            const detail = l !== 'up' || s[2] === 'up';
+            // (A row with a second line is taller: at one height for all, its two lines touched the rules.)
+            // (33: what the page has room for when every service has one, with the new row and two updates under them.)
+            return frame({ height: detail ? 33 : 30, padding: '0 10px', position: 'relative', alignItems: 'center' },
               // (The status sits on the name's baseline: its 14 pt line starts a point under the name's 15 pt one.)
               H({ align: 'top', spacing: 8, style: { flex: '1 1 0', minWidth: 0 } },
                 V({ align: 'leading', spacing: 1 },
                   T(s[0], { size: 12, weight: 'medium', nowrap: true }),
-                  (l !== 'up' || s[2] === 'up') && T(s[1], { size: 10, color: P.white(0.4), nowrap: true, minScale: 0.8, fitWidth: W - 20 - 22 - P.textWidth(label, 11, 'semibold') })),
+                  detail && T(s[1], { size: 10, color: P.white(0.4), nowrap: true, minScale: 0.8, fitWidth: W - 20 - 22 - P.textWidth(label, 11, 'semibold') })),
                 Spacer(6),
                 T(label, { size: 11, weight: 'semibold', nowrap: true, color: l === 'down' ? red : l === 'degraded' ? amber : green, style: { marginTop: 1 } })),
               k < S.length - 1 && div({ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, background: P.white(0.88) }));
@@ -200,7 +203,8 @@
         canvasText(ctx, b[0], x, y - b[2] - 5, 7, 'regular', P.white(1, 0.75));
       });
       ctx.beginPath(); ctx.arc(cx, cy, 5, 0, 2 * Math.PI); ctx.fillStyle = centre[1]; ctx.fill();
-      canvasText(ctx, centre[0], cx, cy + 11, 7, 'bold', '#fff');
+      // (Over the centre, as a planet's name is over the planet: under it, the innermost planet's name landed on it.)
+      canvasText(ctx, centre[0], cx, cy - 11, 7, 'bold', '#fff');
       ctx.restore();
     };
     const grey = P.white(0.7), rust = P.rgb(0.9, 0.45, 0.3), tan = P.rgb(0.85, 0.7, 0.5);
@@ -289,7 +293,8 @@
       M('building file list ... 2 worlds, apart for 15,000 years', P.white(0.55)),
       rows,
       t > 0.7 && V({ align: 'leading', spacing: 2.5, style: { paddingTop: 5, opacity: smooth(t, 0.7, 0.78) } },
-        M('rsync: warning: 2 items had no immunity at the destination: half to nine-tenths of the people there die', red),
+        // (Broken where it reads, the rest under what it's about: it's one word longer than the window, and "die" was alone on a second line.)
+        M('rsync: warning: 2 items had no immunity at the destination:\n                half to nine-tenths of the people there die', red),
         M('sent: potatoes and maize now feed Europe, Africa and China; horses remake the Plains', P.white(0.75)),
         M('rsync: this transfer can\'t be cancelled or undone', amber),
         prompt(run('█', { color: P.white(0.8) }))));

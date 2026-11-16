@@ -83,7 +83,9 @@
     return div(Object.assign({ position: 'relative', background: '#000', overflow: 'hidden', color: '#fff' }, full),
       // (The same frame behind, out of focus, where the picture doesn't reach.)
       filmFrame(n, { position: 'absolute', left: -30, top: -30, right: -30, bottom: tabs - 30, filter: 'blur(18px) brightness(0.55)' }),
-      filmFrame(n, { position: 'absolute', left: 0, top, width: W, height: fh }),
+      // (Its top and bottom fade into the copy behind: the bottom edge was a hard line through the middle of the caption.)
+      filmFrame(n, { position: 'absolute', left: 0, top, width: W, height: fh,
+        maskImage: 'linear-gradient(180deg, transparent 0, #000 22px, #000 calc(100% - 96px), transparent 100%)', webkitMaskImage: 'linear-gradient(180deg, transparent 0, #000 22px, #000 calc(100% - 96px), transparent 100%)' }),
       div({ position: 'absolute', left: 0, right: 0, bottom: tabs, height: 190, background: 'linear-gradient(180deg, rgba(0,0,0,0), rgba(0,0,0,0.7))' }),
       div({ position: 'absolute', left: 0, right: 0, top: 0, height: 70, background: 'linear-gradient(180deg, rgba(0,0,0,0.5), rgba(0,0,0,0))' }),
       H({ spacing: 14, style: { position: 'absolute', left: 0, right: 0, top: 10, justifyContent: 'center' } },
@@ -484,8 +486,9 @@
       T('Light-sensitive patches have become eyes that form an image. Everything can now be seen: food, mates, and whatever is coming.', { size: 11, color: Desk.text(0.75), align: 'center', style: { marginTop: 8, textAlign: 'center', maxWidth: 250 } }),
       Spacer(),
       div({ position: 'relative', alignSelf: 'stretch', height: 44, flex: 'none' },
-        H({ spacing: 8, style: { position: 'absolute', left: 0, right: 0, top: 8, opacity: 1 - on } }, button('Don’t Allow', false), button('OK', true)),
-        V({ spacing: 3, style: { position: 'absolute', left: 0, right: 0, top: 4, opacity: on } },
+        // (The buttons go, and then what's said in their place comes: dissolved one into the other, the two were read through each other.)
+        H({ spacing: 8, style: { position: 'absolute', left: 0, right: 0, top: 8, opacity: 1 - smooth(t, at, at + 0.035) } }, button('Don’t Allow', false), button('OK', true)),
+        V({ spacing: 3, style: { position: 'absolute', left: 0, right: 0, top: 4, opacity: smooth(t, at + 0.035, at + 0.07) } },
           H({ spacing: 6 }, div({ width: 7, height: 7, borderRadius: '50%', background: P.sys('green'), flex: 'none' }), T('Camera in use', { size: 12, weight: 'semibold', nowrap: true })),
           T('Lenses: calcite crystal, one to a facet', { size: 10.5, color: Desk.text(0.6), nowrap: true }))));
   };

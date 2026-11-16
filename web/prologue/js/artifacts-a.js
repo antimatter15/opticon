@@ -542,13 +542,14 @@
     const temp = roundAway(from + (to - from) * smooth(t, 0.1, 0.8));
     const tiles = DETAILS[place];
     const glass = P.white(1, 0.15);
-    // (Taller than the window, as it is in the app: it sticks out equally above and below.)
-    return V({ spacing: 6, style: Object.assign({ paddingTop: 18, justifyContent: 'center', color: '#fff', background: cold ? `linear-gradient(180deg, ${P.rgb(0.45, 0.6, 0.85)}, ${P.rgb(0.75, 0.85, 0.95)})` : `linear-gradient(180deg, ${P.rgb(0.95, 0.5, 0.25)}, ${P.rgb(0.98, 0.75, 0.4)})` }, full) },
+    // (No taller than its window: the temperature a little smaller and the parts a little closer than they were, when
+    // the page was 29 points too tall and stuck out above and below, the place's name against the title bar.)
+    return V({ spacing: 5, style: Object.assign({ paddingTop: 12, justifyContent: 'center', color: '#fff', background: cold ? `linear-gradient(180deg, ${P.rgb(0.45, 0.6, 0.85)}, ${P.rgb(0.75, 0.85, 0.95)})` : `linear-gradient(180deg, ${P.rgb(0.95, 0.5, 0.25)}, ${P.rgb(0.98, 0.75, 0.4)})` }, full) },
       T(place, { size: 22, weight: 'medium' }),
-      T(`${temp}°`, { size: 72, weight: 'thin', digits: true }),
+      T(`${temp}°`, { size: 62, weight: 'thin', digits: true }),
       Label(cold ? 'Snow' : to >= 22 ? 'Hot and humid' : 'Clear and mild', cold ? 'snowflake' : 'sun.max.fill', { size: 14, weight: 'medium' }),
       TW(note, 320, { size: 12, align: 'center', opacity: 0.85, style: { padding: '0 20px' } }),
-      Spacer(8),
+      Spacer(2),
       tiles && div({ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, padding: '0 16px', alignSelf: 'stretch' },
         tiles.map((tile, k) => V({ align: 'leading', spacing: 2, style: { padding: 9, height: 68, minWidth: 0, borderRadius: 12, background: glass, justifyContent: 'flex-start', opacity: smooth(t, 0.2 + 0.1 * k, 0.3 + 0.1 * k) } },
           Label(tile[0].toUpperCase(), tile[1], { size: 8.5, weight: 'semibold', style: { opacity: 0.7 } }),
@@ -558,8 +559,8 @@
             ? T(tile[2], { size: 17 * 0.7, weight: 'medium', lineLimit: 1, style: { marginBottom: P.lineHeight(17) * 0.7 - P.lineHeight(17 * 0.7), flex: 'none' } })
             : T(tile[2], { size: 17, weight: 'medium', lineLimit: 1, minScale: 0.7, fitWidth: 142, style: { flex: 'none' } }),
           TW(tile[3], 142, { size: 9.5, opacity: 0.85, lineLimit: 2, style: { flex: 'none' } })))),
-      H({ spacing: 14, style: { padding: '10px 0', alignSelf: 'stretch', justifyContent: 'center', borderRadius: 12, background: glass, margin: '2px 16px 16px' } },
-        [0, 1, 2, 3, 4].map((k) => V({ spacing: 6 },
+      H({ spacing: 14, style: { padding: '8px 0', alignSelf: 'stretch', justifyContent: 'center', borderRadius: 12, background: glass, margin: '2px 16px 12px' } },
+        [0, 1, 2, 3, 4].map((k) => V({ spacing: 4 },
           T(['Now', '+1k yr', '+10k', '+100k', '+1 Myr'][k], { size: 10, opacity: 0.8 }),
           Sym(cold ? (k < 2 ? 'cloud.snow.fill' : 'snowflake') : 'sun.max.fill', { size: 16 }),
           T(`${to + (cold ? -k * 2 : k)}°`, { size: 12, weight: 'medium', digits: true })))));

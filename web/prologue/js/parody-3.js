@@ -53,7 +53,8 @@
   const span = (text, o = {}) => P.el('span', { style: { fontSize: o.size, fontWeight: o.weight ? wt(o.weight) : null, color: o.color, fontFamily: o.design ? P.family(o.design) : null } }, text);
   /// Label(title, systemImage:): the symbol, then the title.
   const Label = (text, symbol, o = {}) => H({ spacing: o.spacing === undefined ? 8 : o.spacing, style: Object.assign({ color: o.color }, o.style) }, Sym(symbol, { size: o.size, weight: o.weight, style: o.symStyle }), T(text, { size: o.size, weight: o.weight, nowrap: true }));
-  const Divider = () => div({ height: 1, alignSelf: 'stretch', flex: 'none', background: P.sys('separator') });
+  // (A mid grey that shows on a white page and a dark one alike: these pages keep their own colours whatever the appearance.)
+  const Divider = () => div({ height: 1, alignSelf: 'stretch', flex: 'none', background: 'rgba(128, 128, 128, 0.25)' });
   /// A SwiftUI Text is as wide as its longest line once wrapped (CSS gives a wrapped block all the width there is):
   /// the width `text` takes when it has `max` points to wrap in. Measured on the page once, then remembered.
   const widths = new Map();
@@ -77,19 +78,6 @@
   /// height of the half point below (P.lineHeight rounds to the nearest).
   const lhf = (size) => P.lineHeight(Math.floor(size * 2 + 1e-6) / 2);
   const TF = (text, o) => T(text, Object.assign({}, o, { style: Object.assign({ lineHeight: lhf(o.size) + 'px' }, o.style) }));
-  /// How many lines `text` takes when it has `max` points to wrap in.
-  const lineCount = (text, o, max) => {
-    const key = 'n|' + text + '|' + JSON.stringify(o) + '|' + max;
-    let n = widths.get(key);
-    if (n === undefined) {
-      const node = T(text, o);
-      P.style(node, { position: 'absolute', left: -99999, top: 0, width: max, visibility: 'hidden' });
-      document.body.appendChild(node);
-      n = Math.round(node.getBoundingClientRect().height / parseFloat(node.style.lineHeight));
-      node.remove(); widths.set(key, n);
-    }
-    return n;
-  };
   /// SwiftUI doesn't leave one word alone on the second line of a two-line text: it brings the word before it down
   /// too, unless the lone word is a long one. `text` with that line break written in, when it has `max` points to wrap
   /// in. (Read off the app's pictures: every two-line text there does it, bar one whose last word fills 43% of the
@@ -173,7 +161,7 @@
   const photo = (key, style, o) => P.Img(key, Object.assign({ style: Object.assign({ flex: 'none' }, style) }, o));
 
   // ---- SheetApp
-  const Sheet = { green: P.rgb(0.13, 0.55, 0.3), signs: ['𒊺', '𒇻', '𒁉', '𒍑', '𒆳'], widths: [150, 70, 70, 70, 150] };
+  const Sheet = { green: P.rgb(0.13, 0.55, 0.3), signs: ['𒊺', '𒇻', '𒁉', '𒍑', '𒆳'], widths: [162, 76, 76, 76, 160] };   // (with the row numbers' 30, the sheet's whole width: the grid reaches the window's edge)
   P.artifacts.ledger = (a, t) => {
     const rows = a.args[1];
     const cell = (s, col, o = {}) => div({ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: o.right ? 'flex-end' : 'flex-start', flex: 'none', width: Sheet.widths[col], height: 21, padding: '0 5px', background: o.fill || '#fff' },
@@ -225,10 +213,11 @@
       T(who, { size: 10.5, weight: 'semibold', color: ink }), T(text, { size: 10.5, color: ink }));
     const second = comment('Eukaryote (recruiter)', 'Love this. Would you be open to moving inside one of our cells? Remote-friendly.');
     second.style.opacity = smooth(t, 0.6, 0.68);
-    // The picture (560 × 187) filling a height of 150 is wider than the room there is, and the stack grows to its
-    // width: the whole page is wider than the window, and centred in it.
-    const wide = Math.max(a.size[0], (150 * 560) / 187 + 28);
-    return div({ position: 'relative', overflow: 'hidden' }, V({ align: 'leading', spacing: 0, style: { position: 'absolute', top: 0, bottom: 0, left: Math.round(a.size[0] - wide) / 2, width: wide, justifyContent: 'center' /* (too tall with both comments: it sticks out equally above and below) */, background: P.rgb(0.95, 0.94, 0.92) } },
+    // The page is as wide as its window and no taller: the picture is cropped to the room it has (as wide as the text,
+    // 124 tall). At its whole 150 it made the page wider than the window, leaving margins of 5 points instead of 14, and,
+    // with both comments, taller, cutting off the top of the header and the bottom of the last comment.
+    const wide = a.size[0], tall = 124;
+    return div({ position: 'relative', overflow: 'hidden' }, V({ align: 'leading', spacing: 0, style: { position: 'absolute', top: 0, bottom: 0, left: Math.round(a.size[0] - wide) / 2, width: wide, justifyContent: 'flex-start', background: P.rgb(0.95, 0.94, 0.92) } },
       H({ spacing: 8, style: { padding: '0 14px', height: 34, background: '#fff', alignSelf: 'stretch' } },
         H({ spacing: 2 }, T('linked', { size: 15, weight: 'heavy', color: ink, nowrap: true }),
           fr({ height: 18, padding: '0 3px', borderRadius: 3, background: blue }, T('before', { size: 13, weight: 'heavy', color: '#fff', nowrap: true }))),
@@ -239,8 +228,8 @@
           fr({ width: 38, height: 38, borderRadius: 19, background: P.rgb(0.2, 0.55, 0.5) }, Sym('circle.hexagongrid.fill', { color: '#fff' })),
           V({ align: 'leading', spacing: 1 }, T('Cyanobacteria', { size: 12.5, weight: 'semibold', color: ink }), T('Photosynthesis at Shark Bay · 3.48 billion years · Open to nothing', { size: 9.5, color: faint }))),
         T('Celebrating 3.48 billion years in the same role. Same mat, same shallow water, same job: sunlight in, sugar out, one thin layer of rock a year. Never promoted. Never needed to be. 🪨', { size: 11.5, color: ink, lineSpacing: 2 }),
-        div({ position: 'relative', alignSelf: 'stretch', height: 150, borderRadius: 6, overflow: 'hidden', flex: 'none' },
-          photo('stromatolites', { width: '100%', height: 150 }),
+        div({ position: 'relative', alignSelf: 'stretch', height: tall, borderRadius: 6, overflow: 'hidden', flex: 'none' },
+          photo('stromatolites', { width: '100%', height: tall }),
           fr({ position: 'absolute', left: 8, bottom: 8, height: 24, padding: '0 9px', borderRadius: 12, background: blue }, T('🎉  Work anniversary', { size: 11, weight: 'bold', color: '#fff', nowrap: true }))),
         T(`👏 ${grouped(likes)}  ·  ${t > 0.6 ? 2 : 1} comment${t > 0.6 ? 's' : ''}`, { size: 10, color: faint }),
         Divider(),
@@ -286,10 +275,9 @@
   // ---- StepCounter
   P.artifacts.stepCounter = (a, t) => {
     const steps = Math.floor(4 * smooth(t, 0.15, 0.75) + 0.3);
-    // The record's second text isn't fixedSize: when its two lines don't fit under everything else (on the desk they
-    // don't, by 2 points), it gets one line and is cut short.
-    const tight = a.size[1] < 36 + P.lineHeight(19) + 150 + P.lineHeight(11) + 4 * 12 + 20 + P.lineHeight(11.5) + 1 + 2 * P.lineHeight(10);
-    return V({ spacing: 12, style: { padding: 18, background: '#000' } },
+    // (The stack's parts are 10 apart, not 12: at 12 the record's second line had 2 points too few for its two lines
+    // on the desk, and was cut short with an ellipsis.)
+    return V({ spacing: 10, style: { padding: 18, background: '#000' } },
       H({ style: { alignSelf: 'stretch' } }, T('Activity', { size: 19, weight: 'bold', color: '#fff' }), Spacer(), T('Tiktaalik · 375 Ma', { size: 10.5, color: P.white(1, 0.5) })),
       fr({ width: 150, height: 150, position: 'relative' },
         P.Canvas(170, 170, (c) => {
@@ -306,7 +294,7 @@
         Sym('trophy.fill', { color: P.sys('yellow'), wider: -0.5 }),
         V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0 } },
           T('New record: most steps by a vertebrate', { size: 11.5, weight: 'semibold', color: '#fff' }),
-          T('Previous record: 0. Achieved with fins, wrists, a neck and lungs.', { size: 10, color: P.white(1, 0.65), lineLimit: tight ? 1 : undefined, style: tight ? { alignSelf: 'stretch' } : null }))) : null,
+          T('Previous record: 0. Achieved with fins, wrists, a neck and lungs.', { size: 10, color: P.white(1, 0.65) }))) : null,
       Spacer());
   };
 
@@ -468,7 +456,7 @@
       ['癸酉', 'Will the next ten days be free of disaster?', 'auspicious', "Day 2: the king's chariot overturned"],
       ['辛未', 'Should Lady Hao lead 13,000 against the Tufang?', 'auspicious', 'She won'],
     ],
-    widths: [44, 250, 76, 0],
+    widths: [35, 263, 67, 0],   // (each as wide as the longest thing in it, so nothing is cut short; the last column takes the rest, which is enough for its own)
     orange: [0.85, 0.4, 0.15],
     keywords: new Set(['SELECT', 'FROM', 'WHERE', 'ORDER', 'BY', 'DESC']),
   };
@@ -478,7 +466,7 @@
     const ran = t > 0.55, shown = ran ? Math.min(Oracle.rows.length, Math.floor(Oracle.rows.length * smooth(t, 0.58, 0.85) + 0.5)) : 0;
     const line = (style) => div(Object.assign({ background: P.white(0.8), flex: 'none' }, style));
     const tree = (s, symbol, indent, on) => div({ display: 'flex', alignSelf: 'stretch', padding: `2px 0 2px ${indent}px`, background: on ? P.rgb(0.2, 0.45, 0.85) : null },
-      Label(s, symbol, { size: 10.5, color: on ? '#fff' : ink, spacing: 8.5, style: { position: 'relative', top: 0.5 } }));
+      Label(s, symbol, { size: 10.5, color: on ? '#fff' : ink, spacing: 7, style: { position: 'relative', top: 0.5 } }));
     const highlighted = (code) => code.split(' ').map((word, k) => {
       const bare = word.replace(/^\n+|\n+$/g, '');
       const color = Oracle.keywords.has(bare) ? P.rgb(0.1, 0.3, 0.8) : word.includes("'") || word.includes('Wu') || word.includes('Ding') ? P.rgb(0.7, 0.2, 0.1) : ink;
@@ -495,7 +483,7 @@
         T('ancestors@anyang · connected', { size: 9.5, color: P.rgb(0.1, 0.5, 0.2), nowrap: true })),
       line({ height: 1 }),
       H({ spacing: 0, style: { alignItems: 'stretch', flex: '1 1 0', minHeight: 0 } },
-        V({ align: 'leading', spacing: 0, style: { width: 150, flex: 'none', background: P.white(0.97) } },
+        V({ align: 'leading', spacing: 0, style: { width: 153, flex: 'none', background: P.white(0.97) } },
           T('SCHEMAS', { size: 8.5, weight: 'semibold', color: faint, style: { padding: '5px 0 5px 8px' } }),
           tree('ancestors', 'cylinder.fill', 8), tree('Tables', 'folder.fill', 20), tree('divinations', 'tablecells', 32, true), tree('ox_scapulae', 'tablecells', 32),
           tree('turtle_plastrons', 'tablecells', 32), tree('sacrifices', 'tablecells', 32), tree('Views', 'folder.fill', 20), tree('harvest_forecast', 'eye', 32),
@@ -688,20 +676,22 @@
         stroke(P.rgb(0.6, 0.9, 0.9), 1.5, ph / 2),
         TF(`CAUGHT ${caught} / 12`, { size: w * 0.042, weight: 'heavy', design: 'rounded', color: '#fff', nowrap: true })));
       const textW = w * (Dex.card.width - 0.06 - 0.2 - 0.03);
-      // .minimumScaleFactor also shrinks the name when the card isn't tall enough for everything in it (two lines about the creature).
+      // Three rows, which is what the card is tall enough for with room round them: "Gotcha!" and the points, the name with
+      // its kind beside it, and two lines about the creature. (As four, with the kind on a row of its own, the first touched
+      // the card's top and the last line was cut off at its bottom.) The name shrinks to leave the kind its room.
       const about = { size: w * 0.028, weight: 'medium', design: 'rounded' };
-      const others = Math.max(lhf(w * 0.038), lhf(w * 0.05)) + lhf(w * 0.026) + 4 + Math.min(2, lineCount(latest.about, about, textW)) * lhf(w * 0.028) + 3
-        + 1.2;   // (fitted: on the desk, where the card is 3.4 shorter, the app's name comes out this much smaller than the sum says)
-      const squeeze = P.clamp((h * Dex.card.height - others) / lhf(w * 0.068), 0.7, 1);
+      const kinds = [latest.kind.toUpperCase(), 'WATER'];
+      const kindsW = kinds.reduce((sum, s) => sum + Math.ceil(P.textWidth(s, w * 0.026, 'heavy', 'rounded')) + 12, 0) + 4;
       kids.push(H({ spacing: w * 0.03, style: { position: 'absolute', left: w * Dex.card.x, top: h * Dex.card.y, width: w * Dex.card.width, height: h * Dex.card.height, padding: `0 ${w * 0.03}px`, borderRadius: w * 0.035, background: '#fff' } },
         photo(latest.key, { width: w * 0.2, height: w * 0.2 }, { fit: 'fit' }),
         V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0 } },
           H({ align: 'firstTextBaseline', style: { alignSelf: 'stretch' } },
             TF('Gotcha!', { size: w * 0.038, weight: 'heavy', design: 'rounded', color: P.arr(Dex.teal), nowrap: true }), Spacer(),
-            TF('CP ' + latest.cp, { size: w * 0.05, weight: 'heavy', design: 'rounded', color: Dex.navy, nowrap: true })),
-          TF(latest.name, { size: w * 0.068 * squeeze, weight: 'heavy', design: 'rounded', color: Dex.navy, lineLimit: 1, minScale: 0.7 / squeeze, fitWidth: textW }),
-          H({ spacing: 4, style: { position: 'relative', top: 0.5 } }, tag(latest.kind.toUpperCase(), P.rgb(0.93, 0.55, 0.2)), tag('WATER', P.rgb(0.25, 0.6, 0.9))),
-          TF(noOrphan(latest.about, about, textW), { size: w * 0.028, weight: 'medium', design: 'rounded', color: ink, lineLimit: 2, style: { top: -1 } }))));
+            TF('CP ' + latest.cp, { size: w * 0.044, weight: 'heavy', design: 'rounded', color: Dex.navy, nowrap: true })),
+          H({ spacing: 7, style: { alignSelf: 'stretch' } },
+            TF(latest.name, { size: w * 0.054, weight: 'heavy', design: 'rounded', color: Dex.navy, lineLimit: 1, minScale: 0.7, fitWidth: textW - kindsW - 7, style: { flex: 'none' } }),
+            H({ spacing: 4, style: { flex: 'none' } }, tag(kinds[0], P.rgb(0.93, 0.55, 0.2)), tag(kinds[1], P.rgb(0.25, 0.6, 0.9)))),
+          TF(noOrphan(latest.about, about, textW), { size: w * 0.028, weight: 'medium', design: 'rounded', color: ink, lineLimit: 2, style: { marginTop: 1 } }))));
     }
     return div({ position: 'relative', overflow: 'hidden' }, kids);
   };

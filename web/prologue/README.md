@@ -162,6 +162,11 @@ side by side: old app | web | difference, in `build/web-cmp/…`, with the mean 
 that differ. It is a check that a change here didn't disturb something else; for anything new, the picture
 `build/webshot` takes is what there is to look at.
 
+Some windows no longer match their old pictures, on purpose: the app's drawing had faults that were ported
+faithfully and have since been put right here (text cut off or drawn over other text, a page taller than its
+window, white text on a white page in the dark appearance). `git log -- web/prologue/js` says which and why; for
+those, a difference from the old picture is expected.
+
 ```sh
 scripts/web-compare.py 18 12            # one artifact at all four moments
 scripts/web-compare.py --all 0.9        # every artifact, worst first

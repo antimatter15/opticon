@@ -613,7 +613,8 @@
         H({ align: 'top', spacing: 10, style: { padding: 10, flex: '1 1 0', minHeight: 0, background: P.rgb(0.12, 0.12, 0.13), overflow: 'hidden' } },
           V({ align: 'trailing', spacing: 2 }, Array.from({ length: Math.max(1, lines.length) }, (_, n) => T(String(first + n + 1), Object.assign({ color: P.white(n === lines.length - 1 ? 0.8 : 0.4) }, mono)))),
           V({ align: 'leading', spacing: 2 }, lines.map((line, n) => runs(highlight(line).concat([[n === lines.length - 1 && Math.trunc(t * 20) % 2 === 0 ? '▏' : '', '#fff']]),
-            Object.assign({ style: { height: line === '' && !(n === lines.length - 1 && Math.trunc(t * 20) % 2 === 0) ? 14 : lh } }, mono))))),
+            // (An empty line is as tall as any other: its number in the gutter stays beside it.)
+            Object.assign({ style: { height: lh } }, mono))))),
         H({ style: { padding: '3px 10px', background: P.rgb(0, 0.48, 0.8), color: '#fff' } },
           T(language, { size: 10, nowrap: true }), Spacer(),
           T(`Ln ${all.length}, Col ${chars(all[all.length - 1] || '').length + 1}`, { size: 10, digits: true, nowrap: true }), T('UTF-8', { size: 10, nowrap: true }))));

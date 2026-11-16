@@ -148,7 +148,8 @@
       ['rectangle.fill', 'Elevator (canard)', 1], ['rectangle.portrait.fill', 'Rudder ×2', 1], ['fanblades.fill', 'Propeller ×2', 1],
       ['engine.combustion.fill', 'Engine, 4 cyl, 12 hp', 1], ['figure.pool.swim', 'Pilot (prone)', 1], ['link', 'Mates', 1],
     ];
-    return V({ align: 'leading', spacing: 3, style: { padding: 8, width: 176, alignSelf: 'stretch', background: P.white(0.97), position: 'relative', flex: 'none' } },
+    // (Wide enough for its longest name, which was cut short.)
+    return V({ align: 'leading', spacing: 3, style: { padding: 8, width: 194, alignSelf: 'stretch', background: P.white(0.97), position: 'relative', flex: 'none' } },
       rows.map((row, k) => H({ spacing: 5, style: { paddingLeft: row[2] * 10, maxWidth: '100%', opacity: smooth(t, 0.02 * k, 0.02 * k + 0.1) } },
         frame(13, null, Sym(row[0], { size: 9, color: k === 0 ? cadRed : P.rgb(0.2, 0.4, 0.7) })),
         T(row[1], { size: 10, weight: k === 0 ? 'semibold' : 'regular', color: P.white(0.12), lineLimit: 1, style: { flex: '0 1 auto' } }))),
@@ -207,7 +208,7 @@
     const [W, Hh] = a.size;
     return V({ spacing: 0, style: { background: P.white(0.92) } },
       cadRibbon(),
-      H({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } }, cadTree(t), cadViewport(t, W - 176, Hh - 68 - 20)),
+      H({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } }, cadTree(t), cadViewport(t, W - 194, Hh - 68 - 20)),
       H({ spacing: 14, style: { alignSelf: 'stretch', padding: '0 10px', height: 20, background: P.white(0.86), color: P.white(0.3) } },
         Tn('Fully Defined', { size: 10 }), Tn('Editing Assembly', { size: 10 }), Spacer(),
         Tn('Span 12.29 m · Mass 274 kg · 12 hp', { size: 10 }), Tn('MKS', { size: 10 })));
@@ -229,7 +230,8 @@
     for (let i = 0; 10 + i * 12.7 < w; i++) for (let j = 0; 10 + j * 12.7 < h; j++) ctx.fillRect(10 + i * 12.7, 10 + j * 12.7, 1, 1);
     rect(ctx, 6, 6, w - 12, h - 12, null, symbol7, 1);
 
-    const left = w * 0.14, right = w * 0.86, top = h * 0.36, bottom = h * 0.68;
+    // (The receiver's side stops short of the frame by the width of its notes, which are to its right.)
+    const left = w * 0.14, right = w * 0.78, top = h * 0.36, bottom = h * 0.68;
     const midY = (top + bottom) / 2;
     const line = (pts, color, width = 1.6) => lines(ctx, pts, color, width);
     const text = (s, at, color, o = {}) => ctext(ctx, s, at[0], at[1], { size: o.size || 10, design: 'monospaced', color, anchor: o.anchor || 'leading', italic: o.italic });
@@ -280,7 +282,7 @@
       for (let k = 0; k <= 30; k++) pts.push([x0 + k, top - Math.sin(k / 30 * 4 * Math.PI) * 6 * Math.sin(k / 30 * Math.PI)]);
       lines(ctx, pts, P.sys('orange'), 2);
     }
-    if (sent >= 1) text('heard, every word: he came', [right + 16, midY + 30], note, { size: 9, italic: true });
+    if (sent >= 1) { text('heard, every word:', [right + 16, midY + 30], note, { size: 9, italic: true }); text('he came', [right + 16, midY + 41], note, { size: 9, italic: true }); }
 
     const bx = w - 6 - 214, by = h - 6 - 50;
     rect(ctx, bx, by, 214, 50, P.white(0.98), symbol7, 1);
@@ -315,10 +317,13 @@
   const declSentence = (t) => {
     const span = (s, style) => P.el('span', { style }, s);
     const plain = (s, style) => span(s, Object.assign({ color: '#000' }, style));
-    const cursor = (name, color) => [
-      span('|', { fontWeight: 700, color }),
-      span(' ' + name + ' ', { fontFamily: P.family('default'), fontSize: 8, fontWeight: 600, color: '#fff', background: color, verticalAlign: 9, lineHeight: '14.34px', paddingTop: 9.25, paddingBottom: 1.55, paddingLeft: 0.5, marginLeft: -0.5 }),
-    ];
+    // An editor's caret, with their name on a flag over it. It takes no room in the sentence: the caret is a bar between
+    // two letters, and the flag is in the gap between this line and the one above. (As words of the sentence, which they
+    // were, the caret and the name pushed the rest of the line along, and the flag covered the words above it.)
+    const cursor = (name, color) => P.el('span', { style: { position: 'relative', display: 'inline-block', width: 0, height: '1em', verticalAlign: '-0.15em' } },
+      P.el('span', { style: { position: 'absolute', left: -0.75, top: 0, bottom: 0, width: 1.5, background: color } }),
+      P.el('span', { style: { position: 'absolute', left: -0.75, bottom: 'calc(100% - 2px)', height: 8.5, lineHeight: '8.5px', padding: '0 3px', borderRadius: '2px 2px 2px 0', whiteSpace: 'nowrap',
+        fontFamily: P.family('default'), fontSize: 7.5, fontWeight: 600, color: '#fff', background: color } }, name));
     const draft = Decl.before + Decl.first + Decl.after;
     const typed = Math.round(draft.length * Math.min(1, Math.max(0, (t - 0.03) / 0.52)));
     const head = Decl.before.length, phraseEnd = head + Decl.first.length;
@@ -340,7 +345,7 @@
       else out.push(plain(rest));
     }
     out.push(cursor('Jefferson', Decl.jefferson));
-    return P.el('div', { style: { fontFamily: 'Georgia', fontSize: 15, lineHeight: '22px', whiteSpace: 'pre-wrap', alignSelf: 'stretch', margin: '-2px 0 -3px', clipPath: 'inset(-2.5px -20px -20px -20px)' } }, out);
+    return P.el('div', { style: { fontFamily: 'Georgia', fontSize: 15, lineHeight: '22px', whiteSpace: 'pre-wrap', alignSelf: 'stretch', margin: '-2px 0 -3px' } }, out);
   };
 
   P.artifacts.declarationDoc = (a, t) => {

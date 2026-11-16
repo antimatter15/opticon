@@ -19,7 +19,10 @@
   /// .overlay(shape.stroke(color, lineWidth: lw)): the line is centred on the edge. The parent must be positioned.
   const Stroke = (color, lw = 1, radius = 0) => div({ position: 'absolute', inset: -lw / 2, border: `${lw}px solid ${color}`, borderRadius: radius === 'capsule' ? 9999 : radius ? radius + lw / 2 : 0, pointerEvents: 'none' });
   /// Divider() in a VStack (a horizontal hairline) or, with `vertical`, in an HStack.
-  const Divider = (vertical, len) => vertical ? div({ width: 1, height: len, flex: 'none', background: P.sys('separator') }) : div({ height: 1, alignSelf: 'stretch', flex: 'none', background: P.sys('separator') });
+  // (A mid grey, thin: it shows on a white page and on a dark one alike. The system's separator follows the
+  // appearance, and these pages keep their own colours: on a white receipt in the dark appearance it couldn't be seen.)
+  const RULE = 'rgba(128, 128, 128, 0.25)';
+  const Divider = (vertical, len) => vertical ? div({ width: 1, height: len, flex: 'none', background: RULE }) : div({ height: 1, alignSelf: 'stretch', flex: 'none', background: RULE });
   const Rule = (color, h = 1) => div({ height: h, alignSelf: 'stretch', flex: 'none', background: color });
   /// A run inside a Text made of several (Text + Text).
   const S = (text, style) => P.el('span', { style }, text);
@@ -134,7 +137,9 @@
         T('Hearthimate: priceless (money not invented)', { size: 10, color: xBlue }),
         Divider(),
         listingRows.map((row, k) => H({ align: 'top', spacing: 7, style: { opacity: smooth(t, 0.08 + 0.07 * k, 0.16 + 0.07 * k), alignSelf: 'stretch' } },
-          Fr({ w: 14, v: 'top' }, P.symbols[row[0]] ? Sym(row[0], { size: 10, color: g(0.4) }) : null),
+          // (There's no symbol of a ladder: the first row's is drawn here, two rails and three rungs, so every row has one.)
+          Fr({ w: 14, v: 'top' }, P.symbols[row[0]] ? Sym(row[0], { size: 10, color: g(0.4) })
+            : row[0] === 'ladder' ? P.el('div', { style: { width: 9, height: 11, marginTop: 1, flex: 'none' }, html: `<svg width="9" height="11" viewBox="0 0 9 11" style="display:block" fill="none" stroke="${g(0.4)}" stroke-width="1" stroke-linecap="round"><path d="M2 0.6V10.4M7 0.6V10.4M2 3H7M2 5.5H7M2 8H7"/></svg>` }) : null),
           T(row[1], { size: 10.5, color: black }))),
         Spacer(),
         H({ spacing: 8 },
@@ -158,7 +163,7 @@
         T('• private room: yes (two membranes)', { size: 11 }),
         T('• compensation: sugar, oxygen, a future', { size: 11 }),
         T('• post id: 1.9e9', { size: 11 })),
-      filled && div({ padding: 8, background: P.rgb(0.9, 0.97, 0.88), opacity: smooth(t, 0.6, 0.68) },
+      filled && div({ padding: 8, alignSelf: 'stretch', background: P.rgb(0.9, 0.97, 0.88), opacity: smooth(t, 0.6, 0.68) },
         shrinkWrap(T([B('FILLED. ', { color: P.rgb(0.1, 0.5, 0.15) }), 'Roommate now goes by “mitochondrion”. Every animal, plant and fungus since lives this way.'], { size: 12, color: black }), a.size[0] - 28 - 16)),
       Spacer());
   };
@@ -181,7 +186,9 @@
       ctx.beginPath();
       const labels = [];
       prices.slice(0, upTo).forEach((p, k) => {
-        const x = (k / (prices.length - 1)) * (w - 8) + 4, y = h - 6 - (p[1] / 21) * (h - 12);
+        // (The years have a band of their own along the bottom, and the line stays above it; the first and the
+        // last year are inside the frame, where they were cut in half by its edges.)
+        const x = (k / (prices.length - 1)) * (w - 28) + 14, y = h - 18 - (p[1] / 21) * (h - 26);
         if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         labels.push([String(p[0]), x]);
       });
@@ -296,7 +303,7 @@
     return V({ align: 'leading', spacing: 8, style: { padding: 14, background: white, overflow: 'hidden' } },
       H({ spacing: 6, style: { alignSelf: 'stretch' } },
         Sym('book.closed', { size: 11, color: g(0.4) }),
-        T([S('rome', { color: prBlue }), ' / ', B('doctrine', { color: prBlue })], { size: 12, color: P.sys('primary'), dy: 0.5 }),
+        T([S('rome', { color: prBlue }), ' / ', B('doctrine', { color: prBlue })], { size: 12, color: g(0.4), dy: 0.5 }),
         privateTag,
         Spacer(),
         Label(closed ? 'Forks 1' : 'Forks 0', 'tuningfork', { size: 10, color: g(0.3) })),
@@ -415,7 +422,7 @@
       T('Thanks for sailing, Ferdinand', { size: 19, weight: 'semibold', color: white }),
       T("Here's your receipt for the trip that ended 6 September 1522.", { size: 10.5, color: P.white(1, 0.75) })),
     V({ align: 'leading', spacing: 7, style: { padding: 14, flex: '1 1 0', minHeight: 0, background: white } },
-      H({ style: { alignSelf: 'stretch' } }, T('Total', { size: 20, weight: 'bold' }), Spacer(), T('26 tons of cloves', { size: 20, weight: 'bold' })),
+      H({ style: { alignSelf: 'stretch' } }, T('Total', { size: 20, weight: 'bold', color: black }), Spacer(), T('26 tons of cloves', { size: 20, weight: 'bold', color: black })),
       T('(which paid for all five ships)', { size: 10, color: g(0.45), style: { alignSelf: 'flex-end' } }),
       Divider(),
       receiptRows.map((r, k) => H({ align: 'top', style: { opacity: smooth(t, 0.05 + 0.07 * k, 0.12 + 0.07 * k) } },
@@ -578,7 +585,8 @@
     const now = gFrom - smooth(t, 0.05, 0.95) * (gFrom - gTo);
     const gw = a.size[0], gh = a.size[1] - 31;
     const left = 250, rowH = 27, top = 22;
-    const x = (year) => left + ((gw - left - 10) * (gFrom - year)) / (gFrom - gTo);
+    // (The last year's line stops short of the edge by the width of its label, which is to its right.)
+    const x = (year) => left + ((gw - left - 54) * (gFrom - year)) / (gFrom - gTo);
     const at = (px, py, style, ...kids) => div(Object.assign({ position: 'absolute', left: px, top: py }, style), ...kids);
     const kids = [];
     for (let y = 9000; y >= 3000; y -= 1000) {
