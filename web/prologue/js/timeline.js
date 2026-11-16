@@ -577,6 +577,11 @@
     .ld-title { font-size: clamp(34px, 5.2vw, 60px); line-height: 1.05; font-weight: 700; letter-spacing: -0.02em; margin-top: 8px; text-wrap: balance; }
     /* The first section's heading, as the link preview has it (scripts/og-image.html): heavier, tighter, "Everything." in the timeline's colours. */
     .ld-title.ld-hero { font-size: clamp(40px, 6vw, 72px); line-height: 0.98; font-weight: 800; letter-spacing: -0.035em; }
+    .ld-short .ld-icon { width: 64px; height: 64px; margin-left: -5px; }
+    .ld-short .ld-name { margin-top: 10px; }
+    .ld-short .ld-lead { font-size: 16px; margin-top: 12px; }
+    .ld-short .ld-row { margin-top: 18px; }
+    .ld-short .ld-scroll { margin-top: 22px; }
     .ld-grad { background: linear-gradient(90deg, #ffd98c, #f2805c 55%, #c58cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
     .ld-grad::selection { color: #fff; }
     .ld-title.ld-small { font-size: clamp(28px, 3.8vw, 44px); margin-top: 0; }
@@ -923,7 +928,11 @@
     const size = `${S.w}x${S.h}`;
     const p = (cls, text) => el('div', { class: cls }, text);
     const colW = Math.min(760, S.w - 2 * (z.narrow ? 24 : 32));
-    const section = (height, kids) => kept('hero', 'hero|' + size, { class: 'ld-section', style: { height, paddingTop: 34, paddingBottom: z.foot } }, () => el('div', { class: 'ld-col', style: { width: colW } }, kids()));
+    // On a short screen (a laptop's browser with its bars, an iPad in landscape) the first section is drawn smaller, to
+    // fit between the menu bar and the timeline: its heading sized by the height too. (`safe`: if it still doesn't fit,
+    // it runs on down the page, where it can be scrolled to, not up under the menu bar.)
+    const short = S.h < 640;
+    const section = (height, kids) => kept('hero', 'hero|' + size, { class: 'ld-section', style: { height, paddingTop: 34, paddingBottom: z.foot, alignItems: 'safe center' } }, () => el('div', { class: 'ld-col' + (short ? ' ld-short' : ''), style: { width: colW } }, kids()));
     // A feature's picture: drawn at its own size, scaled to the room.
     const show = (i) => el('div', { style: { width: SHOW_W * z.scale, height: SHOW_H[i] * z.scale, flex: 'none' } },
       el('div', { class: 'ld-show-in', style: { width: SHOW_W, height: SHOW_H[i], transform: z.scale === 1 ? null : `scale(${z.scale})` } }, LAND_SHOWS[i] ? LAND_SHOWS[i]() : null));
@@ -941,7 +950,7 @@
       section(z.hero, () => [
         el('img', { src: ICON, width: 96, height: 96, draggable: 'false', class: 'ld-icon' }),
         p('ld-name', 'Opticon'),
-        el('div', { class: 'ld-title ld-hero' }, 'You Can See', el('br'), el('span', { class: 'ld-grad' }, 'Everything.')),
+        el('div', { class: 'ld-title ld-hero', style: short ? { fontSize: P.clamp(Math.min(0.06 * S.w, 0.09 * S.h), 34, 72) } : null }, 'You Can See', el('br'), el('span', { class: 'ld-grad' }, 'Everything.')),
         p('ld-lead', 'Scroll back to any moment, or search for anything you’ve ever seen on your screen. It all stays on your Mac.'),
         el('div', { class: 'ld-row' }, downloadButton('Download for Mac', true), p('ld-note', 'macOS 14 or later')),
         el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang'))]),
