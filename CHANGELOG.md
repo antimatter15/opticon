@@ -3,6 +3,21 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.4 — 2026-11-15
+
+- **Meetings:** Refine Transcript now says what a stretch of speech really is: one meeting or several, each
+  with a title, a kind (call, video, lecture, podcast), its start and end, and a summary of its own shaped by
+  its kind (decisions and action items for a call, main ideas for a lecture). It can split a transcript the
+  2-minute pause rule ran together, or merge one it cut in two. A meeting still going on keeps growing until
+  its speech pauses. The transcript's header shows its name, with an icon for its kind.
+- **Agents and daemons can refine transcripts:** `opticon-refine START [END]` starts Refine Transcript on a
+  meeting (or a stretch of time), so a daemon can summarize each meeting once it's over.
+- **Suggested daemons:** with none set up yet, the Daemons list offers Daily Activity Report, Daily Follow-up
+  Report (what was promised in meetings, and messages left unanswered) and Auto-Summarize Meetings, each one
+  click away.
+- The history: the BIOS's memory test shows "10^80 particles OK" in one step. The site's heading is "You Can
+  See Everything.", with a link preview of its own.
+
 ## 0.5.3 — 2026-11-15
 
 - **Ask about a selection:** a box drawn on the frame, or a range picked on the timeline, goes to Claude with
