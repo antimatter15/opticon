@@ -776,6 +776,7 @@
     for (let x = uses.length - 1; x >= 0; x--) { const u = uses[x]; if (u.chapter < i || (u.chapter === i && u.event < k)) { previousUse = u; break; } }
     const idle = [];
     const top = [];
+    const over = [];
     const put = (id, title, size, content, r, opacity, current, rank) => {
       const scale = Math.min(r.width / size[0], r.height / size[1], 1);
       const center = pt(r.midX, r.midY);
@@ -825,8 +826,11 @@
       }
     };
     for (const app of before.filter((a) => !after.includes(a)).concat(after)) {
-      const opacity = !before.includes(app) ? smooth(lu, 0, 0.06) : !after.includes(app) ? 1 - glide : 1;
       const mine = uses.filter((u) => u.artifact.app === app && happened(u));
+      // (A window whose own event ends on its last word (`linger` in the data) stays a while into the next before it
+      // goes, to be read: Pangaea's text thread. The others go as the next event begins.)
+      const lingers = mine.length && mine[mine.length - 1].artifact.linger;
+      const opacity = !before.includes(app) ? smooth(lu, 0, 0.06) : !after.includes(app) ? 1 - (lingers ? smooth(lu, 0.3, 0.45) : glide) : 1;
       const sized = mine.length ? mine[mine.length - 1] : uses.find((u) => u.artifact.app === app);
       const size = sized ? sized.artifact.size : [0, 0];
       const r = spot(app, size);
@@ -837,6 +841,8 @@
       put('app-' + app, latest.artifact.title, latest.artifact.size,
         C('artifact', latest.artifact, current ? lu : 1, current && before.includes(app) && previous ? previous.artifact : null), r, opacity, current,
         ordinal(latest.chapter, latest.event));
+      // (Lingering, it stays in front of what opens over its place, until it has gone.)
+      if (lingers && !after.includes(app)) over.push(idle.pop().win);
       if (previousUse && previousUse.artifact.app === app) cursorFrom = pt(r.midX, r.midY);
     }
     // The early Earth's weather, just below the globe.
@@ -921,6 +927,7 @@
     }
     idle.map((x, n) => [x, n]).sort((a, b) => (a[0].rank !== b[0].rank ? (a[0].rank < b[0].rank ? -1 : 1) : a[1] - b[1])).forEach((x) => f.windows.push(x[0].win));
     for (const w of top) f.windows.push(w);
+    for (const w of over) f.windows.push(w);
     const here = table(i)[k] || null;
     // The asteroid's DM opens in a browser window of its own.
     const dmStage = P.x.XtinctionApp && P.x.XtinctionApp.dmStage !== undefined ? P.x.XtinctionApp.dmStage : 15;
