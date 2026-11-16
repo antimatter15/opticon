@@ -24,7 +24,7 @@
 //                            rings: [] of [point, radius, alpha], flash: 0, menu: 1, app: 'Universe', cursor: null,
 //                            cursorPicture: null (a cut-out drawn for the cursor), waitCursor: false, note: null, gradient: null (array of colours), gradientAlpha: 1,
 //                            wallpaper: null, wallpaperBefore: null, wallpaperMix: 1, front: Set of window ids,
-//                            emblem: null, frost: 0, redFlash: 0, impact: null}
+//                            emblem: null, frost: 0, redFlash: 0, impact: null, shade: null, saver: null, wifi: null}
 //   a window's content       {case: 'particle', args: ['q', colour]}: WinContent's case name and its values in order.
 //                            {case: 'artifact', args: [artifact, t, previousOrNull]}, {case: 'chart', args: ['population', ago]},
 //                            {case: 'sun'} (args may be left out when there are none).
@@ -209,6 +209,7 @@
     rings: [], flash: 0, menu: 1, app: 'Universe', cursor: null, cursorPicture: null, waitCursor: false, note: null, gradient: null, gradientAlpha: 1,
     wallpaper: null, wallpaperBefore: null, wallpaperMix: 1, front: new Set(), emblem: null, frost: 0, redFlash: 0, impact: null,
     shade: null,  // a notice that takes over the whole display: {shown: 0…1, title, message, button}
+    saver: null,  // the screen saver, over the whole display but the notepad: {shown: 0…1, u: how far through its event the history is}
     wifi: null,   // the menu bar's Wi-Fi menu: {open: 0…1, hover: 0…1 (the pointer is on the list)}
   }));
   const C = (name, ...args) => ({ case: name, args });
@@ -290,6 +291,10 @@
     const h = k === 0 ? fit(0) : fit(k - 1) + (fit(k) - fit(k - 1)) * smooth(lu, 0, 0.12);
     r.height = h;
     f.windows.push(Win({ id: 'notes', title: 'Notes', center: pt(r.midX, r.midY), size: r.size, content: C('notes', i, k, lu), paper: true }));
+    // An event in which nothing happens for so long that the screen saver comes on (`screenSaver` as its effect in the
+    // data): the desk is seen as the event arrives and again as it ends, and the saver runs over it in between, under
+    // the notepad, which goes on saying what the event is.
+    if ((chapter.events[k].effect || {}).case === 'screenSaver') f.saver = { shown: smooth(lu, 0.14, 0.22) * (1 - smooth(lu, 0.88, 0.96)), u: lu };
     const d = (dialogTable()[i] || {})[k];
     if (d && d.shade) {
       // Over the whole display for the first half of the event, then it lifts and the event's own window is seen.
@@ -1306,6 +1311,46 @@
         P.T(shade.button, { size: 17 * scale, color: P.white(1, 0.95), nowrap: true, style: { top: 0 } })) : null);
   };
 
+  /// The screen saver, over the whole display (the menu bar and the cursor too): what a screen does when nothing
+  /// has happened on it for long enough. An emblem crosses the dark at 45 degrees, turning back at each edge it
+  /// meets and changing colour as it does, in the manner of a disc player left on with no disc in it. Where it is
+  /// follows from `u` alone (how far through the event the history is), counted back from the one moment
+  /// (`cornerAt`) at which it meets two edges at once: a corner, exactly, on a screen of any size.
+  /// It turns back above the timeline's band rather than under it, so every edge it meets can be seen.
+  /// `notes` is the notepad's window, which the layer draws in front of the saver (it says what all this is): the
+  /// emblem passes behind it, and the corner is one it isn't in (the top right, where the notepad leaves that free).
+  const ScreenSaver = (saver, stage, opacity, notes) => {
+    const W = stage.size.width, H = stage.size.height, shown = saver.shown * opacity;
+    const floor = H - Stage.hud(stage.screen.width) / stage.scale;
+    // The emblem: a word in heavy slanted capitals, a disc seen nearly edge on under it, and a second word spaced out below.
+    const lw = P.clamp(Math.min(W, H) * 0.26, 120, 220);
+    // (The capitals lean out of their own width at the top right and stand a little over their height where they're
+    // round: fitted to less than the emblem's width, in a line a little taller than they are, so no edge cuts them.)
+    const big = (40 * lw * 0.96) / P.textWidth('BORING', 40, 'black', 'default', { italic: true }), small = lw * 0.088;
+    const wordH = big * 0.78, discH = lw * 0.15, smallH = small * 1.05, gap = lw * 0.03;
+    const lh = wordH + gap + discH + gap + smallH;
+    const spread = (lw * 0.84 - P.textWidth('BILLION', small, 'heavy')) / 6;
+    // How far it has yet to go, along each axis, before the corner (negative once it has been there): it covers
+    // the same ground whatever the screen's shape, so it turns back about five times on the way.
+    const X = W - lw, Y = floor - lh, cornerAt = 0.8;
+    const pad = notes ? R(notes.center.x - notes.size.width / 2 - 8, notes.center.y - notes.size.height / 2 - 8, notes.size.width + 16, notes.size.height + 16) : null;
+    const [right, bottom] = [[1, 0], [0, 0], [1, 1], [0, 1]].find(([r, b]) => !pad || !overlap(R(r * X, b * Y, lw, lh), pad)) || [1, 0];
+    const left = 1.25 * (X + Y) * ((cornerAt - saver.u) / (cornerAt - 0.14));
+    const fold = (s, m) => { const r = ((s % (2 * m)) + 2 * m) % (2 * m); return r <= m ? r : 2 * m - r; };
+    const turns = (s) => Math.floor(s / X) + Math.floor(s / Y);
+    const colors = ['blue', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'cyan'];
+    const n = left >= 0 ? turns(left) : -2 - turns(-left);
+    const color = P.sys(colors[((n % colors.length) + colors.length) % colors.length]);
+    const face = { fontFamily: P.family('default'), fontStyle: 'italic', whiteSpace: 'pre', color, flex: 'none' };
+    const emblem = div({ position: 'absolute', left: right ? X - fold(left, X) : fold(left, X), top: bottom ? Y - fold(left, Y) : fold(left, Y), width: lw, height: lh, opacity: shown,
+      display: 'flex', flexDirection: 'column', alignItems: 'center', gap },
+      div(Object.assign({ fontSize: big, fontWeight: 900, lineHeight: wordH + 'px', height: wordH }, face), 'BORING'),
+      div({ position: 'relative', width: lw * 0.94, height: discH, borderRadius: '50%', background: color, flex: 'none' },
+        div({ position: 'absolute', left: '39%', top: '36%', width: '22%', height: '28%', borderRadius: '50%', background: '#000' })),
+      div(Object.assign({ fontSize: small, fontWeight: 800, lineHeight: smallH + 'px', height: smallH, letterSpacing: spread, marginRight: -spread }, face, { fontStyle: 'normal' }), 'BILLION'));
+    return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden', background: P.rgb(0, 0, 0, 0.9 * shown) }, emblem);
+  };
+
   const FakeCursor = (wait, c, picture) => {
     // (A picture for a cursor, a cut-out in img/<name>.png: the point is just off its top left corner, so what it's on isn't covered.)
     if (picture) {
@@ -1515,6 +1560,12 @@
     const W = stage.size.width, H = stage.size.height;
     const kids = [];
     const tail = [];
+    // The screen saver has the notepad in front of it. Where the notepad is in front of everything anyway (the app's
+    // layout) it just stays as it is while the rest goes dark; where it's under the desk's windows (a small screen)
+    // it comes forward as the dark does: a second one fades in over the saver, and once that's whole the one in
+    // its usual place, now covered by it, isn't drawn (so its text is on the page once, for a search to find).
+    const lift = frame.saver && frame.saver.shown > 0 ? (stage.compact ? Math.min(1, 3 * frame.saver.shown) : 1) : 0;
+    const lifted = (w) => (lift >= 1 && w.id === 'notes' ? Object.assign({}, w, { opacity: 0 }) : w);
     if (frame.black > 0) kids.push(full({ background: P.rgb(0, 0, 0, frame.black) }));
     if (frame.plasma > 0) {
       const r = Math.max(W, H) * 0.7;
@@ -1561,7 +1612,7 @@
     // being the one that's always on the desk. At the app's size the order is the app's.)
     if (W < 1400) {
       for (const w of frame.windows) if (!onTop(w) && globe(w)) kids.push(DesktopWindow(w, stage));
-      for (const w of frame.windows) if (panel(w)) kids.push(DesktopWindow(w, stage));
+      for (const w of frame.windows) if (panel(w)) kids.push(DesktopWindow(lifted(w), stage));
       for (const w of frame.windows) if (!onTop(w) && !globe(w)) kids.push(DesktopWindow(w, stage));
     } else for (const w of frame.windows) if (!onTop(w)) kids.push(DesktopWindow(w, stage));
     if (frame.fog > 0 || (frame.photons !== null && frame.photons !== undefined)) kids.push(FogLayer(frame.fog, frame.photons, stage));
@@ -1579,7 +1630,7 @@
     if (frame.frost > 0) kids.push(full({ opacity: frame.frost, background: diagonal([P.rgb(0.85, 0.93, 1), P.white(1), P.rgb(0.75, 0.88, 1)], W, H) }));
     if (frame.redFlash > 0) kids.push(full({ background: P.sys('red', frame.redFlash) }));
     if (frame.flash > 0) kids.push(full({ background: P.white(1, frame.flash) }));
-    for (const w of frame.windows) if (onTop(w) && !panel(w)) kids.push(DesktopWindow(w, stage));
+    for (const w of frame.windows) if (onTop(w) && !panel(w)) kids.push(DesktopWindow(lifted(w), stage));
     if (frame.shade && frame.shade.shown > 0) kids.push(ShadeNotice(frame.shade, W, H));
     if (frame.note && frame.note.shown > 0) kids.push(NoteBanner(frame.note, stage));
     if (frame.menu * opacity > 0) tail.push(FakeMenuBar(frame.app, clock, W, sun, frame.menu * opacity));
@@ -1591,8 +1642,11 @@
     // (The menu bar goes under the cursor.)
     const cursor = frame.cursor ? kids.pop() : null;
     // (Laid out in the desk's own points, and shown at the stage's scale: bigger than life on a big screen.)
+    const notes = lift > 0 ? frame.windows.find((w) => w.id === 'notes') || null : null;
+    const saver = frame.saver && frame.saver.shown * opacity > 0 ? ScreenSaver(frame.saver, stage, opacity, notes) : null;
+    const front = notes ? DesktopWindow(Object.assign({}, notes, { opacity: notes.opacity * lift * opacity }), stage) : null;
     return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden',
-      transform: stage.scale === 1 ? null : `scale(${stage.scale})`, transformOrigin: stage.scale === 1 ? null : '0 0' }, ...kids, ...tail, cursor);
+      transform: stage.scale === 1 ? null : `scale(${stage.scale})`, transformOrigin: stage.scale === 1 ? null : '0 0' }, ...kids, ...tail, cursor, saver, front);
   });
 
   /// CosmicScene: the make-believe desktop at prologue position `position`, in a width x height box.
