@@ -307,17 +307,20 @@
       ['Cosmos Modular BIOS v13.787, An Entropy Star Ally', 0],
       ['Copyright (C) 13,787,000,000 BCE, No One In Particular', 0],
       ['', 0],
-      ['SINGULARITY(TM) CPU at 10^32 K', 0.05],
-      ['Memory Test :  10^80 particles OK', 0.08],   // (all at once, as the other lines come)
-      ['', 0.08],
-      ['Detecting fundamental forces  ... 1 found (unified)', 0.11],
-      ['Detecting dimensions          ... 3 space, 1 time', 0.14],
-      ['Speed of light                ... 299,792,458 m/s (locked)', 0.17],
-      ['Matter / antimatter parity    ... MISMATCH, 1 part per billion (ignored)', 0.20],
-      ['Initial entropy               ... LOW (it will never be this low again)', 0.23],
-      ['System clock                  ... 00:00:00   no earlier time found', 0.26],
-      ['', 0.26],
-      ['Booting from hot, dense state ...', 0.30],
+      // (The rest come quickly, one after another, from when the landing page has gone from over them (0.06: about
+      // 0.6 of the axis) to when it has scrolled away (0.13: 1.3, timeline.js's LAND_P). Over the landing page a little
+      // scrolling goes a long way; and anywhere, a little scrolling should always bring another line.)
+      ['SINGULARITY(TM) CPU at 10^32 K', 0.062],
+      ['Memory Test :  10^80 particles OK', 0.07],   // (all at once, as the other lines come)
+      ['', 0.07],
+      ['Detecting fundamental forces  ... 1 found (unified)', 0.078],
+      ['Detecting dimensions          ... 3 space, 1 time', 0.086],
+      ['Speed of light                ... 299,792,458 m/s (locked)', 0.094],
+      ['Matter / antimatter parity    ... MISMATCH, 1 part per billion (ignored)', 0.102],
+      ['Initial entropy               ... LOW (it will never be this low again)', 0.11],
+      ['System clock                  ... 00:00:00   no earlier time found', 0.118],
+      ['', 0.118],
+      ['Booting from hot, dense state ...', 0.128],
     ],
   };
   BIOSBoot.searchText = BIOSBoot.lines.map((l) => l[0]).filter((s) => s).concat(['Press DEL to enter SETUP, ESC to skip inflation']);

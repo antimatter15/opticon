@@ -776,8 +776,9 @@
       const center = pt(r.midX, r.midY);
       const win = Win({ id, title, center, size: sz(size), content, opacity, scale: scale * (0.94 + 0.06 * opacity) });
       const a = content.args[0];
-      if (a.case === 'rover') win.bare = true;
-      if (current) { top.push(win); f.front.add(id); } else idle.push({ rank: win.bare ? -Infinity : rank, win });
+      // (Winamp draws its own frame, the skin's: no Mac title bar over it.)
+      if (a.case === 'rover' || a.case === 'music') win.bare = true;
+      if (current) { top.push(win); f.front.add(id); } else idle.push({ rank: a.case === 'rover' ? -Infinity : rank, win });
       if (current) cursorTo = pt(center.x + size[0] * scale * 0.42, center.y + size[1] * scale * 0.4);
       if (current && a.case === 'heliocentric' && cursorTo) {
         const rest = cursorTo;

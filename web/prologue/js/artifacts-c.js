@@ -496,7 +496,7 @@
     // The playlist: the one track there is, and what was (or wasn't) around it.
     const rows = [[`1. ${who} - ${track}`, clock + '/03:12', true], ['2. Unknown - Drum (none survives)', '--:--'], ['3. Neanderthals - Untitled (no recordings)', '--:--'], ['4. Everyone - Singing (older than anyone knows)', '??:??']];
     const list = H - main - 16;
-    return div({ position: 'relative', width: W, height: H, background: '#0d0d16', overflow: 'hidden', userSelect: 'none' },
+    return div({ position: 'relative', width: W, height: H, background: '#0d0d16', overflow: 'hidden', userSelect: 'none', boxShadow: '0 0 0 1px #05050a, 0 12px 36px rgba(0,0,0,0.5)' },
       // The player.
       waBox({ left: 0, top: 0, width: W, height: main, background: WA.body, boxShadow: 'inset 0 -1px 0 #0b0b12' },
         waTitle('WINAMP'),
