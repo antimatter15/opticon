@@ -292,6 +292,10 @@ final class PlaybackModel: ObservableObject {
       recolorSpeakers()
     }
   }
+  /// The day's meetings (named transcripts, from Refine Transcript): they set where transcripts start and end.
+  @Published private(set) var dayMeetings: [Meeting] = [] {
+    didSet { if dayMeetings != oldValue { mergedTranscript = nil } }
+  }
   /// Voices named in the two weeks before or after the day shown (condensed): they suggest names on this day too.
   private var namedVoices = VoiceProfiles() {
     didSet { speakerNames = SpeakerNames(dayCaptions, history: namedVoices) }
@@ -372,17 +376,22 @@ final class PlaybackModel: ObservableObject {
   }
 
   /// The transcript card's lines (consecutive lines by the same speaker shown as one).
-  var transcriptLines: [Caption] {
-    guard let time = transcriptTime else { return [] }
+  var transcriptLines: [Caption] { openTranscript?.lines ?? [] }
+  /// The meeting the open transcript is, if it's one (its title and summary).
+  var transcriptMeeting: Meeting? { openTranscript?.meeting }
+
+  private var openTranscript: Transcripts.Transcript? {
+    guard let time = transcriptTime else { return nil }
     if let known = mergedTranscript { return known }
-    let lines = Caption.mergedBySpeaker(transcript(around: time))
-    mergedTranscript = lines
-    return lines
+    var t = transcriptAround(time) ?? Transcripts.Transcript(lines: [])
+    t.lines = Caption.mergedBySpeaker(t.lines)
+    mergedTranscript = t
+    return t
   }
   /// `transcriptLines`, kept until the captions, the live lines or the moment change: joining lines by
   /// speaker compares voices, and the views ask for the lines every time anything on the model changes
   /// (each step of a drag over lines, for one).
-  private var mergedTranscript: [Caption]?
+  private var mergedTranscript: Transcripts.Transcript?
 
   /// Copies the transcript's selected lines (or, with `all`, every line). False if there was nothing to copy.
   @discardableResult
@@ -425,11 +434,13 @@ final class PlaybackModel: ObservableObject {
     Task {
       // (The same day, with more said: everyone keeps the color they have.)
       let shown = speakerSlots
-      let (captions, slots) = await Task.detached(priority: .userInitiated) {
+      let (captions, slots, meetings) = await Task.detached(priority: .userInitiated) {
         let captions = db.captions(from: range.lo, to: range.hi)
-        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count, keeping: shown))
+        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count, keeping: shown),
+                db.meetings(from: range.lo, to: range.hi))
       }.value
       guard captionRange?.lo == range.lo else { return }
+      dayMeetings = meetings
       dayCaptions = captions
       speakerSlots = slots
     }
@@ -464,16 +475,19 @@ final class PlaybackModel: ObservableObject {
     let lo = day.timeIntervalSince1970, hi = (Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)).timeIntervalSince1970
     captionRange = (lo, hi)
     dayCaptions = []
+    dayMeetings = []
     Task {
-      let (captions, slots, named) = await Task.detached(priority: .userInitiated) {
+      let (captions, slots, named, meetings) = await Task.detached(priority: .userInitiated) {
         let captions = db.captions(from: lo, to: hi)
         let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
                                   + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
-        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named)
+        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named,
+                db.meetings(from: lo, to: hi))
       }.value
       guard transcriptLoadGeneration == generation, isStandalone || transcriptTime == time,
         captionRange?.lo == lo, database === db else { return }
       namedVoices = named
+      dayMeetings = meetings
       dayCaptions = captions
       speakerSlots = slots
       transcriptTime = time
@@ -505,16 +519,13 @@ final class PlaybackModel: ObservableObject {
     return fresh.isEmpty ? dayCaptions : (dayCaptions + fresh).sorted { $0.start < $1.start }
   }
 
-  /// The stretch of speech around `time`: lines with no gap longer than `maxGap` between them.
-  func transcript(around time: TimeInterval) -> [Caption] {
-    let maxGap: TimeInterval = 120
-    let lines = captionsWithLive
-    guard let i = lines.firstIndex(where: { $0.end >= time - 0.5 }) ?? lines.indices.last else { return [] }
-    var lo = i, hi = i
-    while lo > 0, lines[lo].start - lines[lo - 1].end <= maxGap { lo -= 1 }
-    while hi < lines.count - 1, lines[hi + 1].start - lines[hi].end <= maxGap { hi += 1 }
-    return Array(lines[lo...hi])
+  /// The transcript around `time`: the meeting it's in, or else the stretch of speech with no long gap.
+  func transcriptAround(_ time: TimeInterval) -> Transcripts.Transcript? {
+    Transcripts.around(time, lines: captionsWithLive, meetings: dayMeetings)
   }
+
+  /// The lines of the transcript around `time`.
+  func transcript(around time: TimeInterval) -> [Caption] { transcriptAround(time)?.lines ?? [] }
 
   /// What was being said around the frame shown: lines overlapping the time since the previous
   /// capture (frames are seconds apart, so a line said in between still shows), newest last.
@@ -1743,16 +1754,18 @@ final class PlaybackModel: ObservableObject {
         let r = PlaybackModel.buildRuns(samples)
         let l = PlaybackModel.busiestKeys(r)
         let captions = db.captions(from: lo, to: hi)
+        let meetings = db.meetings(from: lo, to: hi)
         // Read and condensed here, off the main thread: only the profiles are kept.
         // Before the day and after it: naming someone later also suggests their name on earlier days.
         let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
                                   + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
         return (r, l, db.bookmarks(from: from, to: to), db.idlePeriods(from: from, to: to),
-                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named), from...to)
+                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named, meetings), from...to)
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
       if self.transcriptTime.map({ $0 >= start.timeIntervalSince1970 && $0 < end.timeIntervalSince1970 }) ?? true {
         self.namedVoices = captions.2
+        self.dayMeetings = captions.3
         self.dayCaptions = captions.0
         self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
         self.speakerSlots = captions.1
@@ -3439,6 +3452,25 @@ struct TranscriptCard: View {
     return agents.tasks.first { $0.id.string == id }
   }
 
+  /// The summary: the meeting's own (a refinement that split or merged transcripts gives each one its own),
+  /// else the answer of the task that refined these lines.
+  private var summary: AgentAnswer? {
+    if let json = model.transcriptMeeting?.summary {
+      let answer = AgentAnswer.parse(json)
+      if !answer.blocks.isEmpty { return answer }
+    }
+    return refineTask?.answer
+  }
+
+  /// The transcript's name: its meeting's title, else the name the task that refined it gave it (refined
+  /// before there were meetings). Nil while it has neither.
+  private var title: String? {
+    if let t = model.transcriptMeeting?.title { return t }
+    guard let task = refineTask, task.state.isFinished, task.transcript != nil,
+      !task.prompt.hasPrefix("Refine the transcript from") else { return nil }
+    return task.prompt
+  }
+
   /// Width of the names column: the widest name shown (so every line's text starts in one place).
   private var nameWidth: CGFloat {
     let font = NSFont.boldSystemFont(ofSize: 14)
@@ -3459,7 +3491,7 @@ struct TranscriptCard: View {
   /// progress while it runs; Transcript/Summary once it's done.
   /// Transcript or Summary, once there's a summary (a refined transcript's).
   @ViewBuilder private var tabPicker: some View {
-    if let answer = refineTask?.answer, !answer.blocks.isEmpty {
+    if let answer = summary, !answer.blocks.isEmpty {
       Picker("", selection: $model.transcriptTab) {
         Text("Transcript").tag(PlaybackModel.TranscriptTab.transcript)
         Text("Summary").tag(PlaybackModel.TranscriptTab.summary)
@@ -3472,7 +3504,7 @@ struct TranscriptCard: View {
 
   /// The summary, when its tab is the one showing.
   private var summaryShown: AgentAnswer? {
-    guard model.transcriptTab == .summary, let answer = refineTask?.answer, !answer.blocks.isEmpty else { return nil }
+    guard model.transcriptTab == .summary, let answer = summary, !answer.blocks.isEmpty else { return nil }
     return answer
   }
 
@@ -3597,8 +3629,9 @@ struct TranscriptCard: View {
     let current = highlighted
     VStack(alignment: .leading, spacing: 0) {
       HStack {
-        Image(systemName: "captions.bubble").foregroundStyle(.secondary)
-        Text("Transcript").font(.headline)
+        Image(systemName: model.transcriptMeeting?.kind?.symbol ?? "captions.bubble").foregroundStyle(.secondary)
+        Text(title ?? "Transcript").font(.headline).lineLimit(1)
+          .help(title ?? "")
         if let first = lines.first, let last = lines.last {
           Text("\(Self.range.string(from: Date(timeIntervalSince1970: first.start))) – \(Self.time.string(from: Date(timeIntervalSince1970: last.end)))")
             .font(.callout).foregroundStyle(.secondary)
@@ -3645,8 +3678,8 @@ struct TranscriptCard: View {
       }
       Divider()
       // With a summary, both tabs get the same height, so switching between them doesn't move the card.
-      let tabbed = refineTask?.answer.map { !$0.blocks.isEmpty } ?? false
-      if model.transcriptTab == .summary, let answer = refineTask?.answer {
+      let tabbed = summary.map { !$0.blocks.isEmpty } ?? false
+      if model.transcriptTab == .summary, let answer = summary {
         if model.isStandalone {
           // (In its own window: as tall as the window.)
           GeometryReader { g in

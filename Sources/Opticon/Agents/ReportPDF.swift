@@ -133,17 +133,47 @@ final class PDFRequests {
 
     """#
 
-  /// Puts the command in place (again if it's missing or out of date).
+  /// `opticon-refine START [END]`: starts Refine Transcript (as a task of its own) on the captions from START
+  /// to END, or with no END the whole transcript around START. Same route as `opticon-pdf`.
+  nonisolated static func refineCommand(storage: URL) -> URL { bin(storage: storage).appendingPathComponent("opticon-refine") }
+
+  nonisolated static let refineScript = #"""
+    #!/bin/sh
+    # opticon-refine START [END]
+    # Has Opticon start Refine Transcript on the captions from START to END (Unix seconds, or a local time like
+    # 2026-11-15T14:00:00). With no END, the whole transcript around START: its meeting, or its stretch of
+    # speech (for a meeting still going on, as far as it has got). It runs as a task of its own, later; this
+    # prints what was started and returns at once.
+    [ $# -ge 1 ] || { echo "usage: opticon-refine START [END]" >&2; exit 2; }
+    req="$PWD/.opticon-refine.$$.refine-request"
+    rm -f "$req.done" "$req.failed"
+    printf '%s\n%s\n' "$1" "${2:-}" > "$req" || { echo "opticon-refine: can't write in this folder" >&2; exit 1; }
+    i=0
+    while [ $i -lt 100 ]; do
+      if [ -f "$req.done" ]; then cat "$req.done"; rm -f "$req.done"; exit 0; fi
+      if [ -f "$req.failed" ]; then cat "$req.failed" >&2; rm -f "$req.failed"; exit 1; fi
+      sleep 0.2
+      i=$((i + 1))
+    done
+    rm -f "$req"
+    echo "opticon-refine: Opticon didn't answer (is it running?)" >&2
+    exit 1
+
+    """#
+
+  /// Puts the commands in place (again if missing or out of date).
   nonisolated static func install(storage: URL) {
-    let file = command(storage: storage)
-    if (try? String(contentsOf: file, encoding: .utf8)) == script { return }
     try? FileManager.default.createDirectory(at: bin(storage: storage), withIntermediateDirectories: true)
-    try? script.write(to: file, atomically: true, encoding: .utf8)
-    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    for (file, text) in [(command(storage: storage), script), (refineCommand(storage: storage), refineScript)] {
+      if (try? String(contentsOf: file, encoding: .utf8)) == text { continue }
+      try? text.write(to: file, atomically: true, encoding: .utf8)
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
   }
 
   private var stream: FSEventStreamRef?
   private var agents: URL?
+  private var storage: URL?
   private var handling: Set<String> = []
 
   /// Watches `<storage>/Agents` for requests (and answers any already waiting).
@@ -153,13 +183,14 @@ final class PDFRequests {
     guard agents != folder else { return }
     stop()
     agents = folder
+    self.storage = storage
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
     // Only the requests among the files that changed are looked at (an agent pulling frames out of a
     // video changes many files a second: not a walk of the whole folder for each).
     let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
       guard let info, let changed = (Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray) as? [String] else { return }
-      let requests = changed.filter { $0.hasSuffix(".pdf-request") }
+      let requests = changed.filter { $0.hasSuffix(".pdf-request") || $0.hasSuffix(".refine-request") }
       guard !requests.isEmpty else { return }
       let me = Unmanaged<PDFRequests>.fromOpaque(info).takeUnretainedValue()
       DispatchQueue.main.async { MainActor.assumeIsolated { requests.forEach { me.handle(URL(fileURLWithPath: $0)) } } }
@@ -187,20 +218,33 @@ final class PDFRequests {
   /// Answers the requests waiting in the task folders.
   func scan() {
     guard let agents, let walker = FileManager.default.enumerator(at: agents, includingPropertiesForKeys: nil, options: [.skipsPackageDescendants]) else { return }
-    for case let file as URL in walker where file.pathExtension == "pdf-request" { handle(file) }
+    for case let file as URL in walker where file.pathExtension == "pdf-request" || file.pathExtension == "refine-request" { handle(file) }
   }
 
   private func handle(_ request: URL) {
     guard let agents, !handling.contains(request.path), let text = try? String(contentsOf: request, encoding: .utf8) else { return }
     guard let task = Self.taskFolder(of: request, agents: agents) else { return }
-    let lines = text.split(separator: "\n").map(String.init)
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     // Still being written (made, its two lines not in it yet): it's looked at again when they are.
-    guard lines.count >= 2, text.hasSuffix("\n") else { return }
-    func answer(_ failure: String?) {
+    guard lines.count >= 3, text.hasSuffix("\n") else { return }
+    func answer(_ failure: String?, ok: String = "ok") {
       try? FileManager.default.removeItem(at: request)
       let name = request.path + (failure == nil ? ".done" : ".failed")
-      try? (failure ?? "ok").appending("\n").write(toFile: name, atomically: true, encoding: .utf8)
+      try? (failure ?? ok).appending("\n").write(toFile: name, atomically: true, encoding: .utf8)
       handling.remove(request.path)
+    }
+    if request.pathExtension == "refine-request" {
+      guard let start = AgentAnswer.time(lines[0].trimmingCharacters(in: .whitespaces)) else {
+        return answer("opticon-refine: START must be Unix seconds or a local time like 2026-11-15T14:00:00")
+      }
+      let rawEnd = lines[1].trimmingCharacters(in: .whitespaces)
+      let end = rawEnd.isEmpty ? nil : AgentAnswer.time(rawEnd)
+      if !rawEnd.isEmpty, end.map({ $0 <= start }) ?? true { return answer("opticon-refine: END must be a time after START") }
+      guard let storage else { return answer("opticon-refine: Opticon isn't ready") }
+      switch TranscriptRefinements.shared.refine(from: start, to: end, storage: storage, database: AgentRunner.shared.database) {
+      case .success(let task): return answer(nil, ok: "Started Refine Transcript: \(task.prompt) (task \(task.id.string))")
+      case .failure(.message(let why)): return answer("opticon-refine: " + why)
+      }
     }
     let page = URL(fileURLWithPath: lines[0]), pdf = URL(fileURLWithPath: lines[1])
     guard Self.taskFolder(of: page, agents: agents) == task, Self.taskFolder(of: pdf, agents: agents) == task else {

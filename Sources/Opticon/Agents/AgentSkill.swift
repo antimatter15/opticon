@@ -191,6 +191,17 @@ enum AgentSkill {
                                    -- (Refine Transcript); NULL otherwise. `text` is always the version to use
              refine_task TEXT)     -- the agent task that refined it (agent_tasks.id; its answer summarizes it)
     captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
+    meetings(id INTEGER PRIMARY KEY,  -- named transcripts, set by Refine Transcript (a call, a video, an interview)
+             start REAL,           -- Unix seconds; its captions are those whose middle is between start and end
+             end REAL,             -- NULL: still going on when it was refined (it ends where its captions next
+                                   -- pause for 2 minutes)
+             title TEXT,
+             kind TEXT,            -- 'call' (the user took part: a meeting, call, conversation), 'video', 'lecture',
+                                   -- 'podcast' or 'other'; NULL if refined before this was kept
+             summary TEXT,         -- JSON {"blocks": […]} like agent_tasks.answer: what was said, decisions,
+                                   -- action items, by speaker
+             task TEXT,            -- the Refine Transcript task that set it (agent_tasks.id)
+             updated REAL)
     agent_tasks(id TEXT,           -- questions asked of an agent from Opticon (Playback's search bar, suggestions)
                 prompt TEXT,       -- the question
                 agent TEXT,        -- 'claudeCode' | 'codex'
@@ -360,6 +371,11 @@ enum AgentSkill {
     from what was on screen; the recognition it replaced is in `original_text`, for the record) and
     `speaker_name` names who said each line. Use `text` and show `speaker_name` (a name with
     `speaker_name_source = 'user'` was given by the user: trust it).
+
+    **Meetings.** A transcript is normally a stretch of captions with no pause over 2 minutes. Where Refine
+    Transcript has run, `meetings` says what the stretches really are: each has a title, a start and end, and a
+    summary (`summary` blocks: start from it when asked about a meeting, and check the captions for detail).
+    Captions outside every meeting are still grouped by the 2-minute rule.
 
     What was being said around a moment, and what was on screen then:
     ```sql

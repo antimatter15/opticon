@@ -891,10 +891,13 @@ struct MonitorsButton: View {
           : watching == monitors.count ? "Daemons: agent tasks watching for something in the background" : "\(watching) of \(monitors.count) watching; the rest are paused")
     .popover(isPresented: $open, arrowEdge: .top) {
       // (Dark like the rest of Playback, whatever the Mac's appearance: the text is light.)
-      MonitorList(runner: runner) { task in
+      MonitorList(runner: runner, show: { task in
         open = false
         withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
-      }
+      }, suggest: { prompt in
+        open = false
+        runner.submit(prompt, storage: model.folder, viewing: nil)
+      })
       .environment(\.colorScheme, .dark)
       .presentationBackground(Color(white: 0.13))
     }
@@ -904,17 +907,35 @@ struct MonitorsButton: View {
 private struct MonitorList: View {
   @ObservedObject var runner: AgentRunner
   let show: (AgentTask) -> Void
+  /// Asks the agent to set up a suggested daemon.
+  let suggest: (String) -> Void
+
+  /// Offered while there are no daemons: one click asks the agent to set it up.
+  static let suggestions: [(title: String, caption: String, symbol: String, prompt: String)] = [
+    ("Daily Activity Report", "Each morning, a report of what you did the day before", "doc.text.magnifyingglass",
+     "Every morning, create a detailed daily report of what I did the previous day."),
+    ("Daily Follow-up Report", "Each evening, what you said you'd do in meetings and messages left unanswered",
+     "checklist",
+     "Every evening, create a report of my follow-ups from that day: things I or others said would be done in "
+       + "meetings (from the captions), and text messages I read but didn't reply to (Messages, Slack, WhatsApp and "
+       + "the like, from what was on screen). For each, who it's with, what's owed, and a link to the moment."),
+    ("Auto-Summarize Meetings", "After each meeting, a clean transcript with names and a summary",
+     "captions.bubble",
+     "Whenever a meeting or call ends (its captions pause for a few minutes, or the call window closes), refine its "
+       + "transcript with opticon-refine, so it gets cleaned-up text, named speakers, a title and a summary. Only "
+       + "meetings with people (calls, not videos), each once, and none I've already refined. A meeting the refinement "
+       + "found to be a video, lecture or podcast (`meetings.kind`) isn't refined again."),
+  ]
 
   var body: some View {
     let monitors = runner.monitors
     VStack(alignment: .leading, spacing: 10) {
       Text("Daemons").font(.headline)
       if monitors.isEmpty {
-        Text("Nothing is being watched for. Ask an agent to tell you whenever something happens, for example:\n“Message me to stop doomscrolling whenever I've spent more than 2 minutes in an hour on x.com.”")
-          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        ForEach(Self.suggestions, id: \.title) { s in
+          SuggestedDaemonRow(title: s.title, caption: s.caption, symbol: s.symbol, disabled: runner.activeAgent == nil) { suggest(s.prompt) }
+        }
       } else {
-        Text("Each runs a small check every minute or so. When the check finds something, its agent is woken to decide whether to notify you.")
-          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         ScrollView {
           VStack(alignment: .leading, spacing: 8) {
             ForEach(monitors) { task in
@@ -928,6 +949,37 @@ private struct MonitorList: View {
     }
     .padding(14)
     .frame(width: 400, alignment: .leading)
+  }
+}
+
+/// A daemon offered while there are none, as a row like a daemon's: a click asks the agent to set it up.
+private struct SuggestedDaemonRow: View {
+  let title: String
+  let caption: String
+  let symbol: String
+  let disabled: Bool
+  let action: () -> Void
+  @State private var hovered = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(Color.accentColor).frame(width: 18)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title).font(.system(size: 13, weight: .semibold))
+          Text(caption).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+        Spacer(minLength: 4)
+        Image(systemName: "plus.circle.fill").font(.system(size: 14)).foregroundStyle(Color.accentColor)
+      }
+      .padding(.horizontal, 10).padding(.vertical, 9)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hovered ? 0.12 : 0.06)))
+      .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+    .buttonStyle(.plain)
+    .disabled(disabled)
+    .onHover { hovered = $0 }
+    .help(disabled ? "Needs Claude Code or Codex (Settings › Agents)" : "Ask the agent to set this daemon up")
   }
 }
 

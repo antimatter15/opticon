@@ -13,8 +13,9 @@ enum TranscriptRefiner {
     below using their Opticon data, as described in the skill below.
     """
 
-  /// The task's prompt for these caption lines (their database rows).
-  static func prompt(_ lines: [Caption], scratch: String = "the task's scratch folder (named above)") -> String {
+  /// The task's prompt for these caption lines (their database rows). `meetings`: those already set around them.
+  static func prompt(_ lines: [Caption], meetings: [Meeting] = [], now: Date = Date(),
+                     scratch: String = "the task's scratch folder (named above)") -> String {
     let rows = lines.flatMap(\.rowIDs).sorted()
     let start = lines.map(\.start).min() ?? 0, end = lines.map(\.end).max() ?? 0
     let local = DateFormatter()
@@ -28,6 +29,10 @@ enum TranscriptRefiner {
       use their voices to recognize the same people elsewhere): \
       \(given.sorted { $0.key < $1.key }.map { "\($0.key) (rows \($0.value.sorted().prefix(8).map(String.init).joined(separator: ", "))\($0.value.count > 8 ? ", …" : ""))" }.joined(separator: "; ")).
       """
+    let existing = meetings.isEmpty ? "No meetings are set around these rows yet." : """
+      These meetings are already set around these rows (from an earlier refinement): \
+      \(meetings.map { "\"\($0.title ?? "untitled")\" from Unix \(Int($0.start)) to \($0.end.map { "\(Int($0.rounded(.up)))" } ?? "(still going on)")" }.joined(separator: "; ")).
+      """
     return """
       Refine the transcript of the captions from \(local.string(from: Date(timeIntervalSince1970: start))) to \
       \(local.string(from: Date(timeIntervalSince1970: end))) (Unix \(Int(start))–\(Int(end.rounded(.up)))): \
@@ -36,7 +41,7 @@ enum TranscriptRefiner {
 
       \(names)
 
-      Two jobs, using what was said and what was on screen at the time. Start with what was on screen:
+      Three jobs, using what was said and what was on screen at the time. Start with what was on screen:
 
           SELECT datetime(min(f.time), 'unixepoch', 'localtime') AS first, datetime(max(f.time), 'unixepoch', 'localtime') AS last,
                  c.app, c.window, c.url
@@ -77,23 +82,43 @@ enum TranscriptRefiner {
       person throughout, with no notes in it (not "Tim Dodd (Everyday Astronaut)"). Without real evidence, \
       leave the row's name null. A row goes to whoever says most of it.
 
+      3. **Divide it into meetings.** A transcript is cut where the speech pauses for 2 minutes, which can \
+      run two calls together or cut one in two. Say what these rows really are: one meeting (a call, a video, an \
+      interview) or several, each with its start and end (Unix seconds; a meeting may begin before these rows or \
+      continue after them when the captions around them belong to it). \(existing) The meetings you return \
+      replace every meeting they overlap and every one that starts within this stretch: to keep one, return it \
+      (as it was, or adjusted); to merge two, return one meeting over both; to split one, return its parts. \
+      If one is still going on (its last lines are within the last few minutes before \
+      \(local.string(from: now)) and it hasn't wrapped up), give `end` as null: it then ends where its \
+      speech next pauses for 2 minutes. Leave stray speech that's part of no meeting out of all of them.
+
       Write the result as JSON to `\(scratch)/\(resultFile)` (with a script or a file write; it's read when \
       you finish), one entry per row, every row id above exactly once:
 
       {"title": "Weekly design review",
+       "meetings": [{"title": "Weekly design review", "kind": "call", "start": 1762380000, "end": 1762383600,
+                     "summary": [{"type": "text", "text": "Priya walked through…"}, {"type": "moment", "time": 1762380412, "caption": "…"}]}],
        "speakers": [{"number": 12, "name": "Priya Shah", "evidence": "Her name tile at 4:02 PM; introduced as…"}],
        "captions": [{"id": 23808, "text": "The refined text of this row.", "speaker": "Priya Shah"}]}
 
-      `title` names this transcript in a few words, as a list of transcripts would show it: the meeting or call \
+      Each meeting's `title` names it in a few words, as a list of transcripts would show it: the meeting or call \
       (its calendar or window title if there is one), or the video ("Jared Isaacman interview, Everyday \
-      Astronaut"); for several interleaved things, the main one and "and N more". `speaker` is the person's \
+      Astronaut"); for several interleaved things, the main one and "and N more". The top-level `title` names \
+      the whole stretch the same way. Each meeting's `kind` says what it is: "call" (a meeting or call the user \
+      took part in, or a conversation in the room: there are `microphone` rows, or the call app was open), "video", \
+      "lecture" (a talk, class or presentation), "podcast" (or a radio show or audiobook), or "other". Each \
+      meeting's `summary` is blocks as in your answer (below), about that meeting alone, shaped by its kind: for a \
+      call, the topics, decisions and action items (who owes what, by name); for a lecture, the main ideas and \
+      takeaways in order, and any references or assignments mentioned; for a video or podcast, what it's about \
+      and its main points; attributed to the speakers by name, with 1–3 moments that show them. `speaker` is the person's \
       label for that row, or null when you can't tell. `speakers` lists each person once, with the voice number \
       most of their rows have (null if none) and your evidence.
 
-      Then end with your usual JSON answer, which is shown as this transcript's summary:
+      Then end with your usual JSON answer, which is this task's record (and the summary of any rows that \
+      aren't in a meeting):
       - first, a text block summarizing what was said: the topics, main points and any decisions or action \
-        items, attributed to the speakers by name (a few short paragraphs or bullets; one section per video or \
-        conversation if several are interleaved);
+        items, attributed to the speakers by name (a few short paragraphs or bullets; one section per meeting, \
+        video or conversation);
       - then a short text block saying who's who and how sure you are, with the evidence;
       - then 1–4 moments or crops that show the speakers or what they discussed.
       """
@@ -118,6 +143,8 @@ enum TranscriptRefiner {
     var names: [Int64: String] = [:]
     /// The transcript's name (the task takes it as its title).
     var title: String?
+    /// The meetings it divided the stretch into (nil if it didn't say: the meetings are left as they were).
+    var meetings: [Meeting]?
   }
 
   /// Reads the result file: refined texts and names for the rows asked about (others are ignored), or
@@ -129,6 +156,21 @@ enum TranscriptRefiner {
     var r = Result()
     r.title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     if r.title?.isEmpty == true { r.title = nil }
+    if let list = obj["meetings"] as? [[String: Any]] {
+      r.meetings = list.compactMap { m in
+        guard let start = AgentAnswer.time(m["start"]) else { return nil }
+        let end = AgentAnswer.time(m["end"]).flatMap { $0 > start ? $0 : nil }
+        let title = (m["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var summary: String?
+        if let blocks = m["summary"] as? [[String: Any]], !blocks.isEmpty {
+          summary = (try? JSONSerialization.data(withJSONObject: ["blocks": blocks])).flatMap { String(data: $0, encoding: .utf8) }
+        } else if let text = (m["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+          summary = (try? JSONSerialization.data(withJSONObject: ["blocks": [["type": "text", "text": text]]])).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        return Meeting(start: start, end: end, title: title?.isEmpty == false ? title : nil, summary: summary,
+                       kind: (m["kind"] as? String).flatMap { Meeting.Kind(loosely: $0) })
+      }
+    }
     for c in captions {
       guard let id = (c["id"] as? NSNumber)?.int64Value, rows.contains(id) else { continue }
       if let t = (c["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { r.texts[id] = t }
@@ -152,9 +194,38 @@ final class TranscriptRefinements: ObservableObject {
   /// Starts a task for these lines; false if none could start (no agent, or they're being refined).
   @discardableResult
   func refine(_ lines: [Caption], storage: URL, database: TextDatabase?) -> Bool {
+    refineTask(lines, storage: storage, database: database) != nil
+  }
+
+  /// Starts a task for the captions from `start` to `end`; with no end, for the whole transcript around
+  /// `start` (its meeting, or its stretch of speech). For agents and daemons (`opticon-refine`): the task, or
+  /// why none started.
+  func refine(from start: TimeInterval, to end: TimeInterval?, storage: URL, database: TextDatabase?) -> Result<AgentTask, RefineError> {
+    guard let db = database else { return .failure(.message("Opticon's database isn't open.")) }
+    let day: TimeInterval = 86_400
+    let captions = db.captions(from: start - (end == nil ? day : 0), to: end ?? start + day)
+    let lines: [Caption]
+    if let end {
+      lines = captions.filter { ($0.start + $0.end) / 2 >= start && ($0.start + $0.end) / 2 <= end }
+    } else {
+      lines = Transcripts.around(start, lines: captions, meetings: db.meetings(from: start - day, to: start + day))?.lines ?? []
+    }
+    guard !lines.isEmpty else { return .failure(.message("No captions there.")) }
+    let rows = lines.flatMap(\.rowIDs)
+    guard refining.isDisjoint(with: rows) else { return .failure(.message("Those captions are being refined already.")) }
+    guard let task = refineTask(lines, storage: storage, database: db) else { return .failure(.message(error ?? "No agent is available (Claude Code or Codex).")) }
+    return .success(task)
+  }
+
+  enum RefineError: Error { case message(String) }
+
+  @discardableResult
+  private func refineTask(_ lines: [Caption], storage: URL, database: TextDatabase?) -> AgentTask? {
     let rows = lines.flatMap(\.rowIDs)
     guard !rows.isEmpty, refining.isDisjoint(with: rows), let first = lines.first, let last = lines.last, let db = database
-    else { return false }
+    else { return nil }
+    let span = (lines.map(\.start).min() ?? first.start)...(lines.map(\.end).max() ?? last.end)
+    let around = db.meetings(from: span.lowerBound, to: span.upperBound)
     let f = DateFormatter()
     f.dateFormat = "h:mm a"
     let title = "Refine the transcript from \(f.string(from: Date(timeIntervalSince1970: first.start))) to "
@@ -162,7 +233,7 @@ final class TranscriptRefinements: ObservableObject {
     error = nil
     weak var started: AgentTask?
     let task = AgentRunner.shared.submit(
-      TranscriptRefiner.prompt(lines), storage: storage, viewing: nil, title: title, purpose: TranscriptRefiner.purpose,
+      TranscriptRefiner.prompt(lines, meetings: around), storage: storage, viewing: nil, title: title, purpose: TranscriptRefiner.purpose,
       transcript: first.start, resultFile: TranscriptRefiner.resultFile
     ) { [self] data in
       refining.subtract(rows)
@@ -172,29 +243,33 @@ final class TranscriptRefinements: ObservableObject {
       }
       // The task stays a one-line card named after the transcript; clicking it opens the transcript.
       if let task = started {
-        if let t = result.title { task.rename(t) }
+        if let t = result.title ?? result.meetings.flatMap({ m in m.compactMap(\.title).isEmpty ? nil : m.compactMap(\.title).joined(separator: ", ") }) {
+          task.rename(t)
+        }
         task.collapsed = true
       }
       let id = started?.id.string
       Task {
-        await Task.detached(priority: .userInitiated) { TranscriptRefiner.store(result, in: db, task: id) }.value
+        await Task.detached(priority: .userInitiated) { TranscriptRefiner.store(result, in: db, task: id, refined: span) }.value
         revision += 1
       }
     }
     started = task
-    guard task != nil else {
+    guard let task else {
       error = "No agent is available (Claude Code or Codex)."
-      return false
+      return nil
     }
     refining.formUnion(rows)
-    return true
+    return task
   }
 }
 
 extension TranscriptRefiner {
   /// Stores an agent's refined text and names (never over names the user gave).
-  nonisolated static func store(_ r: Result, in db: TextDatabase, task: String? = nil) {
+  /// `refined`: the time the refined rows span (meetings starting in it are replaced by those the agent found).
+  nonisolated static func store(_ r: Result, in db: TextDatabase, task: String? = nil, refined: ClosedRange<TimeInterval>? = nil) {
     db.refineCaptions(r.texts.map { (row: $0.key, text: $0.value) }, task: task)
+    if let meetings = r.meetings, let refined { db.replaceMeetings(refined: refined, with: meetings, task: task) }
     for (name, rows) in Dictionary(grouping: r.names.keys, by: { r.names[$0]! }) {
       db.setSpeakerName(name, source: .agent, rows: rows)
     }

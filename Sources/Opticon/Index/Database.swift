@@ -279,6 +279,17 @@ final class TextDatabase: @unchecked Sendable {
         INSERT INTO captions_fts(captions_fts, rowid, text) VALUES ('delete', old.id, old.text);
         INSERT INTO captions_fts(rowid, text) VALUES (new.id, new.text);
       END;
+      CREATE TABLE IF NOT EXISTS meetings(
+        id INTEGER PRIMARY KEY,  -- a named transcript, set by Refine Transcript (else transcripts are stretches of
+        start REAL NOT NULL,     -- speech with no gap over 2 minutes)
+        end REAL,                -- NULL: still going on (it ends where its speech next pauses for 2 minutes)
+        title TEXT,
+        kind TEXT,               -- call | video | lecture | podcast | other
+        summary TEXT,            -- JSON {"blocks": […]}, like an agent's answer
+        task TEXT,               -- the agent task that set it (agent_tasks.id)
+        updated REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS meetings_start ON meetings(start);
       CREATE TABLE IF NOT EXISTS idle_periods(
         segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
         start REAL NOT NULL,   -- first and last kept frame of a stretch where the screen didn't change
@@ -310,6 +321,7 @@ final class TextDatabase: @unchecked Sendable {
       );
       """) && addColumnIfMissing("captions", "speaker", "INTEGER")
       && addColumnIfMissing("captions", "speaker_name", "TEXT") && addColumnIfMissing("captions", "speaker_name_source", "TEXT")
+      && addColumnIfMissing("meetings", "kind", "TEXT")
       && addColumnIfMissing("captions", "original_text", "TEXT") && addColumnIfMissing("captions", "refine_task", "TEXT")
       && addColumnIfMissing("contexts", "document", "TEXT")
       // The Mac's time zone when captured ("Asia/Tokyo"); NULL for contexts from before this was kept.
@@ -1702,7 +1714,41 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func deleteCaptions(from: TimeInterval, to: TimeInterval) {
-    queue.sync { run("DELETE FROM captions WHERE end >= ? AND start <= ?", [from, to]) }
+    queue.sync {
+      run("DELETE FROM captions WHERE end >= ? AND start <= ?", [from, to])
+      // (A meeting's title and summary tell what was said: they go with any of it.)
+      run("DELETE FROM meetings WHERE start <= ? AND (end IS NULL OR end >= ?)", [to, from])
+    }
+  }
+
+  /// Meetings overlapping a time range, oldest first. One still going on is taken to reach up to a day past its
+  /// start (where it really ends is worked out from its speech: `Transcripts`).
+  func meetings(from: TimeInterval, to: TimeInterval) -> [Meeting] {
+    if let reader { return reader.meetings(from: from, to: to) }
+    return queue.sync {
+      query("SELECT id, start, end, title, summary, task, kind FROM meetings WHERE start <= ? AND coalesce(end, start + 86400) >= ? ORDER BY start",
+            [to, from]) {
+        Meeting(id: int64($0, 0), start: double($0, 1), end: optionalDouble($0, 2), title: string($0, 3),
+                summary: string($0, 4), task: string($0, 5), kind: string($0, 6).flatMap { Meeting.Kind(rawValue: $0) })
+      }
+    }
+  }
+
+  /// Stores the meetings a refinement found: they replace every meeting they overlap and every one that
+  /// started within `refined` (how a refinement splits one meeting or merges several).
+  func replaceMeetings(refined: ClosedRange<TimeInterval>, with new: [Meeting], task: String?) {
+    queue.sync {
+      exec("BEGIN")
+      run("DELETE FROM meetings WHERE start >= ? AND start <= ?", [refined.lowerBound, refined.upperBound])
+      // (One still going on counts from its start: it isn't known yet what it will overlap.)
+      for m in new { run("DELETE FROM meetings WHERE start <= ? AND (end IS NULL OR end >= ?)", [m.end ?? m.start, m.start]) }
+      let now = Date().timeIntervalSince1970
+      for m in new {
+        run("INSERT INTO meetings(start, end, title, kind, summary, task, updated) VALUES (?,?,?,?,?,?,?)",
+            [m.start, m.end, m.title, m.kind?.rawValue, m.summary, task, now])
+      }
+      exec("COMMIT")
+    }
   }
 
   // MARK: Bookmarks

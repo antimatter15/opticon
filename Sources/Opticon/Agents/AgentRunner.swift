@@ -1440,6 +1440,24 @@ enum AgentPrompt {
       size where you can, so the steps line up. The task is then shown as a report: clicking it opens the page, and the page and
       your folder are kept until the user dismisses it.
 
+      ## Refining transcripts
+
+      Captions straight from speech recognition have misheard words and numbered voices. Refine Transcript is a
+      task of its own: an agent cleans up the text, names the speakers, and divides the stretch into meetings
+      (`meetings`: each with a title, a span and a summary; a refinement can split one meeting or merge several).
+      To start one, run
+
+          opticon-refine START [END]
+
+      (on your PATH and a check script's, like `opticon-pdf`; Unix seconds or a local time like
+      2026-11-15T14:00:00). With END it refines the captions from START to END; without, the whole transcript
+      around START: its meeting, or its stretch of speech (for a meeting still going on, as far as it has got).
+      It prints what it started and returns at once: the refinement runs later, after you finish, so don't wait for
+      it or read its results in the same run. Use it when the user asks for a meeting's transcript to be cleaned
+      up or summarized from now on, or in a daemon that refines each meeting once it's over (a check script that
+      notices a meeting has ended, by its captions pausing or the call window closing, and runs it once per
+      meeting; keep state so it never refines the same one twice).
+
       ## Daemons: watching for something from now on
 
       If the user asks to be told, reminded, warned or messaged whenever something happens from now on ("tell me
