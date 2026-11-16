@@ -310,14 +310,14 @@
       ['SINGULARITY(TM) CPU at 10^32 K', 0.05],
       ['Memory Test :  10^80 particles OK', 0.08],   // (all at once, as the other lines come)
       ['', 0.08],
-      ['Detecting fundamental forces  ... 1 found (unified)', 0.17],
-      ['Detecting dimensions          ... 3 space, 1 time', 0.20],
-      ['Speed of light                ... 299,792,458 m/s (locked)', 0.23],
-      ['Matter / antimatter parity    ... MISMATCH, 1 part per billion (ignored)', 0.26],
-      ['Initial entropy               ... LOW (it will never be this low again)', 0.29],
-      ['System clock                  ... 00:00:00   no earlier time found', 0.32],
-      ['', 0.32],
-      ['Booting from hot, dense state ...', 0.36],
+      ['Detecting fundamental forces  ... 1 found (unified)', 0.11],
+      ['Detecting dimensions          ... 3 space, 1 time', 0.14],
+      ['Speed of light                ... 299,792,458 m/s (locked)', 0.17],
+      ['Matter / antimatter parity    ... MISMATCH, 1 part per billion (ignored)', 0.20],
+      ['Initial entropy               ... LOW (it will never be this low again)', 0.23],
+      ['System clock                  ... 00:00:00   no earlier time found', 0.26],
+      ['', 0.26],
+      ['Booting from hot, dense state ...', 0.30],
     ],
   };
   BIOSBoot.searchText = BIOSBoot.lines.map((l) => l[0]).filter((s) => s).concat(['Press DEL to enter SETUP, ESC to skip inflation']);

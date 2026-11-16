@@ -116,7 +116,7 @@
   const symbol = (big, small, color) => ({ case: 'symbol', args: [big, small, color] });
 
   // 0. The universe starts up like a PC, and at the same time a dot appears in the dark and blows up into
-  // everything: over the screen's text, which is still being written as it grows (its last line at 0.55).
+  // everything: over the screen's text, which is still being written as it grows (its last line at 0.46).
   S.bigBang = (u, s) => {
     const f = SceneFrame();
     f.bios = u * 0.65;
