@@ -946,7 +946,16 @@ final class AudioCaptions {
     activityTask = Task { [weak self] in
       guard let self else { return }
       let activity = await activityReader.read(system: system, meeting: meeting)
-      let privacyAllowed = await checkPrivacy()
+      // The full privacy check (every browser's page, Photos, the Trash, what's covered) is for deciding
+      // whether to capture. With nothing playing, nobody else recording and nothing captured or held,
+      // there's nothing to decide (nothing starts on this answer: the tick after something starts
+      // playing checks in full first), so it's skipped: most of the time, at no cost to battery.
+      let own = ProcessInfo.processInfo.processIdentifier
+      let idle = activity.map { a in
+        a.playing.subtracting([own]).isEmpty && a.recording.allSatisfy { $0.pid == own }
+      } ?? false
+      let privacyAllowed = idle && capture == nil && mic == nil && held.isEmpty && heldSounds.isEmpty
+        ? isAllowed() : await checkPrivacy()
       guard !Task.isCancelled, generation == activityGeneration, timer != nil else { return }
       activityTask = nil
       guard let activity else {

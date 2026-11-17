@@ -303,6 +303,8 @@ final class RecordingController: ObservableObject {
   }
 
   func update() {
+    // (The mouse's per-window answers are reused for a moment; whatever changed may change them.)
+    recorder.input.forgetAnswers()
     let newState: State
     if !settings.onboardingComplete {
       newState = .notSetUp

@@ -64,7 +64,8 @@ final class InputRecorder: @unchecked Sendable {
     let p = e.window == nil ? e.locationInWindow : NSEvent.mouseLocation
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
     let x = p.x, y = primaryHeight - p.y
-    guard let owner = Self.owner(at: CGPoint(x: x, y: y)), shouldRecord(owner) else { return }
+    guard let owner = cachedOwner(at: CGPoint(x: x, y: y), fresh: e.type == .leftMouseDown || e.type == .rightMouseDown || e.type == .otherMouseDown)
+    else { return }
     // The event's own time (seconds since boot) as wall-clock time.
     let now = Date().timeIntervalSince1970 - max(0, ProcessInfo.processInfo.systemUptime - e.timestamp)
     var ev: InputEvent
@@ -98,6 +99,36 @@ final class InputRecorder: @unchecked Sendable {
       if events.count > Self.maxBuffered { events.removeFirst(events.count - Self.maxBuffered) }
     }
     if ev.kind == .down { lookUpTarget(of: ev) }
+  }
+
+  /// The window list and each window's `shouldRecord` answer, reused for `reuseFor` seconds. Pointer
+  /// movement sends 60–120 events a second, and each answer takes several window-list queries (the
+  /// private-window and folder checks); asked per event, that was most of Opticon's CPU while the mouse
+  /// moved. Presses always ask afresh. (Each frame still checks again before keeping any of it.)
+  private static let reuseFor: TimeInterval = 0.1
+  @MainActor private var listedAt: TimeInterval = -.infinity
+  @MainActor private var listed: [ScreenWindows.Window] = []
+  @MainActor private var answers: [CGWindowID: Bool] = [:]
+
+  /// The window under the point, if what happens over it may be recorded.
+  @MainActor private func cachedOwner(at point: CGPoint, fresh: Bool) -> ScreenWindows.Window? {
+    let now = ProcessInfo.processInfo.systemUptime
+    if fresh || now - listedAt > Self.reuseFor {
+      listed = ScreenWindows.list()
+      answers.removeAll()
+      listedAt = now
+    }
+    guard let owner = listed.first(where: { $0.layer >= 0 && $0.alpha > 0 && $0.frame.contains(point) }) else { return nil }
+    if let known = answers[owner.id] { return known ? owner : nil }
+    let ok = shouldRecord(owner)
+    answers[owner.id] = ok
+    return ok ? owner : nil
+  }
+
+  /// Forgets the reused window list and answers (recording paused or resumed, or the rules changed).
+  @MainActor func forgetAnswers() {
+    listedAt = -.infinity
+    answers.removeAll()
   }
 
   static func owner(at point: CGPoint) -> ScreenWindows.Window? {
