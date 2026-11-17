@@ -1459,12 +1459,24 @@
   };
 
   // ---- events ------------------------------------------------------------------------------------------------
-  let drag = null;   // what the pointer is doing since it went down: {kind, …}
+  let drag = null;   // what the pointer is doing since it went down: {kind, id (the pointer's), …}
+  // The fingers on the screen. A drag is one finger's, from when it goes down to when it lifts: what any other does
+  // meanwhile isn't part of it, and a second finger down ends it with nothing done (two fingers are a pinch, which
+  // here does nothing, not a drag). Taken together as one drag, it leapt from finger to finger at every move, at
+  // what looked like a great speed: letting go then threw the timeline to its start or its end.
+  const fingers = new Set();
+  const dropDrag = () => { drag = null; S.searchDrag = [0, 0]; invalidate(); };
   const actOf = (target) => { const e = target && target.closest ? target.closest('[data-act]') : null; return e ? [e.getAttribute('data-act'), e] : [null, null]; };
   const barX = (e) => { const bar = shellNode.querySelector('[data-act="bar"]'); return bar ? e.clientX - bar.getBoundingClientRect().left : 0; };
 
   const pointerDown = (e) => {
     if (e.button !== 0) return;
+    if (e.pointerType === 'touch') {
+      // (The first finger down is the only one: whatever was thought to be down before it has gone, heard of or not.)
+      if (e.isPrimary) fingers.clear();
+      fingers.add(e.pointerId);
+      if (fingers.size > 1) { stopGlide(); if (drag) dropDrag(); return; }
+    }
     const [name, node] = actOf(e.target);
     // (Clicking anywhere but the field leaves the keyboard where it is, as in the app.)
     if (e.target.closest && e.target.closest('a[href]')) return;
@@ -1472,7 +1484,7 @@
     if (name === 'land') return;   // (the landing page scrolls by itself)
     if (e.pointerType === 'touch' && (name === 'desk' || name === null)) {
       const local = root.getBoundingClientRect();
-      drag = { kind: 'touch', name, x: e.clientX, y: e.clientY, start: [e.clientX - local.left, e.clientY - local.top], moved: false, v: 0, t: e.timeStamp };
+      drag = { kind: 'touch', id: e.pointerId, name, x: e.clientX, y: e.clientY, start: [e.clientX - local.left, e.clientY - local.top], moved: false, v: 0, t: e.timeStamp };
       return;
     }
     if (name !== 'field') e.preventDefault(); else S.focused = true;
@@ -1490,6 +1502,7 @@
     } else if (name) {
       drag = { kind: 'press', name, node };
     }
+    if (drag) drag.id = e.pointerId;
   };
   const barChanged = (e) => {
     const d = drag, w = d.w, x = barX(e), dx = e.clientX - d.startClient, p = S.p, span = S.span, CP = P.CP;
@@ -1513,7 +1526,7 @@
       const hx = over ? barX(e) : null;
       if (hx !== S.hoverX) { S.hoverX = hx; invalidate(); }
     }
-    if (!drag) return;
+    if (!drag || e.pointerId !== drag.id) return;
     if (drag.kind === 'touch') {
       const d = drag, dx = e.clientX - d.x, dy = e.clientY - d.y;
       if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
@@ -1556,9 +1569,10 @@
     glide = requestAnimationFrame(step);
   };
   const pointerUp = (e) => {
+    fingers.delete(e.pointerId);
     const d = drag;
+    if (!d || e.pointerId !== d.id) return;
     drag = null;
-    if (!d) return;
     if (d.kind === 'touch') {
       if (!d.moved) { if (d.name === 'desk') clickedScreen(d.start[0], d.start[1]); }
       else if (e.timeStamp - d.t < 80 && Math.abs(d.v) > 0.15) startGlide(d.v);
@@ -1713,7 +1727,7 @@
     root.addEventListener('pointerdown', pointerDown);
     window.addEventListener('pointermove', pointerMove);
     window.addEventListener('pointerup', pointerUp);
-    window.addEventListener('pointercancel', () => { drag = null; S.searchDrag = [0, 0]; invalidate(); });
+    window.addEventListener('pointercancel', (e) => { fingers.delete(e.pointerId); dropDrag(); });
     root.addEventListener('pointerleave', () => { if (S.hoverX !== null) { S.hoverX = null; invalidate(); } });
     root.addEventListener('dblclick', doubleClick);
     root.addEventListener('wheel', wheel, { passive: false });

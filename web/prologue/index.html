@@ -8,7 +8,9 @@
      &scheme=light|dark                  instead of following the system -->
 <meta charset="utf-8">
 <title>Opticon</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- (Not zoomable on a phone or a tablet: the desk is laid out for the screen it's on. Safari on iOS takes the scale
+     limit only to mean it shouldn't zoom in on a text field being typed in; css/base.css stops its pinch and double tap.) -->
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="description" content="Opticon is a menu-bar app for macOS that records your screen every few seconds and lets you scroll back through time or search anything you have seen. It all stays on your Mac.">
 <!-- The tab's icon, and what a link to the page shows where it's pasted (a title, a line and a picture of the page). -->
 <link rel="icon" type="image/png" href="favicon.png">
