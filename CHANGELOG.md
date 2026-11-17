@@ -3,6 +3,23 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.5 — 2026-11-16
+
+- **Sounds:** whenever audio is captured, the Mac's built-in sound classifier notes what's playing every few
+  seconds (music, speech, singing, laughter, typing… about 300 kinds), joined into stretches in a new `sounds`
+  table, kept and deleted under the same privacy rules as captions. Agents can ask when music was on. A sung
+  caption shows a note before it, and sung and spoken lines aren't merged.
+- **Easier on the battery:** moving the mouse no longer queries the window list on every event, and audio
+  captions skip their full privacy check while nothing is playing. Opticon's CPU on battery is about half
+  what it was.
+- The Daemons popover is dark throughout, with white icons for the suggested daemons.
+- The history: OLDUVAI is a 3D first-person shooter, with a sky that turns as you look about, a track streaming
+  past and trees, grass and rocks in the world. Cambréon GO catches creatures across the Cambrian;
+  FertileCrescent, the Silk Road order, the Wallet and others have new pictures; the weather windows have
+  backdrops of their own; the Boring Billion gets a screen saver; one Air Quality window runs from the Great
+  Oxidation to the Carboniferous; the Wright Flyer is assembled, tested in a wind tunnel and flown, and lands;
+  the Panopticon is drawn in SketchUp; and windows ending on their last word stay a moment to be read.
+
 ## 0.5.4 — 2026-11-15
 
 - **Meetings:** Refine Transcript now says what a stretch of speech really is: one meeting or several, each
