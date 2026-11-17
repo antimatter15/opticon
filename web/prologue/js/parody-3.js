@@ -741,21 +741,212 @@
       }
     }, Object.assign({ imageRendering: 'pixelated' }, o.style));
   };
+  /// The level in 3D, the way the genre did it: drawn into a buffer of chunky pixels (a third of the window's
+  /// resolution) and blown up. The sky is a panorama that turns as you turn; the ground is cast row by row, a dirt
+  /// track through the grass that streams past as you walk; trees, grass, rocks and bones stand in the world as
+  /// flat sprites, scaled by distance and fading into the haze, so the near ones slide past faster than the far ones.
+  const Fps3d = {
+    palettes: {
+      1: { skyTop: [62, 92, 165], skyLow: [205, 196, 178], haze: [208, 182, 150], sun: [255, 244, 200], sunAt: 0.55, sunUp: 0.42, sunR: 0.06,
+        cloud: [246, 242, 232], cloudShade: [196, 196, 205], far: [150, 122, 128], mid: [168, 128, 92],
+        earth: [184, 108, 58], earth2: [166, 94, 50], crack: [118, 64, 34], grass: [214, 172, 82], grass2: [168, 120, 50],
+        canopy: [104, 118, 52], canopy2: [66, 80, 34], trunk: [62, 42, 30], rock: [150, 132, 118], rock2: [102, 88, 78], bone: [236, 228, 208], birds: true },
+      2: { skyTop: [96, 44, 70], skyLow: [246, 150, 70], haze: [226, 132, 74], sun: [255, 214, 120], sunAt: -0.2, sunUp: 0.07, sunR: 0.1,
+        cloud: [246, 132, 78], cloudShade: [170, 70, 70], far: [128, 62, 70], mid: [104, 70, 52],
+        earth: [156, 84, 48], earth2: [138, 72, 42], crack: [96, 52, 30], grass: [168, 160, 62], grass2: [100, 116, 42],
+        canopy: [64, 104, 40], canopy2: [36, 66, 26], trunk: [52, 34, 26], rock: [140, 110, 96], rock2: [92, 70, 60], bone: null, birds: false },
+    },
+    hash: (a, b = 0) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); },
+    noise: (x, y = 0) => {
+      const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), h = Fps3d.hash;
+      return (h(xi, yi) * (1 - u) + h(xi + 1, yi) * u) * (1 - v) + (h(xi, yi + 1) * (1 - u) + h(xi + 1, yi + 1) * u) * v;
+    },
+    /// The track's centre line, x as a function of z (the world is metres, z ahead).
+    path: (z) => 1.8 * Math.sin(z * 0.07) + 0.8 * Math.sin(z * 0.19 + 1),
+    slope: (z) => 1.8 * 0.07 * Math.cos(z * 0.07) + 0.8 * 0.19 * Math.cos(z * 0.19 + 1),
+    /// How far along the track you've walked by t: on until the creature is on you, then, once it's gone, on again.
+    walked: (t) => 17 * smooth(t, 0, 0.55) + 4 * smooth(t, 0.76, 1.05),
+    /// The things standing in the world, the same every time: [x, z, kind, size, seed].
+    props: (level) => {
+      const out = [];
+      for (let i = 0; i < 170; i++) {
+        const h = (k) => Fps3d.hash(i * 7.31 + level * 101, k), z = -6 + i * 0.5 + h(1) * 0.5, side = h(2) < 0.5 ? -1 : 1, r = h(3);
+        const kind = r < 0.16 ? 'tree' : r < 0.62 ? 'tuft' : r < 0.82 ? 'rock' : r < 0.87 && level === 1 ? 'bones' : r < 0.9 ? 'tree' : 'tuft';
+        const off = kind === 'tree' ? 3.5 + h(4) * 16 : kind === 'bones' ? 3 + h(4) * 6 : 1.4 + h(4) * 9;
+        out.push([Fps3d.path(z) + side * off, z, kind, 0.75 + h(5) * 0.6, h(6)]);
+      }
+      return out;
+    },
+  };
+  Fps3d.cache = {};
+  /// A sprite's pixel at (u, v): u across (-0.5 to 0.5), v down (0 top to 1 at the ground); a colour, or null.
+  Fps3d.sprite = (kind, u, v, s, pal) => {
+    const n = Fps3d.noise, x = u + 0.5;
+    if (kind === 'tree') {
+      // An acacia: a flat, layered crown on a forked trunk, darker underneath.
+      const lean = (1 - v) * (s - 0.5) * 0.12, cy = 0.2 + s * 0.05;
+      const crown = (u * u) / 0.25 + ((v - cy) * (v - cy)) / (0.11 * 0.11) * (1 + 0.6 * n(u * 9, s * 30)) < 1;
+      if (crown) return v > cy + 0.03 || n(u * 22, v * 30 + s * 9) < 0.28 ? pal.canopy2 : pal.canopy;
+      const fork = v > cy && v < 0.55 && (Math.abs(u - lean - (0.55 - v) * 0.5) < 0.025 || Math.abs(u - lean + (0.55 - v) * 0.6) < 0.025);
+      if (fork || (v >= 0.5 && Math.abs(u - lean) < 0.035)) return pal.trunk;
+      return null;
+    }
+    if (kind === 'tuft') {
+      // Blades of different heights, alternating light and dark.
+      // (Each blade leans out from the middle and tapers to its tip.)
+      const b = Math.floor(x * 7), lean = (b - 3) * 0.06 * (1 - v), bx = x * 7 - b - 0.5 + lean * 7;
+      const top = 1 - (0.3 + 0.7 * Fps3d.hash(b, s * 40)) * (1 - Math.abs(u) * 1.3);
+      return v > top && Math.abs(bx) < 0.18 + 0.3 * (v - top) / (1 - top) ? (b % 2 ? pal.grass : pal.grass2) : null;
+    }
+    if (kind === 'rock') {
+      const d = (u * u) / 0.25 + ((v - 1) * (v - 1)) / 0.55;
+      return d < 1 ? (v < 0.7 - u * 0.4 ? pal.rock : pal.rock2) : null;
+    }
+    if (kind === 'bones') {
+      // A ribcage lying on its side: the spine along the top, the ribs curving down and back from it, the skull at one end.
+      if ((u - 0.4) * (u - 0.4) / 0.008 + (v - 0.82) * (v - 0.82) / 0.025 < 1) return pal.bone;
+      if (x > 0.84) return null;
+      const spine = 0.35 + 0.25 * Math.pow((x - 0.45) / 0.45, 2);
+      if (v > spine && v < spine + 0.09) return pal.bone;
+      const down = (v - spine) / (1 - spine);
+      if (down > 0 && x > 0.05 && x < 0.78) { const k = x * 7 - 0.6 * down * down; if (k - Math.floor(k) < 0.22 && down < 0.95) return pal.bone; }
+      return null;
+    }
+    return null;
+  };
+  Fps3d.sizes = { tree: [5.2, 4.6], tuft: [0.8, 0.4], rock: [1.0, 0.55], bones: [2.2, 0.6] };
+  /// Draws the scene into ctx (w x h points). cam: {x, z, yaw, bob}; foe: {img, x, z, height, down, hit} or null.
+  Fps3d.draw = (ctx, w, h, level, cam, foe, t) => {
+    const pal = Fps3d.palettes[level], RW = Math.round(w / 3), RH = Math.round(h / 3);
+    const c = Fps3d.cache;
+    if (!c.buf || c.buf.width !== RW || c.buf.height !== RH) { c.buf = document.createElement('canvas'); c.buf.width = RW; c.buf.height = RH; c.over = document.createElement('canvas'); c.over.width = RW; c.over.height = RH; }
+    if (!c.props || c.level !== level) { c.props = Fps3d.props(level); c.level = level; }
+    const F = RW * 0.75, hor = RH * 0.46 + cam.bob, camH = 0.95;
+    const dx = Math.sin(cam.yaw), dz = Math.cos(cam.yaw), rx = dz, rz = -dx;
+    const img = new ImageData(RW, RH), d = img.data;
+    const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+    const set = (D, i, col) => { D[i] = col[0]; D[i + 1] = col[1]; D[i + 2] = col[2]; D[i + 3] = 255; };
+    const fogAt = (dist) => Math.pow(Math.min(1, dist / 42), 1.4);
+    // The sky, by angle: so it turns with you and doesn't move as you walk (it's at infinity).
+    for (let y = 0; y < Math.ceil(hor) && y < RH; y++) {
+      const e = (hor - y) / F;
+      for (let x = 0; x < RW; x++) {
+        const th = cam.yaw + Math.atan((x - RW / 2) / F);
+        let col = mix(pal.skyLow, pal.skyTop, Math.min(1, e / 0.55));
+        const sd = Math.hypot(th - pal.sunAt, e - pal.sunUp);
+        if (sd < pal.sunR) col = pal.sun; else if (sd < pal.sunR * 2.6) col = mix(col, pal.sun, 0.35 * (1 - (sd - pal.sunR) / (pal.sunR * 1.6)));
+        const cl = Fps3d.noise(th * 7, e * 22) * 0.7 + Fps3d.noise(th * 19, e * 50) * 0.3;
+        if (e > 0.08 && e < 0.42 && cl > 0.66) col = cl > 0.72 ? pal.cloud : pal.cloudShade;
+        // Far mountains, then nearer hills, then trees along the horizon.
+        const far = 0.035 + 0.06 * Fps3d.noise(th * 2.2 + 5) * Fps3d.noise(th * 5 + 1);
+        if (e < far) col = mix(pal.far, pal.haze, 0.35);
+        const mid = 0.012 + 0.03 * Fps3d.noise(th * 6 + 11);
+        if (e < mid) col = mix(pal.mid, pal.haze, 0.45);
+        const tk = Math.floor(th * 30), tu = th * 30 - tk;
+        if (Fps3d.hash(tk, level) < 0.18) {
+          const ht = 0.02 + 0.015 * Fps3d.hash(tk, 3);
+          if ((e > ht * 0.7 && e < ht && Math.abs(tu - 0.5) < 0.45) || (e < ht * 0.7 && Math.abs(tu - 0.5) < 0.06)) col = mix(pal.canopy2, pal.haze, 0.5);
+        }
+        if (pal.birds) for (let b = 0; b < 3; b++) {
+          const ba = 0.9 + b * 0.5 + Math.cos(t * 3 + b * 2) * 0.12, be = 0.3 + b * 0.04 + Math.sin(t * 3 + b * 2) * 0.03;
+          const bx = (th - ba) * F, by = (e - be) * F;
+          if (Math.abs(by + Math.abs(bx) * 0.4) < 0.6 && Math.abs(bx) < 2.5) col = [40, 32, 30];
+        }
+        set(d, (y * RW + x) * 4, col);
+      }
+    }
+    // The ground: each row a distance, each pixel a point on the plain.
+    for (let y = Math.max(0, Math.ceil(hor)); y < RH; y++) {
+      const dist = (camH * F) / (y - hor + 0.5), fog = fogAt(dist);
+      for (let x = 0; x < RW; x++) {
+        const u = (x - RW / 2) / F, wx = cam.x + dist * (dx + rx * u), wz = cam.z + dist * (dz + rz * u);
+        const off = Math.abs(wx - Fps3d.path(wz)), g = off + (Fps3d.noise(wx * 0.6, wz * 0.6) - 0.5) * 2.2;
+        let col;
+        if (g > 1.6) {
+          const blade = Fps3d.hash(Math.floor(wx * 7), Math.floor(wz * 2.5));
+          col = blade < 0.5 ? pal.grass : pal.grass2;
+          if (Fps3d.noise(wx * 0.3 + 40, wz * 0.3) < 0.3) col = mix(col, pal.earth, 0.4);
+        } else {
+          // Dry, cracked earth: a crazed pattern of slabs.
+          // (The cells of a jittered grid: a crack wherever the nearest two cell centres are about as near as each other.)
+          const cx = wx * 1.3, cz = wz * 1.3, ix = Math.floor(cx), iz = Math.floor(cz);
+          let d1 = 9, d2 = 9, id = 0;
+          for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+            const px = ix + a + Fps3d.hash(ix + a, iz + b), pz = iz + b + Fps3d.hash(iz + b + 17, ix + a), dd = Math.hypot(cx - px, cz - pz);
+            if (dd < d1) { d2 = d1; d1 = dd; id = Fps3d.hash(ix + a + 5, iz + b); } else if (dd < d2) d2 = dd;
+          }
+          col = id < 0.5 ? pal.earth : pal.earth2;
+          if (d2 - d1 < 0.07 && dist < 16) col = pal.crack;
+          if (g > 1.2 && Fps3d.hash(Math.floor(wx * 9), Math.floor(wz * 9)) < 0.3) col = pal.grass2;
+        }
+        set(d, (y * RW + x) * 4, mix(col, pal.haze, fog));
+      }
+    }
+    // The sprites, far to near; the ones nearer than the creature go over it.
+    const list = [];
+    for (const [px, pz, kind, s, seed] of c.props) {
+      const ox = px - cam.x, oz = pz - cam.z, depth = ox * dx + oz * dz, side = ox * rx + oz * rz;
+      if (depth < 0.4 || depth > 45) continue;
+      list.push({ depth, side, kind, s, seed });
+    }
+    list.sort((a, b) => b.depth - a.depth);
+    const foeDepth = foe ? (foe.x - cam.x) * dx + (foe.z - cam.z) * dz : -1;
+    const drawSprite = (D, sp) => {
+      const [sw, sh] = Fps3d.sizes[sp.kind], sc = F / sp.depth, fog = fogAt(sp.depth);
+      const cx = RW / 2 + sp.side * sc, bottom = hor + camH * sc, W = sw * sp.s * sc, H = sh * sp.s * sc;
+      const x0 = Math.max(0, Math.floor(cx - W / 2)), x1 = Math.min(RW - 1, Math.ceil(cx + W / 2)), y0 = Math.max(0, Math.floor(bottom - H)), y1 = Math.min(RH - 1, Math.ceil(bottom));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const col = Fps3d.sprite(sp.kind, (x + 0.5 - cx) / W, (y + 0.5 - (bottom - H)) / H, sp.seed, pal);
+        if (col) set(D, (y * RW + x) * 4, mix(col, pal.haze, fog));
+      }
+    };
+    for (const sp of list) if (!(foe && sp.depth < foeDepth)) drawSprite(d, sp);
+    const bctx = c.buf.getContext('2d');
+    bctx.putImageData(img, 0, 0);
+    // The creature, standing on the ground where it is.
+    if (foe && foe.img && foeDepth > 0.3) {
+      const side = (foe.x - cam.x) * rx + (foe.z - cam.z) * rz, sc = F / foeDepth;
+      const fh = foe.height * sc, fw = fh * foe.img.naturalWidth / foe.img.naturalHeight;
+      const fx = RW / 2 + side * sc, fy = hor + camH * sc + foe.down * fh * 0.25;
+      bctx.save(); bctx.globalAlpha = 1 - foe.down; bctx.imageSmoothingEnabled = false;
+      bctx.translate(fx, fy); bctx.rotate(foe.down * 0.35);
+      if (foe.hit) {
+        if (!c.tint) c.tint = document.createElement('canvas');
+        c.tint.width = foe.img.naturalWidth; c.tint.height = foe.img.naturalHeight;
+        const tc = c.tint.getContext('2d'); tc.drawImage(foe.img, 0, 0); tc.globalCompositeOperation = 'source-atop'; tc.fillStyle = 'rgba(255,60,20,0.55)'; tc.fillRect(0, 0, c.tint.width, c.tint.height);
+        bctx.drawImage(c.tint, -fw / 2, -fh, fw, fh);
+      } else bctx.drawImage(foe.img, -fw / 2, -fh, fw, fh);
+      bctx.restore();
+      const near = list.filter((sp) => sp.depth < foeDepth);
+      if (near.length) {
+        const o = new ImageData(RW, RH);
+        for (const sp of near) drawSprite(o.data, sp);
+        c.over.getContext('2d').putImageData(o, 0, 0);
+        bctx.drawImage(c.over, 0, 0);
+      }
+    }
+    ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(c.buf, 0, 0, w, h); ctx.restore();
+  };
   P.artifacts.olduvai = (a, t) => {
     const count = Math.min(Math.max(a.args[0], 1), families.length), L = Fps.levels[count] || Fps.levels[2];
     const w = a.size[0], h = a.size[1], hud = 62, view = h - hud;
     const px = { imageRendering: 'pixelated' };
-    const walk = t < 0.55 ? Math.sin(t * 60) : 0;
-    // The creature: far off, then charging; struck at 0.58, it falls and is gone by 0.75.
+    // Where you are: walking the track (bobbing, looking about), turning to face the creature as it charges.
+    const level = Object.keys(Fps.levels).indexOf(String(count)) + 1;
     const near = smooth(t, 0.08, 0.56), hit = t > 0.58, down = smooth(t, 0.6, 0.74);
-    const fh = view * 0.62 * (0.3 + 0.75 * near), fx = w / 2 + Math.sin(t * 9) * 40 * (1 - near), fy = view * (0.58 + 0.3 * near);
-    const foe = down < 1 ? P.Img('fps-' + L.foe + '.png', { fit: 'fit', position: 'center bottom', style: Object.assign({ position: 'absolute', left: fx - fh * 0.6, top: fy - fh, width: fh * 1.2, height: fh,
-      opacity: 1 - down, transform: `translateY(${down * 40}px) rotate(${down * 18}deg)`, filter: hit && t < 0.64 ? 'brightness(1.8) sepia(1) hue-rotate(-40deg) saturate(4)' : null }, px) }) : null;
-    // The weapon: bobbing as you walk, then the strike.
+    const z = Fps3d.walked(t), moving = (t > 0.005 && t < 0.55) || (t > 0.77 && t < 1.04), phase = z * 1.9;
+    const look = 0.45 * Math.sin(t * 9) * (1 - smooth(t, 0.12, 0.3)) + 0.25 * Math.sin(t * 4 + 1) * smooth(t, 0.78, 0.9);
+    const cam = { x: Fps3d.path(z), z, yaw: Math.atan(Fps3d.slope(z)) + look, bob: moving ? -Math.abs(Math.sin(phase)) * 1.6 : 0 };
+    // The creature, out along the track ahead, weaving as it comes.
+    const fz = z + 22 - 19.3 * near;
+    const foe = down < 1 ? { img: P.picture('fps-' + L.foe + '.png'), x: Fps3d.path(fz) + Math.sin(t * 9) * 1.6 * (1 - near), z: fz,
+      height: L.foe === 'hyena' ? 1.1 : 1.3, down, hit: hit && t < 0.64 } : null;
+    const scene = P.Canvas(w, view, (ctx, cw, ch) => Fps3d.draw(ctx, cw, ch, level, cam, foe, t), { position: 'absolute', left: 0, top: 0 });
+    // The weapon: swinging in an arc as you walk, then the strike.
     const strike = smooth(t, 0.5, 0.56) * (1 - smooth(t, 0.58, 0.66));
-    const ws = view * 0.62;
-    const weapon = P.Img('fps-' + L.weapon + '.png', { fit: 'fit', position: 'center bottom', style: Object.assign({ position: 'absolute', left: w / 2 - ws / 2 + 60, top: view - ws + 14 + Math.abs(walk) * 6, width: ws, height: ws,
-      transform: `translate(${-60 * strike}px, ${-50 * strike}px) rotate(${-25 * strike}deg)`, transformOrigin: '70% 100%' }, px) });
+    const ws = view * 0.62, sway = moving ? Math.cos(phase / 2) * 14 : 0, lift = moving ? Math.abs(Math.sin(phase / 2)) * 9 : 0;
+    const weapon = P.Img('fps-' + L.weapon + '.png', { fit: 'fit', position: 'center bottom', style: Object.assign({ position: 'absolute', left: w / 2 - ws / 2 + 60 + sway, top: view - ws + 14 + lift,
+      width: ws, height: ws, transform: `translate(${-60 * strike}px, ${-50 * strike}px) rotate(${-25 * strike}deg)`, transformOrigin: '70% 100%' }, px) });
     const flash = hit && t < 0.63 ? div({ position: 'absolute', left: 0, top: 0, width: w, height: view, background: 'rgba(255,240,180,0.25)' }) : null;
     // Messages, top left, the way the genre does them; the level's name as it starts.
     const msg = (text, from, to) => t > from && t < to ? pixText(text, 1.5, P.rgb(1, 0.85, 0.3)) : null;
@@ -775,8 +966,7 @@
       box('FOOD', big(String(food)), { w: 100 }),
       box('ERA', pixText(L.era, 2.5, P.rgb(0.85, 0.12, 0.08))));
     return div({ position: 'relative', overflow: 'hidden', width: w, height: h, background: '#000' },
-      P.Img('fps-level' + (Object.keys(Fps.levels).indexOf(String(count)) + 1) + '.png', { style: Object.assign({ position: 'absolute', left: -10 + walk * 3, top: 0, width: w + 20, height: view }, px) }),
-      foe, flash, weapon,
+      scene, flash, weapon,
       V({ align: 'leading', spacing: 2, style: { position: 'absolute', left: 8, top: 6 } }, msg(L.got, 0.04, 0.45), msg(L.after, 0.74, 1.01)),
       banner > 0 ? V({ spacing: 4, style: { position: 'absolute', left: 0, right: 0, top: view * 0.3, opacity: banner } },
         pixText(L.map, 4, P.rgb(0.9, 0.15, 0.1)),

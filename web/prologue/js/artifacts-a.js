@@ -578,7 +578,6 @@
       // The Arctic in the hot Paleocene–Eocene: a hazy sun over a warm sea, palms on its shores.
       glow(w * 0.7, h * 0.3, w * 0.7, 'rgba(255,240,200,0.55)');
       fill('rgba(255,200,140,0.35)', () => ctx.rect(0, h * 0.66, w, h));
-      for (let k = 0; k < 18; k++) { const y = h * 0.68 + k * 7, len = 30 + 40 * rnd(k); ctx.fillStyle = 'rgba(255,240,210,0.35)'; ctx.fillRect(w * 0.7 - len / 2 + Math.sin(t * 8 + k) * 6, y, len, 1.5); }
       fill('rgba(150,80,40,0.35)', () => { ctx.moveTo(0, h * 0.7); ctx.quadraticCurveTo(w * 0.2, h * 0.64, w * 0.38, h * 0.72); ctx.lineTo(0, h * 0.8); ctx.closePath(); });
       palm(w * 0.08, h * 0.74, 120, 26, 'rgba(110,55,25,0.3)');
       palm(w * 0.22, h * 0.72, 90, -14, 'rgba(110,55,25,0.24)');

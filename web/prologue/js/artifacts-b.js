@@ -162,6 +162,14 @@
   FlyerCAD.at = (k) => (k < 8 ? 0.01 * k : 0.08 + (k - 8) * 0.042);
   /// What the window is doing at `t`.
   FlyerCAD.step = (t) => (t < 0.08 ? 'open' : t < FlyerCAD.at(17) + 0.02 ? 'insert' : t < 0.8 ? 'flow' : 'fly');
+  /// The first flight at `t`: a roll along the rail, 12 seconds in the air (up, nose high, and back down, nose low),
+  /// and a slide on the skids to a stop. How far it's gone (d) and how high (alt), in metres of the model, its pitch,
+  /// and the seconds and metres of the flight itself, which count from lift-off to touchdown.
+  FlyerCAD.flight = (t) => {
+    const p = Math.max(0, Math.min(1, (t - 0.82) / 0.15)), u = Math.max(0, Math.min(1, (p - 0.15) / 0.7)), air = u > 0 && u < 1;
+    return { d: 4.2 * (1 - (1 - p) * (1 - p)), alt: air ? 1.1 * Math.pow(Math.sin(Math.PI * u), 0.7) : 0, pitch: air ? 0.1 * Math.cos(Math.PI * u) : 0,
+      secs: 12 * u, metres: 37 * u, landed: u >= 1 };
+  };
   /// The component just inserted, picked while it's the newest.
   FlyerCAD.picked = (t) => { for (let k = 16; k >= 8; k--) if (t >= FlyerCAD.at(k)) return t < FlyerCAD.at(k + 1) ? k : null; return null; };
 
@@ -202,17 +210,20 @@
 
   const cadViewport = (t, W, Hh) => P.Canvas(W, Hh, (ctx, w, h) => {
     const step = FlyerCAD.step(t), picked = FlyerCAD.picked(t), pickedGroup = picked === null ? null : FlyerCAD.rows[picked][3];
-    const yaw = 0.55 + 0.75 * t, pitch = 0.42;
+    const yaw = 0.55 + 0.75 * Math.min(t, 1), pitch = 0.42;
     const scale = Math.min(w / 15, h / 9);
-    const cx = w / 2, cy = h * 0.58;
+    let cx = w / 2, cy = h * 0.58;
     // The first flight: along the rail into the wind, then up off it, nose a little high.
-    const fly = smooth(t, 0.82, 1), lift = smooth(t, 0.9, 1);
+    const flight = FlyerCAD.flight(t), lift = flight.alt / 1.1;
     const turned = (q) => {
       const x = q[0] * Math.cos(yaw) - q[1] * Math.sin(yaw), y = q[0] * Math.sin(yaw) + q[1] * Math.cos(yaw);
       return { x, depth: y * Math.cos(pitch) - q[2] * Math.sin(pitch), up: q[2] * Math.cos(pitch) + y * Math.sin(pitch) };
     };
     const point = (q) => { const v = turned(q); return [cx + v.x * scale, cy - v.up * scale]; };
-    const flown = (q) => [q[0], q[1] + 3.2 * fly + 0.08 * q[2] * lift, q[2] + 1.1 * lift - 0.08 * q[1] * lift];
+    // Once it has landed, the view pans along the rail after it, so it ends in the middle again (and turns on round it
+    // while the window is still open: past the end of its event, t goes on past 1).
+    { const landing = 0.82 + 0.15 * 0.85, v = turned([0, FlyerCAD.flight(t).d * smooth(t, landing + 0.005, landing + 0.05), 0]); cx -= v.x * scale; cy += v.up * scale; }
+    const flown = (q) => [q[0], q[1] + flight.d + flight.pitch * q[2], q[2] + flight.alt - flight.pitch * q[1]];
     // Each component drops into place from above as it's inserted.
     const placed = (g) => { const k = FlyerCAD.rows.findIndex((r) => r[3] === g); return smooth(t, FlyerCAD.at(k), FlyerCAD.at(k) + 0.03); };
     const shown = {};
@@ -225,7 +236,7 @@
     }
     // The propellers: two blades each, turning opposite ways, a blur of a disc once the engine's running.
     if (shown.props) {
-      const s = shown.props, drop = 1.8 * (1 - s) * (1 - s), spin = t * (step === 'fly' ? 160 : 40);
+      const s = shown.props, drop = 1.8 * (1 - s) * (1 - s), spin = t < 0.82 ? t * 40 : 0.82 * 40 + (Math.min(t, 0.82 + 0.15 * 0.85) - 0.82) * 160;   // (faster for the flight; still, once it has landed)
       for (const x of [-1.6, 1.6]) {
         const a = spin * (x < 0 ? 1 : -1);
         for (const b of [0, Math.PI]) {
@@ -236,7 +247,7 @@
     }
     // The rail's shadow of the Flyer, on the sand, falling behind as it climbs.
     if (shown.lower) {
-      const z = -0.64, dy = 3.2 * fly, s = [[-6.15, -1 + dy, z], [6.15, -1 + dy, z], [6.15, 1 + dy, z], [-6.15, 1 + dy, z]].map(point);
+      const z = -0.64, dy = flight.d, s = [[-6.15, -1 + dy, z], [6.15, -1 + dy, z], [6.15, 1 + dy, z], [-6.15, 1 + dy, z]].map(point);
       ctx.save(); ctx.globalAlpha = 0.12 * shown.lower * (1 - 0.6 * lift); ctx.filter = 'blur(3px)';
       ctx.beginPath(); s.forEach((q, k) => (k ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]))); ctx.closePath(); ctx.fillStyle = '#000'; ctx.fill(); ctx.restore();
     }
@@ -308,12 +319,13 @@
     }
     // The motion study's clock.
     if (step === 'fly') {
-      const s = Math.min(12, Math.max(0, (t - 0.82) / 0.18 * 12)), m = s * 37 / 12;
+      const s = flight.secs, m = flight.metres;
       ctx.save(); ctx.globalAlpha = smooth(t, 0.8, 0.83);
       ctx.beginPath(); ctx.roundRect(w - 176, 10, 166, 40, 4); ctx.fillStyle = P.white(1, 0.92); ctx.fill(); ctx.strokeStyle = P.white(0.75); ctx.lineWidth = 0.6; ctx.stroke();
       ctext(ctx, 'Motion Study · Flight 1', w - 168, 21, { size: 9, weight: 'semibold', color: P.white(0.2) });
-      ctext(ctx, `${s.toFixed(1)} s   ${m.toFixed(1)} m`, w - 168, 37, { size: 10, digits: true, color: P.white(0.15) });
-      const bar = w - 168 + 88, len = 66; ctx.fillStyle = P.white(0.85); ctx.fillRect(bar, 34, len, 4); ctx.fillStyle = cadPick; ctx.fillRect(bar, 34, len * s / 12, 4);
+      ctext(ctx, flight.landed ? `${s.toFixed(1)} s   ${m.toFixed(1)} m   ✓ Landed` : `${s.toFixed(1)} s   ${m.toFixed(1)} m`, w - 168, 37, { size: 10, digits: true, color: flight.landed ? P.rgb(0.1, 0.55, 0.25) : P.white(0.15) });
+      const bar = w - 168 + 88, len = 66;
+      if (!flight.landed) { ctx.fillStyle = P.white(0.85); ctx.fillRect(bar, 34, len, 4); ctx.fillStyle = cadPick; ctx.fillRect(bar, 34, len * s / 12, 4); }
       ctx.restore();
     }
     const o = [30, h - 30];
@@ -328,7 +340,7 @@
 
   P.artifacts.flyerCAD = (a, t) => {
     const [W, Hh] = a.size, step = FlyerCAD.step(t);
-    const status = { open: 'Opening Flyer I.asm…', insert: 'Editing Assembly', flow: t < 0.66 ? 'Flow Simulation: solving…' : 'Flow Simulation: converged', fly: 'Motion Study: playing' }[step];
+    const status = { open: 'Opening Flyer I.asm…', insert: 'Editing Assembly', flow: t < 0.66 ? 'Flow Simulation: solving…' : 'Flow Simulation: converged', fly: FlyerCAD.flight(t).landed ? 'Motion Study: landed' : FlyerCAD.flight(t).alt > 0 ? 'Motion Study: in the air' : 'Motion Study: playing' }[step];
     return V({ spacing: 0, style: { background: P.white(0.92) } },
       cadRibbon(t),
       H({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } }, cadTree(t), cadViewport(t, W - 194, Hh - 68 - 20)),
