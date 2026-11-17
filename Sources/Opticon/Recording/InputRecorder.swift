@@ -29,7 +29,8 @@ final class InputRecorder: @unchecked Sendable {
   private var events: [InputEvent] = []
   private var monitor: Any?
   private let targetQueue = DispatchQueue(label: "opticon.input.targets", qos: .utility)
-  var shouldRecord: @MainActor (ScreenWindows.Window) -> Bool = { _ in false }
+  /// Whether what happens over a window may be kept; `fresh` (a press) asks for nothing reused.
+  var shouldRecord: @MainActor (ScreenWindows.Window, _ fresh: Bool) -> Bool = { _, _ in false }
   /// Never keep more than this many raw events (a long stretch with no frame being taken).
   private static let maxBuffered = 20_000
   /// Scroll events this close together are added up into one.
@@ -120,7 +121,7 @@ final class InputRecorder: @unchecked Sendable {
     }
     guard let owner = listed.first(where: { $0.layer >= 0 && $0.alpha > 0 && $0.frame.contains(point) }) else { return nil }
     if let known = answers[owner.id] { return known ? owner : nil }
-    let ok = shouldRecord(owner)
+    let ok = shouldRecord(owner, fresh)
     answers[owner.id] = ok
     return ok ? owner : nil
   }
@@ -145,7 +146,7 @@ final class InputRecorder: @unchecked Sendable {
       DispatchQueue.main.async {
         MainActor.assumeIsolated {
           guard let self, let current = Self.owner(at: CGPoint(x: ev.x, y: ev.y)),
-            current == owner, self.shouldRecord(current) else { return }
+            current == owner, self.shouldRecord(current, true) else { return }
           self.lock.withLock {
             guard let i = self.events.lastIndex(where: { $0.kind == .down && $0.time == ev.time }) else { return }
             self.events[i].target = SecretPatterns.scrub(target)

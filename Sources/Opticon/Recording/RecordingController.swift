@@ -68,8 +68,8 @@ final class RecordingController: ObservableObject {
   private let audioPhotos = PhotosGuard()
 
   init() {
-    recorder.input.shouldRecord = { [weak self] window in
-      guard let self, self.audioAllowed(), !self.playbackActive,
+    recorder.input.shouldRecord = { [weak self] window, fresh in
+      guard let self, self.inputAllowed(fresh: fresh), !self.playbackActive,
         window.pid != ProcessInfo.processInfo.processIdentifier,
         !self.recorder.excludedWindows().contains(window.id) else { return false }
       guard let app = NSRunningApplication(processIdentifier: window.pid) else { return false }
@@ -240,6 +240,19 @@ final class RecordingController: ObservableObject {
     return folders.status == .clear
   }
 
+  /// `audioAllowed()` for the mouse: the same answer reused for half a second (it doesn't depend on the
+  /// window under the pointer, and asked ten times a second while the mouse moved it was most of the
+  /// cost of watching it). A press, or anything that makes recording's state be worked out again,
+  /// asks afresh; each frame checks again before keeping any input.
+  private var inputAllowedAnswer: (at: TimeInterval, allowed: Bool)?
+  private func inputAllowed(fresh: Bool) -> Bool {
+    let now = ProcessInfo.processInfo.systemUptime
+    if !fresh, let a = inputAllowedAnswer, now - a.at < 0.5 { return a.allowed }
+    let allowed = audioAllowed()
+    inputAllowedAnswer = (now, allowed)
+    return allowed
+  }
+
   /// Audio continues during Playback and between screenshots, so it must check exclusions itself.
   func checkAudioPrivacy() async -> Bool {
     guard audioAllowed() else { return false }
@@ -305,6 +318,7 @@ final class RecordingController: ObservableObject {
   func update() {
     // (The mouse's per-window answers are reused for a moment; whatever changed may change them.)
     recorder.input.forgetAnswers()
+    inputAllowedAnswer = nil
     let newState: State
     if !settings.onboardingComplete {
       newState = .notSetUp
