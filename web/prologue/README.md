@@ -84,6 +84,11 @@ a freshly built DOM node, exactly as a SwiftUI `body` is. The page rebuilds the 
 changes and `P.morph`s it into what's showing. So:
 
 - Never keep state in a node, never animate with CSS transitions or timers. Everything follows from `t`.
+- `P.morph` keeps the node of anything that says what it is: a window (`data-win`), a picture (`data-img`, which
+  `P.Img` sets), or whatever was given a `data-key`; the rest are matched by their order. It matters for big
+  pictures: Safari draws one a moment late in a node that hasn't drawn it before, so a window made again in
+  another node blinks. On the desk the order things are stacked in is a `z-index` on each (`data-stack`), not
+  their order on the page, so nothing is moved or remade as windows come, go and change places.
 - Build nodes with the helpers in `ui.js`. Read that file first; it is short and every helper is documented.
   `P.V/H/Z` are VStack/HStack/ZStack as flexboxes, `P.T` is Text, `P.Sym` is `Image(systemName:)`,
   `P.Img` is a picture, `P.Canvas` is a SwiftUI `Canvas` (points, 2x backing), `P.Spacer`, `P.div`, `P.el`.

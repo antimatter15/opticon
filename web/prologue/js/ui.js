@@ -227,8 +227,26 @@
     canvas._draw(ctx, canvas._w, canvas._h);
   };
 
+  /// What a child is, for P.morph to find it again among its siblings wherever it has got to: a window by its id
+  /// (data-win), a picture by its name (data-img), anything else by a name it was given (data-key). null for one
+  /// that's known only by its place.
+  const keyOf = (n) => {
+    if (n.nodeType !== Node.ELEMENT_NODE) return null;
+    const k = n.getAttribute('data-key');
+    if (k !== null) return 'key:' + k;
+    const w = n.getAttribute('data-win');
+    if (w !== null) return 'win:' + w;
+    const i = n.getAttribute('data-img');
+    return i !== null ? 'img:' + i : null;
+  };
   /// Makes `live` (what's on the page) the same as `next` (freshly built) while keeping the nodes that
   /// match, so pictures don't flash and the page doesn't jump as time moves. Canvases are redrawn in place.
+  ///
+  /// Children are matched by what they are where they say (keyOf), and the rest by their order. So a window keeps
+  /// its node while the ones before it come and go; matched by place alone it was made again in a neighbour's node
+  /// each time one did, and a big picture in it (Safari draws one in a new place a moment late) blinked.
+  /// In a parent marked data-stack the children's order on the page doesn't matter (each has a z-index that says
+  /// what's in front): there no node is ever moved, as moving one makes Safari draw it afresh too.
   P.morph = (live, next) => {
     if (live.nodeType !== next.nodeType || live.nodeName !== next.nodeName) { live.replaceWith(next); return next; }
     if (live.nodeType === Node.TEXT_NODE) { if (live.data !== next.data) live.data = next.data; return live; }
@@ -242,10 +260,33 @@
     if (kept !== null && kept === next.getAttribute('data-keep')) return live;
     if (live.nodeName === 'CANVAS') { live._draw = next._draw; live._w = next._w; live._h = next._h; if (live._draw) P.paint(live); return live; }
     const a = [...live.childNodes], b = [...next.childNodes];
-    for (let i = 0; i < b.length; i++) {
-      if (i < a.length) P.morph(a[i], b[i]); else live.appendChild(b[i]);
+    const keys = b.map(keyOf);
+    if (!keys.some((k) => k !== null)) {
+      for (let i = 0; i < b.length; i++) {
+        if (i < a.length) P.morph(a[i], b[i]); else live.appendChild(b[i]);
+      }
+      for (let i = b.length; i < a.length; i++) a[i].remove();
+      return live;
     }
-    for (let i = b.length; i < a.length; i++) a[i].remove();
+    // Which live child each new one is made from: the one that is the same thing, or else (in order) the next
+    // that nothing claimed.
+    const was = a.map(keyOf), taken = a.map(() => false), from = b.map(() => -1);
+    for (let j = 0; j < b.length; j++) {
+      if (keys[j] === null) continue;
+      const i = a.findIndex((n, x) => !taken[x] && was[x] === keys[j] && n.nodeName === b[j].nodeName);
+      if (i >= 0) { taken[i] = true; from[j] = i; }
+    }
+    for (let j = 0, i = 0; j < b.length; j++) {
+      if (from[j] >= 0) continue;
+      while (i < a.length && taken[i]) i++;
+      if (i < a.length) { taken[i] = true; from[j] = i; }
+    }
+    const out = b.map((n, j) => (from[j] >= 0 ? P.morph(a[from[j]], n) : n));
+    a.forEach((n, i) => { if (!taken[i]) n.remove(); });
+    if (live.hasAttribute('data-stack')) { for (const n of out) if (n.parentNode !== live) live.appendChild(n); return live; }
+    // In the new order, moving only what isn't already where it belongs.
+    let at = live.firstChild;
+    for (const n of out) { if (n === at) at = at.nextSibling; else live.insertBefore(n, at); }
     return live;
   };
 
@@ -278,8 +319,11 @@
     }
     const fade = !!previous && !P.continuousArtifact(artifact);
     const kids = [];
-    if (previous && fade && t < 0.2) kids.push(P.artifactContent(previous, 1));
-    const now = P.artifactContent(artifact, t);
+    // (Each is named for P.morph: what the app showed before is the node that was showing it, and what it shows now
+    // stays in its own node when the one under it goes, instead of being made again in that one.)
+    const named = (node, a) => { node.setAttribute('data-key', a.case + ' ' + JSON.stringify(a.args || [])); return node; };
+    if (previous && fade && t < 0.2) kids.push(named(P.artifactContent(previous, 1), previous));
+    const now = named(P.artifactContent(artifact, t), artifact);
     if (fade) now.style.opacity = P.smooth(t, 0.02, 0.15);
     kids.push(now);
     const z = P.Z({ style: { width: '100%', height: '100%', overflow: 'hidden' } }, ...kids);

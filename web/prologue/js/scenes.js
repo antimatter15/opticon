@@ -1589,6 +1589,8 @@
     // its usual place, now covered by it, isn't drawn (so its text is on the page once, for a search to find).
     const lift = frame.saver && frame.saver.shown > 0 ? (stage.compact ? Math.min(1, 3 * frame.saver.shown) : 1) : 0;
     const lifted = (w) => (lift >= 1 && w.id === 'notes' ? Object.assign({}, w, { opacity: 0 }) : w);
+    /// (A name for P.morph to know a thing by, which isn't a window or a picture and so has none of its own.)
+    const named = (name, node) => { node.setAttribute('data-key', name); return node; };
     if (frame.black > 0) kids.push(full({ background: P.rgb(0, 0, 0, frame.black) }));
     if (frame.plasma > 0) {
       const r = Math.max(W, H) * 0.7;
@@ -1656,9 +1658,9 @@
     for (const w of frame.windows) if (onTop(w) && !panel(w)) kids.push(DesktopWindow(lifted(w), stage));
     if (frame.shade && frame.shade.shown > 0) kids.push(ShadeNotice(frame.shade, W, H));
     if (frame.note && frame.note.shown > 0) kids.push(NoteBanner(frame.note, stage));
-    if (frame.menu * opacity > 0) tail.push(FakeMenuBar(frame.app, clock, W, sun, frame.menu * opacity));
+    if (frame.menu * opacity > 0) tail.push(named('menu', FakeMenuBar(frame.app, clock, W, sun, frame.menu * opacity)));
     if (frame.wifi && frame.wifi.open > 0 && frame.menu * opacity > 0) { const n = WifiMenu.view(frame.wifi, clock, W); n.style.opacity = frame.wifi.open * opacity; tail.push(n); }
-    if (frame.cursor) kids.push(FakeCursor(frame.waitCursor, frame.cursor, frame.cursorPicture));
+    if (frame.cursor) kids.push(named('cursor', FakeCursor(frame.waitCursor, frame.cursor, frame.cursorPicture)));
     if (opacity < 1) {
       for (const k of kids) if (k) k.style.opacity = (k.style.opacity === '' ? 1 : parseFloat(k.style.opacity)) * opacity;
     }
@@ -1668,8 +1670,15 @@
     const notes = lift > 0 ? frame.windows.find((w) => w.id === 'notes') || null : null;
     const [saver, emblem] = frame.saver && frame.saver.shown * opacity > 0 ? ScreenSaver(frame.saver, stage, opacity, notes) : [null, null];
     const front = notes ? DesktopWindow(Object.assign({}, notes, { opacity: notes.opacity * lift * opacity }), stage) : null;
-    return div({ position: 'absolute', left: 0, top: 0, width: W, height: H, overflow: 'hidden',
-      transform: stage.scale === 1 ? null : `scale(${stage.scale})`, transformOrigin: stage.scale === 1 ? null : '0 0' }, ...kids, ...tail, cursor, saver, front, emblem);
+    // What's in front of what is said with a z-index on each thing, not by their order on the page (data-stack), so
+    // P.morph never has to move or remake one as others come, go and change places: a window stays the node it is
+    // from when it opens to when it closes. (Remade or moved, Safari draws its pictures afresh, a moment late for a
+    // big one: Cambréon GO's blinked each time a window near it came or went.)
+    const all = [...kids, ...tail, cursor, saver, front, emblem].filter(Boolean);
+    all.forEach((node, z) => { node.style.zIndex = z; });
+    // (isolation: the numbers count among this layer's own things only, not against another layer's or the page's.)
+    return P.el('div', { 'data-stack': '', style: { position: 'absolute', isolation: 'isolate', left: 0, top: 0, width: W, height: H, overflow: 'hidden',
+      transform: stage.scale === 1 ? null : `scale(${stage.scale})`, transformOrigin: stage.scale === 1 ? null : '0 0' } }, all);
   });
 
   /// CosmicScene: the make-believe desktop at prologue position `position`, in a width x height box.
