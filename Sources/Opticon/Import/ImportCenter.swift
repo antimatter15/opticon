@@ -2,13 +2,14 @@ import AppKit
 import Foundation
 
 /// Recordings other apps have left on this Mac, and bringing them into Opticon (Settings ›
-/// Storage › Import). Rewind is the one it knows: its library is found by its files, and
-/// imported by `RewindImporter` into the index the app has open, while recording goes on.
+/// Storage › Import): Rewind's, Coast's, Dayflow's and Screenpipe's (`ImportApp`), each found in
+/// its own folder and imported into the index the app has open, while recording goes on.
 @MainActor
 final class ImportCenter: ObservableObject {
   /// An app whose recordings are here.
   struct Source: Identifiable, Equatable {
     let id: String
+    var app: ImportApp
     var name: String
     /// The app itself, for its icon if it's still installed.
     var bundleID: String
@@ -49,17 +50,30 @@ final class ImportCenter: ObservableObject {
   /// Looking for other apps' recordings (a moment: their folders are listed).
   @Published var looking = false
   @Published var activity: Activity = .idle
+  /// The source `activity` is about (one is imported at a time).
+  @Published var current: String?
 
   private let database: () -> TextDatabase?
   private let storage: () -> URL
-  private let rewind: URL
+  private let folders: [ImportApp: URL]
   private var stopping: StopFlag?
 
   /// `database`: the index the app has open, as it is when asked. `storage`: its storage folder.
-  init(database: @escaping () -> TextDatabase?, storage: @escaping () -> URL, rewind: URL = RewindImporter.defaultRewindFolder) {
+  /// `folders`: where to look for each app's library.
+  init(database: @escaping () -> TextDatabase?, storage: @escaping () -> URL, folders: [ImportApp: URL] = ImportApp.defaultFolders) {
     self.database = database
     self.storage = storage
-    self.rewind = rewind
+    self.folders = folders
+  }
+
+  /// Looking for Rewind's library alone, there.
+  convenience init(database: @escaping () -> TextDatabase?, storage: @escaping () -> URL, rewind: URL) {
+    self.init(database: database, storage: storage, folders: [.rewind: rewind])
+  }
+
+  /// What's happening with a source: the import, if it's that one's.
+  func activity(of source: Source) -> Activity {
+    current == source.id ? activity : .idle
   }
 
   /// Looks for other apps' recordings (again): what's there, and a guess at how much of it
@@ -67,19 +81,22 @@ final class ImportCenter: ObservableObject {
   func look() {
     guard !looking else { return }
     looking = true
-    let rewind = rewind, db = database(), folder = storage(), busy = activity.isBusy
+    let folders = folders, db = database(), folder = storage(), busy = activity.isBusy
     DispatchQueue.global(qos: .utility).async {
       // (What an import that was cut short left behind: gigabytes, and nobody's to use.)
       if !busy { RewindImporter.removeLeftovers(in: folder) }
       var found: [Source] = []
-      if let library = RewindImporter.find(in: rewind) {
-        var source = Source(id: "rewind", name: "Rewind", bundleID: "com.memoryvault.MemoryVault", videos: library.videos,
+      let recorded = db.map { LibraryImport.Stretches($0.recordedStretches(joining: LibraryImport.joining)) }
+      for app in ImportApp.allCases {
+        guard let place = folders[app], let library = app.find(in: place) else { continue }
+        var source = Source(id: app.rawValue, app: app, name: app.name, bundleID: app.bundleID, videos: library.videos,
                             bytes: library.bytes, oldest: library.oldest, newest: library.newest)
-        if let db, let guess = library.notRecorded(RewindImporter.Stretches(db.recordedStretches(joining: RewindImporter.joining))) {
+        if let recorded, let guess = library.notRecorded(recorded) {
           source.newVideos = guess.videos
           source.newBytes = guess.bytes
         }
-        source.sharesDisk = Self.sameVolume(library.folder, folder)
+        // (Screenpipe's videos are put in plain files of their own: copied, whatever the volume.)
+        source.sharesDisk = app != .screenpipe && Self.sameVolume(library.folder, folder)
         found.append(source)
       }
       DispatchQueue.main.async {
@@ -101,20 +118,22 @@ final class ImportCenter: ObservableObject {
   /// Brings in a source's recordings: those from times Opticon has none of its own.
   func start(_ source: Source) {
     guard !activity.isBusy else { return }
+    current = source.id
     guard let db = database() else {
       activity = .failed("Opticon's index isn't open, so nothing can be imported right now.")
       return
     }
+    guard let folder = folders[source.app] else { return }
     let flag = StopFlag()
     stopping = flag
     activity = .reading(0)
-    let options = RewindImporter.Options(rewind: rewind, storage: storage(), database: db)
+    let app = source.app, storage = storage()
     // (A thread of its own: it runs for minutes, mostly waiting on the disk.)
     let thread = Thread {
       let outcome: Activity
       do {
         var last = Date.distantPast
-        let summary = try RewindImporter(options).run(progress: { p in
+        let summary = try app.run(from: folder, storage: storage, database: db, progress: { p in
           // (Told a few times a second at most: each is a redraw.)
           let now = Date()
           guard now.timeIntervalSince(last) >= 0.2 || p.videos == p.totalVideos else { return }

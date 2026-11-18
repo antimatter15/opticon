@@ -597,3 +597,145 @@ final class RewindImportTests: XCTestCase {
     XCTAssertThrowsError(try RewindImporter(.init(rewind: empty, storage: try tempFolder("storage"))).run())
   }
 }
+
+// MARK: Coast, Dayflow, Screenpipe
+
+extension RewindImportTests {
+  func testTimesWithTheirZones() throws {
+    func time(_ s: String) -> TimeInterval? { s.withCString { $0.withMemoryRebound(to: UInt8.self, capacity: s.utf8.count + 1, LibraryImport.time) } }
+    XCTAssertEqual(try XCTUnwrap(time("2024-01-05T18:30:00.250")), began, accuracy: 0.0001)
+    XCTAssertEqual(try XCTUnwrap(time("2024-01-05T18:30:00.250+00:00")), began, accuracy: 0.0001)
+    XCTAssertEqual(try XCTUnwrap(time("2024-01-05 10:30:00.25-08:00")), began, accuracy: 0.0001)
+    XCTAssertEqual(try XCTUnwrap(time("2024-01-05T20:30:00.250+0200")), began, accuracy: 0.0001)
+    XCTAssertEqual(try XCTUnwrap(time("2024-01-05T18:30:00Z")), began - 0.25, accuracy: 0.0001)
+    XCTAssertNil(time("yesterday"))
+  }
+
+  /// Dayflow: a screenshot it deleted from the middle of a video is taken out of the video too, so
+  /// frame N is still the Nth brought in; it kept no text, so the frames are left to be read.
+  func testDayflowsVideosWithoutTheirDeletedScreenshots() throws {
+    let dayflow = try tempFolder("dayflow")
+    let video = dayflow.appendingPathComponent("recordings/20240105_183000250.mp4")
+    try FileManager.default.createDirectory(at: video.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try writeVideo(video, count: 4)
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(dayflow.appendingPathComponent("chunks.sqlite").path, &db), SQLITE_OK)
+    let t0 = Int(began.rounded(.down))
+    exec(db, """
+      CREATE TABLE screenshots(id INTEGER PRIMARY KEY AUTOINCREMENT, captured_at INTEGER NOT NULL, file_path TEXT NOT NULL, file_size INTEGER,
+        idle_seconds_at_capture INTEGER, frame_index INTEGER, is_deleted INTEGER DEFAULT 0, created_at DATETIME);
+      INSERT INTO screenshots(captured_at, file_path, frame_index, is_deleted) VALUES
+        (\(t0), '\(video.path)', 0, 0), (\(t0 + 10), '\(video.path)', 1, 0), (\(t0 + 20), '\(video.path)', 2, 1), (\(t0 + 30), '\(video.path)', 3, 0);
+      """)
+    sqlite3_close_v2(db)
+    let found = try XCTUnwrap(ImportApp.dayflow.find(in: dayflow))
+    XCTAssertEqual(found.videos, 1)
+    XCTAssertEqual(try XCTUnwrap(found.oldest).timeIntervalSince1970, TimeInterval(t0))
+
+    let storage = try tempFolder("storage")
+    let summary = try ImportApp.dayflow.run(from: dayflow, storage: storage, database: nil)
+    XCTAssertEqual([summary.videos, summary.frames, summary.unreadFrames, summary.boxes, summary.trimmed], [1, 3, 3, 0, 0])
+    XCTAssertTrue(summary.failed.isEmpty, "\(summary.failed)")
+    let index = try XCTUnwrap(TextDatabase(folder: storage))
+    let start = Date(timeIntervalSince1970: TimeInterval(t0))
+    let path = "\(SegmentFormat.dayFormatter.string(from: start))/\(SegmentFormat.timeFormatter.string(from: start)).mp4"
+    XCTAssertEqual(index.frameTimes(segmentPath: path), [t0, t0 + 10, t0 + 30].map(TimeInterval.init))
+    let shown = try brightness(of: storage.appendingPathComponent(path), frames: 3), original = try brightness(of: video, frames: 4, fps: 30)
+    XCTAssertEqual(shown[1], original[1], accuracy: 0.03)
+    XCTAssertEqual(shown[2], original[3], accuracy: 0.03, "the deleted one is gone")
+    XCTAssertEqual(try ImportApp.dayflow.run(from: dayflow, storage: storage, database: nil).alreadyImported, 1)
+  }
+
+  /// Coast: its text (offsets into the frame's string, boxes in pixels) and the front window's
+  /// title and URL come along; a stretch deleted in Coast doesn't.
+  func testCoastsTextAndWindows() throws {
+    let coast = try tempFolder("coast")
+    try FileManager.default.createDirectory(at: coast.appendingPathComponent("videos"), withIntermediateDirectories: true)
+    try writeVideo(coast.appendingPathComponent("videos/abc123"), count: 4)
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(coast.appendingPathComponent("rem.db").path, &db), SQLITE_OK)
+    let ms = Int64((began * 1000).rounded())
+    exec(db, """
+      CREATE TABLE application(id INTEGER PRIMARY KEY, bundle_id TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', display_name TEXT);
+      CREATE TABLE video(id INTEGER PRIMARY KEY, height INTEGER NOT NULL, width INTEGER NOT NULL, path TEXT NOT NULL, num_frames INTEGER NOT NULL);
+      CREATE TABLE segment(id INTEGER PRIMARY KEY, start_frame_id INTEGER NOT NULL, application INTEGER, domain INTEGER, url TEXT, deleted_at REAL);
+      CREATE TABLE frame(id INTEGER PRIMARY KEY, timestamp INTEGER NOT NULL, video INTEGER, video_index INTEGER, image_path TEXT, width INTEGER,
+        height INTEGER, foreground TEXT, background TEXT, title TEXT, segment INTEGER);
+      CREATE TABLE ocr(id INTEGER PRIMARY KEY, frame INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, width INTEGER NOT NULL,
+        height INTEGER NOT NULL, text_offset INTEGER NOT NULL, text_length INTEGER NOT NULL);
+      CREATE TABLE window_bound(id INTEGER PRIMARY KEY, frame INTEGER NOT NULL, application INTEGER NOT NULL, window_title TEXT, x INTEGER NOT NULL,
+        y INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, url TEXT, is_focussed_window INTEGER);
+      INSERT INTO application VALUES (1, 'com.example.Ledger', '', 'Ledger');
+      INSERT INTO video VALUES (1, 360, 640, 'abc123', 4);
+      INSERT INTO segment VALUES (1, 1, 1, NULL, 'https://example.com/q3', NULL), (2, 4, 1, NULL, NULL, 1795000000.0);
+      INSERT INTO frame VALUES
+        (1, \(ms), 1, 0, NULL, 640, 360, 'Quarterly budget invoice total', '', 'Ledger — Budget', 1),
+        (2, \(ms + 2000), 1, 1, NULL, 640, 360, NULL, NULL, 'Ledger — Budget', 1),
+        (3, \(ms + 4000), 1, 2, NULL, 640, 360, 'zebra crossing', ' and more', 'Ledger — Budget', 1),
+        (4, \(ms + 6000), 1, 3, NULL, 640, 360, 'deleted secret', '', 'Ledger', 2),
+        (5, \(ms + 8000), NULL, NULL, 'frames/unfinalized.heic', 640, 360, NULL, NULL, 'Ledger', 1);
+      INSERT INTO ocr(frame, x, y, width, height, text_offset, text_length) VALUES
+        (1, 64, 36, 320, 18, 0, 16), (1, 64, 72, 192, 18, 17, 13), (3, 320, 180, 128, 18, 0, 14), (3, 0, 0, 64, 18, 14, 9), (4, 0, 0, 64, 18, 0, 14);
+      INSERT INTO window_bound(frame, application, window_title, x, y, width, height, url, is_focussed_window) VALUES
+        (1, 1, 'Budget', 0, 0, 640, 360, 'https://example.com/q3/budget', 1), (1, 1, 'Other', 0, 0, 640, 360, NULL, 0);
+      """)
+    sqlite3_close_v2(db)
+    XCTAssertEqual(try XCTUnwrap(ImportApp.coast.find(in: coast)).videos, 1)
+    let storage = try tempFolder("storage")
+    let summary = try ImportApp.coast.run(from: coast, storage: storage, database: nil)
+    XCTAssertEqual([summary.videos, summary.frames, summary.boxes, summary.unreadFrames], [1, 3, 4, 1])
+    XCTAssertTrue(summary.failed.isEmpty, "\(summary.failed)")
+    let index = try XCTUnwrap(TextDatabase(folder: storage))
+    let hit = try XCTUnwrap(index.search("invoice total").first)
+    XCTAssertEqual(hit.frameIndex, 0)
+    XCTAssertEqual(hit.app, "Ledger")
+    XCTAssertEqual(hit.window, "Budget", "the focused window's title")
+    XCTAssertEqual(hit.url, "https://example.com/q3/budget")
+    XCTAssertEqual(index.search("zebra").first?.frameIndex, 2)
+    XCTAssertEqual(index.context(segmentPath: hit.segmentPath, frameIndex: 2)?.window, "Ledger — Budget")
+    XCTAssertTrue(index.search("secret").isEmpty, "deleted in Coast")
+    XCTAssertEqual(index.frameTimes(segmentPath: hit.segmentPath).count, 3)
+  }
+
+  /// Screenpipe: the screen it recorded most, with its frames' app, window and URL (its times are UTC, written with their zone).
+  func testScreenpipesMainScreen() throws {
+    let screenpipe = try tempFolder("screenpipe")
+    let data = screenpipe.appendingPathComponent("data/data/2024-01-05")
+    try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+    try writeVideo(data.appendingPathComponent("monitor_1.mp4"), count: 4)
+    try writeVideo(data.appendingPathComponent("monitor_2.mp4"), count: 2)
+    let storeFolder = screenpipe.appendingPathComponent("storage/e948")
+    try FileManager.default.createDirectory(at: storeFolder, withIntermediateDirectories: true)
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(storeFolder.appendingPathComponent("index.sqlite").path, &db), SQLITE_OK)
+    exec(db, """
+      CREATE TABLE video_chunks(id INTEGER PRIMARY KEY, file_path TEXT NOT NULL, device_name TEXT NOT NULL DEFAULT '', fps REAL);
+      CREATE TABLE frames(id INTEGER PRIMARY KEY, video_chunk_id INTEGER, offset_index INTEGER NOT NULL DEFAULT 0, timestamp TIMESTAMP NOT NULL,
+        name TEXT, app_name TEXT, window_name TEXT, browser_url TEXT, device_name TEXT NOT NULL DEFAULT '');
+      INSERT INTO video_chunks VALUES (1, '\(data.appendingPathComponent("monitor_1.mp4").path)', 'monitor_1', 0.5),
+        (2, '\(data.appendingPathComponent("monitor_2.mp4").path)', 'monitor_2', 0.5);
+      INSERT INTO frames(video_chunk_id, offset_index, timestamp, app_name, window_name, browser_url, device_name) VALUES
+        (1, 0, '2024-01-05T18:30:00.250+00:00', 'Ledger', 'Budget', NULL, 'monitor_1'),
+        (1, 1, '2024-01-05T18:30:02.250+00:00', 'Ledger', 'Budget', NULL, 'monitor_1'),
+        (1, 2, '2024-01-05T18:30:04.250+00:00', 'Safari', 'Docs', 'https://example.com/docs', 'monitor_1'),
+        (1, 3, '2024-01-05T18:30:06.250+00:00', 'Safari', 'Docs', 'https://example.com/docs', 'monitor_1'),
+        (2, 0, '2024-01-05T18:30:00.500+00:00', 'Finder', 'Downloads', NULL, 'monitor_2'),
+        (2, 1, '2024-01-05T18:30:02.500+00:00', 'Finder', 'Downloads', NULL, 'monitor_2'),
+        (NULL, 0, '2024-01-05T18:31:00.000+00:00', 'Notes', 'Picture only', NULL, 'monitor_1');
+      """)
+    sqlite3_close_v2(db)
+    XCTAssertEqual(try XCTUnwrap(ImportApp.screenpipe.find(in: screenpipe)).videos, 1)
+    let storage = try tempFolder("storage")
+    let summary = try ImportApp.screenpipe.run(from: screenpipe, storage: storage, database: nil)
+    XCTAssertEqual([summary.videos, summary.frames, summary.unreadFrames], [1, 4, 4])
+    XCTAssertTrue(summary.failed.isEmpty, "\(summary.failed)")
+    let index = try XCTUnwrap(TextDatabase(folder: storage))
+    let start = Date(timeIntervalSince1970: began)
+    let path = "\(SegmentFormat.dayFormatter.string(from: start))/\(SegmentFormat.timeFormatter.string(from: start)).mp4"
+    let times = index.frameTimes(segmentPath: path)
+    XCTAssertEqual(times.count, 4)
+    XCTAssertEqual(times[3], began + 6, accuracy: 0.0015)
+    XCTAssertEqual(index.context(segmentPath: path, frameIndex: 2)?.url, "https://example.com/docs")
+    XCTAssertEqual(index.context(segmentPath: path, frameIndex: 0)?.app, "Ledger")
+  }
+}

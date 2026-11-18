@@ -48,7 +48,7 @@ final class RenderTests: XCTestCase {
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
     try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
     let day = { (y: Int, m: Int, d: Int) in Calendar.current.date(from: DateComponents(year: y, month: m, day: d)) }
-    var rewind = ImportCenter.Source(id: "rewind", name: "Rewind", bundleID: "com.memoryvault.MemoryVault", videos: 17_074, bytes: 148_300_000_000,
+    var rewind = ImportCenter.Source(id: "rewind", app: .rewind, name: "Rewind", bundleID: "com.memoryvault.MemoryVault", videos: 17_074, bytes: 148_300_000_000,
                                      oldest: day(2023, 12, 8), newest: day(2025, 4, 6))
     var unknown = rewind, here = rewind, copied = rewind, nearly = rewind
     nearly.newVideos = 2
@@ -59,10 +59,22 @@ final class RenderTests: XCTestCase {
     copied.newBytes = 27_400_000_000
     copied.sharesDisk = false
     unknown.newVideos = nil
+    var coast = ImportCenter.Source(id: "coast", app: .coast, name: "Coast", bundleID: ImportApp.coast.bundleID, videos: 108, bytes: 172_000_000,
+                                    oldest: day(2026, 11, 18), newest: day(2026, 11, 18))
+    coast.newVideos = 108
+    coast.newBytes = 172_000_000
+    var dayflow = ImportCenter.Source(id: "dayflow", app: .dayflow, name: "Dayflow", bundleID: ImportApp.dayflow.bundleID, videos: 241, bytes: 185_000_000,
+                                      oldest: day(2026, 11, 2), newest: day(2026, 11, 4))
+    dayflow.newVideos = 0
+    var screenpipe = ImportCenter.Source(id: "screenpipe", app: .screenpipe, name: "Screenpipe", bundleID: ImportApp.screenpipe.bundleID, videos: 85,
+                                         bytes: 109_000_000, oldest: day(2026, 11, 1), newest: day(2026, 11, 2))
+    screenpipe.newVideos = 85
+    screenpipe.newBytes = 109_000_000
+    screenpipe.sharesDisk = false
     let states: [(String, ImportCenter.Source, ImportCenter.Activity)] = [
       ("new", rewind, .idle), ("here", here, .idle), ("nearly", nearly, .idle), ("unknown", unknown, .idle), ("copied", copied, .idle),
       ("reading", rewind, .reading(0.37)), ("importing", rewind, .importing(videos: 1_234, total: 17_074, day: "2024-03-05", frames: 168_402)),
-      ("stopping", rewind, .stopping),
+      ("stopping", rewind, .stopping), ("coast", coast, .idle), ("dayflow", dayflow, .idle), ("screenpipe", screenpipe, .idle),
       ("finished", rewind, .finished(ImportCenter.describe(.init(videos: 3_210, frames: 421_345, alreadyImported: 13_800, overlapping: 60, trimmed: 4)))),
       ("nothing", here, .finished(ImportCenter.describe(.init(alreadyImported: 17_074)))),
       ("failed", rewind, .failed("The import didn't finish: not enough free space to read Rewind's database: it takes about 21 GB while the import runs, and 9 GB are free.")),
@@ -83,7 +95,7 @@ final class RenderTests: XCTestCase {
     UserDefaults.standard.set(SettingsTab.storage.rawValue, forKey: "settingsTab")
     let incognito = IncognitoMonitor()
     let perms = PermissionState(incognito: incognito), controller = RecordingController()
-    for (name, sources) in [("found", [rewind]), ("none", [])] {
+    for (name, sources) in [("found", [rewind]), ("all", [rewind, coast, dayflow, screenpipe]), ("none", [])] {
       let center = ImportCenter(database: { nil }, storage: { FileManager.default.temporaryDirectory },
                                 rewind: FileManager.default.temporaryDirectory.appendingPathComponent("no-rewind-\(UUID())"))
       center.sources = sources

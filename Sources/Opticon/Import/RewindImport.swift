@@ -27,9 +27,12 @@ import SQLite3
 /// out, and a video with some such frames is made again without them. So running it again
 /// carries on where it stopped, and adds nothing twice.
 final class RewindImporter {
-  struct Failure: Error, CustomStringConvertible {
-    let description: String
-  }
+  typealias Failure = LibraryImport.Failure
+  typealias Progress = LibraryImport.Progress
+  typealias Summary = LibraryImport.Summary
+  typealias Stretches = LibraryImport.Stretches
+  typealias Found = LibraryImport.Found
+  static let joining = LibraryImport.joining
 
   /// What Rewind's app encrypts every database with (the key itself also depends on each file's
   /// salt); it's what the published export tools use.
@@ -56,52 +59,6 @@ final class RewindImporter {
     var database: TextDatabase?
   }
 
-  /// Recordings no more than this many seconds apart are one stretch of time Opticon has
-  /// recordings of (one recording ends and the next begins a moment later; a frame of Rewind's
-  /// from between them isn't something Opticon missed).
-  static let joining: TimeInterval = 60
-
-  struct Progress {
-    /// How far reading Rewind's database has got (0…1), before any video; nil once it's read.
-    var reading: Double?
-    /// Videos passed over: here already, or all from times Opticon has recordings of.
-    var skipped = 0
-    var videos = 0
-    var totalVideos = 0
-    var frames = 0
-    var boxes = 0
-    /// The day being imported ("2024-03-05").
-    var day = ""
-  }
-
-  struct Summary {
-    var videos = 0
-    var frames = 0
-    /// Pieces of text placed on frames.
-    var boxes = 0
-    /// Frames Rewind had no text for: left for Opticon to read.
-    var unreadFrames = 0
-    var bookmarks = 0
-    /// Videos that were here already (an earlier run).
-    var alreadyImported = 0
-    /// Videos all of whose frames are from times Opticon has recordings of: left out.
-    var overlapping = 0
-    /// Videos some of whose frames are: brought in without those (`framesOverlapping` of them).
-    var trimmed = 0
-    var framesOverlapping = 0
-    /// Videos in Rewind's database whose file is gone.
-    var missingFiles = 0
-    /// Videos that couldn't be brought in, and why.
-    var failed: [(path: String, reason: String)] = []
-    /// Frames Rewind lists that their video doesn't have (left out).
-    var framesBeyondVideo = 0
-    /// Stopped before the end (asked to): another run carries on from here.
-    var stopped = false
-    var seconds: TimeInterval = 0
-    var oldest: TimeInterval?
-    var newest: TimeInterval?
-  }
-
   private let options: Options
   private let fm = FileManager.default
 
@@ -120,9 +77,9 @@ final class RewindImporter {
       for url in scratch { try? fm.removeItem(at: url) }
       if (try? fm.contentsOfDirectory(atPath: work.path))?.isEmpty == true { try? fm.removeItem(at: work) }
     }
-    var state = Progress()
-    state.reading = 0
-    progress(state)
+    var reading = Progress()
+    reading.reading = 0
+    progress(reading)
     let plain = try withoutActuallyEscaping(progress) { progress in
       try options.plainDatabase ?? readableDatabase(in: work, scratch: &scratch) { fraction in
         var reading = Progress()
@@ -130,173 +87,9 @@ final class RewindImporter {
         progress(reading)
       }
     }
-    state.reading = nil
-    let source = try RewindDatabase(plain)
-    guard let db = options.database ?? TextDatabase(folder: options.storage) else {
-      throw Failure(description: "can't open Opticon's index in \(options.storage.path)")
-    }
-    let alone = options.database == nil
-    if alone { db.bulkLoading(true) }
-    defer { if alone { db.bulkLoading(false) } }
-    // When there are recordings here already, as it is before anything is brought in.
-    let recorded = Stretches(db.recordedStretches(joining: Self.joining))
-
-    var summary = Summary()
-    var committed = 0
-    let videos = source.videos()
-    state.totalVideos = videos.count
-    var names = AppNames()
-    let dayFormatter = SegmentFormat.dayFormatter, timeFormatter = SegmentFormat.timeFormatter
-    func name(_ start: Date, _ n: Int) -> String {
-      "\(dayFormatter.string(from: start))/\(timeFormatter.string(from: start))\(n == 0 ? "" : "-\(n)").\(SegmentFormat.videoExtension)"
-    }
-
-    for video in videos {
-      if let limit = options.limit, summary.videos >= limit { break }
-      if stop() {
-        summary.stopped = true
-        break
-      }
-      state.videos += 1
-      try autoreleasepool {
-        var frames = source.frames(of: video.id)
-        guard let whole = frames.first else { return }
-        // Capture times go up through the video (the index counts on it); a clock set back mid-video
-        // would break that, so such a frame comes a moment after the one before.
-        for i in frames.indices.dropFirst() where frames[i].time <= frames[i - 1].time {
-          frames[i].time = frames[i - 1].time + 0.001
-        }
-        state.day = dayFormatter.string(from: Date(timeIntervalSince1970: whole.time))
-        // The frames from times there's no recording of here: those are what's brought in.
-        var kept = frames.indices.filter { !recorded.contains(frames[$0].time) }
-        guard !kept.isEmpty else {
-          // (All of it is here: as this very video, from an earlier run, or as recordings of the same time.)
-          var n = 0
-          var same = false
-          while let known = db.segmentStart(path: name(Date(timeIntervalSince1970: whole.time), n)), !same {
-            same = abs(known - whole.time) < 0.0015
-            n += 1
-          }
-          if same { summary.alreadyImported += 1 } else { summary.overlapping += 1 }
-          state.skipped += 1
-          return
-        }
-        let file = chunks.appendingPathComponent(video.path)
-        guard fm.fileExists(atPath: file.path) else {
-          summary.missingFiles += 1
-          return
-        }
-
-        // Where it goes: named for the time of its first frame brought in, like a recording made
-        // here. A name that's taken is either this video (an earlier run: done) or another that
-        // began in the same second.
-        let first = frames[kept[0]]
-        let start = Date(timeIntervalSince1970: first.time)
-        var relative = ""
-        var n = 0
-        while true {
-          relative = name(start, n)
-          if let known = db.segmentStart(path: relative) {
-            if abs(known - first.time) < 0.0015 {
-              summary.alreadyImported += 1
-              state.skipped += 1
-              return
-            }
-          } else {
-            let existing = options.storage.appendingPathComponent(relative)
-            // A file the index doesn't know: what an interrupted run left (made again), or
-            // something else's (left alone). One an interrupted run left is the chunk's size, or
-            // has `.rewind` beside it (a video being made again without some of its frames).
-            guard fm.fileExists(atPath: existing.path) else { break }
-            let mark = existing.appendingPathExtension("rewind")
-            if Self.size(existing) == Self.size(file) || fm.fileExists(atPath: mark.path) {
-              try? fm.removeItem(at: existing)
-              try? fm.removeItem(at: mark)
-              break
-            }
-          }
-          n += 1
-        }
-        let destination = options.storage.appendingPathComponent(relative)
-        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-
-        let frameCount: Int
-        do {
-          try Self.clone(file, to: destination)
-          frameCount = try MP4Timing.setFrameRate(of: destination, to: Int(SegmentFormat.playbackFPS))
-        } catch {
-          try? fm.removeItem(at: destination)
-          summary.failed.append((video.path, "\(error)"))
-          return
-        }
-        if frames.count > frameCount {
-          summary.framesBeyondVideo += frames.count - frameCount
-          kept.removeAll { $0 >= frameCount }
-        }
-        guard !kept.isEmpty else {
-          try? fm.removeItem(at: destination)
-          summary.failed.append((video.path, "no frames"))
-          return
-        }
-        let present = min(frames.count, frameCount)
-        if kept.count < present {
-          // Some of its frames are from times there are recordings of: the video is made again
-          // with only the others (the one thing here that's encoded anew), marked while that's
-          // being done so that what an interruption leaves is known for what it is.
-          let mark = destination.appendingPathExtension("rewind"), made = destination.deletingPathExtension().appendingPathExtension("rewind.mp4")
-          fm.createFile(atPath: mark.path, contents: nil)
-          defer {
-            try? fm.removeItem(at: made)
-            try? fm.removeItem(at: mark)
-          }
-          do {
-            try RecordingEditor.reencode(source: destination, keep: Set(kept), to: made)
-            _ = try fm.replaceItemAt(destination, withItemAt: made)
-          } catch {
-            try? fm.removeItem(at: destination)
-            summary.failed.append((video.path, "\(error)"))
-            return
-          }
-          summary.trimmed += 1
-          summary.framesOverlapping += present - kept.count
-        }
-        frames = kept.map { frames[$0] }
-
-        let text = source.text(of: frames)
-        var imported: [TextDatabase.ImportedFrame] = []
-        imported.reserveCapacity(frames.count)
-        for (i, f) in frames.enumerated() {
-          var context: AppContext?
-          if f.bundleID != nil || f.window != nil || f.url != nil {
-            context = AppContext(app: f.bundleID.map { names.name(for: $0) }, bundleID: f.bundleID, window: f.window, url: f.url)
-          }
-          imported.append(TextDatabase.ImportedFrame(time: f.time, context: context, boxes: text[i]))
-          if let boxes = text[i] { summary.boxes += boxes.count } else { summary.unreadFrames += 1 }
-        }
-        guard db.importSegment(path: relative, frames: imported) else {
-          try? fm.removeItem(at: destination)
-          summary.failed.append((video.path, "couldn't be written to the index"))
-          return
-        }
-        for f in frames where f.starred {
-          if db.addBookmark(segmentPath: relative, time: f.time, region: CGRect(x: 0, y: 0, width: 1, height: 1), kind: .bookmark) != nil {
-            summary.bookmarks += 1
-          }
-        }
-        summary.videos += 1
-        summary.frames += frames.count
-        summary.oldest = min(summary.oldest ?? first.time, first.time)
-        summary.newest = max(summary.newest ?? 0, frames[frames.count - 1].time)
-      }
-      state.frames = summary.frames
-      state.boxes = summary.boxes
-      progress(state)
-      // (What's been added becomes permanent every so often: a run that's cut short loses only the rest.)
-      if alone, summary.videos > committed, summary.videos % 250 == 0 {
-        db.bulkCommit()
-        committed = summary.videos
-      }
-    }
+    let source = try RewindDatabase(plain, chunks: chunks)
+    var summary = try LibraryImport.run(source, storage: options.storage, database: options.database, limit: options.limit, mark: "rewind",
+                                        progress: progress, stop: stop)
     summary.seconds = Date().timeIntervalSince(started)
     return summary
   }
@@ -353,13 +146,13 @@ final class RewindImporter {
     sqlite3_close_v2(db)
 
     let plain = try options.plainDatabase ?? readableDatabase(in: work, scratch: &scratch)
-    let source = try RewindDatabase(plain)
+    let source = try RewindDatabase(plain, chunks: chunks)
     let videos = source.videos()
     let dayFormatter = SegmentFormat.dayFormatter, timeFormatter = SegmentFormat.timeFormatter
     var out = Restored()
     for (count, video) in videos.enumerated() {
       autoreleasepool {
-        guard let first = source.frames(of: video.id).first else { return }
+        guard let first = source.frames(of: video).first else { return }
         let start = Date(timeIntervalSince1970: first.time)
         // The name the import gave it: its first frame's time, or the next free one if another began in the same second.
         var relative: String?
@@ -382,14 +175,14 @@ final class RewindImporter {
           out.present += 1
           return
         }
-        let file = chunks.appendingPathComponent(video.path)
+        let file = video.file
         guard fm.fileExists(atPath: file.path) else {
           out.missingChunks += 1
           return
         }
         do {
           try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-          try Self.clone(file, to: destination)
+          try LibraryImport.clone(file, to: destination)
           let frames = try MP4Timing.setFrameRate(of: destination, to: Int(SegmentFormat.playbackFPS))
           if frames < recording.frames { out.short += 1 }
           out.made += 1
@@ -423,13 +216,13 @@ final class RewindImporter {
       try? fm.removeItem(at: url)
       scratch.append(url)
     }
-    try Self.clone(original, to: snapshot)
+    try LibraryImport.clone(original, to: snapshot)
     let log = URL(fileURLWithPath: original.path + "-wal")
-    if fm.fileExists(atPath: log.path) { try Self.clone(log, to: snapshotLog) }
+    if fm.fileExists(atPath: log.path) { try LibraryImport.clone(log, to: snapshotLog) }
     // (A database from before encryption is read as it is: SQLite takes in the snapshot's own log.)
     guard SQLCipher.isEncrypted(snapshot) else { return snapshot }
     // The readable copy is as large as the database, for as long as the import takes.
-    let needed = Int64(Self.size(snapshot)) + (1 << 30)
+    let needed = Int64(LibraryImport.size(snapshot)) + (1 << 30)
     if let free = try? work.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage, free < needed {
       let gigabytes = { (bytes: Int64) in String(format: "%.0f GB", Double(bytes) / 1e9) }
       throw Failure(description: "not enough free space to read Rewind's database: it takes about \(gigabytes(needed)) while the import runs, and \(gigabytes(free)) are free")
@@ -445,66 +238,6 @@ final class RewindImporter {
     try? FileManager.default.removeItem(at: storage.appendingPathComponent(".rewind-import", isDirectory: true))
   }
 
-  /// Stretches of time, in order and apart, and whether a moment is in one.
-  struct Stretches {
-    let ranges: [ClosedRange<TimeInterval>]
-
-    init(_ ranges: [ClosedRange<TimeInterval>]) { self.ranges = ranges }
-
-    func contains(_ time: TimeInterval) -> Bool {
-      // The last stretch that begins by then.
-      var low = 0, high = ranges.count
-      while low < high {
-        let mid = (low + high) / 2
-        if ranges[mid].lowerBound <= time { low = mid + 1 } else { high = mid }
-      }
-      return low > 0 && ranges[low - 1].upperBound >= time
-    }
-
-    /// Whether any of them has a moment between two times.
-    func touches(from: TimeInterval, to: TimeInterval) -> Bool {
-      // The last stretch that begins by `to`: it's the one that could reach back to `from`.
-      var low = 0, high = ranges.count
-      while low < high {
-        let mid = (low + high) / 2
-        if ranges[mid].lowerBound <= to { low = mid + 1 } else { high = mid }
-      }
-      return low > 0 && ranges[low - 1].upperBound >= from
-    }
-  }
-
-  /// A Rewind library found on this Mac, by its files alone (its database isn't read: that's
-  /// twenty gigabytes to decrypt).
-  struct Found {
-    var folder: URL
-    var videos = 0
-    /// What the videos take on disk.
-    var bytes: Int64 = 0
-    var oldest: Date?
-    var newest: Date?
-    /// When each video was being made, by its file's dates, and its size: for a guess at how much
-    /// of it Opticon has nothing of. Nil if the dates aren't to be believed (files copied since
-    /// have the day they were copied).
-    var spans: [(start: TimeInterval, end: TimeInterval, bytes: Int64)]?
-
-    /// A guess at the videos from times there are no recordings of: how many, and their size. A
-    /// video's file is begun some while after its first frame was captured (Rewind writes a
-    /// video out once it has its frames), so it counts as recorded if there's a recording from
-    /// any time between ten minutes before the file was begun and when it was last written. (On
-    /// a library of 17,076 videos all imported, 2 are taken for new that way, the two that can't
-    /// be imported; with a month's 783 taken out again, 776.)
-    func notRecorded(_ recorded: Stretches) -> (videos: Int, bytes: Int64)? {
-      guard let spans else { return nil }
-      var videos = 0
-      var bytes: Int64 = 0
-      for span in spans where !recorded.touches(from: span.start - 600, to: span.end) {
-        videos += 1
-        bytes += span.bytes
-      }
-      return (videos, bytes)
-    }
-  }
-
   /// The Rewind library in `folder`, if there is one: a database and videos (`chunks/<yyyyMM>/<dd>/<name>`).
   static func find(in folder: URL = defaultRewindFolder) -> Found? {
     let fm = FileManager.default
@@ -513,6 +246,10 @@ final class RewindImporter {
     var utc = Calendar(identifier: .gregorian)
     utc.timeZone = TimeZone(identifier: "UTC") ?? .current
     var found = Found(folder: folder)
+    // (A video is begun some while after its first frame was captured: Rewind writes it out once it
+    // has its frames. On a library of 17,076 videos all imported, ten minutes takes 2 for new, the
+    // two that can't be imported.)
+    found.lead = 600
     var spans: [(start: TimeInterval, end: TimeInterval, bytes: Int64)] = []
     var doubtful = 0
     var first: Date?, last: Date?
@@ -555,69 +292,19 @@ final class RewindImporter {
     }
     return found
   }
-
-  /// A copy that shares the original's data on disk where the volume can (APFS), else an ordinary one.
-  private static func clone(_ source: URL, to destination: URL) throws {
-    if clonefile(source.path, destination.path, 0) == 0 { return }
-    try FileManager.default.copyItem(at: source, to: destination)
-  }
-
-  private static func size(_ url: URL) -> Int {
-    (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
-  }
-}
-
-/// App names for bundle IDs (Rewind kept only the ID): the app's name if it's on this Mac, else the
-/// ID's last part.
-private struct AppNames {
-  private var known: [String: String] = [:]
-  /// Apps often gone by now whose ID doesn't say their name.
-  private static let wellKnown = [
-    "com.tinyspeck.slackmacgap": "Slack", "com.microsoft.VSCode": "Code", "us.zoom.xos": "zoom.us",
-    "com.todesktop.230313mzl4w4u92": "Cursor", "com.googlecode.iterm2": "iTerm2", "com.hnc.Discord": "Discord",
-    "com.apple.MobileSMS": "Messages", "com.apple.iCal": "Calendar", "com.apple.AddressBook": "Contacts",
-    "com.apple.systempreferences": "System Settings", "com.apple.dt.Xcode": "Xcode", "org.videolan.vlc": "VLC",
-    "com.sublimetext.4": "Sublime Text", "com.openai.chat": "ChatGPT", "com.apple.QuickTimePlayerX": "QuickTime Player",
-  ]
-
-  mutating func name(for bundleID: String) -> String {
-    if let name = known[bundleID] { return name }
-    var name = Self.wellKnown[bundleID]
-    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-      let shown = FileManager.default.displayName(atPath: url.path)
-      name = shown.hasSuffix(".app") ? String(shown.dropLast(4)) : shown
-    }
-    if name == nil {
-      let last = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
-      name = last.prefix(1).uppercased() + last.dropFirst()
-    }
-    known[bundleID] = name
-    return name ?? bundleID
-  }
 }
 
 /// Rewind's database, read only.
-private final class RewindDatabase {
-  struct Video {
-    var id: Int64
-    var path: String
-  }
-
-  struct Frame {
-    var id: Int64
-    var time: TimeInterval
-    var starred: Bool
-    var bundleID: String?
-    var window: String?
-    var url: String?
-  }
-
+private final class RewindDatabase: ForeignLibrary {
+  /// Where its videos are.
+  private let chunks: URL
   private var db: OpaquePointer?
   private var statements: [String: OpaquePointer] = [:]
   /// Where each frame's text is: Rewind's newer search table, or the one before it.
   private let textQuery: String
 
-  init(_ url: URL) throws {
+  init(_ url: URL, chunks: URL) throws {
+    self.chunks = chunks
     guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
       sqlite3_close_v2(db)
       throw RewindImporter.Failure(description: "can't open Rewind's database (\(url.lastPathComponent))")
@@ -662,35 +349,37 @@ private final class RewindDatabase {
   }
 
   /// Every video, oldest first.
-  func videos() -> [Video] {
+  func videos() -> [ForeignVideo] {
     guard let s = prepared("SELECT id, path FROM video ORDER BY id") else { return [] }
-    var out: [Video] = []
+    var out: [ForeignVideo] = []
     while sqlite3_step(s) == SQLITE_ROW {
-      out.append(Video(id: sqlite3_column_int64(s, 0), path: Self.string(s, 1) ?? ""))
+      let path = Self.string(s, 1) ?? ""
+      out.append(ForeignVideo(id: sqlite3_column_int64(s, 0), file: chunks.appendingPathComponent(path), label: path))
     }
     sqlite3_reset(s)
     return out
   }
 
   /// A video's frames in the order they're in it, each with the app, window and URL of its stretch.
-  func frames(of video: Int64) -> [Frame] {
+  func frames(of video: ForeignVideo) -> [ForeignFrame] {
     guard let s = prepared("""
       SELECT f.id, f.createdAt, f.isStarred, s.bundleID, s.windowName, s.browserUrl
       FROM frame f LEFT JOIN segment s ON s.id = f.segmentId WHERE f.videoId = ? ORDER BY f.videoFrameIndex
       """) else { return [] }
-    sqlite3_bind_int64(s, 1, video)
-    var out: [Frame] = []
+    sqlite3_bind_int64(s, 1, video.id)
+    var out: [ForeignFrame] = []
     while sqlite3_step(s) == SQLITE_ROW {
-      guard let stamp = sqlite3_column_text(s, 1), let time = Self.time(stamp) else { continue }
-      out.append(Frame(id: sqlite3_column_int64(s, 0), time: time, starred: sqlite3_column_int64(s, 2) != 0,
-                       bundleID: Self.string(s, 3), window: Self.string(s, 4), url: Self.string(s, 5)))
+      guard let stamp = sqlite3_column_text(s, 1), let time = LibraryImport.time(stamp) else { continue }
+      // (Frame N of the video is the Nth listed: its index is where it is in the list.)
+      out.append(ForeignFrame(id: sqlite3_column_int64(s, 0), index: out.count, time: time, starred: sqlite3_column_int64(s, 2) != 0,
+                              bundleID: Self.string(s, 3), window: Self.string(s, 4), url: Self.string(s, 5)))
     }
     sqlite3_reset(s)
     return out
   }
 
   /// The text on each of `frames`, as boxes; nil for a frame Rewind kept no text for.
-  func text(of frames: [Frame]) -> [[TextDatabase.TextBox]?] {
+  func text(of frames: [ForeignFrame]) -> [[TextDatabase.TextBox]?] {
     var out = [[TextDatabase.TextBox]?](repeating: nil, count: frames.count)
     guard let low = frames.map(\.id).min(), let high = frames.map(\.id).max() else { return out }
     // (A video's frames are nearly always a run of ids; another video's in between are passed over.)
@@ -732,41 +421,6 @@ private final class RewindDatabase {
     }
     sqlite3_reset(s)
     return out
-  }
-
-  /// "2024-09-16T05:22:32.022" (UTC) as seconds since 1970.
-  static func time(_ stamp: UnsafePointer<UInt8>) -> TimeInterval? {
-    func number(_ at: Int, _ digits: Int) -> Int? {
-      var v = 0
-      for i in 0..<digits {
-        let c = stamp[at + i]
-        guard c >= 48, c <= 57 else { return nil }
-        v = v * 10 + Int(c - 48)
-      }
-      return v
-    }
-    guard strlen(UnsafeRawPointer(stamp).assumingMemoryBound(to: CChar.self)) >= 19,
-      let year = number(0, 4), let month = number(5, 2), let day = number(8, 2),
-      let hour = number(11, 2), let minute = number(14, 2), let second = number(17, 2)
-    else { return nil }
-    var fraction = 0.0
-    if stamp[19] == 46 {  // "."
-      var scale = 0.1
-      var i = 20
-      while stamp[i] >= 48, stamp[i] <= 57 {
-        fraction += Double(stamp[i] - 48) * scale
-        scale /= 10
-        i += 1
-      }
-    }
-    // Days since 1970-01-01 for a date in the Gregorian calendar.
-    let y = month <= 2 ? year - 1 : year
-    let era = (y >= 0 ? y : y - 399) / 400
-    let yearOfEra = y - era * 400
-    let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
-    let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
-    let days = era * 146097 + dayOfEra - 719468
-    return Double(days * 86400 + hour * 3600 + minute * 60 + second) + fraction
   }
 }
 

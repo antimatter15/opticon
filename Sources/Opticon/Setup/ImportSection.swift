@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings › Storage › Import: the other apps whose recordings are on this Mac (Rewind), what
+/// Settings › Storage › Import: the other apps whose recordings are on this Mac (Rewind, Coast,
+/// Dayflow, Screenpipe), what
 /// each has, and a button that brings in what Opticon has nothing of, with how far it's got.
 struct ImportSection: View {
   @ObservedObject var center: ImportCenter
@@ -13,7 +14,7 @@ struct ImportSection: View {
           .foregroundStyle(.secondary)
       }
       ForEach(center.sources) { source in
-        ImportSourceRow(source: source, activity: center.activity,
+        ImportSourceRow(source: source, activity: center.activity(of: source), othersBusy: center.activity.isBusy && center.current != source.id,
                         start: { start(source) }, stop: { center.stop() })
       }
     } header: {
@@ -49,6 +50,8 @@ struct ImportSection: View {
 struct ImportSourceRow: View {
   let source: ImportCenter.Source
   let activity: ImportCenter.Activity
+  /// Another source is being imported (one at a time).
+  var othersBusy = false
   var start: () -> Void = {}
   var stop: () -> Void = {}
 
@@ -59,7 +62,7 @@ struct ImportSourceRow: View {
         VStack(alignment: .leading, spacing: 3) {
           Text(source.name)
           Text(what).font(.caption).foregroundStyle(.secondary)
-          Text("Screen recordings with the text on them, the app and window in front, and starred moments. Audio isn't imported.")
+          Text(source.app.what)
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -67,7 +70,7 @@ struct ImportSourceRow: View {
         if activity.isBusy {
           Button("Stop", action: stop).disabled(activity == .stopping)
         } else {
-          Button("Import", action: start)
+          Button("Import", action: start).disabled(othersBusy)
         }
       }
       status.padding(.leading, 38)
