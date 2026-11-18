@@ -8,8 +8,9 @@ struct AgentAskButton: View {
   @ObservedObject var runner: AgentRunner
   /// Nothing typed yet: shown quieter.
   var dimmed = false
+  /// The agent menu is open (the bar hides what would draw over it).
+  @Binding var picking: Bool
   let ask: () -> Void
-  @State private var picking = false
   @State private var hovered = false
 
   var body: some View {
@@ -897,7 +898,7 @@ struct MonitorsButton: View {
         withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
       }, suggest: { prompt in
         open = false
-        runner.submit(prompt, storage: model.folder, viewing: nil)
+        runner.submit(prompt, agent: runner.commandLineAgent, storage: model.folder, viewing: nil)
       })
       .preferredColorScheme(.dark)
     }
@@ -933,7 +934,7 @@ private struct MonitorList: View {
       Text("Daemons").font(.headline)
       if monitors.isEmpty {
         ForEach(Self.suggestions, id: \.title) { s in
-          SuggestedDaemonRow(title: s.title, caption: s.caption, symbol: s.symbol, disabled: runner.activeAgent == nil) { suggest(s.prompt) }
+          SuggestedDaemonRow(title: s.title, caption: s.caption, symbol: s.symbol, disabled: runner.commandLineAgent == nil) { suggest(s.prompt) }
         }
       } else {
         ScrollView {

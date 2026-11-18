@@ -5,13 +5,19 @@ import SwiftUI
 /// A skill that teaches coding agents (Claude Code, Codex) how to read Opticon's recordings and index.
 enum AgentSkill {
   enum Agent: String, CaseIterable, Identifiable {
-    case claudeCode, codex
+    /// `appleLocal`: Apple's on-device model (macOS 26+), run in Opticon itself (LocalAgent), not a command.
+    case claudeCode, codex, appleLocal
     var id: String { rawValue }
+
+    /// The coding agents, run as commands (the skill is installed for these).
+    static let commandLine: [Agent] = [.claudeCode, .codex]
+    var isCommandLine: Bool { self != .appleLocal }
 
     var name: String {
       switch self {
       case .claudeCode: return "Claude Code"
       case .codex: return "Codex"
+      case .appleLocal: return "Local Apple LLM"
       }
     }
 
@@ -20,6 +26,7 @@ enum AgentSkill {
       switch self {
       case .claudeCode: return "Claude Code"
       case .codex: return "ChatGPT + Codex"
+      case .appleLocal: return "Local Apple LLM"
       }
     }
 
@@ -29,6 +36,7 @@ enum AgentSkill {
       switch self {
       case .claudeCode: return h.appendingPathComponent(".claude", isDirectory: true)
       case .codex: return h.appendingPathComponent(".codex", isDirectory: true)
+      case .appleLocal: return LocalAgent.marker
       }
     }
 
@@ -38,6 +46,7 @@ enum AgentSkill {
       switch self {
       case .claudeCode: return home.appendingPathComponent("skills/\(AgentSkill.name)/SKILL.md")
       case .codex: return h.appendingPathComponent(".agents/skills/\(AgentSkill.name)/SKILL.md")
+      case .appleLocal: return LocalAgent.marker  // (no skill: its tools are built in)
       }
     }
 
@@ -67,7 +76,7 @@ enum AgentSkill {
 
   /// Rewrites installed skills whose storage path (or text) is out of date. Doesn't install new ones.
   static func refreshInstalled(storage: URL) {
-    for agent in Agent.allCases where status(for: agent, storage: storage) == .outdated {
+    for agent in Agent.commandLine where status(for: agent, storage: storage) == .outdated {
       try? install(for: agent, storage: storage)
     }
   }
@@ -635,7 +644,7 @@ struct AgentSkillsList: View {
   @State private var error: String?
 
   var body: some View {
-    ForEach(AgentSkill.Agent.allCases) { agent in
+    ForEach(AgentSkill.Agent.commandLine) { agent in
       HStack(spacing: 10) {
         Image(systemName: "terminal").foregroundStyle(.secondary).frame(width: 20, height: 20)
         VStack(alignment: .leading, spacing: 2) {
@@ -682,7 +691,7 @@ struct AgentSkillsList: View {
 
   private func refresh() {
     var s: [AgentSkill.Agent: AgentSkill.Status] = [:]
-    for a in AgentSkill.Agent.allCases { s[a] = AgentSkill.status(for: a, storage: storage) }
+    for a in AgentSkill.Agent.commandLine { s[a] = AgentSkill.status(for: a, storage: storage) }
     statuses = s
   }
 }

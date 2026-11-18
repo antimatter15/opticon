@@ -3566,7 +3566,7 @@ struct TranscriptCard: View {
         Text("Refining…").font(.callout).foregroundStyle(.secondary)
       }
       .help("An agent is cleaning up this transcript and working out who's speaking (see its task by the search bar)")
-    } else if agents.activeAgent != nil, !lines.contains(where: \.isRefined) {
+    } else if agents.commandLineAgent != nil, !lines.contains(where: \.isRefined) {
       let count = linesToRefine.count
       Button {
         model.refineTranscript(linesToRefine)
@@ -3574,7 +3574,7 @@ struct TranscriptCard: View {
         Label(count < lines.count ? "Refine \(count) Lines" : "Refine", systemImage: "sparkles").font(.callout)
       }
       .buttonStyle(.borderless)
-      .help("Have \(agents.activeAgent?.name ?? "an agent") clean up the text and name the speakers, from what was said and what was on screen")
+      .help("Have \(agents.commandLineAgent?.name ?? "an agent") clean up the text and name the speakers, from what was said and what was on screen")
     }
   }
 
@@ -4006,6 +4006,8 @@ private struct SearchPanel: View {
   let close: () -> Void
   @ObservedObject private var runner = AgentRunner.shared
   @FocusState private var focused: Bool
+  /// The agent menu is open: the suggestion pills (drawn over the bar, where it opens) step aside.
+  @State private var pickingAgent = false
 
 
   /// Matching moments, above the field; the newest is next to it.
@@ -4093,7 +4095,7 @@ private struct SearchPanel: View {
           // With a result highlighted, Return is for the result, not a question: grayed out (but a
           // click still asks).
           let onResult = model.selectedHit != nil && !model.hits.isEmpty
-          AgentAskButton(runner: runner, dimmed: empty || onResult) {
+          AgentAskButton(runner: runner, dimmed: empty || onResult, picking: $pickingAgent) {
             if empty { focused = true } else { model.askAgent() }
           }
         }
@@ -4113,7 +4115,7 @@ private struct SearchPanel: View {
     }
     // Suggested questions ("Transcribe recent meeting", …), centered just above the bar while nothing is typed.
     .overlay(alignment: .top) {
-      if model.suggestionsShown {
+      if model.suggestionsShown, !pickingAgent {
         HStack(spacing: 8) {
           ForEach(model.suggestions) { action in
             SuggestionPill(title: action.title) { model.runSuggestion(action) }

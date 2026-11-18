@@ -29,6 +29,12 @@ final class AgentRunner: ObservableObject {
     available[selectedAgent] != nil ? selectedAgent : availableAgents.first
   }
 
+  /// For tasks only a coding agent can do (Refine Transcript, daemons: they write files and run scripts):
+  /// the active agent, or with the local model picked, the first coding agent found.
+  var commandLineAgent: AgentSkill.Agent? {
+    activeAgent?.isCommandLine == true ? activeAgent : availableAgents.first(where: \.isCommandLine)
+  }
+
   private init() {
     selectedAgent = UserDefaults.standard.string(forKey: "playbackAgent").flatMap(AgentSkill.Agent.init) ?? .claudeCode
     NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
@@ -52,12 +58,13 @@ final class AgentRunner: ObservableObject {
     Task.detached(priority: .utility) {
       let path = Self.loginShellPath()
       var found: [AgentSkill.Agent: URL] = [:]
-      for agent in AgentSkill.Agent.allCases {
+      for agent in AgentSkill.Agent.commandLine {
         let url = agent == .codex
           ? Self.bundled(agent) ?? Self.locate(agent.executableName, path: path)
           : Self.locate(agent.executableName, path: path) ?? Self.bundled(agent)
         if let url { found[agent] = url }
       }
+      if LocalAgent.isAvailable { found[.appleLocal] = LocalAgent.marker }
       let result = found
       await MainActor.run {
         self.shellPath = path
@@ -437,7 +444,9 @@ final class AgentRunner: ObservableObject {
               history: (position: Double, description: String)? = nil, title: String? = nil, purpose: String? = nil,
               transcript: TimeInterval? = nil, resultFile: String? = nil, onResult: ((Data?) -> Void)? = nil) -> AgentTask? {
     let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !prompt.isEmpty, let agent = agent ?? activeAgent, let exe = available[agent] else { return nil }
+    // (A task Opticon asks for itself has a coding agent's tools to work with: not the local model.)
+    let opticons = purpose != nil || resultFile != nil
+    guard !prompt.isEmpty, let agent = agent ?? (opticons ? commandLineAgent : activeAgent), let exe = available[agent] else { return nil }
     let task = AgentTask(prompt: prompt, agent: agent, executable: exe, storage: storage, viewing: viewing,
                          selected: selected, path: shellPath ?? Self.loginShellPath(), history: history, title: title, purpose: purpose,
                          transcript: transcript)
@@ -942,10 +951,45 @@ final class AgentTask: ObservableObject, Identifiable {
     state = .running
     // Agents work in the storage folder's Agents/ (the only place Codex's sandbox lets them write);
     // each task gets its own scratch folder there, removed when it ends (unless it leaves a monitor).
+    if agent == .appleLocal {
+      runLocal()
+      return
+    }
     let dir = folder
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     workDir = dir
     launch(model: agent == .codex ? CodexModels.saved : nil)
+  }
+
+  /// The local model's run (no process: it runs in Opticon, with its tools reading the database).
+  private var localRun: Task<Void, Never>?
+
+  private func runLocal() {
+    guard #available(macOS 26, *) else {
+      finish(.failed("The local Apple model needs macOS 26 or newer."))
+      return
+    }
+    #if canImport(FoundationModels)
+    add(.info, "Started \(agent.name)")
+    onChange?()
+    let question = request, storage = storage, viewing = viewing, selected = selected, history = historyContext
+    localRun = Task { [weak self] in
+      do {
+        let json = try await LocalAgent.answer(question, storage: storage, viewing: viewing, selected: selected, history: history) { kind, text in
+          guard let self, self.state == .running else { return }
+          self.add(kind, text)
+          self.activity += 1
+        }
+        guard let self, self.state == .running else { return }
+        self.complete(with: json)
+      } catch {
+        guard let self, self.state == .running else { return }
+        self.finish(.failed(LocalAgent.describe(error)))
+      }
+    }
+    #else
+    finish(.failed("This copy of Opticon was built without Apple's on-device model."))
+    #endif
   }
 
   /// Bumped for each launch: output and exits from a process that was replaced are ignored.
@@ -1023,6 +1067,8 @@ final class AgentTask: ObservableObject, Identifiable {
           + Self.codexSandbox(sandbox, resuming: false) + (model.map { ["-m", $0] } ?? []) + ["-"]
         stdin = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
       }
+    case .appleLocal:
+      return  // (runs in Opticon: runLocal)
     }
     let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
     p.standardInput = inPipe
@@ -1119,6 +1165,8 @@ final class AgentTask: ObservableObject, Identifiable {
   /// `quitting`: Opticon is about to exit, so there's no later moment to insist in: terminate it now.
   func terminate(quitting: Bool = false) {
     if state == .running || state == .queued { finish(.cancelled) }
+    localRun?.cancel()
+    localRun = nil
     if let p = process, p.isRunning {
       p.interrupt()
       if quitting {
@@ -1190,6 +1238,7 @@ final class AgentTask: ObservableObject, Identifiable {
     switch agent {
     case .claudeCode: handleClaude(e)
     case .codex: handleCodex(e)
+    case .appleLocal: break
     }
   }
 
@@ -1701,6 +1750,7 @@ extension AgentSkill.Agent {
     switch self {
     case .claudeCode: return "claude"
     case .codex: return "codex"
+    case .appleLocal: return ""
     }
   }
 
@@ -1709,6 +1759,7 @@ extension AgentSkill.Agent {
     switch self {
     case .claudeCode: return "Claude"
     case .codex: return "Codex"
+    case .appleLocal: return "Local Apple LLM"
     }
   }
 }
