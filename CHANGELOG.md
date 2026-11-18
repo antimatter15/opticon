@@ -3,6 +3,36 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.6 — 2026-11-18
+
+- **A much smaller index:** the text on screen moves out of the database's tables into compact packs, by
+  itself, in the background, each recording checked against the old tables before they're dropped. On a
+  library of 2.35 million frames the index went from 7.9 GB to 1.3 GB, every search tried is faster, and
+  capturing a frame writes about 12 KB instead of 195. A phrase that wrapped onto the next line is found
+  too. Agents query it in SQL (`OpticonQuery --sql`, or `Opticon --sql`).
+- **Import from Rewind:** Settings › Storage finds Rewind's recordings on this Mac and brings over the ones
+  from times Opticon has none of, with the text on them, the app and window in front, and starred moments,
+  with progress and Stop. Rewind's own files are only read. Also `Opticon --import-rewind`.
+- **Ask Grok, Ask Muse, Ask Local Apple LLM:** Playback's agent menu offers Grok Build and Muse when they're
+  installed, and Apple's on-device model (macOS 26+, Apple Intelligence on), next to Claude Code and Codex.
+- **Ask me, the new sandbox default:** agents can reach anything (files, commands, the internet, your MCP
+  servers), but anything out of the ordinary waits for your OK in Playback (Allow once, Allow for this task,
+  Deny), or a notification if Playback is closed. The "Sandbox with internet" level is gone (set to it, a Mac
+  moves to Ask me).
+- **Tutorials with screenshots:** a guide or how-to an agent writes is illustrated with screenshots from the
+  recordings, cropped to what each step is about and annotated, whatever it's written as.
+- **Search finds what has a name:** named transcripts, agents' answers, reports and monitors come first in
+  Playback's search, by title or text.
+- **Exclude what's in front:** the tray's Delete Recordings menu has Exclude (the site) and Exclude (the
+  app), opening the delete card with it picked. The confirmation for the last few minutes, the last hour or
+  today says how many frames and about how much space go.
+- **Settings:** Capture and Quality are in the Storage tab, with the rough space a day they take; General no
+  longer shows Status (the tray menu does).
+- **Granting a permission:** System Settings comes in front of the setup window, which could cover the list
+  the card says to drag Opticon to.
+- The site on iOS doesn't zoom, and a pinch no longer throws the timeline to its start or end. The history:
+  gitk's panes keep their size, and windows' pictures no longer blink as others open and close.
+
 ## 0.5.5 — 2026-11-16
 
 - **Sounds:** whenever audio is captured, the Mac's built-in sound classifier notes what's playing every few
