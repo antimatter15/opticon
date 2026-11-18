@@ -125,6 +125,14 @@ final class TextDatabase: @unchecked Sendable {
   let shadowBusy = OSAllocatedUnfairLock(initialState: false)
   /// Recordings whose frames that couldn't be read have been tried again since the app started.
   var retriedFailures = Set<Int64>()
+  /// Recordings sealed in an older version of the format that `resealNext` has taken up since the
+  /// app started, and whether it's found there are no more.
+  var resealTried = Set<Int64>()
+  var resealedAll = false
+  /// In `.packs`: whether it's been seen to, since the app started, that the room the old tables
+  /// took is gone from the file (`reclaimDroppedRoom`), and how much unused room is too much.
+  var checkedRoom = false
+  var roomToReclaim: Int64 = 256 << 20
   /// Whether the database of open recordings is attached to this connection (see RecentStore.swift).
   var hasRecent = false
   /// The last `stamp` given to a frame there.
@@ -187,7 +195,20 @@ final class TextDatabase: @unchecked Sendable {
     }
     sqlite3_busy_timeout(db, 3000)
     // (The file says whether its text is in packs, whatever was asked for.)
-    queue.sync { if fileIsPacks() { becomePacks() } }
+    let problem: String? = queue.sync {
+      guard fileIsPacks() else { return nil }
+      becomePacks()
+      // (Sealed by a newer build than this, or in a version it no longer reads: not misread.)
+      return (try? PackStore.Store(adopting: db, path: url.path, create: false))?.unreadable
+    }
+    if let problem {
+      NSLog("Opticon: \(problem); the index is left as it is")
+      statements.values.forEach { sqlite3_finalize($0) }
+      statements.removeAll()
+      sqlite3_close_v2(db)
+      db = nil
+      return nil
+    }
   }
 
   /// After deleting recordings: merge the search indexes so deleted words don't linger in them,
@@ -203,17 +224,7 @@ final class TextDatabase: @unchecked Sendable {
           exec("INSERT INTO passage_fts_\(part)(passage_fts_\(part)) VALUES('optimize')")
         }
       }
-      if vacuum {
-        statements.values.forEach { sqlite3_finalize($0) }
-        statements.removeAll()
-        packs?.forgetStatements()
-        readStore?.forgetStatements()
-        // (In packs `frames` is this connection's view of every frame, and a file isn't made again
-        // under it: its indexes on the table of that name are taken to be on the view.)
-        if storeMode == .packs { exec("DROP VIEW IF EXISTS temp.frames") }
-        exec("VACUUM")
-        if storeMode == .packs { usePacksViews() }
-      }
+      if vacuum { rebuildFile() }
       // The file of open recordings is small, and its freed pages aren't overwritten as they're
       // freed: rebuilt, it has none (nothing deleted is left in it).
       if hasRecent {
@@ -223,6 +234,21 @@ final class TextDatabase: @unchecked Sendable {
         exec("PRAGMA recent.wal_checkpoint(TRUNCATE)")
       }
     }
+  }
+
+  /// Makes the file again, without the room that what's gone from it took. On the queue. False if it couldn't.
+  @discardableResult
+  func rebuildFile() -> Bool {
+    statements.values.forEach { sqlite3_finalize($0) }
+    statements.removeAll()
+    packs?.forgetStatements()
+    readStore?.forgetStatements()
+    // (In packs `frames` is this connection's view of every frame, and a file isn't made again
+    // under it: its indexes on the table of that name are taken to be on the view.)
+    if storeMode == .packs { exec("DROP VIEW IF EXISTS temp.frames") }
+    let made = exec("VACUUM")
+    if storeMode == .packs { usePacksViews() }
+    return made
   }
 
   /// Planner statistics refresh, at most every few hours (called from the indexer's timer).

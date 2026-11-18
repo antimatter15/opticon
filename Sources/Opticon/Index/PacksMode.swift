@@ -11,8 +11,8 @@ import SQLite3
 ///   reading it. What writes says which of the two it means.
 /// - **The move.** A file is in this mode once it says so (`store_state`: mode = packs), which is
 ///   when its old tables are dropped; an index that still has them is in `.shadow` until every
-///   settled recording is sealed, then moves over (`moveToPacks`), from the indexer's idle loop
-///   or when it's next opened. There's no way back.
+///   settled recording is sealed, then moves over (`moveToPacksIfReady`), from the indexer's
+///   idle loop. There's no way back.
 extension TextDatabase {
   // MARK: The file's state
 
@@ -583,14 +583,16 @@ extension TextDatabase {
   /// The most recordings that aren't sealed that the move to `.packs` takes into the file of open recordings.
   static let mostToAdopt = 500
 
-  /// How many recordings are settled and not sealed yet: what stands between `.shadow` and `.packs`.
-  private func settledUnsealed() -> Int {
+  /// Whether a recording is settled and not sealed yet: what stands between `.shadow` and
+  /// `.packs`. (The first found is enough: on a library that's all still to seal, they aren't counted.)
+  private func hasSettledUnsealed() -> Bool {
     queryOne("""
-      SELECT count(*) FROM segments s
+      SELECT 1 FROM segments s
       WHERE s.sealed = 0 AND s.compacted = 1
         AND EXISTS (SELECT 1 FROM main.frames f WHERE f.segment_id = s.id)
         AND NOT EXISTS (SELECT 1 FROM main.frames f WHERE f.segment_id = s.id AND f.ocr_state IN (0, 2, 3))
-      """, [], { Int(int64($0, 0)) }) ?? 0
+      LIMIT 1
+      """, [], { _ in true }) == true
   }
 
   /// A recording that isn't sealed, as the old tables have it, goes into the file of open
@@ -614,14 +616,23 @@ extension TextDatabase {
     exec("COMMIT")
   }
 
-  /// Moves the file to `.packs`, if that's what's asked for and every settled recording is sealed
-  /// (else they go on being sealed in the background, and this is tried again): the recordings
-  /// that aren't sealed go into the file of open recordings, and the old tables are dropped, and
-  /// the file rebuilt without the room they took. On the queue (the writer's). True if it's in `.packs` now.
+  /// Moves the file to `.packs`, if that's what's asked for and every settled recording is sealed,
+  /// in the format as it is now (else they go on being sealed in the background, and this is
+  /// tried again): the recordings that aren't sealed go into the file of open recordings, and the
+  /// old tables are dropped, and the file rebuilt without the room they took. On the queue (the
+  /// writer's), which nothing else has meanwhile: for a library of 2.35 million frames, twenty
+  /// seconds by itself in a test and about a minute in the app, during which frames captured
+  /// wait to be written. True if it's in `.packs` now.
   @discardableResult
   func moveToPacksIfReady() -> Bool {
-    if storeMode == .packs { return true }
-    guard requestedMode == .packs, storeMode == .shadow, packs != nil, hasRecent, settledUnsealed() == 0 else { return false }
+    if storeMode == .packs {
+      reclaimDroppedRoom()
+      return true
+    }
+    guard requestedMode == .packs, storeMode == .shadow, let packs, hasRecent, !hasSettledUnsealed(),
+      // (What was sealed in an older version of the format is sealed again from the tables first: `resealNext`.)
+      packs.outdated(except: resealTried) == nil
+    else { return false }
     // (What isn't sealed goes into the file of open recordings, which is for a few: if there are a
     // great many, something keeps them from settling, and that's to be seen to first.)
     let unsealed = queryOne("SELECT count(*) FROM segments WHERE sealed <> 1 AND EXISTS (SELECT 1 FROM main.frames f WHERE f.segment_id = segments.id)", [], { Int(int64($0, 0)) }) ?? 0
@@ -640,7 +651,7 @@ extension TextDatabase {
     }
     statements.values.forEach { sqlite3_finalize($0) }
     statements.removeAll()
-    packs?.forgetStatements()
+    packs.forgetStatements()
     readStore?.forgetStatements()
     openSpans.removeAll()
     openSpansLastTime.removeAll()
@@ -649,8 +660,38 @@ extension TextDatabase {
     dropTextTables()
     storeMode = .packs
     usePacksViews()
+    refreshStatistics()
     NSLog("Opticon: the text store is in packs now (%.1f s)", Date().timeIntervalSince(started))
     return true
+  }
+
+  /// The planner's statistics for tables that are new or much changed (after the move, or
+  /// recordings sealed again): done now, at idle, they aren't left for the next time the index
+  /// is opened, which the app waits for (seconds, then, on a large library). On the queue.
+  func refreshStatistics() {
+    exec("PRAGMA analysis_limit = 400")
+    exec("PRAGMA optimize = 0x10002")
+  }
+
+  /// In `.packs`, once a launch (the idle loop asks): if the room the old tables took is still in
+  /// the file (it wasn't made again when they were dropped: the app quit meanwhile, or the disk
+  /// had no room for the copy), it's made again now. Only for a great deal of room, more than
+  /// `roomToReclaim` and a quarter of the file: what's deleted day to day is left to be used
+  /// again. On the queue (the writer's).
+  func reclaimDroppedRoom() {
+    guard storeMode == .packs, !checkedRoom else { return }
+    checkedRoom = true
+    guard let free = queryOne("PRAGMA freelist_count", [], { int64($0, 0) }),
+      let pages = queryOne("PRAGMA page_count", [], { int64($0, 0) }),
+      let size = queryOne("PRAGMA page_size", [], { int64($0, 0) }),
+      free * size > roomToReclaim, free * 4 > pages
+    else { return }
+    let started = Date()
+    exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    let made = rebuildFile()
+    exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    NSLog(made ? "Opticon: the index was made again without %.1f GB that was unused (%.1f s)" : "Opticon: the index has %.1f GB unused, and couldn't be made again without it (%.1f s)",
+          Double(free * size) / 1_073_741_824, Date().timeIntervalSince(started))
   }
 
   /// The old tables go, and the file is rebuilt without them. (Their pages aren't overwritten one

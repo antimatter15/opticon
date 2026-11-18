@@ -54,6 +54,9 @@ final class AgentIndex {
   private(set) var hasRecent = false
   /// The sealed recordings, read with this connection.
   private(set) var store: PackStore.Store?
+  /// Why what's sealed can't be read by this build, if it can't (`PackStore.Store.unreadable`):
+  /// nothing is answered then.
+  private var unreadable: String?
   private var statements: [String: OpaquePointer] = [:]
   /// For what takes more than this connection: the index asked on every core, the recordings read several at once.
   private var searching: PackStore.Search?
@@ -100,6 +103,8 @@ final class AgentIndex {
     }
     Self.mark?("  the open recordings' file attached")
     store = try? PackStore.Store(adopting: db, path: path, create: false)
+    // (Sealed by a newer build than this, or in a version it no longer reads: not misread.)
+    unreadable = store?.unreadable
     sqlite3_create_module_v2(db, "screen_text", &ScreenTextTable.module, Unmanaged.passUnretained(self).toOpaque(), nil)
     // `frames`: asked of the two tables frames are in by what a statement says of the rows it wants.
     if sqlite3_create_module_v2(db, "opticon_frames", &FramesTable.module, nil, nil) == SQLITE_OK {
@@ -127,6 +132,7 @@ final class AgentIndex {
   /// One read-only statement: the names of its columns, and its rows (at most `maxRows`).
   /// `arguments`: what the statement's `?`s stand for, in order (numbers and text; anything else, NULL).
   func run(_ statement: String, arguments: [Any] = [], maxRows: Int = 1000) throws -> Answer {
+    if let unreadable { throw Failure(description: "Can't read this index: \(unreadable).") }
     var stmt: OpaquePointer?
     // What's left after the first statement, read while the statement's C string is still alive.
     var rest = ""

@@ -69,12 +69,19 @@ with local text search and a full-screen Playback.
   `lines_fts` (phrases, NEAR), and only the matching lines' runs and text are read. On a library of 2.35 million
   frames the text takes 1.07 GB where the tables took 7.85, and every search of 84 tried is faster than it was
   (112 s of them in 14). Recordings still open keep their frames and each frame's text as one blob in a small file
-  of their own (`opticon-recent.sqlite`), so capturing a frame writes about 12 KB, not 195. It goes in steps (`defaults write com.eponymous.opticon textStore …`):
-  `shadow`, as it is unless told otherwise, keeps the tables as what's read and written and seals recordings beside
-  them in the background, comparing every seal, edit and search with the tables' answer
-  (`Opticon --text-store-status` says what agreed and what didn't); `packs`, once every settled recording is sealed,
-  moves the unsealed ones into the open recordings' file and drops the tables, for good; `legacy` leaves all of it
-  out. In `packs` agents read the index through `OpticonQuery --sql "SELECT …"` (a small program beside the app's
+  of their own (`opticon-recent.sqlite`), so capturing a frame writes about 12 KB, not 195. A new index keeps its
+  text this way from the start. One that has the tables moves over by itself, in the background: while the indexer
+  is idle, recordings are sealed beside the tables one at a time (the tables still what's read and written, every
+  seal, edit and search compared with their answer: `Opticon --text-store-status` says what agreed and what
+  didn't), and once every settled recording is sealed, what isn't goes into the open recordings' file, the tables
+  are dropped and the file is made again without the room they took, for good (about a minute on that library
+  in the app, once, during which frames captured wait to be written; cut short, it's made again at a later
+  launch; the sealing before it took fourteen minutes there, in the background). `defaults write com.eponymous.opticon textStore
+  shadow` keeps the tables and goes on comparing; `legacy` leaves all of it out. A sealed recording says which
+  version of the format it was sealed in (`PackStore.version`): one sealed in an older version is sealed again in
+  the background (from the tables while they're there, then from its own pack), and an index sealed by a newer
+  Opticon isn't opened, rather than misread. Once the text is in packs, agents read the index through
+  `OpticonQuery --sql "SELECT …"` (a small program beside the app's
   own, which is only that, so a statement doesn't wait for the app to load; `Opticon --sql` does the same, and the
   skill and the MCP server use them), where `frames` has the open recordings' frames too and `screen_text` is the
   text on screen as rows (`WHERE query = '…'` in FTS5's syntax; in order of `start` with a LIMIT, only the first
@@ -154,7 +161,7 @@ OPTICON_BENCH_DIR=<copy> OPTICON_BENCH_TABLES=<another copy> swift test -c relea
 # passages on a copy already in packs: what they come to by several rules, which wraps they join, their size,
 # whether a passage's lines are found by what each would be alone (FTS5 asked of each line), and how long asking takes:
 OPTICON_BENCH_DIR=<copy in packs> swift test -c release -Xswiftc -enable-testing --filter PassageProbe
-OPTICON_TEXT_STORE=packs swift test   # the whole suite with the text in packs (as it is: in shadow)
+OPTICON_TEXT_STORE=shadow swift test   # the whole suite with the text in the old tables, sealed beside them (as it is: in packs)
 ```
 
 Echo cancellation for meeting captions uses WebRTC's audio processing module (freedesktop.org's

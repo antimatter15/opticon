@@ -659,7 +659,10 @@ final class TextIndexer: @unchecked Sendable {
         // Then seal one that's settled into the text store (one at a time: a library that was
         // here before this moves over in the background).
         if db.sealNext(excluding: activeSegmentPaths()) { continue }
-        // (All sealed: if the text is to be only in packs from now on, the index moves over.)
+        // Then one that was sealed in an older version of the format is sealed again.
+        if db.resealNext() { continue }
+        // (All sealed: the index moves over to having its text only in packs, unless it's been
+        // told to keep the old tables.)
         db.enterPacksIfReady()
         inferMissingContexts()
         return

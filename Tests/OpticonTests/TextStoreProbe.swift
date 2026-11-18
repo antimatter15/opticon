@@ -13,6 +13,11 @@ import XCTest
 /// - `testMovingARealLibraryToPacks` (OPTICON_BENCH_TABLES=<folder with another copy, left as it
 ///   is>): the copy in OPTICON_BENCH_DIR, sealed in shadow already, is opened asking for packs: it
 ///   moves over (the old tables dropped, the file rebuilt). Then both are asked the same things.
+/// - `testAsTheAppDoesItUnlessToldOtherwise` (OPTICON_LAB_DEFAULT=1): a copy that still has the
+///   old tables, opened as the app opens it: sealed as the idle loop would, moved over, then
+///   every recording sealed again from its own pack as after a change of format, the emptied
+///   parts of the index dropped and the file made again. On a copy already moved over: only
+///   what the idle loop does next (how long it's opened in is the thing to see).
 /// - On a copy already moved over (and OPTICON_BENCH_TABLES): `testAskingInSQLAgainstTheOldTables`
 ///   (what agents ask, each way: the same rows, how long), `testWhatCapturingWritesInPacks`,
 ///   `testAskingWithARecordingOpen`, `testWhereAScreenTextQueryGoes`, `testWhatReadingARecordingCosts`.
@@ -535,5 +540,89 @@ final class TextStoreProbe: XCTestCase {
     print(String(format: "(the sizes took %.1f s to add up)", Date().timeIntervalSince(t)))
     XCTAssertEqual(counts(db, "search").failed, 0)
     XCTAssertEqual(counts(db, "search").ok, queries.count)
+  }
+
+  /// As the app does it unless told otherwise, on a copy that still has the old tables (and
+  /// OPTICON_LAB_DEFAULT=1): opened asking for what the defaults ask for, it's in shadow, with
+  /// nothing moved as it opens; every settled recording is sealed as the indexer's idle loop
+  /// would; then it moves over. Then every recording is marked as sealed in an older version of
+  /// the format and sealed again from its own pack (`resealNext`). What searches find is to be
+  /// the same throughout. OPTICON_LAB_REPORT=<file>: what's printed, there too.
+  func testAsTheAppDoesItUnlessToldOtherwise() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let dir = env["OPTICON_BENCH_DIR"], env["OPTICON_LAB_DEFAULT"] == "1" else { throw XCTSkip("set OPTICON_BENCH_DIR and OPTICON_LAB_DEFAULT=1") }
+    let folder = URL(fileURLWithPath: dir)
+    var said: [String] = []
+    func say(_ line: String) {
+      print(line)
+      said.append(line)
+      if let out = env["OPTICON_LAB_REPORT"] { try? (said.joined(separator: "\n") + "\n").write(toFile: out, atomically: true, encoding: .utf8) }
+    }
+    let file = folder.appendingPathComponent("opticon.sqlite")
+    func size() -> Double { Double(((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0) / 1_073_741_824 }
+    let words = ["the", "error", "github", "invoice", "python", "chrome", "th", "numpy"]
+    var t = Date()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    say(String(format: "opened in %.2f s, asking for %@: it's in %@; the file is %.2f GB", Date().timeIntervalSince(t), db.requestedMode.rawValue, db.storeMode.rawValue, size()))
+    XCTAssertEqual(db.requestedMode, .packs)
+    func found() -> [Int] { words.map { db.searchAll($0).ranges.count } }
+    if db.storeMode == .packs {
+      // A copy that's moved over already (and been sealed again): what the idle loop does next.
+      let was = found()
+      t = Date()
+      var steps = 0
+      while db.sealNext() || db.resealNext() { steps += 1 }
+      say(String(format: "the idle loop's %d steps (recordings sealed again, emptied parts of the index dropped) took %.1f s; the file is %.2f GB", steps, Date().timeIntervalSince(t), size()))
+      t = Date()
+      XCTAssertTrue(db.enterPacksIfReady())
+      say(String(format: "then asked whether the file is to be made again: %.1f s; the file is %.2f GB", Date().timeIntervalSince(t), size()))
+      XCTAssertEqual(found(), was)
+      say("stretches found for \(words.count) words, before and after: \(was)")
+      say(TextStoreCommand.describe(db.storeStatus(sizes: true), folder: URL(fileURLWithPath: "<copy>")))
+      return
+    }
+    XCTAssertEqual(db.storeMode, .shadow)
+    let inTables = found()
+    t = Date()
+    XCTAssertFalse(db.enterPacksIfReady())
+    say(String(format: "asked whether it's ready to move, with everything still to seal: %.2f s", Date().timeIntervalSince(t)))
+
+    t = Date()
+    var sealed = 0
+    while db.sealNext() {
+      sealed += 1
+      if sealed % 4000 == 0 { say(String(format: "  %d recordings sealed, %.0f s", sealed, Date().timeIntervalSince(t))) }
+    }
+    say(String(format: "sealed %d recordings beside the tables in %.0f s (%.1f ms each); the file is %.2f GB", sealed, Date().timeIntervalSince(t),
+               Date().timeIntervalSince(t) * 1000 / Double(max(sealed, 1)), size()))
+    XCTAssertEqual(counts(db, "seal").failed, 0)
+
+    t = Date()
+    XCTAssertTrue(db.enterPacksIfReady())
+    say(String(format: "moved over in %.1f s (the writer's queue is taken that long): the file is %.2f GB", Date().timeIntervalSince(t), size()))
+    XCTAssertEqual(db.storeMode, .packs)
+    XCTAssertEqual(found(), inTables, "in packs")
+    say("stretches found for \(words.count) words, in the tables and then in packs: \(inTables)")
+
+    var raw: OpaquePointer?
+    XCTAssertEqual(sqlite3_open_v2(file.path, &raw, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+    sqlite3_busy_timeout(raw, 5000)
+    XCTAssertEqual(sqlite3_exec(raw, "UPDATE seg_times SET version = version - 1", nil, nil, nil), SQLITE_OK)
+    sqlite3_close_v2(raw)
+    say(TextStoreCommand.describe(db.storeStatus(), folder: URL(fileURLWithPath: "<copy>")))
+    t = Date()
+    var again = 0
+    while db.resealNext() {
+      again += 1
+      if again % 4000 == 0 { say(String(format: "  %d recordings sealed again, %.0f s", again, Date().timeIntervalSince(t))) }
+    }
+    say(String(format: "sealed recordings again from their own packs and dropped the parts of the index that emptied, %d steps in %.0f s (%.1f ms each); the file is %.2f GB",
+               again, Date().timeIntervalSince(t), Date().timeIntervalSince(t) * 1000 / Double(max(again, 1)), size()))
+    XCTAssertEqual(db.storeStatus().outdated, 0)
+    t = Date()
+    XCTAssertTrue(db.enterPacksIfReady())
+    say(String(format: "then the file made again without the room that left: %.1f s; the file is %.2f GB", Date().timeIntervalSince(t), size()))
+    XCTAssertEqual(found(), inTables, "sealed again")
+    say(TextStoreCommand.describe(db.storeStatus(sizes: true), folder: URL(fileURLWithPath: "<copy>")))
   }
 }

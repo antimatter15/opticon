@@ -451,4 +451,258 @@ final class TextStoreTests: XCTestCase {
     assertSame(PackStore.stretches(search.bits(terms: ["zulu"]), times: search.allTimes), stretches(db.matchingRanges("zulu")), "zulu")
     XCTAssertEqual(stretches(db.matchingRanges("zulu")).count, 1)
   }
+
+  // MARK: Packs unless told otherwise, and the format's version (`PackStore.version`)
+
+  /// One statement on the index in a folder, on a connection of its own: its first value (-1 if it gives none).
+  @discardableResult
+  private func run(_ sql: String, in folder: URL) -> Int {
+    var raw: OpaquePointer?
+    guard sqlite3_open_v2(folder.appendingPathComponent("opticon.sqlite").path, &raw, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return -1 }
+    defer { sqlite3_close_v2(raw) }
+    sqlite3_busy_timeout(raw, 3000)
+    var s: OpaquePointer?
+    guard sqlite3_prepare_v2(raw, sql, -1, &s, nil) == SQLITE_OK else { return -1 }
+    defer { sqlite3_finalize(s) }
+    return sqlite3_step(s) == SQLITE_ROW ? Int(sqlite3_column_int64(s, 0)) : -1
+  }
+
+  /// Every sealed recording's pack, as it's read back from the index in a folder.
+  private func sealedPacks(in folder: URL) throws -> [Int64: [UInt8]] {
+    let store = try PackStore.Store(path: folder.appendingPathComponent("opticon.sqlite").path, readOnly: true)
+    var segments: [Int64] = []
+    let s = try store.prepared("SELECT segment_id FROM seg_times")
+    while sqlite3_step(s) == SQLITE_ROW { segments.append(sqlite3_column_int64(s, 0)) }
+    sqlite3_reset(s)
+    var out: [Int64: [UInt8]] = [:]
+    for segment in segments { out[segment] = try XCTUnwrap(store.pack(segment)) }
+    return out
+  }
+
+  private func assertSame(_ a: [[ClosedRange<TimeInterval>]], _ b: [[ClosedRange<TimeInterval>]], _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertEqual(a.count, b.count, what, file: file, line: line)
+    for (i, (x, y)) in zip(a, b).enumerated() { assertSame(stretches(x), stretches(y), "\(what): “\(Self.queries[i])”", file: file, line: line) }
+  }
+
+  /// An index that has the old tables, opened without being told to keep them: it's in shadow
+  /// until everything settled is sealed (not moved as it's opened, where the app waits), and
+  /// then moves into packs from the idle loop. The tables are gone, with the room they took;
+  /// what's found is what was; a recording that wasn't settled is in the file of open recordings.
+  func testAnIndexWithTheOldTablesMovesIntoPacksOnceAllIsSealed() throws {
+    let environment = ProcessInfo.processInfo.environment
+    if environment["OPTICON_TEXT_STORE"] == nil, UserDefaults.standard.string(forKey: "textStore") == nil {
+      XCTAssertEqual(TextDatabase.StoreMode.configured, .packs, "packs is what's asked for unless told otherwise")
+    }
+    let folder = try tempFolder()
+    var db: TextDatabase? = try XCTUnwrap(TextDatabase(folder: folder, mode: .legacy))
+    try fill(db!, recordings: 4)
+    for i in 0..<6 {
+      let id = try XCTUnwrap(db!.insertFrame(segmentPath: path(5), segmentStart: start(5), index: i, time: start(5) + Double(i) * 2, context: nil))
+      db!.setText(frameID: id, boxes: [.init(text: "still open zulu", rect: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.02))])
+    }
+    let found = Self.queries.map { db!.matchingRanges($0) }
+    XCTAssertEqual(db!.matchingRanges("zulu").count, 1)
+    XCTAssertGreaterThan(run("SELECT count(*) FROM line_spans", in: folder), 100)
+    db = nil
+
+    db = try XCTUnwrap(TextDatabase(folder: folder, mode: .packs))
+    XCTAssertEqual(db!.storeMode, .shadow, "opened: the tables are still what's read")
+    XCTAssertFalse(db!.enterPacksIfReady(), "not until what's settled is sealed")
+    // As the indexer's idle loop goes.
+    var sealed = 0
+    while db!.sealNext() || db!.resealNext() { sealed += 1 }
+    XCTAssertEqual(sealed, 4)
+    XCTAssertEqual(db!.storeMode, .shadow)
+    assertSame(Self.queries.map { db!.matchingRanges($0) }, found, "sealed, in shadow")
+    XCTAssertTrue(db!.enterPacksIfReady())
+    XCTAssertEqual(db!.storeMode, .packs)
+    XCTAssertEqual(run("SELECT count(*) FROM sqlite_master WHERE name IN ('lines', 'line_spans', 'lines_fts')", in: folder), 0, "the tables are gone")
+    XCTAssertEqual(run("PRAGMA freelist_count", in: folder), 0, "and the room they took")
+    assertSame(Self.queries.map { db!.matchingRanges($0) }, found, "in packs")
+    XCTAssertEqual(db!.matchingRanges("zulu").count, 1, "what wasn't settled is still found")
+    XCTAssertEqual(db!.frameTimes(segmentPath: path(5)).count, 6)
+    XCTAssertEqual(db!.storeStatus().sealed, 4)
+
+    // Opened again: in packs, whatever is asked for.
+    db = nil
+    db = try XCTUnwrap(TextDatabase(folder: folder, mode: .shadow))
+    XCTAssertEqual(db!.storeMode, .packs)
+    assertSame(Self.queries.map { db!.matchingRanges($0) }, found, "opened again")
+  }
+
+  /// If the file wasn't made again when the old tables were dropped (the app quit meanwhile, or
+  /// the disk had no room), the room they took is still in it: it's made again at a later
+  /// launch, when the idle loop asks, once.
+  func testRoomTheOldTablesLeftInTheFileIsGivenBackLater() throws {
+    let folder = try tempFolder()
+    var db: TextDatabase? = try XCTUnwrap(TextDatabase(folder: folder, mode: .packs))
+    try fill(db!, recordings: 3)
+    while db!.sealNext() {}
+    let found = Self.queries.map { db!.matchingRanges($0) }
+    db = nil
+    // A couple of megabytes of unused pages, as dropped tables leave.
+    run("CREATE TABLE left_over(x)", in: folder)
+    run("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) INSERT INTO left_over SELECT randomblob(4000) FROM n", in: folder)
+    run("DROP TABLE left_over", in: folder)
+    let unused = run("PRAGMA freelist_count", in: folder)
+    XCTAssertGreaterThan(unused, 400)
+
+    db = try XCTUnwrap(TextDatabase(folder: folder, mode: .packs))
+    XCTAssertTrue(db!.enterPacksIfReady())
+    XCTAssertEqual(run("PRAGMA freelist_count", in: folder), unused, "not for so little, as it is in the app")
+    db = nil
+    db = try XCTUnwrap(TextDatabase(folder: folder, mode: .packs))
+    db!.roomToReclaim = 1 << 20
+    XCTAssertTrue(db!.enterPacksIfReady())
+    XCTAssertEqual(run("PRAGMA freelist_count", in: folder), 0)
+    assertSame(Self.queries.map { db!.matchingRanges($0) }, found, "the file made again")
+    XCTAssertEqual(db!.frameTimes(segmentPath: path(1)).count, 40)
+    let id = try XCTUnwrap(db!.insertFrame(segmentPath: path(6), segmentStart: start(6), index: 0, time: start(6), context: nil))
+    db!.setText(frameID: id, boxes: [.init(text: "written after zulu", rect: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.02))])
+    XCTAssertEqual(db!.matchingRanges("zulu").count, 1, "and it goes on being written and read")
+  }
+
+  /// A sealed recording says which version of the format it was sealed in. One sealed in an older
+  /// version is sealed again: while the old tables are what's read, its pack goes and it's sealed
+  /// from its spans the next time round.
+  func testWhatWasSealedInAnOlderFormatIsSealedAgainFromTheTables() throws {
+    let folder = try tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder, mode: .shadow))
+    try fill(db, recordings: 4)
+    while db.sealNext() {}
+    XCTAssertEqual(run("SELECT count(*) FROM seg_times WHERE version = \(PackStore.version)", in: folder), 4)
+    XCTAssertEqual(db.storeStatus().outdated, 0)
+    XCTAssertTrue(TextStoreCommand.describe(db.storeStatus(), folder: folder).contains("format: \(PackStore.version)"))
+    let before = try sealedPacks(in: folder)
+    XCTAssertEqual(before.count, 4)
+    // Two of them, as if a build before this version had sealed them.
+    run("UPDATE seg_times SET version = \(PackStore.version - 1) WHERE segment_id IN (2, 3)", in: folder)
+    XCTAssertEqual(db.storeStatus().outdated, 2)
+    XCTAssertTrue(TextStoreCommand.describe(db.storeStatus(), folder: folder).contains("to seal again: 2"))
+    // As the indexer's idle loop goes: seal what's ready, else seal one again.
+    var steps = 0
+    while db.sealNext() || db.resealNext() { steps += 1 }
+    XCTAssertEqual(steps, 4, "each has its pack taken away, then is sealed from its spans")
+    XCTAssertEqual(run("SELECT count(*) FROM seg_times WHERE version = \(PackStore.version)", in: folder), 4)
+    XCTAssertEqual(db.storeStatus().sealed, 4)
+    XCTAssertEqual(db.storeStatus().outdated, 0)
+    XCTAssertEqual(counts(db, "seal").ok, 6)
+    XCTAssertEqual(counts(db, "seal").failed, 0)
+    XCTAssertEqual(try sealedPacks(in: folder), before)
+  }
+
+  /// Once the text is in packs, a recording sealed in an older version is sealed again from its
+  /// own pack: the same lines on the same frames at the same places, found by the same searches.
+  func testInPacksARecordingIsSealedAgainFromItsOwnPack() throws {
+    let folder = try tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder, mode: .packs))
+    XCTAssertEqual(db.storeMode, .packs)
+    try fill(db, recordings: 4)
+    while db.sealNext() {}
+    XCTAssertEqual(db.storeStatus().sealed, 4)
+    let before = try sealedPacks(in: folder)
+    let found = Self.queries.map { db.matchingRanges($0) }
+    let boxes = db.boxes(segmentPath: path(1), frameIndex: 7).map { "\($0.text) \($0.rect)" }.sorted()
+    XCTAssertFalse(boxes.isEmpty)
+    let passages = run("SELECT count(*) FROM seg_passages", in: folder)
+    XCTAssertGreaterThan(passages, 0, "(lines that read on from one another, to be put together again)")
+    run("UPDATE seg_times SET version = \(PackStore.version - 1)", in: folder)
+    XCTAssertEqual(db.storeStatus().outdated, 4)
+    var steps = 0
+    while db.sealNext() || db.resealNext() { steps += 1 }
+    XCTAssertEqual(steps, 4)
+    XCTAssertFalse(db.resealNext())
+    XCTAssertEqual(db.storeStatus().outdated, 0)
+    XCTAssertEqual(run("SELECT count(*) FROM seg_times WHERE version = \(PackStore.version)", in: folder), 4)
+    XCTAssertEqual(run("SELECT count(*) FROM segments WHERE sealed = 1", in: folder), 4)
+    XCTAssertEqual(run("SELECT count(*) FROM seg_passages", in: folder), passages)
+    XCTAssertEqual(try sealedPacks(in: folder), before, "sealed again, a pack is what it was")
+    assertSame(Self.queries.map { db.matchingRanges($0) }, found, "sealed again")
+    XCTAssertEqual(db.boxes(segmentPath: path(1), frameIndex: 7).map { "\($0.text) \($0.rect)" }.sorted(), boxes)
+  }
+
+  /// An index with a recording sealed by a newer build than this one isn't opened, searched or
+  /// answered for in SQL, and nothing in it is changed.
+  func testWhatANewerBuildSealedIsLeftAlone() throws {
+    for mode in [TextDatabase.StoreMode.shadow, .packs] {
+      let folder = try tempFolder()
+      var db: TextDatabase? = try XCTUnwrap(TextDatabase(folder: folder, mode: mode))
+      try fill(db!, recordings: 3)
+      while db!.sealNext() {}
+      db = nil
+      run("UPDATE seg_times SET version = \(PackStore.version + 1) WHERE segment_id = 2", in: folder)
+      XCTAssertNil(TextDatabase(folder: folder, mode: mode), "\(mode)")
+      XCTAssertThrowsError(try PackStore.Search(path: folder.appendingPathComponent("opticon.sqlite").path), "\(mode)") {
+        XCTAssertTrue("\($0)".contains("newer Opticon"), "\($0)")
+      }
+      if mode == .packs {
+        XCTAssertNil(TextDatabase.readOnly(folder: folder))
+        let agents = try XCTUnwrap(AgentIndex(folder: folder))
+        XCTAssertThrowsError(try agents.run("SELECT count(*) FROM frames")) { XCTAssertTrue("\($0)".contains("newer Opticon"), "\($0)") }
+      }
+      XCTAssertEqual(run("SELECT count(*) FROM seg_times", in: folder), 3, "\(mode)")
+      XCTAssertEqual(run("SELECT count(*) FROM segments WHERE sealed = 1", in: folder), 3, "\(mode)")
+      XCTAssertEqual(run("SELECT max(version) FROM seg_times", in: folder), PackStore.version + 1, "\(mode)")
+    }
+  }
+
+  /// What was sealed in a version this build no longer reads: while the old tables are what's
+  /// read, all that's sealed is discarded and sealed again from them; once they're gone there's
+  /// nothing to seal it from, and the index isn't opened.
+  func testWhatIsTooOldToReadIsSealedAgainFromTheTablesOrLeftAlone() throws {
+    let folder = try tempFolder()
+    var db: TextDatabase? = try XCTUnwrap(TextDatabase(folder: folder, mode: .shadow))
+    try fill(db!, recordings: 3)
+    while db!.sealNext() {}
+    let before = try sealedPacks(in: folder)
+    let found = Self.queries.map { db!.matchingRanges($0) }
+    db = nil
+    run("UPDATE seg_times SET version = \(PackStore.oldestReadable - 1) WHERE segment_id = 1", in: folder)
+    db = try XCTUnwrap(TextDatabase(folder: folder, mode: .shadow))
+    XCTAssertEqual(run("SELECT count(*) FROM seg_times", in: folder), 0)
+    XCTAssertEqual(run("SELECT count(*) FROM sqlite_master WHERE name LIKE 'line_fts%' OR name LIKE 'passage_fts%'", in: folder), 0)
+    XCTAssertEqual(db!.storeStatus().sealed, 0)
+    assertSame(Self.queries.map { db!.matchingRanges($0) }, found, "the tables are what's read")
+    while db!.sealNext() {}
+    XCTAssertEqual(db!.storeStatus().sealed, 3)
+    XCTAssertEqual(try sealedPacks(in: folder), before)
+    let search = try PackStore.Search(path: db!.url.path)
+    search.small = MatchWords.small
+    for q in ["alpha", "the", "kilo lima"] {
+      assertSame(PackStore.stretches(search.bits(terms: TextDatabase.queryTerms(q)), times: search.allTimes), stretches(db!.matchingRanges(q)), "“\(q)”")
+    }
+
+    let other = try tempFolder()
+    db = try XCTUnwrap(TextDatabase(folder: other, mode: .packs))
+    try fill(db!, recordings: 3)
+    while db!.sealNext() {}
+    db = nil
+    run("UPDATE seg_times SET version = \(PackStore.oldestReadable - 1) WHERE segment_id = 1", in: other)
+    XCTAssertNil(TextDatabase(folder: other, mode: .packs))
+    XCTAssertEqual(run("SELECT count(*) FROM seg_times", in: other), 3, "nothing is discarded")
+  }
+
+  /// An index sealed before recordings said which version they were sealed in (no such column):
+  /// they're the first version, to whatever reads the file, and say so once it's opened to write.
+  func testAnIndexFromBeforeTheVersionWasKeptIsTheFirst() throws {
+    let folder = try tempFolder()
+    var db: TextDatabase? = try XCTUnwrap(TextDatabase(folder: folder, mode: .shadow))
+    try fill(db!, recordings: 3)
+    while db!.sealNext() {}
+    let before = try sealedPacks(in: folder)
+    db = nil
+    run("DROP INDEX seg_times_version", in: folder)
+    run("ALTER TABLE seg_times DROP COLUMN version", in: folder)
+    XCTAssertEqual(run("SELECT count(*) FROM pragma_table_info('seg_times') WHERE name = 'version'", in: folder), 0)
+    let store = try PackStore.Store(path: folder.appendingPathComponent("opticon.sqlite").path, readOnly: true)
+    XCTAssertEqual(store.versions()?.oldest, 1)
+    XCTAssertEqual(store.versions()?.newest, 1)
+    XCTAssertNil(store.unreadable)
+    XCTAssertNil(store.outdated())
+    XCTAssertNoThrow(try PackStore.Search(path: folder.appendingPathComponent("opticon.sqlite").path))
+    db = try XCTUnwrap(TextDatabase(folder: folder, mode: .shadow))
+    XCTAssertEqual(run("SELECT count(*) FROM seg_times WHERE version = 1", in: folder), 3)
+    XCTAssertEqual(db!.storeStatus().outdated, 0)
+    XCTAssertEqual(try sealedPacks(in: folder), before)
+  }
 }

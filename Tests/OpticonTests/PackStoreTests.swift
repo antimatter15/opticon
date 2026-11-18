@@ -479,6 +479,55 @@ final class PackStoreTests: XCTestCase {
     XCTAssertEqual(store.scalar("SELECT count(*) FROM seg_times"), 3)
   }
 
+  /// Sealed again from its own pack, a recording is what it was (its pack, each frame's app and
+  /// window, what's found in it), now in the newest part of the index; the parts that leaves
+  /// with nothing in them are dropped, one a call, but never the newest.
+  func testSealingAgainKeepsWhatIsThereAndTheEmptiedPartsGo() throws {
+    let library = try makeLibrary(recordings: 5, contexts: true)
+    let path = try packStore(of: library, perPart: 2)
+    let before = try PackStore.Search(path: path)
+    let found = queries.map { before.stretches($0) }
+    let store = try PackStore.Store(path: path, perPart: 2)
+    XCTAssertEqual(store.scalar("SELECT count(*) FROM parts"), 3)
+    XCTAssertEqual(store.versions()?.oldest, PackStore.version)
+    XCTAssertEqual(store.versions()?.newest, PackStore.version)
+    XCTAssertNil(store.outdated())
+    XCTAssertFalse(try store.dropEmptyPart(), "every part has recordings")
+    let packs = (1...5).map { store.pack(Int64($0)) }
+    let contexts = (1...5).map { store.contexts(of: Int64($0)) }
+    XCTAssertFalse(contexts[0].isEmpty)
+
+    try store.exec("UPDATE seg_times SET version = \(PackStore.version - 1)")
+    XCTAssertEqual(store.outdatedCount(), 5)
+    var again: [Int64] = []
+    while let segment = store.outdated() {
+      try store.reseal(segment: segment)
+      again.append(segment)
+    }
+    XCTAssertEqual(again, [5, 4, 3, 2, 1], "newest first")
+    XCTAssertEqual(store.outdatedCount(), 0)
+    XCTAssertEqual(store.versions()?.oldest, PackStore.version)
+    XCTAssertEqual((1...5).map { store.pack(Int64($0)) }, packs)
+    XCTAssertEqual((1...5).map { store.contexts(of: Int64($0)) }, contexts)
+
+    var dropped = 0
+    while try store.dropEmptyPart() { dropped += 1 }
+    XCTAssertGreaterThan(dropped, 0)
+    XCTAssertEqual(store.scalar("SELECT count(*) FROM parts WHERE recordings = 0 AND part < (SELECT max(part) FROM parts)"), 0)
+    XCTAssertEqual(store.scalar("SELECT sum(recordings) FROM parts"), 5)
+    XCTAssertEqual(store.scalar("SELECT count(*) FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL TABLE%' AND name GLOB 'line_fts_[0-9]*'"),
+                   store.scalar("SELECT count(*) FROM parts"), "a part's tables go with it")
+    XCTAssertEqual(store.scalar("SELECT count(*) FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL TABLE%' AND name GLOB 'passage_fts_[0-9]*'"),
+                   store.scalar("SELECT count(*) FROM parts"))
+    let after = try PackStore.Search(path: path)
+    var compared = 0
+    for (q, was) in zip(queries, found) {
+      assertSame(after.stretches(q), was, q)
+      compared += was.count
+    }
+    XCTAssertGreaterThan(compared, 500)
+  }
+
   /// After the app and the pack store have each had the same frames taken out: the same searches and boxes.
   private func assertStillTheSame(_ library: Library, _ path: String, frames: Int, file: StaticString = #filePath, line: UInt = #line) throws {
     let search = try PackStore.Search(path: path)

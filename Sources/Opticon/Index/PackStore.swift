@@ -151,6 +151,30 @@ enum PackStore {
     let description: String
   }
 
+  /// The version of the format recordings are sealed in: how a recording's parts are laid out in
+  /// the store's tables, and what sealing works out for them (which lines read on from which,
+  /// and so the order they're kept in and what's a document of the index). Each sealed recording
+  /// says which it was sealed in (`seg_times.version`; in a file from before that was kept,
+  /// they're all the first). A change to either is a new number here, and then:
+  ///
+  /// - A recording sealed in an older one is sealed again, one at a time in the background
+  ///   (`TextDatabase.resealNext`, from the indexer's idle loop): from the old tables while the
+  ///   index still has them, else from its own pack (`Store.reseal`), which is read as the
+  ///   version it was sealed in keeps it. So what reads a version's parts (`Store.pack`, and what
+  ///   a search and `delete` read) stays, told apart by the recording's version, for as long as
+  ///   `oldestReadable` says that version can be read. Sealed again, a recording is in the
+  ///   newest part of the index: the parts that leaves empty are dropped (`Store.dropEmptyPart`),
+  ///   and the file made again without their room. (A library of 17,074 recordings, 2.35 million
+  ///   frames: 153 s to seal them all again from their packs, 9 ms each.)
+  /// - What's sealed in a version older than `oldestReadable` can't be read: an index that still
+  ///   has the old tables discards what's sealed (`Store.discardAll`) and seals it all again from
+  ///   them; one that hasn't isn't opened.
+  /// - A build that finds a recording sealed in a newer version than it knows doesn't open the
+  ///   index (nor search it, nor answer SQL on it), rather than misread it.
+  static let version = 1
+  /// The oldest version whose recordings can still be read here: searched, and sealed again from.
+  static let oldestReadable = 1
+
   // MARK: Frames on screen
 
   /// When something was on screen in one recording: `v` has a bit per frame it's visible at, `c` a
@@ -1045,8 +1069,10 @@ enum PackStore {
 
     /// The tables of sealed recordings.
     static let tables = """
-      -- (`part`: which part of the index its lines are in.)
-      CREATE TABLE IF NOT EXISTS seg_times(segment_id INTEGER PRIMARY KEY, frames INTEGER NOT NULL, part INTEGER NOT NULL, times BLOB NOT NULL);
+      -- (`part`: which part of the index its lines are in. `version`: the version of the format
+      -- it was sealed in, `PackStore.version` at the time.)
+      CREATE TABLE IF NOT EXISTS seg_times(segment_id INTEGER PRIMARY KEY, frames INTEGER NOT NULL, part INTEGER NOT NULL, times BLOB NOT NULL,
+                                           version INTEGER NOT NULL DEFAULT 1);
       -- Lines are numbered one after another as recordings are added: a line's number is its rowid
       -- in the index, and a chunk of text's is its first line's. `first`: a recording's first line
       -- (a recording with no text has no row here). `numbering`: the next number to give, and a
@@ -1094,6 +1120,7 @@ enum PackStore {
       if !readOnly {
         try exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON")
         try exec(Self.tables)
+        try keepVersions()
         try exec("""
           -- A sealed recording's frames besides their times: which context (app, window, URL) each run
           -- of them had, as (context + 1, or 0 for none; how many frames) pairs; and which recordings
@@ -1116,7 +1143,10 @@ enum PackStore {
       owned = false
       extras = false
       self.db = db
-      if create { try exec(Self.tables) }
+      if create {
+        try exec(Self.tables)
+        try keepVersions()
+      }
     }
 
     deinit {
@@ -1220,11 +1250,12 @@ enum PackStore {
           }
         }
         let part = try partForNew()
-        var s = try prepared("INSERT INTO seg_times VALUES (?1,?2,?3,?4)")
+        var s = try prepared("INSERT INTO seg_times(segment_id, frames, part, times, version) VALUES (?1,?2,?3,?4,?5)")
         sqlite3_bind_int64(s, 1, segment)
         sqlite3_bind_int64(s, 2, Int64(frames))
         sqlite3_bind_int64(s, 3, part)
         sqlite3_bind_blob(s, 4, sealed.times, Int32(sealed.times.count), PackStore.transient)
+        sqlite3_bind_int64(s, 5, Int64(PackStore.version))
         try done(s)
         var parts = Parts(sealed.bytes)
         // The lines that read on from one another (Passages.swift) are put one after another, in
@@ -1363,6 +1394,148 @@ enum PackStore {
         try exec("DELETE FROM seg_times WHERE segment_id = \(segment)")
         if extras { try exec("DELETE FROM seg_frames WHERE segment_id = \(segment); DELETE FROM context_segments WHERE segment_id = \(segment)") }
         try exec("UPDATE numbering SET generation = generation + 1")
+        if !inTransaction { try exec("COMMIT") }
+      } catch {
+        if !inTransaction { try? exec("ROLLBACK") }
+        throw error
+      }
+    }
+
+    // MARK: Versions (`PackStore.version`)
+
+    /// Whether recordings here say which version they were sealed in. (A file sealed before that
+    /// was kept doesn't, until it's next opened to write: they're all the first.)
+    private var keepsVersions: Bool { scalar("SELECT count(*) FROM pragma_table_info('seg_times') WHERE name = 'version'") > 0 }
+
+    /// In a file from before the version was kept, every sealed recording is the first.
+    private func keepVersions() throws {
+      if !keepsVersions { try exec("ALTER TABLE seg_times ADD COLUMN version INTEGER NOT NULL DEFAULT 1") }
+      // (The oldest and the newest, and the next to seal again, are found without reading every recording's times.)
+      try exec("CREATE INDEX IF NOT EXISTS seg_times_version ON seg_times(version)")
+    }
+
+    /// The oldest and the newest versions recordings here were sealed in (nil: nothing is sealed).
+    func versions() -> (oldest: Int, newest: Int)? {
+      guard keepsVersions else { return scalar("SELECT count(*) FROM (SELECT 1 FROM seg_times LIMIT 1)") > 0 ? (1, 1) : nil }
+      guard let s = try? prepared("SELECT min(version), max(version) FROM seg_times") else { return nil }
+      defer { sqlite3_reset(s) }
+      guard sqlite3_step(s) == SQLITE_ROW, sqlite3_column_type(s, 0) != SQLITE_NULL else { return nil }
+      return (Int(sqlite3_column_int64(s, 0)), Int(sqlite3_column_int64(s, 1)))
+    }
+
+    /// What keeps this build from reading what's sealed here, if anything does: it was sealed by
+    /// a newer one, or in a version this one no longer reads.
+    var unreadable: String? {
+      guard let v = versions() else { return nil }
+      if v.newest > PackStore.version {
+        return "recordings in this index were sealed by a newer Opticon (format \(v.newest); this one knows up to \(PackStore.version))"
+      }
+      if v.oldest < PackStore.oldestReadable {
+        return "recordings in this index were sealed in format \(v.oldest), which this Opticon no longer reads (it reads from \(PackStore.oldestReadable))"
+      }
+      return nil
+    }
+
+    /// How many recordings were sealed in an older version than this build's.
+    func outdatedCount() -> Int {
+      guard keepsVersions, let s = try? prepared("SELECT count(*) FROM seg_times WHERE version < ?1") else { return 0 }
+      sqlite3_bind_int64(s, 1, Int64(PackStore.version))
+      defer { sqlite3_reset(s) }
+      return sqlite3_step(s) == SQLITE_ROW ? Int(sqlite3_column_int64(s, 0)) : 0
+    }
+
+    /// A recording that was sealed in an older version than this build's: the newest of them
+    /// that isn't among `except`, or nil.
+    func outdated(except: Set<Int64> = []) -> Int64? {
+      guard keepsVersions, let s = try? prepared("SELECT segment_id FROM seg_times WHERE version < ?1 ORDER BY version DESC, segment_id DESC") else { return nil }
+      sqlite3_bind_int64(s, 1, Int64(PackStore.version))
+      defer { sqlite3_reset(s) }
+      while sqlite3_step(s) == SQLITE_ROW {
+        let segment = sqlite3_column_int64(s, 0)
+        if !except.contains(segment) { return segment }
+      }
+      return nil
+    }
+
+    /// Seals a recording again from its own pack, as this build seals: its parts are read as the
+    /// version it was sealed in keeps them (`pack`), taken out, and put back the way `add` does
+    /// now. One transaction. What it shows, and when, is as it was.
+    func reseal(segment: Int64) throws {
+      let s = try prepared("SELECT frames, times FROM seg_times WHERE segment_id = ?1")
+      sqlite3_bind_int64(s, 1, segment)
+      guard sqlite3_step(s) == SQLITE_ROW else {
+        sqlite3_reset(s)
+        throw Failure(description: "recording \(segment) isn't sealed")
+      }
+      let frames = Int(sqlite3_column_int64(s, 0))
+      let times = [UInt8](UnsafeRawBufferPointer(start: sqlite3_column_blob(s, 1), count: Int(sqlite3_column_bytes(s, 1))))
+      sqlite3_reset(s)
+      guard let raw = pack(segment) else { throw Failure(description: "recording \(segment)'s pack can't be read") }
+      try replace(segment: segment, frames: frames, Sealed(times: times, bytes: raw), contexts: extras ? contexts(of: segment) : nil)
+    }
+
+    /// Drops one part of the index that no recording is in any more (they were all deleted, or
+    /// sealed again, which puts a recording in the newest part): its two tables go, with what
+    /// taking documents out one at a time had left in them. Never the newest part, which the
+    /// next recording goes into. One transaction. False if there's none.
+    @discardableResult
+    func dropEmptyPart() throws -> Bool {
+      var s = try prepared("SELECT part FROM parts WHERE recordings <= 0 AND part < (SELECT max(part) FROM parts) ORDER BY part")
+      var candidates: [Int64] = []
+      while sqlite3_step(s) == SQLITE_ROW { candidates.append(sqlite3_column_int64(s, 0)) }
+      sqlite3_reset(s)
+      for part in candidates {
+        // (By the recordings themselves, too: the count is only kept up as they come and go.)
+        s = try prepared("SELECT 1 FROM seg_times WHERE part = ?1 LIMIT 1")
+        sqlite3_bind_int64(s, 1, part)
+        let used = sqlite3_step(s) == SQLITE_ROW
+        sqlite3_reset(s)
+        if used { continue }
+        // (Statements kept ready for its tables.)
+        forgetStatements()
+        try exec("BEGIN")
+        do {
+          try exec("DROP TABLE IF EXISTS line_fts_\(part); DROP TABLE IF EXISTS passage_fts_\(part); DELETE FROM parts WHERE part = \(part)")
+          try exec("UPDATE numbering SET generation = generation + 1")
+          try exec("COMMIT")
+        } catch {
+          try? exec("ROLLBACK")
+          throw error
+        }
+        return true
+      }
+      return false
+    }
+
+    /// Takes out everything that's sealed: the store's tables and every part of the index are
+    /// dropped, and the tables made again, empty. For what can't be read any more, where there's
+    /// something to seal it from again. One transaction (or part of the caller's).
+    func discardAll(inTransaction: Bool = false) throws {
+      forgetStatements()
+      var indexes: [String] = []
+      let s = try prepared("""
+        SELECT name FROM main.sqlite_master
+        WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%' AND (name GLOB 'line_fts_[0-9]*' OR name GLOB 'passage_fts_[0-9]*')
+        """)
+      while sqlite3_step(s) == SQLITE_ROW { indexes.append(String(cString: sqlite3_column_text(s, 0))) }
+      // (The count of changes goes on from where it was: what was read at an earlier count is out of date.)
+      let generation = scalar("SELECT generation FROM numbering")
+      forgetStatements()
+      if !inTransaction { try exec("BEGIN") }
+      do {
+        for name in indexes { try exec("DROP TABLE IF EXISTS \(name)") }
+        for name in ["seg_times", "seg_lines", "seg_sight", "seg_boxes", "seg_text", "seg_passages", "parts", "numbering"] + (extras ? ["seg_frames", "context_segments"] : []) {
+          try exec("DROP TABLE IF EXISTS \(name)")
+        }
+        try exec(Self.tables)
+        try keepVersions()
+        try exec("UPDATE numbering SET generation = \(generation + 1)")
+        if extras {
+          try exec("""
+            CREATE TABLE IF NOT EXISTS seg_frames(segment_id INTEGER PRIMARY KEY, contexts BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS context_segments(context_id INTEGER NOT NULL, segment_id INTEGER NOT NULL, PRIMARY KEY(context_id, segment_id)) WITHOUT ROWID;
+            """)
+        }
         if !inTransaction { try exec("COMMIT") }
       } catch {
         if !inTransaction { try? exec("ROLLBACK") }
@@ -2257,6 +2430,8 @@ enum PackStore {
     init(path: String) throws {
       self.path = path
       let first = try Store(path: path, readOnly: true)
+      // (Sealed by a newer build, or in a version that's no longer read: not misread.)
+      if let problem = first.unreadable { throw Failure(description: problem) }
       generation = first.scalar("SELECT generation FROM numbering")
       var found: [Int64] = []
       let s = try first.prepared("SELECT part FROM parts ORDER BY part DESC")

@@ -10,20 +10,30 @@ import SQLite3
 ///
 /// It goes in steps, by `StoreMode`:
 ///
-/// - `.shadow` (as it is unless told otherwise): the old tables are still what everything reads
-///   and writes. Beside them, each settled recording is sealed into a pack made from its spans, a
-///   recording at a time in the indexer's idle loop, so a library there already moves over in the
-///   background; an edit to a sealed recording (frames deleted, an inactive stretch collapsed) is
-///   made to its pack the new way and checked against one made afresh from the spans; and a search
-///   is answered a second time from the packs, in the background, and the two answers compared.
-///   What agreed and what didn't is counted in `store_counts`, with the particulars of what
-///   didn't in `store_checks` (in the database, not the log: a search's words are private), and
-///   printed by `Opticon --text-store-status`.
-/// - `.packs`: sealed recordings are read from their packs, and the old tables are done with.
+/// - `.packs` (what's asked for unless told otherwise): sealed recordings are read from their
+///   packs, and the old tables are done with. A new index is so from the start. One that has the
+///   old tables gets there in the background: it's in `.shadow`, as below, until every settled
+///   recording is sealed, and then moves over (`moveToPacksIfReady`, from the indexer's idle
+///   loop): what isn't sealed goes into the file of open recordings, the tables are dropped,
+///   and the file is made again without the room they took (if that's cut short, at a later
+///   launch: `reclaimDroppedRoom`). There's no way back.
+/// - `.shadow`: the old tables are still what everything reads and writes. Beside them, each
+///   settled recording is sealed into a pack made from its spans, a recording at a time in the
+///   indexer's idle loop, so a library there already moves over in the background; an edit to a
+///   sealed recording (frames deleted, an inactive stretch collapsed) is made to its pack the new
+///   way and checked against one made afresh from the spans; and a search is answered a second
+///   time from the packs, in the background, and the two answers compared. What agreed and what
+///   didn't is counted in `store_counts`, with the particulars of what didn't in `store_checks`
+///   (in the database, not the log: a search's words are private), and printed by
+///   `Opticon --text-store-status`. Asked for by name, it stays so: nothing is dropped.
 /// - `.legacy`: none of this; the tables as they were.
 ///
-/// `defaults write com.eponymous.opticon textStore packs` (or `shadow`, `legacy`) chooses; tests
+/// `defaults write com.eponymous.opticon textStore shadow` (or `legacy`, `packs`) chooses; tests
 /// and tools can set OPTICON_TEXT_STORE.
+///
+/// What's sealed says which version of the format it was sealed in (`PackStore.version`): a
+/// recording sealed in an older one is sealed again in the background (`resealNext`), and an
+/// index sealed by a newer build than this isn't opened.
 extension TextDatabase {
   enum StoreMode: String, Sendable {
     case legacy, shadow, packs
@@ -31,7 +41,7 @@ extension TextDatabase {
     /// What the defaults (or the environment) ask for.
     static var configured: StoreMode {
       let asked = ProcessInfo.processInfo.environment["OPTICON_TEXT_STORE"] ?? UserDefaults.standard.string(forKey: "textStore")
-      return asked.flatMap(StoreMode.init(rawValue:)) ?? .shadow
+      return asked.flatMap(StoreMode.init(rawValue:)) ?? .packs
     }
   }
 
@@ -84,7 +94,22 @@ extension TextDatabase {
       exec("CREATE INDEX IF NOT EXISTS segments_unsealed ON segments(start) WHERE sealed = 0")
     else { return false }
     do {
-      packs = try PackStore.Store(adopting: db, path: url.path)
+      let store = try PackStore.Store(adopting: db, path: url.path)
+      // What's sealed, by the version of the format it was sealed in (`PackStore.version`).
+      if let v = store.versions(), let problem = store.unreadable {
+        // A newer build's isn't touched. Nor is what's too old to read, once it's all there is.
+        guard v.newest <= PackStore.version, !packsFile else {
+          NSLog("Opticon: \(problem); the index is left as it is")
+          return false
+        }
+        // Too old to read, and the tables are still what's read: it goes, and is sealed again from them.
+        NSLog("Opticon: \(problem); they're sealed again from the tables")
+        exec("BEGIN")
+        try store.discardAll(inTransaction: true)
+        run("UPDATE segments SET sealed = 0 WHERE sealed <> 0", [])
+        exec("COMMIT")
+      }
+      packs = store
       hasRecent = attachRecent()
       if packsFile {
         storeMode = .packs
@@ -98,11 +123,13 @@ extension TextDatabase {
         storeMode = .packs
         usePacksViews()
       } else {
+        // (If it's to be in packs, it moves over from the indexer's idle loop, once everything
+        // settled is sealed: not here, where the app waits for the index to open.)
         storeMode = .shadow
-        moveToPacksIfReady()
       }
       return true
     } catch {
+      if sqlite3_get_autocommit(db) == 0 { exec("ROLLBACK") }
       NSLog("Opticon: could not set up the text store: \(error)")
       return false
     }
@@ -139,6 +166,43 @@ extension TextDatabase {
         return true
       }
       sealFromSpans(segID)
+      return true
+    }
+  }
+
+  /// Seals again one recording that was sealed in an older version of the format than this
+  /// build's (`PackStore.version`), if there is one, newest first: while the old tables are what's
+  /// read, its pack goes and `sealNext` seals it from its spans when it's next asked; once the
+  /// text is in packs, from its own pack (`PackStore.Store.reseal`). Each is tried once a launch.
+  /// When there are none left, the parts of the index that no recording is in any more are
+  /// dropped, one a call (sealed again, a recording is in the newest part; and a part's
+  /// recordings can all have been deleted). False if there was nothing to do.
+  @discardableResult
+  func resealNext() -> Bool {
+    guard storeMode != .legacy else { return false }
+    return queue.sync {
+      guard !resealedAll, let packs else { return false }
+      guard let segID = packs.outdated(except: resealTried) else {
+        if (try? packs.dropEmptyPart()) == true {
+          // (Its room is in the file still: a great deal of it, and the file is made again. `reclaimDroppedRoom`.)
+          checkedRoom = false
+          return true
+        }
+        // (What's sealed from here on is sealed in this build's version.)
+        resealedAll = true
+        if !resealTried.isEmpty { refreshStatistics() }
+        return false
+      }
+      resealTried.insert(segID)
+      if storeMode == .shadow {
+        unseal(segID)
+        return true
+      }
+      do {
+        try packs.reseal(segment: segID)
+      } catch {
+        NSLog("Opticon: recording \(segID) couldn't be sealed again in the format as it is now: \(error)")
+      }
       return true
     }
   }
@@ -406,6 +470,9 @@ extension TextDatabase {
   struct StoreStatus: Sendable {
     var mode: StoreMode
     var recordings = 0, sealed = 0, unsealable = 0
+    /// Sealed recordings that were sealed in an older version of the format than this build's
+    /// (`PackStore.version`): to be sealed again.
+    var outdated = 0
     /// By kind of comparison: how many agreed and how many didn't.
     var counts: [(kind: String, ok: Int, failed: Int)] = []
     /// The newest comparisons that didn't agree.
@@ -425,6 +492,9 @@ extension TextDatabase {
       status.recordings = queryOne("SELECT count(*) FROM segments", []) { Int(int64($0, 0)) } ?? 0
       status.sealed = queryOne("SELECT count(*) FROM segments WHERE sealed = 1", []) { Int(int64($0, 0)) } ?? 0
       status.unsealable = queryOne("SELECT count(*) FROM segments WHERE sealed = -1", []) { Int(int64($0, 0)) } ?? 0
+      if queryOne("SELECT 1 FROM pragma_table_info('seg_times') WHERE name = 'version'", [], { _ in true }) == true {
+        status.outdated = queryOne("SELECT count(*) FROM seg_times WHERE version < ?", [PackStore.version]) { Int(int64($0, 0)) } ?? 0
+      }
       status.counts = query("SELECT kind, ok, failed FROM store_counts ORDER BY kind", []) { (string($0, 0) ?? "", Int(int64($0, 1)), Int(int64($0, 2))) }
       status.differences = query("SELECT time, kind, detail FROM store_checks ORDER BY id DESC LIMIT 20", []) { (double($0, 0), string($0, 1) ?? "", string($0, 2) ?? "") }
       guard sizes else { return status }
@@ -474,6 +544,7 @@ enum TextStoreCommand {
     let megabytes = { (bytes: Int) in String(format: "%.0f MB", Double(bytes) / 1_048_576) }
     out.append("  recordings: \(s.recordings), sealed: \(s.sealed)" + (s.unsealable > 0 ? ", couldn't be sealed: \(s.unsealable)" : "")
                + ", still to seal: \(s.recordings - s.sealed - s.unsealable)")
+    out.append("  format: \(PackStore.version)" + (s.outdated > 0 ? "; sealed in an older one, to seal again: \(s.outdated)" : ""))
     if s.packBytes + s.tableBytes > 0 { out.append("  packs and their index: \(megabytes(s.packBytes)); the old tables: \(megabytes(s.tableBytes))") }
     if s.counts.isEmpty { out.append("  no comparisons yet") }
     for c in s.counts { out.append("  \(c.kind) checks: \(c.ok) agreed, \(c.failed) didn't") }
