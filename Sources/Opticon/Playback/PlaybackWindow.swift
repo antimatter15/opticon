@@ -867,7 +867,9 @@ final class PlaybackModel: ObservableObject {
       let show: @MainActor ([TextDatabase.SearchHit], [ClosedRange<TimeInterval>], Bool) -> Void = { [weak self] h, t, final in
         guard let self, !flag.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
         let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
-        self.hits = h.filter { $0.fromCaption || self.segmentByPath[$0.segmentPath] != nil }
+        // (Agents' answers, reports and monitors, and named transcripts, first, newest first.)
+        let found = h.filter { $0.fromCaption || $0.item != nil || self.segmentByPath[$0.segmentPath] != nil }
+        self.hits = (Self.taskHits(q) + found.filter { $0.item != nil }).sorted { $0.time > $1.time } + found.filter { $0.item == nil }
         self.matchRanges = t
         self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
         if final { self.searching = false }
@@ -888,33 +890,79 @@ final class PlaybackModel: ObservableObject {
     }
   }
 
-  func selectHit(_ i: Int) {
+  /// Agents' answers, reports and monitors whose title or text has every word of `q`, newest first. (Not ones asked in
+  /// the history before the recordings, which stay there, nor Refine Transcript's: their transcripts are found.)
+  static func taskHits(_ q: String) -> [TextDatabase.SearchHit] {
+    let terms = TextDatabase.queryTerms(q)
+    return AgentRunner.shared.tasks.reversed().compactMap { task in
+      guard task.prologue == nil, task.transcript == nil, task.state == .done || task.monitor != nil else { return nil }
+      let id = task.id.string, at = task.asked.timeIntervalSince1970
+      let item: TextDatabase.SearchHit.Item = task.monitor != nil ? .monitor(id) : task.report != nil ? .report(id) : .answer(id)
+      return TextDatabase.namedHit(title: task.monitor?.title ?? task.prompt, text: task.answer?.plainText ?? "", terms: terms,
+                                   start: at, end: at, item: { _ in item })
+    }
+  }
+
+  /// Picks a result: Playback shows its moment, or for something with a name of its own its day. `opening` (it was
+  /// clicked, or Return was pressed on it): what it is opens too: a transcript (a line said, or a named one), an
+  /// agent's answer unfolded, a report (what it points at), a monitor's record. Moving onto it with ↑/↓ doesn't.
+  func selectHit(_ i: Int, opening: Bool = false) {
     guard hits.indices.contains(i) else { return }
     selectedHit = i
-    if let p = hits[i].prologue {
+    let hit = hits[i]
+    if let item = hit.item {
+      if case .monitor = item {} else { seek(toTime: hit.start) }
+      if opening { open(item, at: hit.start) }
+      return
+    }
+    if let p = hit.prologue {
       setPrologue(p)
       return
     }
-    if hits[i].fromCaption {
-      openTranscript(at: hits[i].start)
-      if hits[i].segmentPath.isEmpty { invalidateDecode(); image = nil; imagePosition = nil }
+    if hit.fromCaption {
+      if opening { openTranscript(at: hit.start) } else { seek(toTime: hit.time) }
+      if hit.segmentPath.isEmpty { invalidateDecode(); image = nil; imagePosition = nil }
       return
     }
-    seek(toTime: hits[i].bookmarkTime ?? hits[i].time)
+    seek(toTime: hit.bookmarkTime ?? hit.time)
   }
 
-  /// Return in search: picks the first result if none is picked yet; otherwise does nothing
-  /// (moving between results is ↑/↓).
+  /// Whether a result has something to open beyond its moment (`selectHit(opening:)`).
+  private func opens(_ hit: TextDatabase.SearchHit) -> Bool { hit.item != nil || hit.fromCaption }
+
+  private func open(_ item: TextDatabase.SearchHit.Item, at time: TimeInterval) {
+    func task(_ id: String) -> AgentTask? { AgentRunner.shared.tasks.first { $0.id.string == id } }
+    switch item {
+    case .transcript(let summary):
+      openTranscript(at: time)
+      if summary { transcriptTab = .summary }
+    case .answer(let id):
+      // (On its day, where a folded answer shows.)
+      if let t = task(id) { withAnimation(AgentTaskCard.spring) { t.collapsed = false } }
+    case .report(let id):
+      if let url = task(id)?.report { ReportRow.open(url, model: self) }
+    case .monitor(let id):
+      if let t = task(id) { withAnimation(.easeOut(duration: 0.2)) { monitorShown = t } }
+    }
+  }
+
+  /// Return in search: picks the first result if none is picked yet; otherwise opens the one picked, if it's
+  /// something to open (moving between results is ↑/↓).
   func submitSearch() {
-    guard selectedHit == nil, !hits.isEmpty else { return }
+    if let i = selectedHit {
+      if hits.indices.contains(i), opens(hits[i]) { selectHit(i, opening: true) }
+      return
+    }
+    guard !hits.isEmpty else { return }
     selectHit(0)
   }
 
-  /// Return in search: with a result highlighted, puts the results away (keeping the query);
-  /// otherwise asks the agent picked next to the search bar, if one is installed (not while
-  /// filtering bookmarks), or else picks the first result.
+  /// Return in search: with a result highlighted, opens it if it's something to open (a transcript, an answer, a
+  /// report…), and puts the results away (keeping the query); otherwise asks the agent picked next to the search bar,
+  /// if one is installed (not while filtering bookmarks), or else picks the first result.
   func submitSearchOrAsk() {
-    if selectedHit != nil {
+    if let i = selectedHit {
+      if hits.indices.contains(i), opens(hits[i]) { selectHit(i, opening: true) }
       resultsDismissed = true
       return
     }
@@ -3974,7 +4022,7 @@ private struct SearchPanel: View {
               ForEach(Array(model.hits.enumerated()).reversed(), id: \.element.id) { i, hit in
                 HitRow(hit: hit, selected: model.selectedHit == i)
                   .contentShape(Rectangle())
-                  .onTapGesture { model.selectHit(i) }
+                  .onTapGesture { model.selectHit(i, opening: true) }
               }
             }
           }
@@ -4168,6 +4216,15 @@ private struct HitRow: View {
           Text("· \(app)").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer()
+        if let item = hit.item {
+          let (symbol, help): (String, String) = switch item {
+          case .transcript: ("text.bubble", "A transcript")
+          case .answer: ("sparkles", "An agent's answer")
+          case .report: ("doc.text", "A report")
+          case .monitor: ("eye", "A monitor")
+          }
+          Image(systemName: symbol).font(.system(size: 10)).foregroundStyle(.secondary).help(help)
+        }
         if hit.fromCaption {
           Image(systemName: "waveform")
             .font(.system(size: 10)).foregroundStyle(.secondary)

@@ -74,7 +74,15 @@ final class TextDatabase: @unchecked Sendable {
     var when: String? = nil
     /// The query was a site's address ("ups.com") and this frame was on that very site: listed first.
     var onSearchedSite = false
-    var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)#\(prologue ?? -1)" }
+    /// Something with a name of its own rather than a moment on screen (listed first): a transcript whose title or
+    /// summary matched, or an agent's answer, a report or a monitor (`AgentTask.id`) whose title or text did.
+    var item: Item? = nil
+    enum Item: Sendable, Equatable {
+      /// `summary`: the match was in its summary (it opens on that), not its title.
+      case transcript(summary: Bool)
+      case answer(String), report(String), monitor(String)
+    }
+    var id: String { "\(segmentPath)#\(frameIndex)#\(start)#\(matchedContext)#\(fromCaption)#\(prologue ?? -1)#\(item.map { "\($0)" } ?? "")" }
   }
 
   struct PendingFrame: Sendable, Equatable {
@@ -1345,15 +1353,19 @@ final class TextDatabase: @unchecked Sendable {
         hits.append(hit)
       }
 
+      // A named transcript: its title or its summary.
+      hits += meetingHits(terms: terms, cancelled: cancelled)
+
       // A search for a site's address favors the times that site itself was open, over pages that
       // merely show its name or have it inside a longer address ("groups.com" for "ups.com").
       if let site = urlPart, site.contains(".") {
         for n in hits.indices { hits[n].onSearchedSite = Self.isOnSite(hits[n].url, site) }
       }
       var seen = Set<String>()
-      // Matches in bookmarked regions first (they sit next to the search bar), then the searched site's
-      // own pages, then the rest, each newest first.
+      // Named transcripts first, then matches in bookmarked regions (they sit next to the search bar), then the
+      // searched site's own pages, then the rest, each newest first.
       let deduped = Array(hits.sorted { a, b in
+        if (a.item != nil) != (b.item != nil) { return a.item != nil }
         let am = a.bookmarkTime != nil, bm = b.bookmarkTime != nil
         if am != bm { return am }
         if a.onSearchedSite != b.onSearchedSite { return a.onSearchedSite }
@@ -1361,6 +1373,49 @@ final class TextDatabase: @unchecked Sendable {
       }.filter { seen.insert($0.id).inserted }.prefix(limit))
       let ranges = group(textIntervals + ctxFrames + captionIntervals, gap: Self.rangeGap).map { $0.start...$0.end }
       return (deduped, ranges)
+    }
+  }
+
+  /// Named transcripts (`meetings`) whose title or summary has every word of the query, newest first.
+  private func meetingHits(terms: [String], cancelled: () -> Bool) -> [SearchHit] {
+    let rows = query("SELECT start, end, title, summary FROM meetings ORDER BY start DESC", []) {
+      (start: double($0, 0), end: optionalDouble($0, 1), title: string($0, 2) ?? "", summary: string($0, 3))
+    }
+    var hits: [SearchHit] = []
+    for m in rows {
+      if cancelled() { return [] }
+      let summary = m.summary.map { AgentAnswer.parse($0).plainText } ?? ""
+      guard let hit = Self.namedHit(title: m.title.isEmpty ? "Transcript" : m.title, text: summary, terms: terms,
+                                    start: m.start, end: m.end ?? m.start, item: { .transcript(summary: !$0) })
+      else { continue }
+      hits.append(hit)
+    }
+    return hits
+  }
+
+  /// A result for something with a name (a transcript, an agent's answer, a report), if its title or text has every
+  /// word of the query: the title, with where in the text it matched when the title alone doesn't. `item` is told
+  /// whether the title matched.
+  static func namedHit(title: String, text: String, terms: [String], start: TimeInterval, end: TimeInterval,
+                       item: (Bool) -> SearchHit.Item) -> SearchHit? {
+    guard !terms.isEmpty, hasAll(title + "\n" + text, terms: terms) else { return nil }
+    let inTitle = hasAll(title, terms: terms)
+    let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+    let snippet = inTitle ? mark(title, terms: terms) : title + " — " + mark(window(flat, around: terms), terms: terms)
+    var hit = SearchHit(segmentPath: "", frameIndex: 0, start: start, time: end, app: nil, window: nil, url: nil,
+                        snippet: snippet, matchedContext: false)
+    hit.item = item(inTitle)
+    return hit
+  }
+
+  /// Whether every query term starts a word of `text` (a small word among others is that very word), ignoring case
+  /// and accents, as the index matches.
+  static func hasAll(_ text: String, terms: [String]) -> Bool {
+    let words = searchTerms(text.folding(options: .diacriticInsensitive, locale: nil))
+    let several = Set(terms).count > 1
+    return terms.allSatisfy { t in
+      let t = t.folding(options: .diacriticInsensitive, locale: nil)
+      return words.contains { several && MatchWords.small.contains(t) ? $0 == t : $0.hasPrefix(t) }
     }
   }
 
