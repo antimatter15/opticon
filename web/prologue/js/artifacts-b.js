@@ -533,12 +533,12 @@
   /// today: its lane runs on up past the newest commit, off the top, with an arrow, the way gitk shows a line that
   /// continues out of view. The others (extinct) stop at their last commit, and their names are greyed.
   /// `rows`: how many commits the graph is laid out for (the most this window will show), so that its rows stay put as
-  /// commits come in. `details` (optional): gitk's lower pane, for the newest commit; the graph is as tall as its rows
-  /// need, and the pane has the rest.
+  /// commits come in. `details` (optional): gitk's lower pane, for the newest commit, the same height throughout; the
+  /// graph has the rest.
   const GitGraph = (commits, shownIn, size, rows, details) => {
     const [W, Hh] = size;
     const layout = Math.max(1, rows || commits.length);
-    const paneMin = 112, graphH = details ? Math.max(60, Math.min(Hh - 20 - paneMin, 12 + layout * 21 + 8)) : Hh - 20;
+    const graphH = details ? Hh - 20 - GitGraph.paneH : Hh - 20;
     const graph = P.Canvas(W, graphH, (ctx, w, h) => {
       const all = commits, lanes = gitLanes();
       const shown = Math.max(1, Math.min(all.length, shownIn));
@@ -621,6 +621,7 @@
       graph,
       details && details(Math.max(1, Math.min(commits.length, shownIn)) - 1));
   };
+  GitGraph.paneH = 170;
 
   const gc = (lane, parents, message, author, tag, branch, alive) => ({ lane, parents, message, author, tag: tag || null, branch: branch || null, alive: !!alive });
   const PrimateGit = {
@@ -674,7 +675,7 @@
     /// gitk's lower pane for commit `k`: its ID, then its details and diff, and the files it touched.
     details(k, size, total) {
       const c = this.commits[k], diff = this.diffs[k] || [], mono = (str, o = {}) => T(str, Object.assign({ size: 9.5, design: 'monospaced', nowrap: true, color: '#000' }, o));
-      const parent = c.parents.length ? c.parents[0] : null, compact = total >= 17;   // (a short pane under a tall graph: just what matters)
+      const parent = c.parents.length ? c.parents[0] : null;
       let follows = null; for (let j = k - 1; j >= 0; j--) if (this.commits[j].tag) { follows = this.commits[j].tag; break; }
       const line = (l) => mono(l, { color: l[0] === '+' ? P.rgb(0, 0.5, 0) : l[0] === '-' ? P.rgb(0.75, 0, 0) : P.white(0.3) });
       const bar = H({ spacing: 6, style: { alignSelf: 'stretch', height: 22, padding: '0 8px', flex: 'none', background: P.white(0.92), borderTop: '1px solid ' + P.white(0.6), borderBottom: '1px solid ' + P.white(0.75) } },
@@ -684,16 +685,16 @@
         Spacer(),
         Tn(`Row ${k + 1} / ${total}`, { size: 10, color: P.white(0.3) }));
       const left = V({ align: 'leading', spacing: 1, style: { flex: '1 1 0', minWidth: 0, padding: '5px 8px', overflow: 'hidden', background: '#fff' } },
-        mono(`Author: ${c.author}` + (compact ? `    Branch: ${c.branch || 'main'}` : '')), !compact && mono('Committer: natural selection'),
-        !compact && parent !== null && mono(`Parent: ${this.sha(parent).slice(0, 12)} (${this.commits[parent].message.slice(0, 48)}${this.commits[parent].message.length > 48 ? '…' : ''})`, { color: P.rgb(0, 0.3, 0.75) }),
-        !compact && mono(`Branch: ${c.branch || 'main'}${c.branch && !c.alive && c.lane ? ' (extinct)' : ''}`), !compact && follows && mono(`Follows: ${follows}`),
-        !compact && [div({ height: 4 }), mono('    ' + c.message, { nowrap: false })], div({ height: 4 }),
+        mono(`Author: ${c.author}`), mono('Committer: natural selection'),
+        parent !== null && mono(`Parent: ${this.sha(parent).slice(0, 12)} (${this.commits[parent].message.slice(0, 48)}${this.commits[parent].message.length > 48 ? '…' : ''})`, { color: P.rgb(0, 0.3, 0.75) }),
+        mono(`Branch: ${c.branch || 'main'}${c.branch && !c.alive && c.lane ? ' (extinct)' : ''}`), follows && mono(`Follows: ${follows}`),
+        [div({ height: 4 }), mono('    ' + c.message, { nowrap: false })], div({ height: 4 }),
         diff.map(([file, lines]) => [mono(`diff --git a/${file} b/${file}`, { weight: 'bold' }), lines.map(line)]));
       const right = V({ align: 'leading', spacing: 2, style: { width: 150, flex: 'none', padding: '5px 8px', borderLeft: '1px solid ' + P.white(0.75), background: '#fff' } },
         H({ spacing: 8 }, H({ spacing: 3 }, Sym('smallcircle.filled.circle', { size: 9, color: P.rgb(0.1, 0.45, 0.9) }), Tn('Patch', { size: 10, color: '#000' })),
           H({ spacing: 3 }, Sym('circle', { size: 9, color: P.white(0.4) }), Tn('Tree', { size: 10, color: '#000' }))),
         div({ height: 2 }), mono('Comments', { color: P.rgb(0, 0.3, 0.75) }), diff.map(([file]) => mono(file)));
-      return V({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0 } },
+      return V({ spacing: 0, style: { alignSelf: 'stretch', height: GitGraph.paneH, flex: 'none', minHeight: 0 } },
         bar, H({ spacing: 0, style: { alignSelf: 'stretch', flex: '1 1 0', minHeight: 0, alignItems: 'stretch' } }, left, right));
     },
     /// How many commits there are by the end of each event the graph is shown at.
