@@ -29,6 +29,16 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertEqual(a.blocks[4], .pie(title: nil, unit: nil, data: [.init(label: "b", value: 3), .init(label: "a", value: 1)]))
   }
 
+  /// A list closed with `}` (as Muse once answered): the brackets are put right and the blocks still read.
+  func testRepairsMismatchedBrackets() {
+    let raw = #"{"blocks": [{"type": "text", "text": "Top apps [today]."}, {"type": "bar_chart", "title": "Apps", "unit": "h", "bars": [{"label": "Chrome", "value": 6.49}, {"label": "Messages", "value": 1.33}}}, {"type": "moment", "time": 1795036774.7, "caption": "Chrome"}]}"#
+    let a = AgentAnswer.parse(raw)
+    XCTAssertEqual(a.blocks.count, 3)
+    XCTAssertEqual(a.blocks.first, .text("Top apps [today]."))
+    if case .bars(_, _, let data)? = a.blocks.dropFirst().first { XCTAssertEqual(data.map(\.label), ["Chrome", "Messages"]) } else { XCTFail("no chart") }
+    XCTAssertNil(AgentAnswer.repairingBrackets(#"{"a": [1, {"b": "}]"}]}"#))  // (already right; brackets in strings don't count)
+  }
+
   func testPlainTextForClipboard() {
     let t = Date(timeIntervalSince1970: 1_762_366_512)
     let f = DateFormatter()
@@ -212,12 +222,18 @@ final class AgentRunnerTests: XCTestCase {
     runner.tasks.forEach(runner.remove)
   }
 
-  /// Asks a real agent a question about the real recordings. Opt in: OPTICON_AGENT_E2E=claudeCode|codex
-  /// (and optionally OPTICON_AGENT_PROMPT).
+  /// Asks a real agent a question about the real recordings. Opt in: OPTICON_AGENT_E2E=claudeCode|codex|grok|muse
+  /// (and optionally OPTICON_AGENT_PROMPT, and OPTICON_AGENT_SANDBOX=full|ask|none).
   @MainActor
   func testEndToEnd() async throws {
     guard let name = ProcessInfo.processInfo.environment["OPTICON_AGENT_E2E"], let agent = AgentSkill.Agent(rawValue: name)
-    else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode or codex") }
+    else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode, codex, grok or muse") }
+    let sandboxBefore = Settings.shared.agentSandbox
+    defer { Settings.shared.agentSandbox = sandboxBefore }
+    if let level = ProcessInfo.processInfo.environment["OPTICON_AGENT_SANDBOX"].flatMap(Settings.AgentSandbox.init(rawValue:)) {
+      Settings.shared.agentSandbox = level
+    }
+    print("sandbox:", Settings.shared.agentSandbox)
     let runner = AgentRunner.shared
     // Saved to a scratch database (checked below), never the real one.
     let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agent-e2e-\(UUID())")
@@ -233,7 +249,7 @@ final class AgentRunnerTests: XCTestCase {
                   agent: agent, storage: Settings.shared.storageFolder, viewing: Date())
     let task = try XCTUnwrap(runner.tasks.last)
     var printed = 0
-    for _ in 0..<(5 * 60 * 5) where !task.state.isFinished {
+    for _ in 0..<(10 * 60 * 5) where !task.state.isFinished {
       try await Task.sleep(nanoseconds: 200_000_000)
       while printed < task.steps.count {
         print("step:", task.steps[printed].text.prefix(200))
@@ -588,11 +604,10 @@ final class CodexModelFallbackTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: storage) }
     // Checks: no network unless allowed; outside their folder nothing is writable unless there's no sandbox.
     XCTAssertTrue(MonitorScript.profile(folder: folder, storage: storage).contains("(deny network*)"))
-    XCTAssertFalse(MonitorScript.profile(folder: folder, storage: storage, internet: true).contains("(deny network*)"))
-    XCTAssertTrue(MonitorScript.profile(folder: folder, storage: storage, internet: true).contains("(deny file-write*)"))
+    XCTAssertTrue(MonitorScript.profile(folder: folder, storage: storage).contains("(deny file-write*)"))
     let outside = storage.appendingPathComponent("outside.txt"), script = folder.appendingPathComponent("check.sh")
     try "echo 1 > '\(outside.path)'".write(to: script, atomically: true, encoding: .utf8)
-    for level in [Settings.AgentSandbox.full, .internet] {
+    for level in [Settings.AgentSandbox.full] {
       XCTAssertNotNil(MonitorScript.run(script: script, folder: folder, storage: storage, path: "/usr/bin:/bin", sandbox: level).report, "\(level)")
       XCTAssertFalse(FileManager.default.fileExists(atPath: outside.path), "\(level)")
     }
@@ -600,10 +615,8 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path), "no sandbox: nothing is held back")
     // Agents.
     XCTAssertEqual(AgentTask.codexSandbox(.full, resuming: false), ["-s", "workspace-write"])
-    XCTAssertEqual(AgentTask.codexSandbox(.internet, resuming: false), ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true"])
     XCTAssertEqual(AgentTask.codexSandbox(.none, resuming: true), ["-c", #"sandbox_mode="danger-full-access""#])
     XCTAssertFalse(AgentTask.claudePermissions(.full).joined().contains("WebFetch"))
-    XCTAssertTrue(AgentTask.claudePermissions(.internet).joined().contains("WebFetch"))
     XCTAssertEqual(AgentTask.claudePermissions(.none), ["--dangerously-skip-permissions"])
     // Ask me: Claude in auto mode, its prompts sent to Opticon; a daemon's check still in the full sandbox.
     XCTAssertEqual(AgentTask.claudePermissions(.ask), ["--permission-mode", "auto", "--permission-prompt-tool", "stdio", "--input-format", "stream-json"])

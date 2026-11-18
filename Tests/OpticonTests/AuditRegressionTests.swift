@@ -174,7 +174,7 @@ extension ReviewRegressionTests {
   }
 
   func testRestrictedClaudeCannotBypassCommandSandboxWithFileTools() throws {
-    for level in [Settings.AgentSandbox.full, .internet] {
+    for level in [Settings.AgentSandbox.full] {
       let settings = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(AgentTask.claudeSettings(level).utf8)) as? [String: Any])
       let sandbox = try XCTUnwrap(settings["sandbox"] as? [String: Any])
       XCTAssertEqual(sandbox["enabled"] as? Bool, true)
@@ -186,11 +186,11 @@ extension ReviewRegressionTests {
       XCTAssertFalse(tools.contains("Write"))
       XCTAssertFalse(tools.contains("Edit"))
       XCTAssertFalse(tools.contains("Agent"))
-      XCTAssertEqual(tools.contains("WebFetch"), level == .internet)
+      XCTAssertFalse(tools.contains("WebFetch"))
       XCTAssertTrue(tools.contains("Bash"))
       let network = try XCTUnwrap(sandbox["network"] as? [String: Any])
-      XCTAssertEqual(network["allowedDomains"] as? [String], level == .internet ? ["*"] : [])
-      XCTAssertEqual(network["deniedDomains"] as? [String], level == .full ? ["*"] : [])
+      XCTAssertEqual(network["allowedDomains"] as? [String], [])
+      XCTAssertEqual(network["deniedDomains"] as? [String], ["*"])
     }
   }
 

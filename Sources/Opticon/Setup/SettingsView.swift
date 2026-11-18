@@ -303,11 +303,9 @@ struct SettingsView: View {
   private var sandboxNote: String {
     switch settings.agentSandbox {
     case .full:
-      return "Agents can read your recordings. Their commands run in a system sandbox, with writes limited to their task folder and temporary files, and no internet access. The agent service still receives the information needed to answer."
-    case .internet:
-      return "The same, and they can use the internet: look things up, fetch pages, call services. What's in your recordings could be sent out by an agent that's misled by something it reads."
+      return "Agents can read your recordings. Their commands run in a system sandbox, with writes limited to their task folder and temporary files, and no internet access (Grok Build's sandbox can't block the network on a Mac: only its web tools are off). The agent service still receives the information needed to answer."
     case .ask:
-      return "Agents can reach anything (your files, commands, the internet, your MCP servers), but they ask you first, in Playback, before anything out of the ordinary: Claude in auto mode passes on what its safety check won't allow by itself; Codex asks to go beyond its sandbox. Daemons' checks run in the full sandbox."
+      return "Agents can reach anything (your files, commands, the internet, your MCP servers), but they ask you first, in Playback, before anything out of the ordinary: Claude in auto mode passes on what its safety check won't allow by itself; Codex asks to go beyond its sandbox. Grok Build and Muse can't ask: their own safety checks decide, and refuse what they won't allow. Daemons' checks run in the full sandbox."
     case .none:
       return "Agents and daemons' checks run with no limits: they can change or delete any of your files, run any command, use the internet and your MCP servers, without asking. Only for agents and prompts you trust completely."
     }

@@ -140,6 +140,7 @@ final class AgentRunner: ObservableObject {
   /// Claude Code into its own folder (once its Code tab has been used).
   nonisolated static func bundled(_ agent: AgentSkill.Agent) -> URL? {
     if agent == .claudeCode { return claudeDesktopCopy() }
+    guard agent == .codex else { return nil }
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     var apps = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "com.openai.codex")
     for dir in ["/Applications", "\(home)/Applications"] {
@@ -1036,8 +1037,11 @@ final class AgentTask: ObservableObject, Identifiable {
     buffer = Data()
     stderrTail = Data()
     lastMessage = ""
+    museText = ""
     let sandbox = Settings.shared.agentSandbox
-    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, selected: selected, history: historyContext, purpose: purpose, sandbox: sandbox)
+    // (Grok Build and Muse run without anyone to ask: under Ask me, their own judgment decides what goes beyond the routine.)
+    let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, selected: selected, history: historyContext, purpose: purpose,
+                                                sandbox: sandbox, asksUser: agent == .claudeCode || agent == .codex)
     let p = Process()
     p.executableURL = executable
     p.currentDirectoryURL = dir
@@ -1052,9 +1056,18 @@ final class AgentTask: ObservableObject, Identifiable {
     // connecting its claude.ai connectors in the background, which a quick question finishes before.
     if agent == .claudeCode, sandbox == .ask || sandbox == .none { env["MCP_CONNECTION_NONBLOCKING"] = "false" }
     p.environment = env
-    let stdin: String
-    let asks = sandbox == .ask
+    var stdin: String
+    let asks = sandbox == .ask && (agent == .claudeCode || agent == .codex)
     codexServer = nil
+    // Grok Build and Muse read the prompt from a file (it can be more than an argument holds), removed once they've ended.
+    var promptFile: URL?
+    func writePrompt(_ text: String) -> String {
+      let f = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-prompt-\(UUID().uuidString).txt")
+      try? text.write(to: f, atomically: true, encoding: .utf8)
+      promptFile = f
+      return f.path
+    }
+    let task = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
     switch agent {
     case .claudeCode:
       // (A woken monitor picks its session up where it left off.)
@@ -1087,6 +1100,23 @@ final class AgentTask: ObservableObject, Identifiable {
           + Self.codexSandbox(sandbox, resuming: false) + (model.map { ["-m", $0] } ?? []) + ["-"]
         stdin = instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request
       }
+    case .grok:
+      // Headless, its output in Claude Code's stream-json shape (read as Claude Code's is). The instructions go in as
+      // rules on its system prompt; a woken monitor resumes its session.
+      let resume = wakeMessage != nil ? sessionID : nil
+      p.arguments = ["--prompt-file", writePrompt(resume != nil ? wakeMessage ?? request : wakeMessage.map { task + "\n\n" + $0 } ?? request),
+                     "--output-format", "streaming-messages-json", "--cwd", dir.path, "--no-auto-update"]
+        + (resume.map { ["-r", $0] } ?? []) + (resume == nil ? ["--rules", instructions] : []) + Self.grokPermissions(sandbox)
+      // The user's Claude Code hooks are for their own sessions (as for Claude Code itself).
+      env["GROK_CLAUDE_HOOKS_ENABLED"] = "false"
+      p.environment = env
+      stdin = ""
+    case .muse:
+      // Headless (`exec`, its events as JSON lines). It can't resume a session without its terminal UI, so a woken
+      // monitor starts again from its instructions, the task, and what its check reported.
+      p.arguments = ["exec", "--json", "--workspace", dir.path, "--prompt-file", writePrompt(wakeMessage.map { task + "\n\n" + $0 } ?? task)]
+        + Self.musePermissions(sandbox)
+      stdin = ""
     case .appleLocal:
       return  // (runs in Opticon: runLocal)
     }
@@ -1117,7 +1147,9 @@ final class AgentTask: ObservableObject, Identifiable {
         }
       }
     }
+    let cleanup = promptFile
     p.terminationHandler = { [weak self] proc in
+      if let cleanup { try? FileManager.default.removeItem(at: cleanup) }
       let status = proc.terminationStatus
       // Let the last output land before wrapping up.
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
@@ -1159,12 +1191,11 @@ final class AgentTask: ObservableObject, Identifiable {
   /// File mutation tools are omitted: they run outside that sandbox. Reads stay available.
   nonisolated static func claudeSettings(_ sandbox: Settings.AgentSandbox) -> String {
     var settings: [String: Any] = ["disableAllHooks": true]
-    if sandbox == .full || sandbox == .internet {
+    if sandbox == .full {
       settings["sandbox"] = [
         "enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": true,
         "allowUnsandboxedCommands": false, "excludedCommands": [],
-        "network": ["allowedDomains": sandbox == .internet ? ["*"] : [],
-                    "deniedDomains": sandbox == .full ? ["*"] : [],
+        "network": ["allowedDomains": [], "deniedDomains": ["*"],
                     "allowAllUnixSockets": false, "allowLocalBinding": false],
       ] as [String: Any]
     }
@@ -1179,18 +1210,37 @@ final class AgentTask: ObservableObject, Identifiable {
     // Auto mode: its classifier lets the routine through and passes what it won't allow by itself to Opticon (`stdio`:
     // as control requests on its output), which asks the user.
     if sandbox == .ask { return ["--permission-mode", askMode, "--permission-prompt-tool", "stdio", "--input-format", "stream-json"] }
-    let tools = "Bash,Read,Glob,Grep" + (sandbox == .internet ? ",WebFetch,WebSearch" : "")
+    let tools = "Bash,Read,Glob,Grep"
     return ["--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk"]
   }
 
-  /// Codex's sandbox at each level: its workspace (the individual task folder) writable and no network; the same
-  /// with the network; or no sandbox at all. (`exec resume` takes the mode as configuration only.)
+  /// Grok Build at each level. Its `workspace` sandbox lets commands write only in the task's folder and the temp
+  /// folders (and its own `~/.grok`); on macOS it can't keep them off the network, so in the full sandbox only its
+  /// web tools are turned off. Under Ask me there's no one it can ask: its auto mode lets the routine through and refuses
+  /// what its classifier won't allow.
+  nonisolated static func grokPermissions(_ sandbox: Settings.AgentSandbox) -> [String] {
+    switch sandbox {
+    case .full: return ["--sandbox", "workspace", "--always-approve", "--disable-web-search"]
+    case .ask: return ["--sandbox", "off", "--permission-mode", "auto"]
+    case .none: return ["--sandbox", "off", "--always-approve"]
+    }
+  }
+
+  /// Muse at each level: its sandbox (writes in the task's folder) with no network; under Ask me the same with the
+  /// network and its approval judge deciding what goes beyond it (there's no one it can ask); or nothing held back.
+  nonisolated static func musePermissions(_ sandbox: Settings.AgentSandbox) -> [String] {
+    switch sandbox {
+    case .full: return ["--approval-mode", "never", "--sandbox-network", "restricted", "--disable-web-tools", "--disable-request-user-input"]
+    case .ask: return ["--sandbox-network", "enabled", "--disable-request-user-input"]
+    case .none: return ["--yolo", "--disable-request-user-input"]
+    }
+  }
+
+  /// Codex's sandbox at each level: its workspace (the individual task folder) writable and no network, or no
+  /// sandbox at all. (`exec resume` takes the mode as configuration only.)
   nonisolated static func codexSandbox(_ sandbox: Settings.AgentSandbox, resuming: Bool) -> [String] {
     switch sandbox {
     case .full, .ask: return resuming ? ["-c", #"sandbox_mode="workspace-write""#] : ["-s", "workspace-write"]
-    case .internet:
-      return (resuming ? ["-c", #"sandbox_mode="workspace-write""#] : ["-s", "workspace-write"])
-        + ["-c", "sandbox_workspace_write.network_access=true"]
     case .none: return resuming ? ["-c", #"sandbox_mode="danger-full-access""#] : ["-s", "danger-full-access"]
     }
   }
@@ -1215,8 +1265,13 @@ final class AgentTask: ObservableObject, Identifiable {
     guard !state.isFinished else { return }
     state = s
     // Claude Code that's never been signed in to (e.g. only the desktop app's copy): say how.
-    if agent == .claudeCode, case .failed(let m) = s, Self.needsSignIn(m) {
-      state = .failed(m + "\n\nTo sign in to Claude Code, open Terminal and run `claude` once (or `claude auth login`).")
+    if case .failed(let m) = s, Self.needsSignIn(m) {
+      switch agent {
+      case .claudeCode: state = .failed(m + "\n\nTo sign in to Claude Code, open Terminal and run `claude` once (or `claude auth login`).")
+      case .grok: state = .failed(m + "\n\nTo sign in to Grok Build, open Terminal and run `grok login`.")
+      case .muse: state = .failed(m + "\n\nTo sign in to Muse, open Terminal and run `muse login`.")
+      default: break
+      }
     }
     finished = Date()
     permissionRequests = []
@@ -1272,8 +1327,9 @@ final class AgentTask: ObservableObject, Identifiable {
   private func handle(_ e: [String: Any]) {
     guard state == .running else { return }
     switch agent {
-    case .claudeCode: handleClaude(e)
+    case .claudeCode, .grok: handleClaude(e)
     case .codex: codexServer != nil ? handleCodexServer(e) : handleCodex(e)
+    case .muse: handleMuse(e)
     case .appleLocal: break
     }
   }
@@ -1356,6 +1412,37 @@ final class AgentTask: ObservableObject, Identifiable {
     default: break
     }
   }
+
+  /// Muse's events: a tool's result (a command, with what it printed), the answer, and how the run ended.
+  private func handleMuse(_ e: [String: Any]) {
+    let payload = e["payload"] as? [String: Any] ?? [:]
+    let type = e["payload_type"] as? String ?? ""
+    switch type {
+    case "tool.result":
+      let text = payload["text"] as? String ?? ""
+      let tool = (payload["correlation_facts"] as? [String: Any])?["tool_name"] as? String ?? "Tool"
+      if let data = text.data(using: .utf8), let r = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+         let command = r["command"] as? String {
+        add(.tool, "$ " + Self.unwrapShell(command))
+      } else {
+        add(.tool, tool)
+      }
+    case "run.output.delta":
+      museText += payload["text"] as? String ?? ""
+    default:
+      guard type.hasPrefix("run.terminal.") else { return }
+      let text = payload["text"] as? String ?? museText
+      if payload["terminal"] as? String == "completed" {
+        lastMessage = text
+        complete(with: text)
+      } else {
+        let reason = (payload["reason"] as? String) ?? (payload["reason"] as? [String: Any]).flatMap { $0["message"] as? String }
+        finish(.failed(reason ?? (text.isEmpty ? "Muse stopped (\(payload["terminal"] as? String ?? "failed"))" : text)))
+      }
+    }
+  }
+  /// Muse's answer so far, as it streams in.
+  private var museText = ""
 
   private func complete(with text: String) {
     // Codex answered with a model Opticon picked: use it from now on.
@@ -1696,12 +1783,13 @@ final class AgentTask: ObservableObject, Identifiable {
 
   nonisolated static func describeTool(_ name: String, _ input: [String: Any]) -> String {
     switch name {
-    case "Bash":
+    // (Grok Build's shell tool is `run_terminal_command`, and its file reader `read_file`.)
+    case "Bash", "run_terminal_command", "run_terminal_cmd":
       let cmd = (input["command"] as? String) ?? ""
       if let d = input["description"] as? String, !d.isEmpty { return d + "\n$ " + cmd }
       return "$ " + cmd
-    case "Read":
-      return "Read " + ((input["file_path"] as? String).map { ($0 as NSString).lastPathComponent } ?? "a file")
+    case "Read", "read_file":
+      return "Read " + ((input["file_path"] as? String ?? input["path"] as? String).map { ($0 as NSString).lastPathComponent } ?? "a file")
     case "Grep", "Glob":
       return "\(name) \(input["pattern"] as? String ?? "")"
     default:
@@ -1738,7 +1826,7 @@ enum AgentPrompt {
   }
 
   static func instructions(storage: URL, workDir: URL, viewing: Date?, selected: Selected = .init(), history: String? = nil, purpose: String? = nil,
-                           sandbox: Settings.AgentSandbox = .full) -> String {
+                           sandbox: Settings.AgentSandbox = .full, asksUser: Bool = true) -> String {
     let now = Date()
     let local = DateFormatter()
     local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
@@ -1782,7 +1870,7 @@ enum AgentPrompt {
       (`\(storage.path)`, the recordings and database). Treat the rest of the storage folder as read-only: never create,
       change or delete anything outside your working directory. Put extracted frames and other temporary files in
       this task's scratch folder `\(workDir.path)` (deleted afterwards, unless you set up a daemon in it).
-      Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.\(sandbox == .ask ? """
+      Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.\(sandbox == .ask && asksUser ? """
 
 
         The user lets you reach beyond this (other files, commands, the internet, their MCP servers' tools) with their \
@@ -1867,7 +1955,6 @@ enum AgentPrompt {
               ? "`$OPTICON` (Opticon's query tool: `\"$OPTICON\" --sql \"SELECT …\"` runs one read-only statement and prints its rows, tab-separated, the column names first; use it, not `sqlite3`, which doesn't see the newest frames or the text on screen), `$OPTICON_DB` (the database file)"
               : "`$OPTICON_DB` (the database: `sqlite3 -readonly \"$OPTICON_DB\"`)") and `$OPTICON_STORAGE`. It has at most 60
          seconds, and \(sandbox.forChecks == .full ? "runs in a sandbox: no network, and it can write only inside its own folder."
-                        : sandbox.forChecks == .internet ? "runs in a sandbox: it can use the network, and can write only inside its own folder."
                         : "runs without a sandbox (the user has allowed that): keep it to reading the database and writing in its own folder all the same.")
          - With nothing to report it must print nothing and exit 0. That's the usual case, every minute: keep it cheap
            (one or two queries over a recent stretch of time).
@@ -2021,7 +2108,7 @@ struct AgentAnswer: Equatable {
   static func parse(_ raw: String, folder: URL? = nil) -> AgentAnswer {
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
-      let obj = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
+      let obj = object(String(text[start...end]))
     {
       let list = (obj["blocks"] as? [[String: Any]]) ?? (obj["text"] as? String).map { [["type": "text", "text": $0]] } ?? []
       let blocks = list.compactMap { block($0, folder: folder) }
@@ -2030,6 +2117,38 @@ struct AgentAnswer: Equatable {
       if let empty = obj["blocks"] as? [Any], empty.isEmpty { return AgentAnswer(blocks: []) }
     }
     return AgentAnswer(blocks: text.isEmpty ? [.text("_No answer._")] : [.text(text)])
+  }
+
+  /// The JSON object, or, if it doesn't parse, the same with its closing brackets put right (a model sometimes
+  /// closes a list with `}`, or the other way round).
+  static func object(_ json: String) -> [String: Any]? {
+    if let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] { return o }
+    guard let fixed = repairingBrackets(json) else { return nil }
+    return try? JSONSerialization.jsonObject(with: Data(fixed.utf8)) as? [String: Any]
+  }
+
+  /// `json` with each closing bracket made to match what it closes (outside strings), and any left open closed
+  /// at the end; nil if it has no mistake of that kind.
+  static func repairingBrackets(_ json: String) -> String? {
+    var out = "", open: [Character] = [], inString = false, escaped = false, changed = false
+    for c in json {
+      if inString {
+        out.append(c)
+        if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
+        continue
+      }
+      switch c {
+      case "\"": inString = true; out.append(c)
+      case "{", "[": open.append(c == "{" ? "}" : "]"); out.append(c)
+      case "}", "]":
+        guard let expected = open.popLast() else { changed = true; continue }  // (one too many: dropped)
+        if expected != c { changed = true }
+        out.append(expected)
+      default: out.append(c)
+      }
+    }
+    if !open.isEmpty { changed = true; out += String(open.reversed()) }
+    return changed ? out : nil
   }
 
   private static func block(_ b: [String: Any], folder: URL?) -> Block? {
@@ -2101,6 +2220,8 @@ extension AgentSkill.Agent {
     switch self {
     case .claudeCode: return "claude"
     case .codex: return "codex"
+    case .grok: return "grok"
+    case .muse: return "muse"
     case .appleLocal: return ""
     }
   }
@@ -2110,6 +2231,8 @@ extension AgentSkill.Agent {
     switch self {
     case .claudeCode: return "Claude"
     case .codex: return "Codex"
+    case .grok: return "Grok"
+    case .muse: return "Muse"
     case .appleLocal: return "Local Apple LLM"
     }
   }
@@ -2478,8 +2601,8 @@ enum MonitorScript {
     return FileManager.default.fileExists(atPath: file.path) ? file : nil
   }
 
-  /// The sandbox a check runs in. `internet`: the same, with the network.
-  static func profile(folder: URL, storage: URL, internet: Bool = false) -> String {
+  /// The sandbox a check runs in.
+  static func profile(folder: URL, storage: URL) -> String {
     func quoted(_ path: String) -> String { "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
     // (The sandbox goes by real paths: /private/var/…, not /var/….)
     func real(_ path: String) -> String {
@@ -2491,7 +2614,7 @@ enum MonitorScript {
     return """
       (version 1)
       (allow default)
-      \(internet ? "; (the network is allowed)" : "(deny network*)")
+      (deny network*)
       (deny file-write*)
       (allow file-write* (subpath \(quoted(folder.path))) (subpath \(quoted(real(folder.path)))))
       (allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
@@ -2509,7 +2632,7 @@ enum MonitorScript {
       p.arguments = Array(interpreter.dropFirst()) + [script.path]
     } else {
       p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
-      p.arguments = ["-p", profile(folder: folder, storage: storage, internet: sandbox == .internet)] + interpreter + [script.path]
+      p.arguments = ["-p", profile(folder: folder, storage: storage)] + interpreter + [script.path]
     }
     p.currentDirectoryURL = folder
     // (`opticon-pdf` is on its PATH, and by name in $OPTICON_PDF.)

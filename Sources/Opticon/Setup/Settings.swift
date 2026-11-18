@@ -214,8 +214,6 @@ final class Settings: ObservableObject {
   enum AgentSandbox: String, CaseIterable, Sendable, Identifiable {
     /// No network; files only in their own folder (the recordings are read-only).
     case full
-    /// The same, with the internet.
-    case internet
     /// Anything (any file, any command, the internet, the user's MCP servers), but what isn't routine waits for the
     /// user's OK in Playback: Claude Code in auto mode, its classifier passing on what it won't allow by itself;
     /// Codex in its workspace sandbox, asking to go beyond it. A daemon's check still runs in the full sandbox.
@@ -226,7 +224,6 @@ final class Settings: ObservableObject {
     var title: String {
       switch self {
       case .full: return "Full sandbox"
-      case .internet: return "Sandbox with internet"
       case .ask: return "Ask me"
       case .none: return "No sandbox (dangerous)"
       }
@@ -298,6 +295,7 @@ final class Settings: ObservableObject {
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true
     batteryReading = defaults.string(forKey: "batteryReading").flatMap(BatteryReading.init) ?? .wait
+    // ("internet", a level there used to be: Ask me, which reaches the internet with the user's OK.)
     agentSandbox = defaults.string(forKey: "agentSandbox").flatMap(AgentSandbox.init) ?? .ask
     useAccessibilityText = defaults.object(forKey: "useAccessibilityText") as? Bool ?? true
     bookmarkCopies = defaults.object(forKey: "bookmarkCopies") as? Bool ?? true

@@ -6,26 +6,32 @@ import SwiftUI
 enum AgentSkill {
   enum Agent: String, CaseIterable, Identifiable {
     /// `appleLocal`: Apple's on-device model (macOS 26+), run in Opticon itself (LocalAgent), not a command.
-    case claudeCode, codex, appleLocal
+    case claudeCode, codex, grok, muse, appleLocal
     var id: String { rawValue }
 
-    /// The coding agents, run as commands (the skill is installed for these).
-    static let commandLine: [Agent] = [.claudeCode, .codex]
+    /// The coding agents, run as commands.
+    static let commandLine: [Agent] = [.claudeCode, .codex, .grok, .muse]
     var isCommandLine: Bool { self != .appleLocal }
+    /// Where the skill is installed, one row each in Settings: Claude Code's folder, and the shared
+    /// `~/.agents/skills` that Codex, Grok Build, Muse and Cursor all read.
+    static let skillTargets: [Agent] = [.claudeCode, .codex]
 
     var name: String {
       switch self {
       case .claudeCode: return "Claude Code"
       case .codex: return "Codex"
+      case .grok: return "Grok Build"
+      case .muse: return "Muse"
       case .appleLocal: return "Local Apple LLM"
       }
     }
 
-    /// In Settings, where the skill is installed: Codex's skill folder is shared with ChatGPT's.
+    /// In Settings, where the skill is installed: the `~/.agents` folder is shared by ChatGPT, Codex, Grok
+    /// Build, Muse and Cursor.
     var settingsName: String {
       switch self {
       case .claudeCode: return "Claude Code"
-      case .codex: return "ChatGPT + Codex"
+      case .codex, .grok, .muse: return "Codex, ChatGPT, Grok Build, Muse, Cursor"
       case .appleLocal: return "Local Apple LLM"
       }
     }
@@ -36,16 +42,18 @@ enum AgentSkill {
       switch self {
       case .claudeCode: return h.appendingPathComponent(".claude", isDirectory: true)
       case .codex: return h.appendingPathComponent(".codex", isDirectory: true)
+      case .grok: return h.appendingPathComponent(".grok", isDirectory: true)
+      case .muse: return h.appendingPathComponent(".config/muse", isDirectory: true)
       case .appleLocal: return LocalAgent.marker
       }
     }
 
-    /// Where the skill goes. Codex reads user skills from the shared `~/.agents/skills` folder.
+    /// Where the skill goes. Codex, Grok Build and Muse read user skills from the shared `~/.agents/skills` folder.
     var skillFile: URL {
       let h = FileManager.default.homeDirectoryForCurrentUser
       switch self {
       case .claudeCode: return home.appendingPathComponent("skills/\(AgentSkill.name)/SKILL.md")
-      case .codex: return h.appendingPathComponent(".agents/skills/\(AgentSkill.name)/SKILL.md")
+      case .codex, .grok, .muse: return h.appendingPathComponent(".agents/skills/\(AgentSkill.name)/SKILL.md")
       case .appleLocal: return LocalAgent.marker  // (no skill: its tools are built in)
       }
     }
@@ -76,7 +84,7 @@ enum AgentSkill {
 
   /// Rewrites installed skills whose storage path (or text) is out of date. Doesn't install new ones.
   static func refreshInstalled(storage: URL) {
-    for agent in Agent.commandLine where status(for: agent, storage: storage) == .outdated {
+    for agent in Agent.skillTargets where status(for: agent, storage: storage) == .outdated {
       try? install(for: agent, storage: storage)
     }
   }
@@ -805,7 +813,7 @@ struct AgentSkillsList: View {
   @State private var error: String?
 
   var body: some View {
-    ForEach(AgentSkill.Agent.commandLine) { agent in
+    ForEach(AgentSkill.Agent.skillTargets) { agent in
       HStack(spacing: 10) {
         Image(systemName: "terminal").foregroundStyle(.secondary).frame(width: 20, height: 20)
         VStack(alignment: .leading, spacing: 2) {
@@ -836,7 +844,8 @@ struct AgentSkillsList: View {
   private func subtitle(_ agent: AgentSkill.Agent) -> String {
     let path = agent.skillFile.deletingLastPathComponent().path
       .replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
-    if statuses[agent] == .notInstalled && !agent.isInstalledOnMac { return "Not found on this Mac · \(path)" }
+    let onMac = agent == .claudeCode ? agent.isInstalledOnMac : ([.codex, .grok, .muse] as [AgentSkill.Agent]).contains { $0.isInstalledOnMac }
+    if statuses[agent] == .notInstalled && !onMac { return "Not found on this Mac · \(path)" }
     return path
   }
 
@@ -852,7 +861,7 @@ struct AgentSkillsList: View {
 
   private func refresh() {
     var s: [AgentSkill.Agent: AgentSkill.Status] = [:]
-    for a in AgentSkill.Agent.commandLine { s[a] = AgentSkill.status(for: a, storage: storage) }
+    for a in AgentSkill.Agent.skillTargets { s[a] = AgentSkill.status(for: a, storage: storage) }
     statuses = s
   }
 }
