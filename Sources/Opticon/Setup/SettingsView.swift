@@ -80,7 +80,7 @@ struct SettingsView: View {
     .onChange(of: tab) { _, selected in
       if selected == .storage, usage == nil { computeUsage() }
     }
-    .onChange(of: settings.storageFolder) { _, _ in computeUsage() }
+    .onChange(of: settings.storageFolder) { _, _ in computeUsage(fresh: true) }
     // Deleting finishes after the confirmation alerts close; measure again once it has.
     .onReceive(NotificationCenter.default.publisher(for: .opticonRecordingsDeleted)) { _ in computeUsage() }
     .onReceive(NotificationCenter.default.publisher(for: .opticonRecordingsImported)) { _ in computeUsage() }
@@ -230,10 +230,10 @@ struct SettingsView: View {
         }
       }
     }
-    if !storageDays.isEmpty {
-      Section("Last \(StorageDay.days) days") {
-        StorageHistoryView(days: storageDays, retentionDays: settings.retentionDays)
-      }
+    // (Always there, the same size: until it's measured, an empty month, so nothing below it moves.)
+    Section("Last \(StorageDay.days) days") {
+      StorageHistoryView(days: storageDays.isEmpty ? StorageDay.empty() : storageDays, retentionDays: settings.retentionDays,
+                         loading: storageDays.isEmpty)
     }
     if let imports { ImportSection(center: imports, settings: settings) }
   }
@@ -337,10 +337,14 @@ struct SettingsView: View {
     .frame(maxWidth: .infinity)
   }
 
-  private func computeUsage() {
+  /// Measures the storage folder again. What was measured before stays shown until the new numbers
+  /// are in (an import or a deletion only changes them), unless `fresh` (another folder).
+  private func computeUsage(fresh: Bool = false) {
     usageTask?.cancel()
-    usage = nil
-    storageDays = []
+    if fresh {
+      usage = nil
+      storageDays = []
+    }
     guard tab == .storage else { return }
     let folder = settings.storageFolder
     let measure = measureStorage

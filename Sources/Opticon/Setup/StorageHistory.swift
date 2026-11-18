@@ -13,12 +13,17 @@ struct StorageDay: Identifiable, Equatable {
 
   static let days = 30
 
+  /// The last `days` days with nothing in them: what's shown while they're measured.
+  static func empty(now: Date = Date(), calendar cal: Calendar = .current) -> [StorageDay] {
+    let today = cal.startOfDay(for: now)
+    return (0..<days).reversed().map { StorageDay(day: cal.date(byAdding: .day, value: -$0, to: today)!) }
+  }
+
   /// The last `days` days (oldest first), measured from `folder`. Run off the main thread.
   static func measure(folder: URL, now: Date = Date(), calendar cal: Calendar = .current) -> [StorageDay] {
-    let today = cal.startOfDay(for: now)
     // The day folders' own names (Gregorian, POSIX), whatever calendar the Mac is set to.
     let f = SegmentFormat.dayFormatter
-    var out = (0..<days).reversed().map { StorageDay(day: cal.date(byAdding: .day, value: -$0, to: today)!) }
+    var out = empty(now: now, calendar: cal)
     for i in out.indices {
       let name = f.string(from: out[i].day)
       out[i].recordings = RecordingsLibrary.totalSize(of: folder.appendingPathComponent(name))
@@ -48,6 +53,8 @@ struct StorageHistoryView: View {
   let days: [StorageDay]
   /// Days recordings are kept (0: forever).
   let retentionDays: Int
+  /// Still being measured: `days` are empty, and it says so.
+  var loading = false
   @State private var hovered: Date?
 
   /// Categorical slots 1–3 of the validated palette (blue, orange, aqua), stepped for light and dark.
@@ -73,6 +80,9 @@ struct StorageHistoryView: View {
         legend
       }
       chart.frame(height: 130)
+        .overlay {
+          if loading { Text("Calculating…").font(.caption).foregroundStyle(.secondary) }
+        }
       metrics
     }
     .padding(.vertical, 4)
@@ -163,16 +173,17 @@ struct StorageHistoryView: View {
   private var metrics: some View {
     let month = days.map(\.total).reduce(0, +)
     let biggest = days.max { $0.total < $1.total }
+    let used = loading ? [] : used
     let kept: String = retentionDays > 0
       ? "~\(formatBytes(average * Int64(retentionDays))) kept (\(retentionDays) days)"
       : "~\(formatBytes(average * 365)) a year (kept forever)"
     return Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 4) {
       GridRow {
         metric("Per day (average)", used.isEmpty ? "—" : formatBytes(average))
-        metric("Biggest day", biggest.map { $0.total > 0 ? "\(formatBytes($0.total)), \($0.day.formatted(.dateTime.month(.abbreviated).day()))" : "—" } ?? "—")
+        metric("Biggest day", loading ? "—" : biggest.map { $0.total > 0 ? "\(formatBytes($0.total)), \($0.day.formatted(.dateTime.month(.abbreviated).day()))" : "—" } ?? "—")
       }
       GridRow {
-        metric("Last \(StorageDay.days) days", formatBytes(month))
+        metric("Last \(StorageDay.days) days", loading ? "—" : formatBytes(month))
         metric("At this rate", used.isEmpty ? "—" : kept)
       }
     }
