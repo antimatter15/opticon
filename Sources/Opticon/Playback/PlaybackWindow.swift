@@ -140,8 +140,8 @@ final class PlaybackModel: ObservableObject {
   @Published var pendingDeleteStretches: [ClosedRange<TimeInterval>] = []
   /// The delete card opens on "Oldest" (asked for from the menu, when the disk is nearly full).
   var deletingOldest = false
-  /// The delete card opens with the app or website of the frame on screen picked.
-  var deletingFrontmost = false
+  /// The delete card opens with this app or website picked (asked for from the menu: "Exclude chase.com…").
+  @Published var deletingTarget: ExclusionTarget?
   @Published private(set) var deleteMessage: String?
 
   var database: TextDatabase?
@@ -1578,7 +1578,7 @@ final class PlaybackModel: ObservableObject {
     guard excludeProgress == nil, deleteProgress == nil else { return }  // videos are being rewritten: it can't be stopped halfway
     deleting = false
     deletingOldest = false
-    deletingFrontmost = false
+    deletingTarget = nil
     pendingDeleteRange = nil
     pendingDeleteStretches = []
   }
@@ -2200,21 +2200,26 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
   /// Opens Playback with the delete card up, set to the last 5 minutes of the frame shown, or
   /// (`oldest`) to the oldest recordings.
-  func showForDeleting(oldest: Bool = false) {
+  /// `target`: an app or website to exclude, picked on the card.
+  func showForDeleting(oldest: Bool = false, target: ExclusionTarget? = nil) {
     show()
     pendingDeleting = true
     pendingDeletingOldest = oldest
+    pendingDeletingTarget = target
     if let model, !model.frames.isEmpty { startDeleting(model) }
   }
 
   private var pendingDeleting = false
   private var pendingDeletingOldest = false
+  private var pendingDeletingTarget: ExclusionTarget?
 
   private func startDeleting(_ model: PlaybackModel) {
     pendingDeleting = false
     model.deletingOldest = pendingDeletingOldest
     pendingDeletingOldest = false
-    model.pendingDeleteRange = model.rangeToDelete(before: 300)
+    model.deletingTarget = pendingDeletingTarget
+    pendingDeletingTarget = nil
+    model.pendingDeleteRange = model.deletingTarget == nil ? model.rangeToDelete(before: 300) : nil
     model.deleting = true
   }
 
@@ -4469,11 +4474,13 @@ private struct DeleteRangeCard: View {
         oldest = true
         pickOldest()
       }
-      if model.deletingFrontmost, let target { pick(target) }
+      if let t = model.deletingTarget { pick(t) }
     }
     .onChange(of: from) { _, _ in sync() }
     .onChange(of: to) { _, _ in sync() }
     .onChange(of: excluding) { _, e in if e == nil { model.pendingDeleteStretches = [] } }
+    // Asked for again from the menu while the card is open.
+    .onChange(of: model.deletingTarget) { _, t in if let t, t != excluding { pick(t) } }
     // An end of the range was dragged on the timeline: these are its dates now (and no longer "the oldest").
     .onChange(of: model.pendingDeleteRange) { _, dragged in
       guard let dragged, excluding == nil, dragged != range else { return }

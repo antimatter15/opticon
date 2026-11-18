@@ -76,6 +76,13 @@ final class ScreenRecorder {
   private var contentFetchedAt: Date = .distantPast
   private let ownPID = ProcessInfo.processInfo.processIdentifier
   private let contextReader = ContextReader()
+  /// The app (and page) in front at the last capture, and when: what the tray offers to exclude.
+  private let latestFront = OSAllocatedUnfairLock<(context: AppContext, at: Date)?>(initialState: nil)
+
+  /// The app in front at the last capture, from the last half minute (nil otherwise).
+  var recentFrontContext: AppContext? {
+    latestFront.withLock { $0 }.flatMap { Date().timeIntervalSince($0.at) < 30 ? $0.context : nil }
+  }
   private let photosGuard = PhotosGuard()
   private let websiteGuard = WebsiteGuard()
 
@@ -301,6 +308,8 @@ final class ScreenRecorder {
         snapshot?.context.windowFrame = nil
         snapshot?.text = []
       }
+      // (Before it's relabelled with what this display shows: the focused app, wherever it is.)
+      if let front = snapshot?.context { latestFront.withLock { $0 = (front, Date()) } }
       // The front window's bounds, in the frame's coordinates (normalized, top-left origin) like text
       // positions; a window on another display ends up outside 0–1.
       let bounds = CGDisplayBounds(display.displayID)

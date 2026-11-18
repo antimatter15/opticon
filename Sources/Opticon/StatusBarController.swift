@@ -173,6 +173,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     let today = NSMenuItem(title: "Today", action: #selector(deleteRecent(_:)), keyEquivalent: "")
     today.target = self
     sub.addItem(today)
+    // The website and app in front: everything recorded of them, and never again.
+    let excludable = frontExclusions()
+    if !excludable.isEmpty {
+      sub.addItem(.separator())
+      for (title, target) in excludable {
+        let i = NSMenuItem(title: title, action: #selector(openPlaybackToExclude(_:)), keyEquivalent: "")
+        i.target = self
+        i.representedObject = target
+        sub.addItem(i)
+      }
+    }
     sub.addItem(.separator())
     let custom = NSMenuItem(title: "Choose a Range in Playback…", action: #selector(openPlaybackToDelete), keyEquivalent: "")
     custom.target = self
@@ -215,6 +226,27 @@ final class StatusBarController: NSObject, NSMenuDelegate {
       }
     }
     return runningLow
+  }
+
+  /// "Exclude chase.com" for the page in the front browser (as last recorded), "Exclude Google Chrome"
+  /// for the app in front; neither once it's already excluded, nor for Opticon itself.
+  private func frontExclusions() -> [(String, ExclusionTarget)] {
+    guard let front = NSWorkspace.shared.frontmostApplication, let id = front.bundleIdentifier,
+      front.processIdentifier != ProcessInfo.processInfo.processIdentifier
+    else { return [] }
+    let settings = Settings.shared
+    var out: [(String, ExclusionTarget)] = []
+    if let context = controller.recorder.recentFrontContext, context.bundleID == id,
+      let url = context.url, let site = ExcludedSites.normalize(url),
+      !ExcludedSites.matches(url, sites: settings.excludedSites)
+    {
+      out.append(("Exclude \(site)", .site(site)))
+    }
+    if !Settings.isExcluded(id, name: front.localizedName, in: settings.excludedApps) {
+      let name = front.localizedName ?? id
+      out.append(("Exclude \(name)", .app(bundleID: id, name: name)))
+    }
+    return out
   }
 
   /// Every item gets an icon so titles share one text column (macOS adds some icons on its own).
@@ -273,6 +305,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   }
   @objc private func openPlayback() { actions.showPlayback() }
   @objc private func openPlaybackToDelete() { actions.showPlaybackToDelete(oldest: false) }
+  @objc private func openPlaybackToExclude(_ sender: NSMenuItem) {
+    guard let target = sender.representedObject as? ExclusionTarget else { return }
+    actions.showPlaybackToExclude(target)
+  }
   @objc private func openPlaybackToDeleteOldest() { actions.showPlaybackToDelete(oldest: true) }
   @objc private func openBookmarks() { actions.showBookmarks() }
   @objc private func openSettings() { actions.showSettings() }
@@ -369,6 +405,8 @@ protocol AppActions: AnyObject {
   func showPlayback()
   /// Playback with the range-delete card open; `oldest`: set to delete the oldest recordings.
   func showPlaybackToDelete(oldest: Bool)
+  /// Playback with the delete card open on this app or website, to delete everything of it and exclude it.
+  func showPlaybackToExclude(_ target: ExclusionTarget)
   func showBookmarks()
   func showSettings()
   func showOnboarding()

@@ -146,6 +146,21 @@ enum RecordingEditor {
   /// Removes every frame captured in `range` from disk and from the text index.
   /// Segments entirely inside the range are deleted; others are re-encoded without those frames.
   /// `progress` is told how far along it is (0…1) as each video is done.
+  /// How many frames a range has, and roughly how much video they take up (each video's size shared
+  /// out among its frames).
+  static func measure(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?) -> (frames: Int, bytes: Int64) {
+    guard let db else { return (0, 0) }
+    var frames = 0
+    var bytes: Double = 0
+    for seg in db.segmentFrameCounts(from: range.lowerBound.timeIntervalSince1970, to: range.upperBound.timeIntervalSince1970) {
+      let url = folder.appendingPathComponent(seg.path)
+      guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, seg.total > 0 else { continue }
+      frames += seg.inRange
+      bytes += Double(size) * Double(seg.inRange) / Double(seg.total)
+    }
+    return (frames, Int64(bytes))
+  }
+
   static func deleteRange(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?,
                           progress: (Double) -> Void = { _ in }) throws -> DeleteResult {
     try SegmentRewrites.withLock { try deleteRangeLocked(range, folder: folder, db: db, progress: progress) }

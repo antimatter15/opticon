@@ -241,6 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
   func showPlayback() { playback.show() }
   func showPlaybackToDelete(oldest: Bool) { playback.showForDeleting(oldest: oldest) }
+  func showPlaybackToExclude(_ target: ExclusionTarget) { playback.showForDeleting(target: target) }
 
   func showBookmarks() {
     guard let db = indexBox.indexer?.db else {
@@ -549,26 +550,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     }
   }
 
-  /// Tray "Delete Recordings" items. Confirms first.
+  /// Tray "Delete Recordings" items. Confirms first, saying how much goes.
   func confirmDelete(last seconds: TimeInterval?, label: String) {
-    let alert = NSAlert()
-    alert.messageText = "Delete recordings from \(label)?"
-    alert.informativeText = "This removes the video, screen text, app history and agent answers about that time. It can't be undone."
-    alert.alertStyle = .warning
-    alert.addButton(withTitle: "Delete")
-    alert.addButton(withTitle: "Cancel")
-    alert.buttons.first?.hasDestructiveAction = true
-    NSApp.activate(ignoringOtherApps: true)
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
     let end = Date()
-    let start: Date
-    if let seconds {
-      start = end.addingTimeInterval(-seconds)
-    } else {
-      start = Calendar.current.startOfDay(for: end)
-    }
+    let start = seconds.map { end.addingTimeInterval(-$0) } ?? Calendar.current.startOfDay(for: end)
+    let folder = settings.storageFolder
+    let db = indexBox.indexer?.db
     Task {
-      if let err = await deleteRecordings(start...end) {
+      let (frames, bytes) = await onBackgroundThread { RecordingEditor.measure(start...end, folder: folder, db: db) }
+      let alert = NSAlert()
+      alert.messageText = "Delete recordings from \(label)?"
+      let what = frames == 0 ? "No frames are recorded then, but this removes"
+        : "This removes \(frames.formatted()) \(frames == 1 ? "frame" : "frames") (about \(formatBytes(bytes))):"
+      alert.informativeText = "\(what) the video, screen text, app history and agent answers about that time. It can't be undone."
+      alert.alertStyle = .warning
+      alert.addButton(withTitle: "Delete")
+      alert.addButton(withTitle: "Cancel")
+      alert.buttons.first?.hasDestructiveAction = true
+      NSApp.activate(ignoringOtherApps: true)
+      guard alert.runModal() == .alertFirstButtonReturn else { return }
+      // (Up to now: what was recorded while the dialog was open goes too.)
+      if let err = await deleteRecordings(start...Date()) {
         let a = NSAlert()
         a.messageText = "Couldn't delete everything"
         a.informativeText = err

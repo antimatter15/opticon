@@ -318,7 +318,7 @@ final class RenderTests: XCTestCase {
     model.query = ""
     // "Or everything from <app>": its frames are marked on the timeline.
     model.cancelDelete()
-    model.deletingFrontmost = true
+    model.deletingTarget = ExclusionTarget(model.context)
     model.deleting = true
     let excluding = PlaybackView(model: model, close: {})
     try snapshot(excluding, size: NSSize(width: 1440, height: 900), to: out.appendingPathComponent("playback-exclude.png"))

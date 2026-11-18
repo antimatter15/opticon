@@ -563,6 +563,17 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// Each video with frames in a time range: how many of its frames are in it, and how many it has.
+  func segmentFrameCounts(from: TimeInterval, to: TimeInterval) -> [(path: String, inRange: Int, total: Int)] {
+    queue.sync {
+      query("""
+        SELECT s.path, COUNT(*), (SELECT COUNT(*) FROM frames f2 WHERE f2.segment_id = s.id)
+        FROM frames f JOIN segments s ON s.id = f.segment_id
+        WHERE f.time BETWEEN ? AND ? GROUP BY s.id
+        """, [from, to]) { (string($0, 0) ?? "", Int(int64($0, 1)), Int(int64($0, 2))) }
+    }
+  }
+
   /// The frontmost app/URL at every frame in a time range, oldest first.
   func appSamples(from: TimeInterval, to: TimeInterval) -> [AppSample] {
     if let reader { return reader.appSamples(from: from, to: to) }
