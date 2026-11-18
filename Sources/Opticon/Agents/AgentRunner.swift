@@ -1813,13 +1813,30 @@ enum AgentPrompt {
       fine too, as long as the page links to it. Run it after the page is final (run it again if you change the page), and check it succeeded before
       you link to the PDF.
 
-      In a walkthrough or guide (how something was done, step by step), show each step's screenshot cropped to what
-      the step is about: the window, panel or control in question, not the whole screen. Leave out the menu bar, the
-      Dock, other tabs, other apps and anything else that isn't part of the step (and anything private that happens
-      to be on screen). The front window's bounds are in `frames.win_x/y/w/h`; crop tighter than that when only part
-      of the window matters, and keep enough around it to see where it is. Keep the crops of one sequence the same
-      size where you can, so the steps line up. The task is then shown as a report: clicking it opens the page, and the page and
-      your folder are kept until the user dismisses it.
+      The task is then shown as a report: clicking it opens the page, and the page and your folder are kept until the
+      user dismisses it.
+
+      ## Tutorials and guides: annotated screenshots
+
+      When the user asks for a tutorial, guide, walkthrough or how-to (how something was done, or how to do it, step
+      by step), whatever it's written as (a report page, a Google Doc, a Notion page, a PDF, a Markdown file, a
+      message), illustrate it with screenshots from their recordings unless they say not to. For each step:
+
+      - Crop the frame to what the step is about: the window, panel, dialog or control in question, not the whole
+        screen. Leave out the menu bar, the Dock, other tabs, other apps and anything else that isn't part of the
+        step (and anything private that happens to be on screen). The front window's bounds are in
+        `frames.win_x/y/w/h`; crop tighter than that when only part of the window matters, and keep enough around it
+        to see where it is. Keep the crops of one sequence the same size where you can, so the steps line up.
+      - Annotate it: mark what the step acts on, such as the button to click, the field to fill in, the menu item to
+        choose or the setting to change, with a clear outline (a rounded rectangle in a bright color, say red or
+        orange, a few pixels thick) and, where it helps, an arrow or a step number. Find where it is from the
+        frame's `line_spans` (the label's text and its box) or by looking at the frame, and check the mark lands on
+        it. Draw it into the image (ffmpeg `drawbox`, Python with Pillow, ImageMagick, whatever is available) so
+        it stays wherever the image goes; in an HTML page an SVG overlay on the image also works.
+
+      Put each image with its step's text. In a report page, images go in the folder next to it. For a Google Doc,
+      a Notion page or the like, add the images the way that destination takes them (upload them through its tool,
+      or say plainly which image goes where if it can't take them).
 
       ## Refining transcripts
 

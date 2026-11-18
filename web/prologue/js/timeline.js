@@ -856,12 +856,12 @@
     const notified = t < 0.45 ? 0 : t < 0.8 ? 1 : 2;
     const daemons = el('div', { class: 'ld-card ld-daemons' },
       el('div', { class: 'ld-daemons-head' }, Sym('eye.fill', { size: 12 }), el('b', null, 'Daemons')),
-      daemon(checking(0.3, 0.45) || checking(0.65, 0.8), 'More than 2 minutes an hour on x.com',
+      daemon(checking(0.3, 0.45) || checking(0.65, 0.8), 'Yell at me when I doomscroll',
         checking(0.3, 0.45) || checking(0.65, 0.8) ? 'Checks every minute · checking…' : notified ? `Checks every minute · notified you ${notified} time${notified === 1 ? '' : 's'}` : 'Checks every minute · nothing to report yet'),
-      daemon(checking(0.5, 0.62), 'The build finishes', checking(0.5, 0.62) ? 'Checks every minute · checking…' : 'Checks every minute · nothing to report yet'));
+      daemon(checking(0.5, 0.62), 'Evening follow-ups report', checking(0.5, 0.62) ? 'Checks every day at 6 PM · checking…' : 'Checks every day at 6 PM · nothing to report yet'));
     const ready = P.smooth(t, 0.8, 0.92);
     const report = el('div', { class: 'ld-card ld-report', style: { opacity: ready, transform: `translateY(${(1 - ready) * 8}px)` } }, Sym('doc.text.fill', { size: 16, color: 'var(--tl-accent)' }),
-      el('div', { class: 'ld-task-title' }, el('b', null, 'Report ready: Weekly time report'), el('span', null, '4:03 PM · report.html')), round('xmark'));
+      el('div', { class: 'ld-task-title' }, el('b', null, 'Report ready: Deploying to TestFlight External Beta Testers'), el('span', null, '4:03 PM · report.html')), round('xmark'));
     return el('div', { class: 'ld-agents' }, task, el('div', { class: 'ld-agents-side' }, daemons, report));
   };
   const LAND_SHOWS = [showScroll, null, showSelection, showPipeline, showTranscript, showAgents];
