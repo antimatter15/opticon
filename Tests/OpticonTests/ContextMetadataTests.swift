@@ -76,16 +76,6 @@ final class ContextMetadataTests: XCTestCase {
     XCTAssertNil(ContextReader.documentPath(nil))
   }
 
-  /// Rows from the database file via the sqlite3 tool (values as text; NULL = "").
-  private func sqliteRows(_ folder: URL, _ sql: String) throws -> [[String]] {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-    p.arguments = ["-readonly", "-separator", "|", folder.appendingPathComponent("opticon.sqlite").path, sql]
-    let out = Pipe()
-    p.standardOutput = out
-    try p.run()
-    p.waitUntilExit()
-    let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    return text.split(separator: "\n").map { $0.split(separator: "|", omittingEmptySubsequences: false).map(String.init) }
-  }
+  /// Rows from the database file, as an agent reads them (values as text; NULL = "").
+  private func sqliteRows(_ folder: URL, _ sql: String) throws -> [[String]] { try indexRows(folder, sql) }
 }

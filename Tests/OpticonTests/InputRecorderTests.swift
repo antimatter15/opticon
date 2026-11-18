@@ -49,15 +49,7 @@ final class InputRecorderTests: XCTestCase {
     let json = #"[[2,-200,800,400,0,1]]"#
     _ = db.insertFrame(segmentPath: "2026-11-05/10-00-00.mp4", segmentStart: 100, index: 0, time: 100, context: nil, input: json)
     _ = db.insertFrame(segmentPath: "2026-11-05/10-00-00.mp4", segmentStart: 100, index: 1, time: 102, context: nil)
-    let path = folder.appendingPathComponent("opticon.sqlite").path
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-    p.arguments = ["-readonly", path, "SELECT coalesce(json(input), 'null') FROM frames ORDER BY frame_index"]
-    let pipe = Pipe()
-    p.standardOutput = pipe
-    try p.run()
-    p.waitUntilExit()
-    let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    XCTAssertEqual(out.split(separator: "\n").map(String.init), [json, "null"])
+    let out = try indexRows(folder, "SELECT coalesce(json(input), 'null') FROM frames ORDER BY frame_index").map { $0[0] }
+    XCTAssertEqual(out, [json, "null"])
   }
 }

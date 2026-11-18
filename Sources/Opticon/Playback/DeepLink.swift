@@ -5,7 +5,7 @@ import Foundation
 /// the frame selected. For agents (and anyone) to link to what they found.
 ///
 /// - `t` (or `time`): Unix seconds (`frames.time`), or a local time like `2026-11-05T14:03:00`.
-/// - `crop` (optional): `x,y,w,h`, normalized 0–1 with a top-left origin (like `line_spans`); or
+/// - `crop` (optional): `x,y,w,h`, normalized 0–1 with a top-left origin (like the boxes of on-screen text); or
 ///   separate `x`, `y`, `w`, `h` parameters.
 struct OpticonLink: Equatable {
   static let scheme = "opticon"

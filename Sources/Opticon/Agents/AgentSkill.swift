@@ -82,9 +82,169 @@ enum AgentSkill {
   }
 
   static func contents(storage: URL) -> String {
-    template.replacingOccurrences(of: "{{STORAGE}}", with: storage.path)
-      .replacingOccurrences(of: "{{FPS}}", with: String(SegmentFormat.playbackFPS))
+    contents(storage: storage, packs: TextDatabase.textIsInPacks(at: storage))
   }
+
+  /// What the text on screen is asked for by in SQL: the spans' table, or, once the text is in packs, `screen_text`.
+  static func textTable(storage: URL) -> String { TextDatabase.textIsInPacks(at: storage) ? "screen_text" : "line_spans" }
+
+  /// `packs`: the index keeps the text on screen in packs (TextStore.swift), not in tables the
+  /// sqlite3 tool can read: the skill says to ask Opticon for SQL, and of `screen_text`.
+  static func contents(storage: URL, packs: Bool) -> String {
+    var text = template
+    if packs {
+      for (old, new) in inPacks {
+        // (Each of these is in the template: `AgentSkillTests` checks none is left behind.)
+        text = text.replacingOccurrences(of: old, with: new)
+      }
+    }
+    return text.replacingOccurrences(of: "{{STORAGE}}", with: storage.path)
+      .replacingOccurrences(of: "{{FPS}}", with: String(SegmentFormat.playbackFPS))
+      .replacingOccurrences(of: "{{OPTICON}}", with: queryTool)
+  }
+
+  /// What runs SQL on the index for agents and scripts (`<it> --sql "SELECT …"`): `OpticonQuery`,
+  /// beside the app's own program, which is that and nothing else and so starts at once; or,
+  /// where there isn't one, the app's own program, which does the same.
+  static var queryTool: String {
+    let app = Bundle.main.executablePath ?? "/Applications/Opticon.app/Contents/MacOS/Opticon"
+    let tool = (app as NSString).deletingLastPathComponent + "/OpticonQuery"
+    return FileManager.default.isExecutableFile(atPath: tool) ? tool : app
+  }
+
+  /// What the skill says differently once the text is in packs: each passage of the template, and what takes its place.
+  static let inPacks: [(String, String)] = passagesInPacks.map { (unindented($0.0), unindented($0.1)) }
+
+  /// (The template's lines lose the indentation they have here; these passages are written with it.)
+  private static func unindented(_ text: String) -> String {
+    text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.hasPrefix("    ") ? String($0.dropFirst(4)) : String($0) }.joined(separator: "\n")
+  }
+
+  private static let passagesInPacks: [(String, String)] = [
+    (#"""
+    - **Open the database read-only.** Opticon is writing to it: `sqlite3 -readonly "{{STORAGE}}/opticon.sqlite"`
+      (Python: `sqlite3.connect("file:{{STORAGE}}/opticon.sqlite?mode=ro", uri=True)`). It uses WAL, so
+      read-only connections see recent data. Never write, vacuum or delete files.
+"""#, #"""
+    - **Ask Opticon for SQL.** `"{{OPTICON}}" --sql "SELECT …"` runs one read-only statement on the index and
+      prints its rows, a line each, values separated by tabs, the column names first (at most 10,000 rows unless
+      `--max-rows N` says otherwise). The `sqlite3` tool can open `{{STORAGE}}/opticon.sqlite` too (read-only,
+      please: `sqlite3 -readonly`, or Python's `sqlite3.connect("file:…?mode=ro", uri=True)`), and that's fine for
+      `captions`, `contexts`, `bookmarks` and the like, but it doesn't see what Opticon keeps outside those tables:
+      the frames of recordings still going or just finished (the last half hour or so of `frames`), and all the
+      text on screen (`screen_text`, below). Never write, vacuum or delete files.
+"""#),
+    (#"""
+    lines(id, hash, text TEXT)      -- each distinct line of on-screen text, stored once
+    lines_fts(text)                 -- FTS5 over lines (rowid = lines.id)
+    line_spans(id, line_id, segment_id,
+               start REAL, end REAL,  -- first/last capture time the line was continuously on screen
+               x, y, w, h REAL,       -- where: normalized 0–1, top-left origin
+               fast INTEGER)          -- 1 if from fast OCR (may be replaced by a better read later)
+"""#, #"""
+    screen_text(segment_id,         -- a line of on-screen text, each stretch of time it was on screen at a place
+                start REAL, end REAL,  -- first/last capture time the line was continuously on screen
+                text TEXT,
+                x, y, w, h REAL,       -- where: normalized 0–1, top-left origin
+                line,                  -- the line's place among its recording's lines, from 0, in the order
+                                       -- they're read (a paragraph's lines one after another): `ORDER BY line`
+                                       -- reads a recording's text on; the same for every stretch of one line
+                query HIDDEN)          -- WHERE query = '…': only lines that match, in FTS5 syntax
+                                    -- Not a stored table: its rows are made as they're read (only through
+                                    -- `--sql`, above), so say which you want: a `query`, a `segment_id`, or times
+                                    -- (`start <= … AND "end" >= …`, `start >= …`). With none of those every
+                                    -- recording is read. `ORDER BY start` (or `start DESC`) with a LIMIT reads
+                                    -- only the first few; a column you don't select isn't read.
+"""#),
+    (#"""
+    Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering
+"""#, #"""
+    Text isn't stored per frame: a line seen on 300 consecutive frames is one `screen_text` row covering
+"""#),
+    (#"""
+    Full-text search (FTS5 syntax: `"exact phrase"`, `word*` prefix, `a OR b`, `NEAR(a b)`):
+    ```sql
+    SELECT datetime(sp.start,'unixepoch','localtime') AS first_seen,
+           datetime(sp.end,'unixepoch','localtime')   AS last_seen,
+           l.text, s.path, c.app, c.window, c.url
+    FROM lines_fts JOIN lines l ON l.id = lines_fts.rowid
+    JOIN line_spans sp ON sp.line_id = l.id
+    JOIN segments s ON s.id = sp.segment_id
+    LEFT JOIN frames f ON f.id = (SELECT id FROM frames WHERE segment_id = sp.segment_id AND time >= sp.start ORDER BY time LIMIT 1)
+    LEFT JOIN contexts c ON c.id = f.context_id
+    WHERE lines_fts MATCH 'kubernetes'
+    ORDER BY sp.start DESC LIMIT 30;
+    ```
+"""#, #"""
+    Search the text on screen (FTS5 syntax, asked of each line: `"exact phrase"`, `word*` prefix, `a OR b`,
+    `NEAR(a b)`; newest first with a LIMIT, only the newest recordings that have it are read):
+    ```sql
+    SELECT datetime(st.start,'unixepoch','localtime') AS first_seen,
+           datetime(st."end",'unixepoch','localtime') AS last_seen,
+           st.text, s.path, c.app, c.window, c.url
+    FROM screen_text st
+    JOIN segments s ON s.id = st.segment_id
+    LEFT JOIN frames f ON f.id = (SELECT id FROM frames WHERE segment_id = st.segment_id AND time >= st.start ORDER BY time LIMIT 1)
+    LEFT JOIN contexts c ON c.id = f.context_id
+    WHERE st.query = 'kubernetes'
+    ORDER BY st.start DESC LIMIT 30;
+    ```
+"""#),
+    (#"""
+    SELECT l.text FROM line_spans sp JOIN lines l ON l.id = sp.line_id
+    WHERE sp.segment_id = :segment_id AND sp.start <= :t AND sp.end >= :t
+    ORDER BY round(sp.y, 2), sp.x;
+"""#, #"""
+    SELECT text FROM screen_text
+    WHERE segment_id = :segment_id AND start <= :t AND "end" >= :t
+    ORDER BY round(y, 2), x;
+"""#),
+    (#"""
+    Find something that was said (full-text, same syntax as `lines_fts`), with what was on screen:
+"""#, #"""
+    Find something that was said (full-text, FTS5 syntax: `"exact phrase"`, `word*` prefix, `a OR b`, `NEAR(a b)`),
+    with what was on screen:
+"""#),
+    (#"""
+         Read the on-screen text at those moments too (`line_spans`): participant lists, name tags, "X is
+"""#, #"""
+         Read the on-screen text at those moments too (`screen_text`): participant lists, name tags, "X is
+"""#),
+    (#"""
+    SELECT l.text FROM b
+    JOIN line_spans sp ON sp.segment_id = b.segment_id AND sp.start <= b.time + 0.05 AND sp.end >= b.time - 0.05
+    JOIN lines l ON l.id = sp.line_id
+    WHERE sp.x < b.x + b.w AND sp.x + sp.w > b.x AND sp.y < b.y + b.h AND sp.y + sp.h > b.y
+    ORDER BY round(sp.y, 2), sp.x;
+"""#, #"""
+    SELECT sp.text FROM b
+    JOIN screen_text sp ON sp.segment_id = b.segment_id AND sp.start <= b.time + 0.05 AND sp."end" >= b.time - 0.05
+    WHERE sp.x < b.x + b.w AND sp.x + sp.w > b.x AND sp.y < b.y + b.h AND sp.y + sp.h > b.y
+    ORDER BY round(sp.y, 2), sp.x;
+"""#),
+    (#"""
+    cd "{{STORAGE}}" && sqlite3 -readonly -separator ' ' opticon.sqlite "
+"""#, #"""
+    cd "{{STORAGE}}" && "{{OPTICON}}" --sql "
+"""#),
+    (#"""
+                               AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)" |
+    while read -r id path idx x y w h; do
+"""#, #"""
+                               AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)" | tail -n +2 |
+    while IFS=$'\t' read -r id path idx x y w h; do
+"""#),
+    (#"""
+    - `crop` (optional): `x,y,w,h`, normalized 0–1 with a top-left origin, like `line_spans` and `bookmarks`.
+"""#, #"""
+    - `crop` (optional): `x,y,w,h`, normalized 0–1 with a top-left origin, like `screen_text` and `bookmarks`.
+"""#),
+    (#"""
+    - `lines_fts` and `contexts_fts` are external-content FTS tables: query them with `MATCH` and join back by rowid.
+"""#, #"""
+    - `contexts_fts` and `captions_fts` are external-content FTS tables: query them with `MATCH` and join back by rowid.
+"""#),
+  ]
 
   private static let template = #"""
     ---
@@ -148,7 +308,8 @@ enum AgentSkill {
 
     ```sql
     segments(id, path TEXT,        -- relative to the storage folder, e.g. '2026-11-04/21-58-38.mp4'
-             start REAL, compacted INTEGER)
+             start REAL, compacted INTEGER,
+             sealed INTEGER)   -- internal: 1 once its text is also in the text store's packs
     frames(id, segment_id, frame_index INTEGER, time REAL,
            context_id INTEGER,      -- what was on screen (contexts.id), may be NULL
            ocr_state INTEGER,       -- 0 not read yet, 1 read, 2 failed, 3 read with fast (low-power) OCR

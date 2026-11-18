@@ -656,6 +656,11 @@ final class TextIndexer: @unchecked Sendable {
           }
           continue
         }
+        // Then seal one that's settled into the text store (one at a time: a library that was
+        // here before this moves over in the background).
+        if db.sealNext(excluding: activeSegmentPaths()) { continue }
+        // (All sealed: if the text is to be only in packs from now on, the index moves over.)
+        db.enterPacksIfReady()
         inferMissingContexts()
         return
       }

@@ -177,56 +177,22 @@ enum MCPServer {
         throw ToolError("`query` is required.")
       }
       let maxRows = min(max((args["max_rows"] as? Int) ?? 100, 1), 1000)
-      var handle: OpaquePointer?
-      let path = storage.appendingPathComponent("opticon.sqlite").path
-      guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let handle else {
-        throw ToolError("Couldn't open \(path) read-only.")
+      let answer: TextDatabase.SQLAnswer
+      do {
+        answer = try database().agentSQL(query, maxRows: maxRows)
+      } catch let error as TextDatabase.SQLError {
+        throw ToolError(error.description)
       }
-      defer { sqlite3_close_v2(handle) }
-      sqlite3_busy_timeout(handle, 3000)
-      sqlite3_exec(handle, "PRAGMA query_only = ON", nil, nil, nil)
-      var stmt: OpaquePointer?
-      // What's left after the first statement, read while the query's C string is still alive.
-      var rest = ""
-      let rc = query.withCString { cQuery -> Int32 in
-        var tail: UnsafePointer<CChar>?
-        let rc = sqlite3_prepare_v2(handle, cQuery, -1, &stmt, &tail)
-        if let tail { rest = String(cString: tail) }
-        return rc
-      }
-      guard rc == SQLITE_OK, let stmt else {
-        throw ToolError("SQL error: \(String(cString: sqlite3_errmsg(handle)))")
-      }
-      defer { sqlite3_finalize(stmt) }
-      if !rest.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ";"))).isEmpty {
-        throw ToolError("One statement at a time, please.")
-      }
-      guard sqlite3_stmt_readonly(stmt) != 0 else { throw ToolError("Only read-only queries (SELECT, WITH, read PRAGMAs).") }
-      let cols = Int(sqlite3_column_count(stmt))
-      var lines = [(0..<cols).map { String(cString: sqlite3_column_name(stmt, Int32($0))) }.joined(separator: "\t")]
-      var rows = 0, more = false
-      while true {
-        let rc = sqlite3_step(stmt)
-        if rc == SQLITE_DONE { break }
-        guard rc == SQLITE_ROW else { throw ToolError("SQL error: \(String(cString: sqlite3_errmsg(handle)))") }
-        if rows == maxRows { more = true; break }
-        lines.append((0..<cols).map { Self.cell(stmt, Int32($0)) }.joined(separator: "\t"))
-        rows += 1
-      }
-      return lines.joined(separator: "\n") + "\n(\(rows) row\(rows == 1 ? "" : "s")\(more ? "; more not shown — add LIMIT/OFFSET or raise max_rows" : ""))"
+      var lines = [answer.columns.joined(separator: "\t")]
+      for row in answer.rows { lines.append(row.map(Self.cell).joined(separator: "\t")) }
+      let rows = answer.rows.count
+      return lines.joined(separator: "\n") + "\n(\(rows) row\(rows == 1 ? "" : "s")\(answer.more ? "; more not shown — add LIMIT/OFFSET or raise max_rows" : ""))"
     }
 
-    private static func cell(_ stmt: OpaquePointer, _ i: Int32) -> String {
-      switch sqlite3_column_type(stmt, i) {
-      case SQLITE_NULL: return "NULL"
-      case SQLITE_INTEGER: return String(sqlite3_column_int64(stmt, i))
-      case SQLITE_FLOAT: return String(sqlite3_column_double(stmt, i))
-      case SQLITE_BLOB: return "<blob \(sqlite3_column_bytes(stmt, i)) bytes>"
-      default:
-        var s = sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? ""
-        s = s.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: "⏎")
-        return s.count > 600 ? String(s.prefix(600)) + "…" : s
-      }
+    private static func cell(_ value: String?) -> String {
+      guard var s = value else { return "NULL" }
+      s = s.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: "⏎")
+      return s.count > 600 ? String(s.prefix(600)) + "…" : s
     }
 
     // MARK: get_frame
@@ -343,7 +309,7 @@ enum MCPServer {
         "properties": [
           "time": ["description": "Unix seconds (e.g. from search results or frames.time), or a local time \"YYYY-MM-DD HH:MM:SS\"",
                    "type": ["number", "string"]],
-          "region": ["type": "object", "description": "Crop, normalized 0–1 with a top-left origin (like line_spans and bookmarks)",
+          "region": ["type": "object", "description": "Crop, normalized 0–1 with a top-left origin (like the boxes of on-screen text, and bookmarks)",
                      "properties": ["x": ["type": "number"], "y": ["type": "number"], "w": ["type": "number"], "h": ["type": "number"]]],
           "max_size": ["type": "integer", "description": "Longest side in pixels (default 1568)"],
         ],
@@ -354,7 +320,7 @@ enum MCPServer {
     [
       "name": "sql",
       "title": "Query the screen history database",
-      "description": "Run one read-only SQL query (SQLite) against Opticon's database: frames, contexts (app/window/URL/document), line_spans + lines (text and where/when it was on screen), captions, bookmarks, app_switches, idle_periods, displays, agent_tasks (earlier questions and answers). Call `guide` first for the schema and example queries. Results are tab-separated.",
+      "description": "Run one read-only SQL query (SQLite) against Opticon's database: frames, contexts (app/window/URL/document), the text on screen and where/when it was there (line_spans + lines; or, once Opticon keeps it in packs, screen_text: the guide says which), captions, bookmarks, app_switches, idle_periods, displays, agent_tasks (earlier questions and answers). Call `guide` first for the schema and example queries. Results are tab-separated.",
       "inputSchema": [
         "type": "object",
         "properties": [

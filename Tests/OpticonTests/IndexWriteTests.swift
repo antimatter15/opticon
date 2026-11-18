@@ -6,7 +6,8 @@ final class IndexWriteTests: XCTestCase {
   func testExtendingScreenCommitsImmediatelyWithoutRewritingHistoricalIndexPages() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
-    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    // (How the tables the text began in are written: with them, whatever the tests are run with.)
+    let db = try XCTUnwrap(TextDatabase(folder: folder, mode: .legacy))
     var sql: OpaquePointer?
     XCTAssertEqual(sqlite3_open(db.url.path, &sql), SQLITE_OK)
     defer { sqlite3_close(sql) }

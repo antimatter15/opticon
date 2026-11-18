@@ -1757,8 +1757,8 @@ enum AgentPrompt {
       if let r = selected.region {
         let f = { (v: CGFloat) in String(format: "%.4f", Double(v)) }
         context += "\nThey have drawn a box over part of that frame: x \(f(r.minX)), y \(f(r.minY)), w \(f(r.width)), h \(f(r.height)) "
-          + "(normalized 0–1, top-left origin, like `line_spans` and `bookmarks`). \"This\" or \"here\" most likely means what's in "
-          + "the box: read its text from the frame's `line_spans` that overlap it (as for a bookmarked region), and crop the "
+          + "(normalized 0–1, top-left origin, like `\(AgentSkill.textTable(storage: storage))` and `bookmarks`). \"This\" or \"here\" most likely means what's in "
+          + "the box: read its text from the frame's `\(AgentSkill.textTable(storage: storage))` that overlap it (as for a bookmarked region), and crop the "
           + "frame to it (ffmpeg `crop=iw*w:ih*h:iw*x:ih*y`) to look at it."
       }
     }
@@ -1863,7 +1863,9 @@ enum AgentPrompt {
 
       1. Write a check script, `check.sh` (bash) or `check.py` (python3), in your scratch folder. Opticon runs it every
          `interval` seconds for as long as the daemon exists, with that folder as its working directory. It gets
-         `$OPTICON_DB` (the database: `sqlite3 -readonly "$OPTICON_DB"`) and `$OPTICON_STORAGE`. It has at most 60
+         \(TextDatabase.textIsInPacks(at: storage)
+              ? "`$OPTICON` (Opticon's query tool: `\"$OPTICON\" --sql \"SELECT …\"` runs one read-only statement and prints its rows, tab-separated, the column names first; use it, not `sqlite3`, which doesn't see the newest frames or the text on screen), `$OPTICON_DB` (the database file)"
+              : "`$OPTICON_DB` (the database: `sqlite3 -readonly \"$OPTICON_DB\"`)") and `$OPTICON_STORAGE`. It has at most 60
          seconds, and \(sandbox.forChecks == .full ? "runs in a sandbox: no network, and it can write only inside its own folder."
                         : sandbox.forChecks == .internet ? "runs in a sandbox: it can use the network, and can write only inside its own folder."
                         : "runs without a sandbox (the user has allowed that): keep it to reading the database and writing in its own folder all the same.")
@@ -1932,7 +1934,7 @@ enum AgentPrompt {
           A moment in the recording, shown as a clickable thumbnail that jumps there in Playback.
           `time` is Unix seconds: use a real `frames.time` (or a span/caption time) from the database.
       - {"type": "crop", "time": 1762366512.42, "x": 0.12, "y": 0.30, "w": 0.40, "h": 0.15, "caption": "…"}
-          A region of that moment's frame (normalized 0–1, top-left origin, like `line_spans` and `bookmarks`), shown
+          A region of that moment's frame (normalized 0–1, top-left origin, like `\(AgentSkill.textTable(storage: storage))` and `bookmarks`), shown
           cropped; clicking it selects that region in Playback. Use it to point at the exact thing on screen.
       - {"type": "bar_chart", "title": "Hours per app this week", "unit": "h", "bars": [{"label": "Xcode", "value": 12.5}, …]}
       - {"type": "pie_chart", "title": "Time by site today", "unit": "min", "slices": [{"label": "github.com", "value": 95}, …]}
@@ -2485,7 +2487,7 @@ enum MonitorScript {
       defer { free(r) }
       return String(cString: r)
     }
-    let db = real(storage.path) + "/opticon.sqlite"
+    let db = real(storage.path) + "/opticon.sqlite", recent = real(storage.path) + "/opticon-recent.sqlite"
     return """
       (version 1)
       (allow default)
@@ -2494,7 +2496,7 @@ enum MonitorScript {
       (allow file-write* (subpath \(quoted(folder.path))) (subpath \(quoted(real(folder.path)))))
       (allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/dtracehelper"))
 
-      (allow file-write* (literal \(quoted(db + "-shm"))))
+      (allow file-write* (literal \(quoted(db + "-shm"))) (literal \(quoted(recent + "-shm"))))
       """
   }
 
@@ -2513,7 +2515,9 @@ enum MonitorScript {
     // (`opticon-pdf` is on its PATH, and by name in $OPTICON_PDF.)
     var env = ["PATH": PDFRequests.bin(storage: storage).path + ":" + path, "HOME": NSHomeDirectory(), "LANG": "en_US.UTF-8", "TMPDIR": folder.path,
                "OPTICON_STORAGE": storage.path, "OPTICON_DB": storage.appendingPathComponent("opticon.sqlite").path,
-               "OPTICON_PDF": PDFRequests.command(storage: storage).path]
+               "OPTICON_PDF": PDFRequests.command(storage: storage).path,
+               // (Opticon's query tool: `"$OPTICON" --sql "…"` reads the index as the app does.)
+               "OPTICON": AgentSkill.queryTool]
     if let tz = ProcessInfo.processInfo.environment["TZ"] { env["TZ"] = tz }
     p.environment = env
     let out = Pipe(), err = Pipe()

@@ -62,6 +62,32 @@ with local text search and a full-screen Playback.
   `line_spans` records each continuous stretch it was on screen at a given position. Editing a document only adds
   the lines that changed. Search intersects the spans of each word in time (so all words were on screen together),
   and returns one result per stretch. Skipped frames are saved to `.ocr-pending/` and read as soon as there's room.
+- **Text store**: those tables are on the way out. A recording that's finished, read in full and looked through
+  for inactive stretches is *sealed*: its text is written once, small, in parts that are read apart (each line's
+  runs of frames; the lines' text in compressed chunks; each sighting's box), and its lines go into a full-text
+  index with a document a line and each word's place in it, so FTS5 answers for a line exactly as it did for
+  `lines_fts` (phrases, NEAR), and only the matching lines' runs and text are read. On a library of 2.35 million
+  frames the text takes 1.07 GB where the tables took 7.85, and every search of 84 tried is faster than it was
+  (112 s of them in 14). Recordings still open keep their frames and each frame's text as one blob in a small file
+  of their own (`opticon-recent.sqlite`), so capturing a frame writes about 12 KB, not 195. It goes in steps (`defaults write com.eponymous.opticon textStore …`):
+  `shadow`, as it is unless told otherwise, keeps the tables as what's read and written and seals recordings beside
+  them in the background, comparing every seal, edit and search with the tables' answer
+  (`Opticon --text-store-status` says what agreed and what didn't); `packs`, once every settled recording is sealed,
+  moves the unsealed ones into the open recordings' file and drops the tables, for good; `legacy` leaves all of it
+  out. In `packs` agents read the index through `OpticonQuery --sql "SELECT …"` (a small program beside the app's
+  own, which is only that, so a statement doesn't wait for the app to load; `Opticon --sql` does the same, and the
+  skill and the MCP server use them), where `frames` has the open recordings' frames too and `screen_text` is the
+  text on screen as rows (`WHERE query = '…'` in FTS5's syntax; in order of `start` with a LIMIT, only the first
+  few are read). See `Sources/Opticon/Index/TextStore.swift` and `PackStore.swift`. Sealing also finds
+  *passages*, the lines that read on from one another down a block of text, worked out from which lines were
+  seen one right under another, and indexed whole,
+  so that a phrase the screen wrapped is found over the end of its line (`screen_text` gives the lines it's on).
+  A recording keeps each passage's lines one after another, in the order they're read, and in
+  the index once, with the passage, not each alone as well: a hundredth more to keep, and what's asked finds the
+  same lines as before, but a word that's in passages takes longer to look up (which line it's on is read from
+  the passage: from a terminal 1 ms more for a word few lines have, 15 for "the"; NEAR and brackets, which are
+  asked of each line again, are the slow part still). It finds some three in five of the wraps the text itself
+  shows are wraps (`Sources/Opticon/Index/Passages.swift`).
 - **Battery-aware OCR**: on battery or in Low Power Mode, new frames are read with Vision's `.fast` recognition
   (5-7x cheaper) and the backlog waits. Back on power, fast-read segments are re-read at `.accurate` quality one at a
   time (fast text is kept in separate spans, so it's replaced cleanly).
@@ -119,6 +145,16 @@ swift test                    # writer, OCR, search, delete, privacy tests
 OPTICON_RENDER=1 swift test --filter RenderTests   # renders UI screenshots to build/shots
 # times search, Playback's lists and frame decoding against a real library (a copy of its opticon.sqlite):
 OPTICON_BENCH_DIR=<copy> OPTICON_BENCH_VIDEOS=<storage folder> swift test -c release -Xswiftc -enable-testing --filter LibraryScaleProbe
+# compares the tables the text began in with the packs it's sealed into (Sources/Opticon/Index/PackStore.swift), on such a copy:
+OPTICON_BENCH_DIR=<copy> swift test -c release -Xswiftc -enable-testing --filter PackStoreProbe
+# the text store on such a copy: sealing all of it in shadow and comparing searches; moving it to packs and
+# comparing everything with another copy left in tables (OPTICON_BENCH_TABLES): searches, boxes, what agents ask
+# in SQL (the same rows, and how long each way), what capturing writes, what a statement costs with a recording open:
+OPTICON_BENCH_DIR=<copy> OPTICON_BENCH_TABLES=<another copy> swift test -c release -Xswiftc -enable-testing --filter TextStoreProbe
+# passages on a copy already in packs: what they come to by several rules, which wraps they join, their size,
+# whether a passage's lines are found by what each would be alone (FTS5 asked of each line), and how long asking takes:
+OPTICON_BENCH_DIR=<copy in packs> swift test -c release -Xswiftc -enable-testing --filter PassageProbe
+OPTICON_TEXT_STORE=packs swift test   # the whole suite with the text in packs (as it is: in shadow)
 ```
 
 Echo cancellation for meeting captions uses WebRTC's audio processing module (freedesktop.org's

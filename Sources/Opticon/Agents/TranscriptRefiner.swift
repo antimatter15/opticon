@@ -51,7 +51,7 @@ enum TranscriptRefiner {
 
       The sound may come from a window that isn't in front (a video in another tab or window): check \
       `contexts.windows_json` for a few frames if the front window doesn't explain it (it's long; never select it \
-      for many rows). Then on-screen text (`line_spans`) and a few frames where it helps.
+      for many rows). Then on-screen text (the skill says how it's read) and a few frames where it helps.
 
       1. **Clean up the text.** Speech recognition mishears names, jargon and words that sound alike; fix \
       those from context (names and terms on screen, the topic), and fix punctuation, capitalization and \

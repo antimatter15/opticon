@@ -15,20 +15,20 @@ private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.sel
 /// All access goes through one serial queue.
 final class TextDatabase: @unchecked Sendable {
   let url: URL
-  private var db: OpaquePointer?
-  private let queue: DispatchQueue
+  var db: OpaquePointer?
+  let queue: DispatchQueue
   /// A second, read-only connection for Playback's reads, so they don't wait
   /// behind indexing (WAL lets one writer and readers work at the same time). nil on the reader itself.
-  private var reader: TextDatabase?
+  var reader: TextDatabase?
   /// Full-history searches must not hold up context, highlights or the timeline on the reader.
-  private var searchReader: TextDatabase?
+  var searchReader: TextDatabase?
   /// Counts the edits that remove frames or segments (deleting, collapsing idle stretches), which
   /// renumber what's left: bumped before each one starts and after it's committed. Something that
   /// listed the frames at one count can add just the newer frames to its list for as long as the
   /// count hasn't moved (new frames are only ever added at the end).
   var structureVersion: Int { structure.withLock { $0 } }
   private let structure = OSAllocatedUnfairLock(initialState: 0)
-  private func structureChanged() { structure.withLock { $0 += 1 } }
+  func structureChanged() { structure.withLock { $0 += 1 } }
 
 
   /// `frames.ocr_state`. `doneFast`: read with fast recognition on battery; redone at full quality on
@@ -92,7 +92,51 @@ final class TextDatabase: @unchecked Sendable {
     let time: TimeInterval
   }
 
-  init?(folder: URL) {
+  // MARK: The text store (see TextStore.swift)
+
+  /// Where the text on screen is kept, and read from: what was asked for, once the file is ready for it.
+  var storeMode: StoreMode
+  /// What was asked for (`.packs` takes effect once the file has moved over: see PacksMode.swift).
+  let requestedMode: StoreMode
+  /// Frame ids, in `.packs`: the next to give, and the last of those set aside for this connection.
+  var nextFrameID: Int64 = 0
+  var reservedFrameIDs: Int64 = 0
+  /// The last few sealed recordings' packs, unpacked, and the count of changes to what's sealed that they were read at.
+  var packCache: [(segment: Int64, raw: [UInt8])] = []
+  /// The sealed recordings as a connection that only reads sees them (the writer has `packs`).
+  var readStore: PackStore.Store?
+  /// The sealed recordings read last (their parts as far as they've been needed), until what's sealed changes.
+  var recordingCache: [(segment: Int64, recording: PackStore.Recording)] = []
+  var packCacheGeneration: Int64 = -1
+  /// Whether `screen_text` has been made on this connection (ScreenTextTable.swift).
+  /// The index as SQL asks it (`agentSQL`): a connection of its own, made when first asked.
+  var agents: AgentIndex?
+  /// Whether it's been logged that the index can't move to `.packs` yet.
+  var saidNotReady = false
+  /// The sealed recordings, on this connection (the writer's; nil on a reader, and in `.legacy`).
+  var packs: PackStore.Store?
+  /// A search of the sealed recordings (a reader's): made when first needed, and again once what's sealed has changed.
+  var packSearch: PackStore.Search?
+  /// Whether the sealed recordings' tables have been seen in the file (a reader's; they're made by the writer).
+  var packTablesSeen = false
+  /// On a reader: where to send what a comparison of the two ways found (its writer records it).
+  var shadowSink: (@Sendable (StoreCheck) -> Void)?
+  /// A comparison of a search is going on (one at a time; others are skipped).
+  let shadowBusy = OSAllocatedUnfairLock(initialState: false)
+  /// Recordings whose frames that couldn't be read have been tried again since the app started.
+  var retriedFailures = Set<Int64>()
+  /// Whether the database of open recordings is attached to this connection (see RecentStore.swift).
+  var hasRecent = false
+  /// The last `stamp` given to a frame there.
+  var recentStamp: Int64 = 0
+  /// Open recordings' lines and sightings as last worked out from their frames, by recording.
+  var recentLines: [Int64: RecentLines] = [:]
+  /// By recording: the frame its newest frames' text is written as changes from, and what it showed.
+  var recentKeys: [Int64: RecentKey] = [:]
+
+  init?(folder: URL, mode: StoreMode = .configured) {
+    requestedMode = mode
+    storeMode = mode == .legacy ? .legacy : .shadow
     url = folder.appendingPathComponent("opticon.sqlite")
     queue = DispatchQueue(label: "opticon.db", qos: .utility)
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -113,21 +157,28 @@ final class TextDatabase: @unchecked Sendable {
       exec("PRAGMA secure_delete = ON")
       exec("PRAGMA optimize = 0x10002")
     }
-    reader = TextDatabase(readerFor: url)
-    searchReader = TextDatabase(readerFor: url)
+    guard queue.sync(execute: { openTextStore() }) else { return nil }
+    reader = TextDatabase(readerFor: url, mode: mode)
+    searchReader = TextDatabase(readerFor: url, mode: mode)
+    let record: @Sendable (StoreCheck) -> Void = { [weak self] check in self?.record(check) }
+    reader?.shadowSink = record
+    searchReader?.shadowSink = record
   }
 
   /// SQLite 3.45+ (macOS 15+) has JSONB, a compact binary JSON; older versions store JSON text.
-  private var supportsJSONB = false
+  private(set) var supportsJSONB = false
+  var supportsJSONBInRecent: Bool { supportsJSONB }
 
   /// A read-only connection to the database in `folder` (for other processes, like the MCP server):
   /// never creates, migrates or writes anything.
-  static func readOnly(folder: URL) -> TextDatabase? {
-    TextDatabase(readerFor: folder.appendingPathComponent("opticon.sqlite"))
+  static func readOnly(folder: URL, mode: StoreMode = .configured) -> TextDatabase? {
+    TextDatabase(readerFor: folder.appendingPathComponent("opticon.sqlite"), mode: mode)
   }
 
   /// The read-only companion connection.
-  private init?(readerFor url: URL) {
+  private init?(readerFor url: URL, mode: StoreMode) {
+    requestedMode = mode
+    storeMode = mode == .legacy ? .legacy : .shadow
     self.url = url
     queue = DispatchQueue(label: "opticon.db.read", qos: .userInitiated)
     guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
@@ -135,18 +186,41 @@ final class TextDatabase: @unchecked Sendable {
       return nil
     }
     sqlite3_busy_timeout(db, 3000)
+    // (The file says whether its text is in packs, whatever was asked for.)
+    queue.sync { if fileIsPacks() { becomePacks() } }
   }
 
   /// After deleting recordings: merge the search indexes so deleted words don't linger in them,
   /// and with `vacuum`, rebuild the file (after Delete All) so nothing deleted remains anywhere.
   func purgeDeleted(vacuum: Bool = false) {
     queue.sync {
-      exec("INSERT INTO lines_fts(lines_fts) VALUES('optimize')")
+      if storeMode != .packs { exec("INSERT INTO lines_fts(lines_fts) VALUES('optimize')") }
       exec("INSERT INTO contexts_fts(contexts_fts) VALUES('optimize')")
+      if storeMode != .legacy {
+        for part in query("SELECT part FROM parts", [], { int64($0, 0) }) {
+          exec("INSERT INTO line_fts_\(part)(line_fts_\(part)) VALUES('optimize')")
+          // (And its passages: Passages.swift.)
+          exec("INSERT INTO passage_fts_\(part)(passage_fts_\(part)) VALUES('optimize')")
+        }
+      }
       if vacuum {
         statements.values.forEach { sqlite3_finalize($0) }
         statements.removeAll()
+        packs?.forgetStatements()
+        readStore?.forgetStatements()
+        // (In packs `frames` is this connection's view of every frame, and a file isn't made again
+        // under it: its indexes on the table of that name are taken to be on the view.)
+        if storeMode == .packs { exec("DROP VIEW IF EXISTS temp.frames") }
         exec("VACUUM")
+        if storeMode == .packs { usePacksViews() }
+      }
+      // The file of open recordings is small, and its freed pages aren't overwritten as they're
+      // freed: rebuilt, it has none (nothing deleted is left in it).
+      if hasRecent {
+        statements.values.forEach { sqlite3_finalize($0) }
+        statements.removeAll()
+        exec("VACUUM recent")
+        exec("PRAGMA recent.wal_checkpoint(TRUNCATE)")
       }
     }
   }
@@ -175,6 +249,9 @@ final class TextDatabase: @unchecked Sendable {
     exec("PRAGMA journal_mode=WAL")
     exec("PRAGMA synchronous=NORMAL")
     exec("PRAGMA foreign_keys=ON")
+    // The tables the text on screen began in aren't made in a file whose text is in packs (or a
+    // new one that's to be): see TextStore.swift.
+    let textTables = !(fileIsPacks() || (requestedMode == .packs && !tableExists("segments")))
     return exec("""
       CREATE TABLE IF NOT EXISTS segments(
         id INTEGER PRIMARY KEY,
@@ -221,32 +298,7 @@ final class TextDatabase: @unchecked Sendable {
       CREATE INDEX IF NOT EXISTS frames_fast_time ON frames(time) WHERE ocr_state = 3;
       CREATE INDEX IF NOT EXISTS segments_start ON segments(start);
 
-      CREATE TABLE IF NOT EXISTS lines(
-        id INTEGER PRIMARY KEY,
-        hash TEXT NOT NULL UNIQUE,
-        text TEXT NOT NULL
-      );
-      CREATE VIRTUAL TABLE IF NOT EXISTS lines_fts USING fts5(
-        text, content='lines', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
-      );
-      \(Self.linesInserted);
-      CREATE TRIGGER IF NOT EXISTS lines_ad AFTER DELETE ON lines BEGIN
-        INSERT INTO lines_fts(lines_fts, rowid, text) VALUES ('delete', old.id, old.text);
-      END;
-      CREATE TABLE IF NOT EXISTS line_spans(
-        id INTEGER PRIMARY KEY,
-        line_id INTEGER NOT NULL REFERENCES lines(id),
-        segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
-        start REAL NOT NULL,        -- first and last frame time the line was seen here
-        end REAL NOT NULL,
-        x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
-        fast INTEGER NOT NULL DEFAULT 0  -- from fast (battery) recognition; replaced later
-      );
-      -- Keep the frequently extended end out of the index: otherwise each unchanged screen
-      -- dirties pages scattered across the entire history. Endpoints still commit every frame.
-      \(Self.spansByLine);
-      DROP INDEX IF EXISTS spans_line_times;
-      DROP INDEX IF EXISTS spans_line;
+      \(textTables ? Self.textTables : "")
       CREATE TABLE IF NOT EXISTS bookmarks(
         id INTEGER PRIMARY KEY,
         segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
@@ -322,7 +374,7 @@ final class TextDatabase: @unchecked Sendable {
         steps TEXT,            -- JSON: [{"kind": "tool", "text": "…"}, …]
         collapsed INTEGER NOT NULL DEFAULT 0
       );
-      CREATE INDEX IF NOT EXISTS spans_seg ON line_spans(segment_id, start);
+      \(textTables ? "CREATE INDEX IF NOT EXISTS spans_seg ON line_spans(segment_id, start);" : "")
       CREATE TABLE IF NOT EXISTS app_switches(
         time REAL NOT NULL,    -- the moment the frontmost app changed (not rounded to frames)
         app TEXT,              -- the app that came to the front; NULL = not recorded from here on
@@ -355,6 +407,37 @@ final class TextDatabase: @unchecked Sendable {
       && addCaptionEngine()
   }
 
+  /// The text on screen as it was first kept: each distinct line once, full-text indexed, and a
+  /// span for each stretch of time it was on screen at a place.
+  private static let textTables = """
+      CREATE TABLE IF NOT EXISTS lines(
+        id INTEGER PRIMARY KEY,
+        hash TEXT NOT NULL UNIQUE,
+        text TEXT NOT NULL
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS lines_fts USING fts5(
+        text, content='lines', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+      );
+      \(linesInserted);
+      CREATE TRIGGER IF NOT EXISTS lines_ad AFTER DELETE ON lines BEGIN
+        INSERT INTO lines_fts(lines_fts, rowid, text) VALUES ('delete', old.id, old.text);
+      END;
+      CREATE TABLE IF NOT EXISTS line_spans(
+        id INTEGER PRIMARY KEY,
+        line_id INTEGER NOT NULL REFERENCES lines(id),
+        segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+        start REAL NOT NULL,        -- first and last frame time the line was seen here
+        end REAL NOT NULL,
+        x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+        fast INTEGER NOT NULL DEFAULT 0  -- from fast (battery) recognition; replaced later
+      );
+      -- Keep the frequently extended end out of the index: otherwise each unchanged screen
+      -- dirties pages scattered across the entire history. Endpoints still commit every frame.
+      \(spansByLine);
+      DROP INDEX IF EXISTS spans_line_times;
+      DROP INDEX IF EXISTS spans_line;
+    """
+
   /// The index a search goes by: each line's spans. (Also made again after a bulk load, which drops it.)
   private static let spansByLine = "CREATE INDEX IF NOT EXISTS spans_line_start ON line_spans(line_id, segment_id, start)"
   /// Puts each new line in the full-text index. (Also made again after a bulk load, which drops it.)
@@ -375,7 +458,7 @@ final class TextDatabase: @unchecked Sendable {
 
   /// SQL for "this segment (`s`) isn't one of these paths" (the segments still being written), with a
   /// placeholder per path.
-  private static func notAmong(_ paths: [String]) -> String {
+  static func notAmong(_ paths: [String]) -> String {
     paths.isEmpty ? "1" : "s.path NOT IN (" + paths.map { _ in "?" }.joined(separator: ",") + ")"
   }
 
@@ -397,6 +480,9 @@ final class TextDatabase: @unchecked Sendable {
       let ctxID = context.flatMap { $0.isEmpty ? nil : contextID($0) }
       let dispID = display.flatMap { displayRowID($0) }
       let w = context?.windowFrame
+      if storeMode == .packs {
+        return packsInsertFrame(segmentID: segID, index: index, time: time, contextID: ctxID, input: input, window: w, displayID: dispID)
+      }
       // Persist the high-water mark even when every frame is deleted. Queued OCR writes keep
       // their original IDs and must never be able to address a subsequently captured frame.
       guard let frameID = queryOne("UPDATE frame_id_sequence SET value=max(value,coalesce((SELECT max(id) FROM frames),0))+1 WHERE slot=1 RETURNING value", [], { int64($0, 0) }) else { return nil }
@@ -406,6 +492,7 @@ final class TextDatabase: @unchecked Sendable {
           [frameID, segID, index, time, ctxID, input,
            w.map { Double($0.minX) }, w.map { Double($0.minY) }, w.map { Double($0.width) }, w.map { Double($0.height) },
            dispID])
+      recentInsertFrame(id: frameID, segmentID: segID, index: index, time: time, contextID: ctxID, input: input, window: w, displayID: dispID)
       return queryOne("SELECT id FROM frames WHERE segment_id=? AND frame_index=?", [segID, index]) { int64($0, 0) }
     }
   }
@@ -457,8 +544,13 @@ final class TextDatabase: @unchecked Sendable {
   func setContext(frameIDs: [Int64], _ context: AppContext?) {
     queue.sync {
       guard let ctxID = contextID(context ?? AppContext()) else { return }
+      if storeMode == .packs {
+        packsSetContext(frameIDs: frameIDs, contextID: ctxID)
+        return
+      }
       exec("BEGIN")
       for id in frameIDs { run("UPDATE frames SET context_id=? WHERE id=?", [ctxID, id]) }
+      recentSetContext(frameIDs: frameIDs, contextID: ctxID)
       exec("COMMIT")
     }
   }
@@ -475,6 +567,7 @@ final class TextDatabase: @unchecked Sendable {
   func segmentFrameTimes() -> [(path: String, times: [TimeInterval])] {
     if let reader { return reader.segmentFrameTimes() }
     return queue.sync {
+      if storeMode == .packs { return segmentFrames(afterID: 0, bothFiles: true).segments.map { ($0.path, $0.times) } }
       var out: [(path: String, times: [TimeInterval])] = []
       var currentID: Int64 = -1
       for (id, path, t) in query("""
@@ -496,7 +589,16 @@ final class TextDatabase: @unchecked Sendable {
   func recentSegmentPaths(limit: Int, offset: Int = 0) -> [String] {
     if let reader { return reader.recentSegmentPaths(limit: limit, offset: offset) }
     return queue.sync {
-      query("""
+      // (In `.packs`, a recording's first frame is in the index's table or, not sealed yet, in the open recordings'.)
+      query(storeMode == .packs && hasRecent ? """
+        SELECT path FROM (
+          SELECT s.id, s.path, s.start,
+            coalesce((SELECT f.time FROM main.frames f WHERE f.segment_id=s.id ORDER BY f.frame_index LIMIT 1),
+                     (SELECT f.time FROM recent.frames f WHERE f.segment_id=s.id ORDER BY f.frame_index LIMIT 1)) AS first_time
+          FROM segments s
+        ) WHERE first_time IS NOT NULL
+        ORDER BY first_time DESC, start DESC, id DESC LIMIT ? OFFSET ?
+        """ : """
         SELECT path FROM (
           SELECT s.id, s.path, s.start,
             (SELECT f.time FROM frames f WHERE f.segment_id=s.id ORDER BY f.frame_index LIMIT 1) AS first_time
@@ -519,7 +621,29 @@ final class TextDatabase: @unchecked Sendable {
   /// first, with the highest row id among them (nil if there are none).
   func segmentFrames(afterID: Int64) -> (segments: [SegmentFrames], maxID: Int64?) {
     if let reader { return reader.segmentFrames(afterID: afterID) }
-    return queue.sync {
+    return queue.sync { segmentFrames(afterID: afterID, bothFiles: storeMode == .packs && afterID == 0) }
+  }
+
+  /// On the queue. `bothFiles` (every frame, in `.packs`): the index's table and the open
+  /// recordings' are each listed in its own order and put together (through the view of both, the
+  /// whole of the first would be read before any of it could be put in order).
+  private func segmentFrames(afterID: Int64, bothFiles: Bool) -> (segments: [SegmentFrames], maxID: Int64?) {
+    if bothFiles {
+      var all: [(start: Double, frames: SegmentFrames)] = []
+      var maxID: Int64?
+      for table in hasRecent ? ["main.frames", "recent.frames"] : ["main.frames"] {
+        for (id, path, t, index, row, start) in query("""
+          SELECT s.id, s.path, f.time, f.frame_index, f.id, s.start FROM \(table) f JOIN main.segments s ON s.id = f.segment_id
+          \(table == "recent.frames" ? "WHERE s.sealed <> 1" : "") ORDER BY s.start, s.id, f.frame_index
+          """, [], { (int64($0, 0), string($0, 1) ?? "", double($0, 2), Int(int64($0, 3)), int64($0, 4), double($0, 5)) }) {
+          if all.last?.frames.id != id { all.append((start, SegmentFrames(id: id, path: path, firstIndex: index, times: []))) }
+          all[all.count - 1].frames.times.append(t)
+          maxID = max(maxID ?? row, row)
+        }
+      }
+      return (all.sorted { ($0.start, $0.frames.id) < ($1.start, $1.frames.id) }.map(\.frames), maxID)
+    }
+    do {
       var out: [SegmentFrames] = []
       var maxID: Int64?
       // (Listing everything walks the segments in order, with no sort; the few new ones are found by id.)
@@ -546,7 +670,12 @@ final class TextDatabase: @unchecked Sendable {
   /// When the oldest frame was captured.
   func firstFrameTime() -> TimeInterval? {
     if let reader { return reader.firstFrameTime() }
-    return queue.sync { queryOne("SELECT min(time) FROM frames", []) { optionalDouble($0, 0) } ?? nil }
+    return queue.sync {
+      // (In `.packs`: the oldest of each of the two the frames are in, by its index.)
+      queryOne(storeMode == .packs && hasRecent
+                 ? "SELECT min(t) FROM (SELECT min(time) AS t FROM main.frames UNION ALL SELECT min(time) FROM recent.frames)"
+                 : "SELECT min(time) FROM frames", []) { optionalDouble($0, 0) } ?? nil
+    }
   }
 
   /// When the last frame before `time` was captured (nil if none).
@@ -597,11 +726,16 @@ final class TextDatabase: @unchecked Sendable {
   func addSegment(path: String, start: TimeInterval, times: [TimeInterval]) {
     queue.sync {
       if queryOne("SELECT 1 FROM segments WHERE path=?", [path], { _ in true }) == true { return }
+      if storeMode == .packs {
+        if let segID = segmentID(path: path, start: start) { packsAddSegment(segmentID: segID, times: times) }
+        return
+      }
       exec("BEGIN")
       if let segID = segmentID(path: path, start: start) {
         for (i, t) in times.enumerated() {
           run("INSERT OR IGNORE INTO frames(segment_id, frame_index, time) VALUES (?,?,?)", [segID, i, t])
         }
+        recentCopyFrames(segmentID: segID)
       }
       exec("COMMIT")
     }
@@ -632,6 +766,20 @@ final class TextDatabase: @unchecked Sendable {
     defer { structureChanged() }
     return queue.sync {
       if queryOne("SELECT 1 FROM segments WHERE path=?", [path], { _ in true }) == true { return false }
+      if storeMode == .packs {
+        guard let segID = segmentID(path: path, start: first.time) else { return false }
+        var contexts: [Int64?] = []
+        var last: (context: AppContext, id: Int64?)?
+        for f in frames {
+          guard let c = f.context, !c.isEmpty else {
+            contexts.append(nil)
+            continue
+          }
+          if last?.context != c { last = (c, contextID(c)) }
+          contexts.append(last?.id)
+        }
+        return packsImportSegment(segmentID: segID, frames: frames, contexts: contexts, settled: settled)
+      }
       // (A savepoint: a transaction of its own, or a part of the bulk load's that can be undone alone.)
       exec("SAVEPOINT imported")
       var ok = true
@@ -729,6 +877,11 @@ final class TextDatabase: @unchecked Sendable {
   /// time the database is opened (the index takes a minute or two for a library that size).
   func bulkLoading(_ on: Bool) {
     queue.sync {
+      if storeMode == .packs {
+        // (Each recording is sealed as it's added, in transactions of its own: only more room to work in.)
+        exec("PRAGMA cache_size = -\(on ? min(1 << 30, Int(ProcessInfo.processInfo.physicalMemory / 8)) / 1024 : 2000)")
+        return
+      }
       if on {
         let cache = min(1 << 30, Int(ProcessInfo.processInfo.physicalMemory / 8))
         exec("PRAGMA cache_size = -\(cache / 1024)")
@@ -754,6 +907,7 @@ final class TextDatabase: @unchecked Sendable {
   /// During a bulk load: makes what's been added so far permanent.
   func bulkCommit() {
     queue.sync {
+      if storeMode == .packs { return }
       indexBulkLines()
       exec("COMMIT")
       exec("BEGIN")
@@ -774,6 +928,7 @@ final class TextDatabase: @unchecked Sendable {
   /// marks those frames pending so the backlog re-reads them at full quality. False if none.
   func requeueFastSegment(excluding active: [String] = []) -> Bool {
     queue.sync {
+      if storeMode == .packs { return packsRequeueFastSegment(excluding: active) }
       guard let segID = queryOne("""
         SELECT f.segment_id FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE f.ocr_state = 3 AND \(Self.notAmong(active)) ORDER BY f.time DESC LIMIT 1
@@ -785,7 +940,9 @@ final class TextDatabase: @unchecked Sendable {
       run("DELETE FROM line_spans WHERE segment_id=? AND fast=1", [segID])
       run("UPDATE frames SET ocr_state=0 WHERE segment_id=? AND ocr_state=3", [segID])
       cleanupOrphans(lines: lines, contexts: [])
+      recentRequeueFast(segmentID: segID)
       exec("COMMIT")
+      textChanged(in: segID)
       return true
     }
   }
@@ -795,7 +952,10 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func retryFailed() {
-    _ = queue.sync { exec("UPDATE frames SET ocr_state=0 WHERE ocr_state=2") }
+    queue.sync {
+      if storeMode != .packs { exec("UPDATE frames SET ocr_state=0 WHERE ocr_state=2") }
+      recentRetryFailed()
+    }
   }
 
   /// True if that frame (matched by ID and capture time, since IDs can be reused) still waits for OCR.
@@ -827,13 +987,14 @@ final class TextDatabase: @unchecked Sendable {
   func markFailed(frameID: Int64, ifPending expected: PendingFrame? = nil) {
     queue.sync {
       if let expected, expected.id != frameID || pendingFrameLocked(id: frameID) != expected { return }
-      run("UPDATE frames SET ocr_state=2 WHERE id=?", [frameID])
+      if storeMode != .packs { run("UPDATE frames SET ocr_state=2 WHERE id=?", [frameID]) }
+      recentSetState(frameID: frameID, 2)
     }
   }
 
   // MARK: Line spans (writes)
 
-  private struct OpenSpan {
+  struct OpenSpan {
     let id: Int64
     var start: Double
     var end: Double
@@ -846,8 +1007,8 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Recently touched spans per segment and line, so consecutive frames rarely hit the database
   /// to find what to extend. Rebuilt from the database on a miss (e.g. frames OCR'd out of order).
-  private var openSpans: [Int64: [Int64: [OpenSpan]]] = [:]
-  private var openSpansLastTime: [Int64: Double] = [:]
+  var openSpans: [Int64: [Int64: [OpenSpan]]] = [:]
+  var openSpansLastTime: [Int64: Double] = [:]
   /// The segment `importSegment` is adding right now (new in its transaction), if any.
   private var importingSegment: Int64?
   private var lineIDs: [String: Int64] = [:]
@@ -859,6 +1020,10 @@ final class TextDatabase: @unchecked Sendable {
       // Backfill can finish after a deletion, renumbering or on-demand read. Validate on the writer
       // queue together with the write so a separate check cannot race another database operation.
       if let expected, expected.id != frameID || pendingFrameLocked(id: frameID) != expected { return }
+      if storeMode == .packs {
+        packsSetText(frameID: frameID, boxes: boxes, fast: fast)
+        return
+      }
       guard let (segID, t) = queryOne("SELECT segment_id, time FROM frames WHERE id=?", [frameID], { (int64($0, 0), double($0, 1)) })
       else { return }
       exec("BEGIN")
@@ -866,7 +1031,9 @@ final class TextDatabase: @unchecked Sendable {
       addLines(segmentID: segID, time: t, boxes: boxes, fast: fast)
       flushSpans(segmentID: segID)
       run("UPDATE frames SET ocr_state=? WHERE id=?", [fast ? OCRState.doneFast.rawValue : OCRState.done.rawValue, frameID])
+      recentSetText(frameID: frameID, boxes: boxes, fast: fast)
       exec("COMMIT")
+      textChanged(in: segID)
       pruneOpenSpans(keeping: segID, now: t)
     }
   }
@@ -877,6 +1044,7 @@ final class TextDatabase: @unchecked Sendable {
   @discardableResult
   func setFullText(segmentPath: String, frameIndex: Int, boxes: [TextBox]) -> Bool {
     queue.sync {
+      if storeMode == .packs { return packsSetFullText(segmentPath: segmentPath, frameIndex: frameIndex, boxes: boxes) }
       guard let (id, segID, t, state) = queryOne("""
         SELECT f.id, f.segment_id, f.time, f.ocr_state FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE s.path = ? AND f.frame_index = ?
@@ -919,7 +1087,9 @@ final class TextDatabase: @unchecked Sendable {
       openSpansLastTime[segID] = nil
       run("UPDATE frames SET ocr_state=? WHERE id=?", [OCRState.done.rawValue, id])
       cleanupOrphans(lines: gone, contexts: [])
+      recentSetText(frameID: id, boxes: boxes, fast: false)
       exec("COMMIT")
+      textChanged(in: segID)
       return true
     }
   }
@@ -1061,7 +1231,13 @@ final class TextDatabase: @unchecked Sendable {
     defer { structureChanged() }
     queue.sync {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
+      if storeMode == .packs {
+        packsDeleteFrames(segmentID: segID, from: from, to: to)
+        return
+      }
       openSpans[segID] = nil
+      let sealedBefore = sealedBeforeEdit(segID)
+      defer { sealedRecordingEdited(segID, before: sealedBefore, stretches: [(from, to)], collapsed: false) }
       exec("BEGIN")
       let ctxs = contextIDs(segmentID: segID, from: from, to: to)
       run("DELETE FROM frames WHERE segment_id=? AND time BETWEEN ? AND ?", [segID, from, to])
@@ -1095,6 +1271,7 @@ final class TextDatabase: @unchecked Sendable {
         }
       }
       cleanupOrphans(lines: Set(affected.map(\.line)), contexts: ctxs)
+      recentDeleteFrames(segmentID: segID, from: from, to: to)
       exec("COMMIT")
     }
   }
@@ -1109,10 +1286,16 @@ final class TextDatabase: @unchecked Sendable {
     defer { structureChanged() }
     for segID in ids {
       queue.sync {
+        if storeMode == .packs {
+          packsDeleteSegment(segID)
+          return
+        }
         openSpans[segID] = nil
         exec("BEGIN")
         let lines = Set(query("SELECT DISTINCT line_id FROM line_spans WHERE segment_id=?", [segID]) { int64($0, 0) })
         let ctxs = contextIDs(segmentID: segID)
+        sealedRecordingDeleted(segID)
+        recentClear(segmentID: segID)
         run("DELETE FROM frames WHERE segment_id=?", [segID])
         run("DELETE FROM segments WHERE id=?", [segID])  // spans, bookmarks and idle periods cascade
         cleanupOrphans(lines: lines, contexts: ctxs)
@@ -1141,7 +1324,7 @@ final class TextDatabase: @unchecked Sendable {
     if !lines.isEmpty { lineIDs.removeAll() }
   }
 
-  private func contextIDs(segmentID: Int64, from: Double = -.infinity, to: Double = .infinity) -> Set<Int64> {
+  func contextIDs(segmentID: Int64, from: Double = -.infinity, to: Double = .infinity) -> Set<Int64> {
     Set(query("SELECT DISTINCT context_id FROM frames WHERE segment_id=? AND time BETWEEN ? AND ? AND context_id IS NOT NULL",
               [segmentID, max(from, -1e12), min(to, 1e12)]) { int64($0, 0) })
   }
@@ -1160,7 +1343,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   /// A time interval where every query word was on screen, with the lines that matched.
-  private struct MatchInterval {
+  struct MatchInterval {
     var start: Double
     var end: Double
     var segmentID: Int64
@@ -1171,7 +1354,8 @@ final class TextDatabase: @unchecked Sendable {
   /// once it has narrowed things to a few places, the other words are only checked there (so a long
   /// query costs about what its rarest word does, not a full lookup for each "to" and "the").
   /// `since`: only in segments from this one on (the recent ones: a first, quick look), else everywhere.
-  private func textIntervals(_ allTerms: [String], since: Int64? = nil, cancelled: () -> Bool = { false }) -> [MatchInterval] {
+  func textIntervals(_ allTerms: [String], since: Int64? = nil, cancelled: () -> Bool = { false }) -> [MatchInterval] {
+    if storeMode == .packs { return packsTextIntervals(allTerms, since: since, cancelled: cancelled) }
     var seen = Set<String>()
     let unique = allTerms.filter { seen.insert($0).inserted }  // ("to be or not to be": each word once)
     let plan = Self.plan(unique)
@@ -1264,9 +1448,11 @@ final class TextDatabase: @unchecked Sendable {
       var j = j0
       while j < spans.count, spans[j].start <= a.end + 0.001 {
         let b = spans[j]
-        if b.end >= a.start - 0.001, b.segmentID == a.segmentID {
-          out.append(MatchInterval(start: max(a.start, b.start), end: min(a.end, b.end), segmentID: a.segmentID,
-                                   lineIDs: lines(a.lineIDs, b.lineIDs)))
+        // (Within the millisecond allowed, one can end at a frame and the other begin at the next, if
+        // those are that close: nothing in common, and a stretch that ended before it began can't be a range.)
+        let start = max(a.start, b.start), end = min(a.end, b.end)
+        if b.end >= a.start - 0.001, b.segmentID == a.segmentID, start <= end {
+          out.append(MatchInterval(start: start, end: end, segmentID: a.segmentID, lineIDs: lines(a.lineIDs, b.lineIDs)))
         }
         j += 1
       }
@@ -1305,39 +1491,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   /// Which of `words` (lowercase UTF-8) start a word of `text`, as the index's prefix match would say.
-  static func wordStarts(in text: String, of words: [[UInt8]]) -> [Bool] {
-    var bytes = Array(text.utf8)
-    if bytes.contains(where: { $0 >= 0x80 }) {
-      // Accents and other scripts: compared as the index does, and what isn't a letter or a digit there
-      // (a curly quote, a dash, a non-breaking space) ends a word, as a space would.
-      bytes = []
-      for scalar in folded(text).unicodeScalars {
-        if scalar.isASCII || CharacterSet.alphanumerics.contains(scalar) {
-          bytes.append(contentsOf: String(scalar).utf8)
-        } else {
-          bytes.append(0x20)
-        }
-      }
-    }
-    func isWord(_ b: UInt8) -> Bool { (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b >= 0x80 }
-    var found = [Bool](repeating: false, count: words.count)
-    var missing = words.count
-    var i = 0
-    while i < bytes.count, missing > 0 {
-      if isWord(bytes[i]), i == 0 || !isWord(bytes[i - 1]) {
-        for (n, w) in words.enumerated() where !found[n] && i + w.count <= bytes.count {
-          var same = true
-          for k in 0..<w.count {
-            let b = bytes[i + k]
-            if (b >= 0x41 && b <= 0x5A ? b + 0x20 : b) != w[k] { same = false; break }
-          }
-          if same { found[n] = true; missing -= 1 }
-        }
-      }
-      i += 1
-    }
-    return found
-  }
+  static func wordStarts(in text: String, of words: [[UInt8]]) -> [Bool] { PackStore.wordStarts(in: text, of: words) }
 
   /// Lowercased, without accents: how the index compares words.
   private static func folded(_ text: String) -> String {
@@ -1381,7 +1535,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   /// Merges intervals that are within `gap` of each other.
-  private func group(_ intervals: [MatchInterval], gap: Double) -> [MatchInterval] {
+  func group(_ intervals: [MatchInterval], gap: Double) -> [MatchInterval] {
     var out: [MatchInterval] = []
     for iv in intervals.sorted(by: { $0.start < $1.start }) {
       if var last = out.last, iv.start - last.end <= gap {
@@ -1417,7 +1571,7 @@ final class TextDatabase: @unchecked Sendable {
     return queue.sync {
       // (A search waiting behind another may already be out of date: one keystroke later.)
       if cancelled() { return ([], []) }
-      if let early, let since = recentSegmentsFloor() {
+      if let early, storeMode != .packs, let since = recentSegmentsFloor() {
         let recent = searchLocked(terms: terms, match: match, urlPart: urlPart, limit: limit, since: since, cancelled: cancelled)
         if cancelled() { return ([], []) }
         early(recent)
@@ -1446,6 +1600,7 @@ final class TextDatabase: @unchecked Sendable {
       if cancelled() { return ([], []) }
       let textIntervals = textIntervals(terms, since: since, cancelled: cancelled)
       if cancelled() { return ([], []) }
+      if since == nil { compareWithPacks(terms: terms, legacy: textIntervals) }
       // Every frame of a matching app, window or page, oldest first, across the whole history (an app's
       // name matches every frame of it). Frames a few seconds apart are merged as they're read.
       var ctxFrames: [MatchInterval] = []
@@ -1473,8 +1628,11 @@ final class TextDatabase: @unchecked Sendable {
       let textGroups = group(textIntervals, gap: Self.resultGap)
       for g in textGroups.reversed().prefix(limit) {
         guard let frame = frameAt(segmentID: g.segmentID, time: g.end) else { continue }
-        let lines = g.lineIDs.compactMap { id in queryOne("SELECT text FROM lines WHERE id=?", [id]) { string($0, 0) } ?? nil }
-        let preview = Self.preview(lines: lines, terms: terms, onScreen: boxesLocked(segmentID: g.segmentID, time: g.end))
+        let placed = storeMode == .packs ? packsPlacedBoxes(segmentID: g.segmentID, time: g.end) : []
+        let onScreen = storeMode == .packs ? placed.map(\.box) : boxesLocked(segmentID: g.segmentID, time: g.end)
+        let lines = storeMode == .packs ? Self.linesMatching(terms, among: placed)
+          : g.lineIDs.compactMap { id in queryOne("SELECT text FROM lines WHERE id=?", [id]) { string($0, 0) } ?? nil }
+        let preview = Self.preview(lines: lines, terms: terms, onScreen: onScreen)
         var hit = SearchHit(segmentPath: frame.path, frameIndex: frame.index, start: g.start, time: g.end,
                             app: frame.app, window: frame.window, url: frame.url,
                             snippet: Self.mark(preview, terms: terms), matchedContext: false)
@@ -1654,7 +1812,8 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   private func boxesLocked(segmentID: Int64, time t: Double) -> [TextBox] {
-    query("""
+    if storeMode == .packs { return packsBoxes(segmentID: segmentID, time: t) }
+    return query("""
       SELECT l.text, s.x, s.y, s.w, s.h FROM line_spans s JOIN lines l ON l.id = s.line_id
       WHERE s.segment_id = ? AND s.start <= ? AND s.end >= ?
       """, [segmentID, t + 0.001, t - 0.001]) {
@@ -1668,7 +1827,8 @@ final class TextDatabase: @unchecked Sendable {
     return queue.sync {
       queryOne("""
         SELECT f.id, f.time, f.ocr_state, f.context_id, f.win_x, f.win_y, f.win_w, f.win_h, d.name, f.input IS NOT NULL,
-               (SELECT count(*) FROM line_spans sp WHERE sp.segment_id = f.segment_id AND f.time BETWEEN sp.start AND sp.end)
+               \(storeMode == .packs ? "0" : "(SELECT count(*) FROM line_spans sp WHERE sp.segment_id = f.segment_id AND f.time BETWEEN sp.start AND sp.end)"),
+               f.segment_id
         FROM frames f JOIN segments s ON s.id = f.segment_id LEFT JOIN displays d ON d.id = f.display_id
         WHERE s.path = ? AND f.frame_index = ?
         """, [segmentPath, frameIndex]) { st -> [(key: String, value: String)] in
@@ -1679,7 +1839,7 @@ final class TextDatabase: @unchecked Sendable {
           ("frame", "#\(int64(st, 0)) · \(segmentPath) [\(frameIndex)]"),
           ("time", f.string(from: Date(timeIntervalSince1970: double(st, 1))) + String(format: " (%.3f)", double(st, 1))),
           ("ocr", states[Int(int64(st, 2))] ?? "state \(int64(st, 2))"),
-          ("text lines", String(int64(st, 10))),
+          ("text lines", String(storeMode == .packs ? packsBoxes(segmentID: int64(st, 11), time: double(st, 1)).count : Int(int64(st, 10)))),
           ("context", sqlite3_column_type(st, 3) == SQLITE_NULL ? "none" : "#\(int64(st, 3))"),
         ]
         if sqlite3_column_type(st, 4) != SQLITE_NULL {
@@ -1709,6 +1869,7 @@ final class TextDatabase: @unchecked Sendable {
   func indexWeightByDay(since: TimeInterval) -> [String: Int] {
     if let reader { return reader.indexWeightByDay(since: since) }
     return queue.sync {
+      if storeMode == .packs { return packsIndexWeightByDay(since: since) }
       var out: [String: Int] = [:]
       for (day, n) in query("""
         SELECT date(start, 'unixepoch', 'localtime'), count(*) FROM line_spans WHERE start >= ? GROUP BY 1
@@ -1795,7 +1956,22 @@ final class TextDatabase: @unchecked Sendable {
   private func counts(from: TimeInterval?, settled: TimeInterval, includingLines: Bool) -> (frames: Int, pending: Int, fast: Int, lines: Int) {
     if let reader { return reader.counts(from: from, settled: settled, includingLines: includingLines) }
     return queue.sync {
-      queryOne("""
+      if storeMode == .packs {
+        // (Each of the two the frames are in, by its own index: through the view they're all walked.)
+        let from = from ?? -Double.greatestFiniteMagnitude
+        var s = queryOne("SELECT count(*) FROM main.frames WHERE time >= ? AND time < ?", [from, settled]) { (Int(int64($0, 0)), 0, 0, 0) } ?? (0, 0, 0, 0)
+        if hasRecent, let open = queryOne("""
+          SELECT count(*) FILTER (WHERE time >= ?), count(*) FILTER (WHERE ocr_state = 0), count(*) FILTER (WHERE ocr_state = 3)
+          FROM recent.frames r WHERE time < ? AND NOT EXISTS (SELECT 1 FROM main.segments s WHERE s.id = r.segment_id AND s.sealed = 1)
+          """, [from, settled], { (Int(int64($0, 0)), Int(int64($0, 1)), Int(int64($0, 2))) }) {
+          s.0 += open.0
+          s.1 = open.1
+          s.2 = open.2
+        }
+        if includingLines { s.3 = packsLineCount() }
+        return s
+      }
+      return queryOne("""
         SELECT (SELECT count(*) FROM frames WHERE time >= ? AND time < ?),
                (SELECT count(*) FROM frames WHERE ocr_state=0 AND time < ?),
                (SELECT count(*) FROM frames WHERE ocr_state=3 AND time < ?),
@@ -1810,11 +1986,15 @@ final class TextDatabase: @unchecked Sendable {
   /// that can't be told): what was read at one number is still what's there at the same number.
   func dataVersion() -> Int? {
     guard let reader else { return nil }
-    return reader.queue.sync { reader.queryOne("PRAGMA data_version", []) { Int(reader.int64($0, 0)) } }
+    return reader.queue.sync {
+      guard let version = reader.queryOne("PRAGMA data_version", [], { Int(reader.int64($0, 0)) }) else { return nil }
+      // (Open recordings are in a file of their own, with a number of its own.)
+      return version &+ (reader.hasRecent ? reader.queryOne("PRAGMA recent.data_version", [], { Int(reader.int64($0, 0)) }) ?? 0 : 0) &* 1_000_003
+    }
   }
 
   func spanCount() -> Int {
-    queue.sync { queryOne("SELECT count(*) FROM line_spans", []) { Int(int64($0, 0)) } ?? 0 }
+    queue.sync { storeMode == .packs ? packsSpanCount() : queryOne("SELECT count(*) FROM line_spans", []) { Int(int64($0, 0)) } ?? 0 }
   }
 
   // MARK: Inactive stretches
@@ -1843,7 +2023,18 @@ final class TextDatabase: @unchecked Sendable {
     defer { structureChanged() }
     queue.sync {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
+      if storeMode == .packs {
+        packsCollapseIdle(segmentID: segID, stretches: stretches)
+        return
+      }
       openSpans[segID] = nil
+      let sealedBefore = sealedBeforeEdit(segID)
+      let fromRecent = sealedBefore == nil ? recentBeforeCollapse(segID, stretches: stretches) : nil
+      defer {
+        sealedRecordingEdited(segID, before: sealedBefore, stretches: stretches.map { ($0.first, $0.last) }, collapsed: true)
+        // (Every frame read and now looked through for inactive stretches: it's settled, and sealed here.)
+        if let fromRecent { sealFromSpans(segID, fromRecent: fromRecent) }
+      }
       exec("BEGIN")
       var lines = Set<Int64>(), ctxs = Set<Int64>()
       for s in stretches {
@@ -1868,6 +2059,7 @@ final class TextDatabase: @unchecked Sendable {
       for (i, id) in ids.enumerated() { run("UPDATE frames SET frame_index=? WHERE id=?", [i, id]) }
       run("UPDATE segments SET compacted=1 WHERE id=?", [segID])
       cleanupOrphans(lines: lines, contexts: ctxs)
+      recentCollapse(segmentID: segID, stretches: stretches)
       exec("COMMIT")
     }
   }
@@ -2373,7 +2565,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   @discardableResult
-  private func exec(_ sql: String) -> Bool {
+  func exec(_ sql: String) -> Bool {
     var err: UnsafeMutablePointer<CChar>?
     if sqlite3_exec(db, sql, nil, nil, &err) != SQLITE_OK {
       NSLog("Opticon SQL error: \(err.map { String(cString: $0) } ?? "?") in \(sql.prefix(80))")
@@ -2384,7 +2576,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   /// Prepared statements are cached by SQL text; every query here uses fixed SQL.
-  private var statements: [String: OpaquePointer] = [:]
+  var statements: [String: OpaquePointer] = [:]
 
   private func prepare(_ sql: String, _ args: [Any?]) -> OpaquePointer? {
     let stmt: OpaquePointer
@@ -2421,7 +2613,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   @discardableResult
-  private func run(_ sql: String, _ args: [Any?]) -> Bool {
+  func run(_ sql: String, _ args: [Any?]) -> Bool {
     guard let stmt = prepare(sql, args) else { return false }
     defer { finish(stmt) }
     if sqlite3_step(stmt) != SQLITE_DONE {
@@ -2431,7 +2623,7 @@ final class TextDatabase: @unchecked Sendable {
     return true
   }
 
-  private func query<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> [T] {
+  func query<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> [T] {
     guard let stmt = prepare(sql, args) else { return [] }
     defer { finish(stmt) }
     var out: [T] = []
@@ -2440,30 +2632,30 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   /// Each row handed over as it's read, nothing kept; `row` returns false to stop early.
-  private func forEach(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> Bool) {
+  func forEach(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> Bool) {
     guard let stmt = prepare(sql, args) else { return }
     defer { finish(stmt) }
     while sqlite3_step(stmt) == SQLITE_ROW { if !row(stmt) { break } }
   }
 
-  private func queryOne<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> T? {
+  func queryOne<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> T? {
     query(sql, args, row).first
   }
 
-  private func int64(_ s: OpaquePointer, _ i: Int32) -> Int64 { sqlite3_column_int64(s, i) }
-  private func double(_ s: OpaquePointer, _ i: Int32) -> Double { sqlite3_column_double(s, i) }
+  func int64(_ s: OpaquePointer, _ i: Int32) -> Int64 { sqlite3_column_int64(s, i) }
+  func double(_ s: OpaquePointer, _ i: Int32) -> Double { sqlite3_column_double(s, i) }
   /// (nil for NULL)
-  private func optionalDouble(_ s: OpaquePointer, _ i: Int32) -> Double? {
+  func optionalDouble(_ s: OpaquePointer, _ i: Int32) -> Double? {
     sqlite3_column_type(s, i) == SQLITE_NULL ? nil : sqlite3_column_double(s, i)
   }
-  private func optionalInt(_ s: OpaquePointer, _ i: Int32) -> Int? {
+  func optionalInt(_ s: OpaquePointer, _ i: Int32) -> Int? {
     sqlite3_column_type(s, i) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(s, i))
   }
-  private func blob(_ s: OpaquePointer, _ i: Int32) -> Data? {
+  func blob(_ s: OpaquePointer, _ i: Int32) -> Data? {
     guard let p = sqlite3_column_blob(s, i) else { return nil }
     return Data(bytes: p, count: Int(sqlite3_column_bytes(s, i)))
   }
-  private func string(_ s: OpaquePointer, _ i: Int32) -> String? {
+  func string(_ s: OpaquePointer, _ i: Int32) -> String? {
     sqlite3_column_text(s, i).map { String(cString: $0) }
   }
 

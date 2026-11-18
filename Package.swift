@@ -27,6 +27,9 @@ let package = Package(
         .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
       ]
     ),
+    // SQL on the index for agents and scripts, without the app (see its main.swift: its other
+    // sources are links to the app's).
+    .executableTarget(name: "OpticonQuery", path: "Sources/OpticonQuery"),
     // The microphone with voice processing, in its own process (see its main.swift for why).
     .executableTarget(name: "OpticonMicHelper", path: "Sources/OpticonMicHelper"),
     .testTarget(name: "OpticonTests", dependencies: ["Opticon"], path: "Tests/OpticonTests"),

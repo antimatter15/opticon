@@ -1,13 +1,12 @@
 import CoreGraphics
 import Foundation
-import SQLite3
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
 
 /// "Local Apple LLM": answers a question from Playback's search bar with Apple's on-device model
 /// (FoundationModels, macOS 26+ with Apple Intelligence on) instead of a coding agent. It has a few fixed,
-/// read-only tools over the database (search, activity, calls, transcript, the text on screen at a moment)
+/// read-only tools over the index (search, activity, calls, transcript, the text on screen at a moment)
 /// in place of a shell, and a small context (8K tokens), so tool results are kept short. Good for "when
 /// did I…" and "what was…" questions; weaker at long summaries and many-step digging.
 enum LocalAgent {
@@ -30,7 +29,7 @@ enum LocalAgent {
   @available(macOS 26, *)
   static func answer(_ question: String, storage: URL, viewing: Date?, selected: AgentPrompt.Selected,
                      history: String?, report: @escaping Report) async throws -> String {
-    let db = try Reader(storage.appendingPathComponent("opticon.sqlite").path)
+    let db = try Reader(storage)
     // macOS 27: the model can see images. Pictures a tool returns aren't shown to it, though (only ones in a
     // prompt are), so the screenshot is looked at in a session of its own, and what it saw is told.
     var look: Look?
@@ -147,7 +146,7 @@ enum LocalAgent {
   struct SearchTool: Tool {
     let db: Reader, report: Report
     let name = "search"
-    let description = "Find words that were on the user's screen or spoken in calls/videos. Returns matches with time, app and window."
+    let description = "Find words that were on the user's screen (all of them at once; if they never were, any of them) or spoken in calls/videos. Returns matches with time, app and window."
     @Generable struct Arguments {
       @Guide(description: "One to five keywords, e.g. 'joel flight land'")
       var keywords: String
@@ -158,18 +157,11 @@ enum LocalAgent {
     }
     func call(arguments a: Arguments) async throws -> String {
       await report(.tool, "Search for “\(a.keywords)” " + (a.earliestFirst ? "(earliest first)" : "(\(a.daysBack) day\(a.daysBack == 1 ? "" : "s"))"))
-      let words = TextDatabase.queryTerms(a.keywords).prefix(6)
+      let words = Array(TextDatabase.queryTerms(a.keywords).prefix(6))
       guard !words.isEmpty else { return "No keywords to search for." }
       let match = words.map { "\"\($0)\"*" }.joined(separator: " OR ")
       let since = a.earliestFirst ? 0 : Date().timeIntervalSince1970 - Double(a.daysBack) * 86_400
-      let screen = db.rows("""
-        SELECT \(Reader.local("sp.start")), c.app, substr(coalesce(c.window, ''), 1, 40), substr(l.text, 1, 100)
-        FROM lines_fts JOIN lines l ON l.id = lines_fts.rowid JOIN line_spans sp ON sp.line_id = l.id
-        LEFT JOIN frames f ON f.id = (SELECT id FROM frames WHERE segment_id = sp.segment_id AND time >= sp.start ORDER BY time LIMIT 1)
-        LEFT JOIN contexts c ON c.id = f.context_id
-        WHERE lines_fts MATCH ? AND sp.start >= ?
-        ORDER BY \(a.earliestFirst ? "sp.start" : "bm25(lines_fts)") LIMIT 10
-        """, match, since)
+      let screen = db.onScreen(words, since: since, earliestFirst: a.earliestFirst)
       let spoken = db.rows("""
         SELECT \(Reader.local("c.start")), coalesce(c.speaker_name, 'speaker ' || c.speaker, 'someone'), substr(c.text, 1, 120)
         FROM captions_fts JOIN captions c ON c.id = captions_fts.rowid
@@ -274,18 +266,10 @@ enum LocalAgent {
     func call(arguments a: Arguments) async throws -> String {
       guard let t = AgentAnswer.time(a.time) else { return "Time must be 'yyyy-MM-dd HH:mm:ss'." }
       await report(.tool, "\(look == nil ? "Read" : "Look at") the screen at \(short(t)): \(a.question)")
-      let ctx = db.rows("""
-        SELECT \(Reader.local("f.time")), c.app, coalesce(c.window, ''), coalesce(c.url, '') FROM frames f
-        LEFT JOIN contexts c ON c.id = f.context_id WHERE f.time BETWEEN ? AND ? ORDER BY abs(f.time - ?) LIMIT 1
-        """, t - 120, t + 120, t)
-      guard let frame = ctx.first, let ft = AgentAnswer.time(frame[0]) else { return "Nothing was recorded then." }
-      let lines = db.rows("""
-        SELECT substr(l.text, 1, 140) FROM line_spans sp JOIN lines l ON l.id = sp.line_id
-        WHERE sp.start <= ?1 + 1 AND sp.end >= ?1 - 1 ORDER BY sp.y, sp.x LIMIT 60
-        """, ft)
-      var text = "FRAME: " + frame.joined(separator: " | ") + "\nTEXT ON SCREEN:\n" + Reader.lines(lines)
+      guard let screen = db.screen(at: t) else { return "Nothing was recorded then." }
+      var text = "FRAME: " + screen.frame.joined(separator: " | ") + "\nTEXT ON SCREEN:\n" + Reader.lines(screen.lines.map { [$0] })
       if text.count > 2500 { text = String(text.prefix(2500)) + "\n…" }
-      if let look { text += "\nWHAT THE SCREENSHOT SHOWS:\n" + (await look(ft, a.question)) }
+      if let look { text += "\nWHAT THE SCREENSHOT SHOWS:\n" + (await look(screen.time, a.question)) }
       return text
     }
   }
@@ -322,7 +306,7 @@ enum LocalAgent {
       // Where to look, normalized (top-left origin).
       var area = CGRect(x: 0, y: 0, width: 1, height: 1)
       var what = "the whole screen"
-      if !near.isEmpty, let box = textBox(near, segment: row[7], time: ft) {
+      if !near.isEmpty, let box = db.box(of: near, segment: row[7], time: ft) {
         // Around the text: about a third of the screen across, centered on it.
         let w: CGFloat = 0.34, h: CGFloat = 0.42
         area = CGRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
@@ -370,18 +354,6 @@ enum LocalAgent {
       }
       return out.count > 3000 ? String(out.prefix(3000)) + "…" : out
     }
-
-    /// Where on the screen a line with these words was then (normalized, top-left origin).
-    private func textBox(_ words: String, segment: String, time: TimeInterval) -> CGRect? {
-      let terms = TextDatabase.queryTerms(words).prefix(5)
-      guard !terms.isEmpty else { return nil }
-      let rows = db.rows("""
-        SELECT sp.x, sp.y, sp.w, sp.h FROM lines_fts JOIN lines l ON l.id = lines_fts.rowid JOIN line_spans sp ON sp.line_id = l.id
-        WHERE lines_fts MATCH ? AND sp.segment_id = ? AND sp.start <= ? + 2 AND sp.end >= ? - 2 ORDER BY bm25(lines_fts) LIMIT 1
-        """, terms.map { "\"\($0)\"*" }.joined(separator: " "), Int(segment) ?? -1, time, time)
-      guard let r = rows.first, let x = Double(r[0]), let y = Double(r[1]), let w = Double(r[2]), let h = Double(r[3]) else { return nil }
-      return CGRect(x: x, y: y, width: w, height: h)
-    }
   }
   #endif
 
@@ -393,7 +365,7 @@ enum LocalAgent {
     return f.string(from: d)
   }
 
-  private static func stamp(_ t: TimeInterval) -> String {
+  fileprivate static func stamp(_ t: TimeInterval) -> String {
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd HH:mm:ss"
     return f.string(from: Date(timeIntervalSince1970: t))
@@ -412,21 +384,20 @@ enum LocalAgent {
     return (min(s, e), min(max(s, e), Date().timeIntervalSince1970))
   }
 
-  /// A read-only connection of its own (the tools run off the main thread, outside the app's queues).
+  /// The index, read as the app reads it and never written to: on connections of its own (the
+  /// tools run off the main thread, outside the app's queues). The text on screen is asked for
+  /// through the app's search and its text at a moment, which look wherever that's kept (the
+  /// tables it began in, or sealed packs and the open recordings' file); everything else in SQL
+  /// (`TextDatabase.agentSQL`: `frames` has every frame there, of open recordings too).
   final class Reader: @unchecked Sendable {
-    private var db: OpaquePointer?
-    private let lock = NSLock()
+    let index: TextDatabase
 
-    init(_ path: String) throws {
-      guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-        sqlite3_close_v2(db)
+    init(_ storage: URL) throws {
+      guard let index = TextDatabase.readOnly(folder: storage) else {
         throw NSError(domain: "Opticon", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't open Opticon's database."])
       }
-      sqlite3_busy_timeout(db, 3000)
-      sqlite3_exec(db, "PRAGMA query_only = ON", nil, nil, nil)
+      self.index = index
     }
-
-    deinit { sqlite3_close_v2(db) }
 
     /// A column's local time, 'yyyy-MM-dd HH:mm:ss'.
     static func local(_ column: String) -> String { "strftime('%Y-%m-%d %H:%M:%S', \(column), 'unixepoch', 'localtime')" }
@@ -435,42 +406,71 @@ enum LocalAgent {
       rows.isEmpty ? "(none)" : rows.map { $0.joined(separator: " | ") }.joined(separator: "\n")
     }
 
-    /// Every column as text (newlines flattened).
-    func rows(_ sql: String, _ args: Any...) -> [[String]] {
-      lock.lock()
-      defer { lock.unlock() }
-      var stmt: OpaquePointer?
-      guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
-      defer { sqlite3_finalize(stmt) }
-      let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-      for (i, a) in args.enumerated() {
-        let n = Int32(i + 1)
-        switch a {
-        case let d as Double: sqlite3_bind_double(stmt, n, d)
-        case let i as Int: sqlite3_bind_int64(stmt, n, Int64(i))
-        case let s as String: sqlite3_bind_text(stmt, n, s, -1, transient)
-        default: sqlite3_bind_null(stmt, n)
-        }
-      }
-      var out: [[String]] = []
-      let cols = sqlite3_column_count(stmt)
-      while sqlite3_step(stmt) == SQLITE_ROW {
-        out.append((0..<cols).map { c in
-          (sqlite3_column_text(stmt, c).map { String(cString: $0) } ?? "")
-            .replacingOccurrences(of: "\n", with: " ")
-        })
-      }
-      return out
+    private static func flat(_ text: String) -> String { text.replacingOccurrences(of: "\n", with: " ") }
+
+    /// Every column as text (newlines flattened). Not for the text on screen: its tables aren't always there.
+    func rows(_ sql: String, _ args: Any...) -> [[String]] { rows(sql, arguments: args) }
+
+    private func rows(_ sql: String, arguments: [Any]) -> [[String]] {
+      guard let answer = try? index.agentSQL(sql, arguments: arguments) else { return [] }
+      return answer.rows.map { $0.map { Self.flat($0 ?? "") } }
     }
 
-    func exists(_ sql: String, _ args: Any...) -> Bool {
-      lock.lock()
-      defer { lock.unlock() }
-      var stmt: OpaquePointer?
-      guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
-      defer { sqlite3_finalize(stmt) }
-      for (i, a) in args.enumerated() { if let d = a as? Double { sqlite3_bind_double(stmt, Int32(i + 1), d) } }
-      return sqlite3_step(stmt) == SQLITE_ROW
+    func exists(_ sql: String, _ args: Any...) -> Bool { !rows(sql, arguments: args).isEmpty }
+
+    /// Where words were on screen, as the app's search finds them: all of them on screen at once
+    /// (each as the start of a word), or, if they never were, any one of them. Rows of time, app,
+    /// window and the text: the newest `most` since `since`, or with `earliestFirst` the earliest.
+    func onScreen(_ words: [String], since: TimeInterval, earliestFirst: Bool, most: Int = 10) -> [[String]] {
+      /// A frame the words were on, as a row: its app and window, and a line that has them (all
+      /// of them, or failing that one). Nil if they weren't on that frame.
+      func row(path: String, index frame: Int, time: TimeInterval, _ words: [String]) -> [String]? {
+        let context = index.context(segmentPath: path, frameIndex: frame)
+        let boxes = index.boxes(segmentPath: path, frameIndex: frame)
+        let line = boxes.first { TextDatabase.hasAll($0.text, terms: words) } ?? boxes.first { box in words.contains { TextDatabase.hasAll(box.text, terms: [$0]) } }
+        // (A stretch may be one the words were said in, or in a window's title: only what was on screen is a row here.)
+        let named = [context?.app, context?.window, context?.url].compactMap { $0 }.joined(separator: " ")
+        guard line != nil || words.contains(where: { TextDatabase.hasAll(named, terms: [$0]) }) else { return nil }
+        return [LocalAgent.stamp(time), context?.app ?? "", String((context?.window ?? "").prefix(40)), String(Self.flat(line?.text ?? "").prefix(100))]
+      }
+      func found(_ words: [String]) -> [(time: TimeInterval, row: [String])] {
+        let all = index.searchAll(words.joined(separator: " "), limit: earliestFirst ? 1 : most * 6)
+        if earliestFirst {
+          // (Every stretch the words were on screen, for the timeline: the first of them.)
+          return all.ranges.map(\.lowerBound).filter { $0 >= since }.sorted().prefix(most).compactMap { time in
+            index.nearestFrame(to: time).flatMap { frame in row(path: frame.path, index: frame.index, time: frame.time, words).map { (frame.time, $0) } }
+          }
+        }
+        return all.hits.filter { !$0.fromCaption && $0.prologue == nil && $0.item == nil && $0.time >= since }.prefix(most).map { hit in
+          // (The line as it is: a result's own snippet has its words marked, for Playback's list.)
+          (hit.time, row(path: hit.segmentPath, index: hit.frameIndex, time: hit.time, words)
+            ?? [LocalAgent.stamp(hit.time), hit.app ?? "", String((hit.window ?? "").prefix(40)), String(Self.flat(hit.snippet).prefix(100))])
+        }
+      }
+      var rows = found(words)
+      if rows.isEmpty, words.count > 1 {
+        var seen = Set<Int>()
+        rows = words.flatMap { found([$0]) }.sorted { earliestFirst ? $0.time < $1.time : $0.time > $1.time }.filter { seen.insert(Int($0.time)).inserted }
+      }
+      return rows.prefix(most).map(\.row)
+    }
+
+    /// The screen at a moment: the frame nearest it (within two minutes), as its time, app, window
+    /// and address; and the text on it, a line each, from the top.
+    func screen(at time: TimeInterval) -> (time: TimeInterval, frame: [String], lines: [String])? {
+      guard let frame = index.nearestFrame(to: time), abs(frame.time - time) <= 120 else { return nil }
+      let context = index.context(segmentPath: frame.path, frameIndex: frame.index)
+      let lines = index.boxes(segmentPath: frame.path, frameIndex: frame.index)
+        .sorted { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) }.prefix(60).map { String(Self.flat($0.text).prefix(140)) }
+      return (frame.time, [LocalAgent.stamp(frame.time), context?.app ?? "", context?.window ?? "", context?.url ?? ""], lines)
+    }
+
+    /// Where on the screen a line with these words was at a moment of a recording (normalized,
+    /// top-left origin): of the lines that have them all, the one that says least besides.
+    func box(of words: String, segment: String, time: TimeInterval) -> CGRect? {
+      let terms = Array(TextDatabase.queryTerms(words).prefix(5))
+      guard !terms.isEmpty, let segment = Int64(segment) else { return nil }
+      return index.boxes(segmentID: segment, time: time).filter { TextDatabase.hasAll($0.text, terms: terms) }.min { $0.text.count < $1.text.count }?.rect
     }
   }
 }

@@ -489,6 +489,30 @@ final class IndexTests: XCTestCase {
   }
 
   /// Deleting a segment removes text and contexts only it used, and keeps shared ones.
+  /// Two frames a millisecond apart (an imported recording can have them): a word that leaves the
+  /// screen at the first and another that appears at the second were never on screen together. The
+  /// search allows a millisecond when it compares times, and used to make of that a stretch that
+  /// ended before it began, which can't be a range (the search crashed).
+  func testWordsOnFramesAMillisecondApartWereNotOnScreenTogether() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-01-02/10-00-00.mp4"
+    let alpha = TextDatabase.TextBox(text: "alpha report", rect: CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.03))
+    let bravo = TextDatabase.TextBox(text: "bravo summary", rect: CGRect(x: 0.1, y: 0.3, width: 0.3, height: 0.03))
+    for (i, (time, boxes)) in [(1000.0, [alpha]), (1002.0, [alpha]), (1002.001, [bravo]), (1004.0, [bravo])].enumerated() {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 1000, index: i, time: time, context: nil))
+      db.setText(frameID: id, boxes: boxes)
+    }
+    XCTAssertEqual(db.matchingRanges("alpha"), [1000...1002])
+    XCTAssertEqual(db.matchingRanges("bravo"), [1002.001...1004])
+    XCTAssertTrue(db.search("alpha bravo").isEmpty)
+    XCTAssertTrue(db.matchingRanges("alpha bravo").isEmpty)
+    // (And by the other way of looking, used when the first word is on many screens.)
+    let limit = TextDatabase.narrowLimit
+    TextDatabase.narrowLimit = 0
+    defer { TextDatabase.narrowLimit = limit }
+    XCTAssertTrue(db.matchingRanges("alpha bravo").isEmpty)
+  }
+
   func testDeletingASegmentRemovesOnlyItsOrphans() throws {
     let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
     let ctxA = AppContext(app: "Notes", bundleID: "com.apple.Notes", window: "Groceries", url: nil)
@@ -1019,7 +1043,8 @@ final class IdleCompactionTests: XCTestCase {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-early-\(UUID())")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    // (A first look at the newest recordings is how the tables answer soon: the packs answer whole in that time.)
+    let db = try XCTUnwrap(TextDatabase(folder: folder, mode: .shadow))
     let kept = TextDatabase.recentSegments
     defer { TextDatabase.recentSegments = kept }
     TextDatabase.recentSegments = 2
