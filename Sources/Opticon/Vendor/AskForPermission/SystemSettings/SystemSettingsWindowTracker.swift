@@ -79,7 +79,10 @@ final class SystemSettingsWindowTracker {
         }
     }
 
-    func currentWindowFrame() -> CGRect? {
+    func currentWindowFrame() -> CGRect? { currentWindow()?.frame }
+
+    /// Opticon: Settings' main window, with its window number, so a window of ours can be put under it.
+    func currentWindow() -> (frame: CGRect, number: Int)? {
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let infoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[CFString: Any]] else {
             return nil
@@ -87,7 +90,7 @@ final class SystemSettingsWindowTracker {
 
         // Pick the LARGEST qualifying Settings window so transient popovers /
         // secondary panels don't win over the main window.
-        var best: CGRect?
+        var best: (frame: CGRect, number: Int)?
         for info in infoList {
             guard let ownerName = info[kCGWindowOwnerName] as? String,
                   ownerName == "System Settings" || ownerName == "System Preferences"
@@ -101,8 +104,9 @@ final class SystemSettingsWindowTracker {
                 continue
             }
             if frame.width < 300 || frame.height < 200 { continue }
-            if best == nil || frame.width * frame.height > best!.width * best!.height {
-                best = frame
+            let number = info[kCGWindowNumber] as? Int ?? 0
+            if best == nil || frame.width * frame.height > best!.frame.width * best!.frame.height {
+                best = (frame, number)
             }
         }
         return best

@@ -108,7 +108,7 @@ final class PermissionRequestFlowController {
         // Flight complete — hand focus back to System Settings so the user
         // can drop on its list. Our guide panel is a non-activating
         // floating panel so it stays visible above Settings.
-        activateSystemSettings()
+        await bringSystemSettingsForward(over: sourceWindow, kind: kind, tracker: tracker)
 
         // Seed the velocity sampler with the post-entrance resting position
         // so the first tracker update measures displacement from the docked
@@ -222,6 +222,26 @@ final class PermissionRequestFlowController {
         let y = min(max(preferredY, visible.minY + 8), visible.maxY - size.height - 8)
 
         return NSRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    /// Opticon: activating Settings alone can fail quietly (macOS 14+ lets an app decline an
+    /// activation it didn't ask for), which left the window the flow started from (the setup
+    /// window) in front of Settings, covering the list the card says to drag to. So that window
+    /// is also put straight under Settings' own, and if Settings still isn't the app in front a
+    /// moment later its pane is opened again, which brings it forward the way the first open did.
+    private func bringSystemSettingsForward(over sourceWindow: NSWindow?, kind: PermissionKind,
+                                            tracker: SystemSettingsWindowTracker) async {
+        activateSystemSettings()
+        if let settings = tracker.currentWindow(), settings.number != 0 {
+            sourceWindow?.order(.below, relativeTo: settings.number)
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.systempreferences" {
+            try? await SystemSettingsOpener.open(kind)
+            if let settings = tracker.currentWindow(), settings.number != 0 {
+                sourceWindow?.order(.below, relativeTo: settings.number)
+            }
+        }
     }
 
     private func activateSystemSettings() {

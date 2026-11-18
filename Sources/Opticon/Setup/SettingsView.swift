@@ -89,19 +89,9 @@ struct SettingsView: View {
   // MARK: Tabs
 
   @ViewBuilder private var general: some View {
-    Section("Recording") {
-      HStack {
-        Text("Status")
-        Spacer()
-        Text(controller.problem.map { "Not recording — \($0)" } ?? controller.state.title).foregroundStyle(.secondary)
-      }
-      Picker("Capture", selection: $settings.captureInterval) {
-        ForEach(Settings.intervalOptions, id: \.self) { Text(Settings.label(forInterval: $0)).tag($0) }
-      }
-      Picker("Quality", selection: $settings.quality) {
-        ForEach(CaptureQuality.allCases) { Text($0.label).tag($0) }
-      }
-      if !perms.screenRecording {
+    // The tray menu shows whether it's recording; here only what needs doing about it.
+    if !perms.screenRecording {
+      Section("Recording") {
         HStack {
           Text("Screen Recording access is off").foregroundStyle(.orange)
           Spacer()
@@ -216,9 +206,18 @@ struct SettingsView: View {
   @ViewBuilder private var storage: some View {
     Section("Storage") {
       FolderPicker(folder: $settings.storageFolder)
+      Picker("Capture", selection: $settings.captureInterval) {
+        ForEach(Settings.intervalOptions, id: \.self) { Text(Settings.label(forInterval: $0)).tag($0) }
+      }
+      Picker("Quality", selection: $settings.quality) {
+        ForEach(CaptureQuality.allCases) { Text($0.label).tag($0) }
+      }
       Picker("Keep recordings for", selection: $settings.retentionDays) {
         ForEach(Settings.retentionOptions, id: \.self) { Text(Settings.label(forRetention: $0)).tag($0) }
       }
+      Text(String(format: "Roughly %.1f GB per day (8 hours of use) at this capture rate and quality.",
+                  estimatedGBPerDay(interval: settings.captureInterval, quality: settings.quality)))
+        .font(.caption).foregroundStyle(.secondary)
       HStack {
         Text("Space used")
         Spacer()
