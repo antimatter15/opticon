@@ -27,6 +27,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   let indexBox = IndexerBox()
   let indexStatus = IndexStatus()
   private var bag = Set<AnyCancellable>()
+  /// Other apps' recordings on this Mac, brought in from Settings › Storage › Import.
+  private lazy var imports = ImportCenter(database: { [indexBox] in indexBox.indexer?.db },
+                                          storage: { Settings.shared.storageFolder })
   /// Frontmost-app changes, logged as they happen while recording.
   private var appSwitches: AppSwitchLog?
   private let settings = Settings.shared
@@ -160,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     ClaudeDesktopConnector.refreshIfInstalled()  // follow Opticon if it moved
     settings.$storageFolder.dropFirst().sink { [weak self] _ in
       guard let self else { return }
+      // (An import under way was into the folder that was: it stops after the video in hand.)
+      self.imports.stop()
       self.controller.maintenanceActive = true
       self.audioCaptions.stop(keep: false)
       self.controller.recorder.finishSegmentSync()
@@ -212,6 +217,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    // (An import under way stops after the video in hand; importing again carries on.)
+    imports.stop()
     controller.recorder.stop()
     controller.recorder.finishSegmentSync()
     audioCaptions.stopAndFinish()
@@ -274,7 +281,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
                              self?.settingsWindow?.close()
                              self?.showOnboarding()
                            },
-                           deleteAll: { [weak self] in self?.confirmDeleteAll() }),
+                           deleteAll: { [weak self] in self?.confirmDeleteAll() },
+                           imports: imports),
         resizable: false)
     }
     present(settingsWindow)
@@ -520,6 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
     // Stop writers before erasing, including libraries that contain only audio or orphan files.
     guard settings.storageFolder == folder, !controller.maintenanceActive else { return }
+    imports.stop()
     controller.maintenanceActive = true
     audioCaptions.stop(keep: false)
     playback.close()

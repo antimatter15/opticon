@@ -80,6 +80,22 @@ with local text search and a full-screen Playback.
   Edits are journaled in `.rewrites/` so a crash mid-edit is finished or rolled back at the next launch; deleted
   text is overwritten in the database (`secure_delete`), and Delete All also vacuums it.
 - Setup wizard, launch at login, and retention (auto-delete after N days).
+- **Importing from Rewind**: Settings › Storage › Import lists the other apps whose recordings are on this Mac
+  (Rewind, found at `~/Library/Application Support/com.memoryvault.MemoryVault`): how many videos, their size and
+  the dates they span, and about how many are from times Opticon has no recordings of. Import brings those in while
+  Opticon keeps recording, with a progress bar (the day it's on, videos done, frames imported) and a Stop button;
+  importing again carries on where it stopped. What comes over: every video, each frame's capture time, the text
+  Rewind read with its place on screen, the app, window and URL, and stars as bookmarks (not audio). Only what
+  doesn't overlap is imported: a video from a time Opticon already has a recording of is left out, and one that's
+  partly from such a time is re-encoded without those frames. Otherwise nothing is re-encoded or read again: each
+  video is a copy-on-write clone of Rewind's chunk with its header's timing changed from 30 frames a second to 15
+  (so it takes no more room on the same APFS volume), and Rewind's own files are only read (its encrypted database
+  is decrypted into a temporary copy, removed afterwards). Frames Rewind had no text for are left for Opticon to
+  read. If "Keep recordings for" would delete what's imported, Import asks to set it to Forever first.
+  From a terminal, with Opticon quit: `/Applications/Opticon.app/Contents/MacOS/Opticon --import-rewind`
+  (`--keep-forever` sets "Keep recordings for" to Forever first, and the import refuses to run otherwise; `--from`,
+  `--to` and `--limit <videos>` choose other folders or a first few videos to try). About 750 frames a second into
+  the open index, about 2,000 from the terminal.
 
 ## Acknowledgements
 
@@ -101,6 +117,8 @@ Also in the app, under Settings › Acknowledgements, with full license texts.
 ./scripts/build.sh --release  # notarized build for other Macs → build/Opticon-<version>.zip
 swift test                    # writer, OCR, search, delete, privacy tests
 OPTICON_RENDER=1 swift test --filter RenderTests   # renders UI screenshots to build/shots
+# times search, Playback's lists and frame decoding against a real library (a copy of its opticon.sqlite):
+OPTICON_BENCH_DIR=<copy> OPTICON_BENCH_VIDEOS=<storage folder> swift test -c release -Xswiftc -enable-testing --filter LibraryScaleProbe
 ```
 
 Echo cancellation for meeting captions uses WebRTC's audio processing module (freedesktop.org's

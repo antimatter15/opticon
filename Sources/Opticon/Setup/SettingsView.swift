@@ -42,6 +42,8 @@ struct SettingsView: View {
   var measureStorage: @Sendable (URL) -> (Int64, [StorageDay]) = {
     (RecordingsLibrary.totalSize(of: $0), StorageDay.measure(folder: $0))
   }
+  /// Other apps' recordings on this Mac, to bring in (Storage › Import). Nil: no such section.
+  var imports: ImportCenter?
   /// The tab shown (the last one used).
   @AppStorage("settingsTab") var tab: SettingsTab = .general
 
@@ -81,6 +83,7 @@ struct SettingsView: View {
     .onChange(of: settings.storageFolder) { _, _ in computeUsage() }
     // Deleting finishes after the confirmation alerts close; measure again once it has.
     .onReceive(NotificationCenter.default.publisher(for: .opticonRecordingsDeleted)) { _ in computeUsage() }
+    .onReceive(NotificationCenter.default.publisher(for: .opticonRecordingsImported)) { _ in computeUsage() }
   }
 
   // MARK: Tabs
@@ -233,6 +236,7 @@ struct SettingsView: View {
         StorageHistoryView(days: storageDays, retentionDays: settings.retentionDays)
       }
     }
+    if let imports { ImportSection(center: imports, settings: settings) }
   }
 
   @ViewBuilder private var playback: some View {

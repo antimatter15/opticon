@@ -229,9 +229,7 @@ final class TextDatabase: @unchecked Sendable {
       CREATE VIRTUAL TABLE IF NOT EXISTS lines_fts USING fts5(
         text, content='lines', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
       );
-      CREATE TRIGGER IF NOT EXISTS lines_ai AFTER INSERT ON lines BEGIN
-        INSERT INTO lines_fts(rowid, text) VALUES (new.id, new.text);
-      END;
+      \(Self.linesInserted);
       CREATE TRIGGER IF NOT EXISTS lines_ad AFTER DELETE ON lines BEGIN
         INSERT INTO lines_fts(lines_fts, rowid, text) VALUES ('delete', old.id, old.text);
       END;
@@ -246,7 +244,7 @@ final class TextDatabase: @unchecked Sendable {
       );
       -- Keep the frequently extended end out of the index: otherwise each unchanged screen
       -- dirties pages scattered across the entire history. Endpoints still commit every frame.
-      CREATE INDEX IF NOT EXISTS spans_line_start ON line_spans(line_id, segment_id, start);
+      \(Self.spansByLine);
       DROP INDEX IF EXISTS spans_line_times;
       DROP INDEX IF EXISTS spans_line;
       CREATE TABLE IF NOT EXISTS bookmarks(
@@ -356,6 +354,15 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
   }
+
+  /// The index a search goes by: each line's spans. (Also made again after a bulk load, which drops it.)
+  private static let spansByLine = "CREATE INDEX IF NOT EXISTS spans_line_start ON line_spans(line_id, segment_id, start)"
+  /// Puts each new line in the full-text index. (Also made again after a bulk load, which drops it.)
+  private static let linesInserted = """
+    CREATE TRIGGER IF NOT EXISTS lines_ai AFTER INSERT ON lines BEGIN
+      INSERT INTO lines_fts(rowid, text) VALUES (new.id, new.text);
+    END
+    """
 
   /// `captions.engine`; every line from before it was kept came from SFSpeechRecognizer (the only
   /// engine then), so those say so.
@@ -600,6 +607,169 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  // MARK: Importing
+
+  /// A frame of a recording made by something else (an import): when it was captured, what was in
+  /// front, and the text on screen. `boxes` nil: its text wasn't read; it waits for OCR like any
+  /// frame there was no time for.
+  struct ImportedFrame: Sendable {
+    var time: TimeInterval
+    var context: AppContext?
+    var boxes: [TextBox]?
+  }
+
+  /// Adds a finished recording made elsewhere, whole: `frames` are the video's frames in order
+  /// (frame N of the file at `path`, capture times increasing), stored as if each had been captured
+  /// and read here in turn, so text that stays on screen becomes one span. All of it or none. False
+  /// if the path is already known (nothing changes) or it couldn't be written.
+  /// `settled`: not looked through for inactive stretches later (that would re-encode the video).
+  @discardableResult
+  func importSegment(path: String, frames: [ImportedFrame], settled: Bool = true) -> Bool {
+    guard let first = frames.first else { return false }
+    // (Frames from the past, among the ones there are: what counts on frames only ever being
+    // added at the end, a list of them or a count kept up as they come, starts over.)
+    structureChanged()
+    defer { structureChanged() }
+    return queue.sync {
+      if queryOne("SELECT 1 FROM segments WHERE path=?", [path], { _ in true }) == true { return false }
+      // (A savepoint: a transaction of its own, or a part of the bulk load's that can be undone alone.)
+      exec("SAVEPOINT imported")
+      var ok = true
+      defer {
+        // (A rolled-back line's id means nothing.)
+        if !ok { lineIDs.removeAll() } else if lineIDs.count > 200_000 { lineIDs.removeAll(keepingCapacity: true) }
+      }
+      func undo() {
+        ok = false
+        exec("ROLLBACK TO imported")
+        exec("RELEASE imported")
+      }
+      guard let segID = segmentID(path: path, start: first.time),
+        // Frame ids: a run of them above the high-water mark (see insertFrame).
+        let base = queryOne("SELECT max(value, coalesce((SELECT max(id) FROM frames), 0)) FROM frame_id_sequence WHERE slot=1", [], { int64($0, 0) }),
+        run("UPDATE frame_id_sequence SET value=? WHERE slot=1", [base + Int64(frames.count)])
+      else {
+        undo()
+        return false
+      }
+      importingSegment = segID
+      defer { importingSegment = nil }
+      // (Frames in a row mostly share their context: it's looked up when it changes.)
+      var lastContext: (context: AppContext, id: Int64?)?
+      for (i, f) in frames.enumerated() {
+        var ctxID: Int64?
+        if let c = f.context, !c.isEmpty {
+          if let last = lastContext, last.context == c {
+            ctxID = last.id
+          } else {
+            ctxID = contextID(c)
+            lastContext = (c, ctxID)
+          }
+        }
+        ok = run("INSERT INTO frames(id, segment_id, frame_index, time, context_id, ocr_state) VALUES (?,?,?,?,?,?)",
+                 [base + Int64(i) + 1, segID, i, f.time, ctxID, f.boxes == nil ? 0 : OCRState.done.rawValue]) && ok
+        if let boxes = f.boxes { addLines(segmentID: segID, time: f.time, boxes: boxes) }
+      }
+      flushSpans(segmentID: segID)
+      openSpans[segID] = nil
+      openSpansLastTime[segID] = nil
+      if settled { ok = run("UPDATE segments SET compacted=1 WHERE id=?", [segID]) && ok }
+      guard ok, exec("RELEASE imported") else {
+        undo()
+        return false
+      }
+      return true
+    }
+  }
+
+  /// When there are recordings: each one's stretch of time (its first frame to its last), those
+  /// no more than `gap` seconds apart as one. In order.
+  func recordedStretches(joining gap: TimeInterval) -> [ClosedRange<TimeInterval>] {
+    if let reader { return reader.recordedStretches(joining: gap) }
+    let spans = queue.sync {
+      query("SELECT min(time), max(time) FROM frames GROUP BY segment_id", []) { (double($0, 0), double($0, 1)) }
+    }.sorted { $0.0 < $1.0 }
+    var out: [ClosedRange<TimeInterval>] = []
+    for span in spans {
+      if let last = out.last, span.0 - last.upperBound <= gap {
+        out[out.count - 1] = last.lowerBound...max(last.upperBound, span.1)
+      } else {
+        out.append(span.0...max(span.0, span.1))
+      }
+    }
+    return out
+  }
+
+  /// When the recording at `path` starts, if there is one.
+  func segmentStart(path: String) -> TimeInterval? {
+    queue.sync { queryOne("SELECT start FROM segments WHERE path=?", [path]) { double($0, 0) } }
+  }
+
+  /// Around adding a great many recordings at once (an import). Adding them the way capturing does
+  /// gets slower the more there are, for two reasons, both measured importing a real library of 2.3
+  /// million frames:
+  /// - Each `INSERT INTO lines` runs the trigger that puts the line in the full-text index, under a
+  ///   savepoint of its own, and FTS5 writes what it's holding to disk at every savepoint: each new
+  ///   line becomes an index segment of one line, to be merged with the rest right away. (86% of the
+  ///   time by the 1,200th video, which took sixteen times as long as the first.)
+  /// - Each span goes into `spans_line_start` at its line's place, anywhere in an index that's soon
+  ///   far bigger than the page cache: a page read, and later written, for nearly every span. (At 1.3
+  ///   million frames, over a third of the time was reading those pages, and the rate had fallen
+  ///   from 2,500 frames a second to under 300.)
+  /// So while it's on:
+  /// - the trigger is dropped, and new lines go into the full-text index together, at each
+  ///   `bulkCommit` (one statement, so FTS5 writes segments of its usual size);
+  /// - `spans_line_start` is dropped, and made again at the end in one sorted pass (nothing reads
+  ///   it meanwhile: a recording being imported has its spans in memory);
+  /// - everything is one transaction, committed when `bulkCommit` is called (every few hundred
+  ///   recordings), and more of the file is kept in memory.
+  /// Nothing else may write the index meanwhile, and searches wait for the end. If the process dies
+  /// before `bulkLoading(false)`, what was added since the last `bulkCommit` is gone (lines and their
+  /// index entries are committed together), and the trigger and the index are made again the next
+  /// time the database is opened (the index takes a minute or two for a library that size).
+  func bulkLoading(_ on: Bool) {
+    queue.sync {
+      if on {
+        let cache = min(1 << 30, Int(ProcessInfo.processInfo.physicalMemory / 8))
+        exec("PRAGMA cache_size = -\(cache / 1024)")
+        exec("PRAGMA wal_autocheckpoint = 16384")
+        exec("DROP TRIGGER IF EXISTS lines_ai")
+        exec("DROP INDEX IF EXISTS spans_line_start")
+        bulkIndexedLine = queryOne("SELECT coalesce(max(id), 0) FROM lines", []) { int64($0, 0) } ?? 0
+        exec("BEGIN")
+      } else {
+        indexBulkLines()
+        exec("COMMIT")
+        exec(Self.linesInserted)
+        exec(Self.spansByLine)
+        exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        exec("PRAGMA cache_size = -2000")
+        exec("PRAGMA wal_autocheckpoint = 1000")
+        exec("PRAGMA analysis_limit = 400")
+        exec("PRAGMA optimize = 0x10002")
+      }
+    }
+  }
+
+  /// During a bulk load: makes what's been added so far permanent.
+  func bulkCommit() {
+    queue.sync {
+      indexBulkLines()
+      exec("COMMIT")
+      exec("BEGIN")
+    }
+  }
+
+  /// The newest line that's in the full-text index, during a bulk load.
+  private var bulkIndexedLine: Int64 = 0
+
+  /// Puts the lines added since the last time in the full-text index. Call on queue.
+  private func indexBulkLines() {
+    guard let newest = queryOne("SELECT coalesce(max(id), 0) FROM lines", [], { int64($0, 0) }), newest > bulkIndexedLine else { return }
+    run("INSERT INTO lines_fts(rowid, text) SELECT id, text FROM lines WHERE id > ?", [bulkIndexedLine])
+    bulkIndexedLine = newest
+  }
+
   /// Picks the newest finished segment that has fast-read frames, deletes its fast text, and
   /// marks those frames pending so the backlog re-reads them at full quality. False if none.
   func requeueFastSegment(excluding active: [String] = []) -> Bool {
@@ -678,6 +848,8 @@ final class TextDatabase: @unchecked Sendable {
   /// to find what to extend. Rebuilt from the database on a miss (e.g. frames OCR'd out of order).
   private var openSpans: [Int64: [Int64: [OpenSpan]]] = [:]
   private var openSpansLastTime: [Int64: Double] = [:]
+  /// The segment `importSegment` is adding right now (new in its transaction), if any.
+  private var importingSegment: Int64?
   private var lineIDs: [String: Int64] = [:]
 
   /// Stores a frame's OCR output: extends the spans of lines still on screen, starts spans for
@@ -784,8 +956,9 @@ final class TextDatabase: @unchecked Sendable {
       let cx = Double(b.rect.minX), cy = Double(b.rect.minY)
 
       if openSpans[segID]?[lineID] == nil {
-        // Not seen recently in this segment: load any span this sighting could continue.
-        openSpans[segID, default: [:]][lineID] = query("""
+        // Not seen recently in this segment: load any span this sighting could continue. (A recording
+        // being imported has none but what's been added since it began, and those are all in memory.)
+        openSpans[segID, default: [:]][lineID] = segID == importingSegment ? [] : query("""
           SELECT id, start, end, x, y, fast FROM line_spans
           WHERE line_id=? AND segment_id=? AND end >= ? AND start <= ?
           """, [lineID, segID, t - Self.spanGap, t + Self.spanGap]) {

@@ -41,6 +41,60 @@ final class RenderTests: XCTestCase {
     }
   }
 
+  /// Settings › Storage › Import, as it is with nothing found, with Rewind's recordings found, and while they're imported.
+  func testRenderImport() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    let day = { (y: Int, m: Int, d: Int) in Calendar.current.date(from: DateComponents(year: y, month: m, day: d)) }
+    var rewind = ImportCenter.Source(id: "rewind", name: "Rewind", bundleID: "com.memoryvault.MemoryVault", videos: 17_074, bytes: 148_300_000_000,
+                                     oldest: day(2023, 12, 8), newest: day(2025, 4, 6))
+    var unknown = rewind, here = rewind, copied = rewind, nearly = rewind
+    nearly.newVideos = 2
+    rewind.newVideos = 3_210
+    rewind.newBytes = 27_400_000_000
+    here.newVideos = 0
+    copied.newVideos = 3_210
+    copied.newBytes = 27_400_000_000
+    copied.sharesDisk = false
+    unknown.newVideos = nil
+    let states: [(String, ImportCenter.Source, ImportCenter.Activity)] = [
+      ("new", rewind, .idle), ("here", here, .idle), ("nearly", nearly, .idle), ("unknown", unknown, .idle), ("copied", copied, .idle),
+      ("reading", rewind, .reading(0.37)), ("importing", rewind, .importing(videos: 1_234, total: 17_074, day: "2024-03-05", frames: 168_402)),
+      ("stopping", rewind, .stopping),
+      ("finished", rewind, .finished(ImportCenter.describe(.init(videos: 3_210, frames: 421_345, alreadyImported: 13_800, overlapping: 60, trimmed: 4)))),
+      ("nothing", here, .finished(ImportCenter.describe(.init(alreadyImported: 17_074)))),
+      ("failed", rewind, .failed("The import didn't finish: not enough free space to read Rewind's database: it takes about 21 GB while the import runs, and 9 GB are free.")),
+    ]
+    for (name, source, activity) in states {
+      let view = Form {
+        Section {
+          ImportSourceRow(source: source, activity: activity)
+        } header: {
+          Text("Import")
+        }
+      }.formStyle(.grouped)
+      try snapshot(view, size: NSSize(width: 520, height: 190), to: out.appendingPathComponent("import-\(name).png"))
+    }
+    // The whole tab, with something found and with nothing.
+    let saved = UserDefaults.standard.string(forKey: "settingsTab")
+    defer { UserDefaults.standard.set(saved, forKey: "settingsTab") }
+    UserDefaults.standard.set(SettingsTab.storage.rawValue, forKey: "settingsTab")
+    let incognito = IncognitoMonitor()
+    let perms = PermissionState(incognito: incognito), controller = RecordingController()
+    for (name, sources) in [("found", [rewind]), ("none", [])] {
+      let center = ImportCenter(database: { nil }, storage: { FileManager.default.temporaryDirectory },
+                                rewind: FileManager.default.temporaryDirectory.appendingPathComponent("no-rewind-\(UUID())"))
+      center.sources = sources
+      // (What's put here is what's drawn: it isn't looked for again as the view appears.)
+      center.looking = !sources.isEmpty
+      let view = SettingsView(settings: .shared, perms: perms, controller: controller, status: IndexStatus(), runSetup: {}, height: 560,
+                              measureStorage: { _ in (148_300_000_000, []) }, imports: center)
+      try snapshot(view, size: NSSize(width: 520, height: 560), to: out.appendingPathComponent("settings-storage-import-\(name).png"))
+    }
+  }
+
   func testRenderOnboarding() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared
