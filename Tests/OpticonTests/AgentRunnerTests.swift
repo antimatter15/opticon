@@ -605,5 +605,67 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertFalse(AgentTask.claudePermissions(.full).joined().contains("WebFetch"))
     XCTAssertTrue(AgentTask.claudePermissions(.internet).joined().contains("WebFetch"))
     XCTAssertEqual(AgentTask.claudePermissions(.none), ["--dangerously-skip-permissions"])
+    // Ask me: Claude in auto mode, its prompts sent to Opticon; a daemon's check still in the full sandbox.
+    XCTAssertEqual(AgentTask.claudePermissions(.ask), ["--permission-mode", "auto", "--permission-prompt-tool", "stdio", "--input-format", "stream-json"])
+    XCTAssertFalse(AgentTask.claudeSettings(.ask).contains("sandbox"))
+    XCTAssertEqual(Settings.AgentSandbox.ask.forChecks, .full)
+  }
+
+  func testDescribesPermissionRequests() {
+    XCTAssertEqual(AgentTask.program("/bin/zsh -lc 'curl -sI https://example.com | head -1'"), "curl")
+    XCTAssertEqual(AgentTask.program("cd /tmp && FOO=1 /opt/homebrew/bin/ffmpeg -i a.mp4 b.mp4"), "ffmpeg")
+    XCTAssertEqual(AgentTask.program("sudo env LANG=C rm -rf x"), "rm")
+    let bash = AgentTask.describePermission(tool: "Bash", input: ["command": "ffmpeg -ss 10 -i seg.mp4 clip.mp4"])
+    XCTAssertEqual(bash.title, "Run a command")
+    XCTAssertEqual(bash.rule, "Bash:ffmpeg")
+    let mail = AgentTask.describePermission(tool: "mcp__claude_ai_Gmail__send_email", input: ["to": "a@example.com"])
+    XCTAssertEqual(mail.title, "Use Gmail: send_email")
+    XCTAssertEqual(mail.rule, "mcp__claude_ai_Gmail__send_email")
+    XCTAssertEqual(mail.detail, #"{"to":"a@example.com"}"#)
+  }
+
+  /// Ask me with a real agent: it asks to go beyond its sandbox, the request is allowed for the task, and it answers.
+  /// Opt in: OPTICON_AGENT_ASK=claudeCode|codex (and optionally OPTICON_AGENT_PROMPT).
+  @MainActor
+  func testAsksForPermission() async throws {
+    guard let name = ProcessInfo.processInfo.environment["OPTICON_AGENT_ASK"], let agent = AgentSkill.Agent(rawValue: name)
+    else { throw XCTSkip("set OPTICON_AGENT_ASK=claudeCode or codex") }
+    let runner = AgentRunner.shared
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agent-ask-\(UUID())")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let db = try XCTUnwrap(TextDatabase(folder: scratch))
+    runner.attachForTesting(db)
+    let before = Settings.shared.agentSandbox
+    Settings.shared.agentSandbox = .ask
+    // (OPTICON_AGENT_ASK_MODE=manual: Claude asks about anything outside its folder, not only what auto mode won't allow.)
+    if let mode = ProcessInfo.processInfo.environment["OPTICON_AGENT_ASK_MODE"] { AgentTask.askMode = mode }
+    defer { AgentTask.askMode = "auto" }
+    defer { Settings.shared.agentSandbox = before }
+    runner.detect()
+    for _ in 0..<300 where runner.available[agent] == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+    XCTAssertNotNil(runner.available[agent], "\(agent.name) not found")
+    runner.submit(ProcessInfo.processInfo.environment["OPTICON_AGENT_PROMPT"]
+                    ?? "Use curl to get the HTTP status line of https://example.com, and answer with just that line.",
+                  agent: agent, storage: scratch, viewing: Date())
+    let task = try XCTUnwrap(runner.tasks.last)
+    var printed = 0, asked = 0
+    for _ in 0..<(5 * 60 * 5) where !task.state.isFinished {
+      try await Task.sleep(nanoseconds: 200_000_000)
+      while printed < task.steps.count {
+        print("step:", task.steps[printed].text.prefix(300))
+        printed += 1
+      }
+      if let r = task.permissionRequests.first {
+        print("request:", r.title, "|", r.detail.prefix(200), "| rule:", r.rule)
+        asked += 1
+        task.answer(r.id, ProcessInfo.processInfo.environment["OPTICON_AGENT_ASK_DENY"] == "1" ? .deny : .always)
+      }
+    }
+    print("state:", task.state, "asked:", asked)
+    print("answer:", task.answer.map { String(describing: $0.blocks) } ?? "nil")
+    XCTAssertEqual(task.state, .done)
+    XCTAssertGreaterThan(asked, 0, "it didn't ask")
+    runner.tasks.forEach(runner.remove)
   }
 }

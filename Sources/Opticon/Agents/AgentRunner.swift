@@ -291,6 +291,7 @@ final class AgentRunner: ObservableObject {
   private func save(_ task: AgentTask) { database?.saveAgentTask(task.record) }
 
   private func wire(_ task: AgentTask) {
+    task.onPermissionRequest = { [weak self] task in self?.notifications.permission(task) }
     task.onChange = { [weak self, weak task] in
       if let task { self?.save(task) }
       self?.objectWillChange.send()  // (a task may have become a monitor, or stopped being one)
@@ -345,7 +346,7 @@ final class AgentRunner: ObservableObject {
   func checkMonitors(now: Date = Date(), storage given: URL? = nil) {
     guard !quitting else { return }
     let storage = given ?? Settings.shared.storageFolder
-    let sandbox = Settings.shared.agentSandbox
+    let sandbox = Settings.shared.agentSandbox.forChecks
     for task in monitors {
       guard let m = task.monitor, !m.paused, task.state.isFinished, !checking.contains(task.id),
         now.timeIntervalSince1970 - (m.lastCheck ?? 0) >= m.interval,
@@ -669,6 +670,8 @@ final class AgentTask: ObservableObject, Identifiable {
     var notified: Int? = nil
     /// Wakes that failed in a row (the agent couldn't run or errored).
     var failures = 0
+    /// What the user allowed it for good (Ask me): `PermissionRequest.rule`s, answered without asking again.
+    var allowed: [String]? = nil
 
     static let minimumInterval: TimeInterval = 60
   }
@@ -791,6 +794,8 @@ final class AgentTask: ObservableObject, Identifiable {
     m.interval = max(Monitor.minimumInterval, min(interval, 86_400))
     m.session = sessionID ?? m.session
     m.failures = 0
+    // (What the user allowed for the task that set it up, it keeps.)
+    if !allowedRules.isEmpty { m.allowed = Array(Set(m.allowed ?? []).union(allowedRules)).sorted() }
     if monitor == nil { add(.info, "Watching: checks every \(Int(m.interval / 60)) min") }
     monitor = m
   }
@@ -1007,7 +1012,8 @@ final class AgentTask: ObservableObject, Identifiable {
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.watchEvery) { [weak self] in
       MainActor.assumeIsolated {
         guard let self, self.generation == gen, self.state == .running else { return }
-        let quiet = self.activity == seen ? quiet + 1 : 0
+        // (Waiting for the user to answer a permission request isn't being stuck: a daemon's can wait all night.)
+        let quiet = self.activity == seen && self.permissionRequests.isEmpty ? quiet + 1 : 0
         let limit = self.isWake ? Self.wakeQuietLimit : Self.quietLimit
         if Double(quiet) * Self.watchEvery >= limit {
           self.finish(.failed("\(self.agent.name) stopped responding (nothing from it for \(Int(limit / 60)) minutes)."))
@@ -1042,8 +1048,13 @@ final class AgentTask: ObservableObject, Identifiable {
     env["PATH"] = PDFRequests.bin(storage: storage).path + ":" + path
     env["OPTICON_PDF"] = PDFRequests.command(storage: storage).path
     env.removeValue(forKey: "CLAUDECODE")  // not a nested session
+    // With MCP servers (Ask me, no sandbox): Claude Code waits for them to connect before it starts, rather than
+    // connecting its claude.ai connectors in the background, which a quick question finishes before.
+    if agent == .claudeCode, sandbox == .ask || sandbox == .none { env["MCP_CONNECTION_NONBLOCKING"] = "false" }
     p.environment = env
     let stdin: String
+    let asks = sandbox == .ask
+    codexServer = nil
     switch agent {
     case .claudeCode:
       // (A woken monitor picks its session up where it left off.)
@@ -1051,11 +1062,20 @@ final class AgentTask: ObservableObject, Identifiable {
         "-p", "--output-format", "stream-json", "--verbose",
         // The user's hooks are for their terminal sessions (some talk to the terminal app, which makes
         // macOS ask whether Opticon may control it); none of them apply here.
-        "--settings", Self.claudeSettings(sandbox),
-        "--setting-sources", "", "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
-        "--append-system-prompt", instructions,
-      ] + Self.claudePermissions(sandbox)
-      stdin = wakeMessage ?? request
+        "--settings", Self.claudeSettings(sandbox), "--setting-sources", "",
+      ]
+        // (Asking the user first, or with nothing held back, it may use their MCP servers: their claude.ai connectors,
+        // their own servers.)
+        + (asks || sandbox == .none ? [] : ["--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#])
+        + ["--append-system-prompt", instructions] + Self.claudePermissions(sandbox)
+      // (Asking: the question goes in as a message on a stream that stays open, for the answers to its requests.)
+      stdin = asks ? Self.jsonLine(["type": "user", "message": ["role": "user", "content": wakeMessage ?? request]]) : wakeMessage ?? request
+    case .codex where asks:
+      // Codex's app server (JSON-RPC on stdin and stdout), which asks Opticon to approve what goes beyond its sandbox.
+      p.arguments = ["app-server", "-c", "notify=[]"]
+      codexServer = CodexServer(firstInput: wakeMessage ?? (instructions + (purpose == nil ? "\n\n# The user's question\n\n" : "\n\n# The task\n\n") + request),
+                                resume: wakeMessage != nil ? sessionID : nil, cwd: dir.path)
+      stdin = ""
     case .codex:
       // `notify = []`: no turn-ended hook (it's for the user's interactive sessions).
       if let wakeMessage, let sessionID {
@@ -1114,9 +1134,17 @@ final class AgentTask: ObservableObject, Identifiable {
       // Off the main thread: a long prompt (a whole transcript) is more than a pipe holds, and writing
       // it waits for the agent to read. An agent that quit at once just makes the write fail.
       let input = inPipe.fileHandleForWriting, bytes = Data(stdin.utf8)
-      DispatchQueue.global(qos: .userInitiated).async {
-        try? input.write(contentsOf: bytes)
-        try? input.close()
+      if asks {
+        // (Kept open: answers to its permission requests go this way, and Codex's whole conversation.)
+        self.input = input
+        inputQueue.async { try? input.write(contentsOf: bytes) }
+        if codexServer != nil { codexCall("initialize", ["clientInfo": ["name": "opticon", "title": "Opticon", "version": "1"]]) }
+      } else {
+        self.input = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+          try? input.write(contentsOf: bytes)
+          try? input.close()
+        }
       }
       if gen == 1 {
         add(.info, "Started \(agent.name)")
@@ -1131,7 +1159,7 @@ final class AgentTask: ObservableObject, Identifiable {
   /// File mutation tools are omitted: they run outside that sandbox. Reads stay available.
   nonisolated static func claudeSettings(_ sandbox: Settings.AgentSandbox) -> String {
     var settings: [String: Any] = ["disableAllHooks": true]
-    if sandbox != .none {
+    if sandbox == .full || sandbox == .internet {
       settings["sandbox"] = [
         "enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": true,
         "allowUnsandboxedCommands": false, "excludedCommands": [],
@@ -1143,8 +1171,14 @@ final class AgentTask: ObservableObject, Identifiable {
     return String(decoding: try! JSONSerialization.data(withJSONObject: settings, options: .sortedKeys), as: UTF8.self)
   }
 
+  /// Claude Code's permission mode when asking the user (tests use `manual`, which asks about anything out of its folder).
+  nonisolated(unsafe) static var askMode = "auto"
+
   nonisolated static func claudePermissions(_ sandbox: Settings.AgentSandbox) -> [String] {
     if sandbox == .none { return ["--dangerously-skip-permissions"] }
+    // Auto mode: its classifier lets the routine through and passes what it won't allow by itself to Opticon (`stdio`:
+    // as control requests on its output), which asks the user.
+    if sandbox == .ask { return ["--permission-mode", askMode, "--permission-prompt-tool", "stdio", "--input-format", "stream-json"] }
     let tools = "Bash,Read,Glob,Grep" + (sandbox == .internet ? ",WebFetch,WebSearch" : "")
     return ["--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk"]
   }
@@ -1153,7 +1187,7 @@ final class AgentTask: ObservableObject, Identifiable {
   /// with the network; or no sandbox at all. (`exec resume` takes the mode as configuration only.)
   nonisolated static func codexSandbox(_ sandbox: Settings.AgentSandbox, resuming: Bool) -> [String] {
     switch sandbox {
-    case .full: return resuming ? ["-c", #"sandbox_mode="workspace-write""#] : ["-s", "workspace-write"]
+    case .full, .ask: return resuming ? ["-c", #"sandbox_mode="workspace-write""#] : ["-s", "workspace-write"]
     case .internet:
       return (resuming ? ["-c", #"sandbox_mode="workspace-write""#] : ["-s", "workspace-write"])
         + ["-c", "sandbox_workspace_write.network_access=true"]
@@ -1185,6 +1219,8 @@ final class AgentTask: ObservableObject, Identifiable {
       state = .failed(m + "\n\nTo sign in to Claude Code, open Terminal and run `claude` once (or `claude auth login`).")
     }
     finished = Date()
+    permissionRequests = []
+    closeInput()
     // Its answer is in (or it's been given up on): a process that lingers after that is stopped.
     if let p = process, p.isRunning {
       DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if p.isRunning { p.terminate() } }
@@ -1237,7 +1273,7 @@ final class AgentTask: ObservableObject, Identifiable {
     guard state == .running else { return }
     switch agent {
     case .claudeCode: handleClaude(e)
-    case .codex: handleCodex(e)
+    case .codex: codexServer != nil ? handleCodexServer(e) : handleCodex(e)
     case .appleLocal: break
     }
   }
@@ -1245,6 +1281,21 @@ final class AgentTask: ObservableObject, Identifiable {
   private func handleClaude(_ e: [String: Any]) {
     if let session = e["session_id"] as? String, !session.isEmpty { sessionID = session }
     switch e["type"] as? String {
+    case "control_request":
+      let id = e["request_id"] as? String ?? "", r = e["request"] as? [String: Any] ?? [:]
+      guard r["subtype"] as? String == "can_use_tool" else {
+        send(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "Opticon doesn't handle this request."]])
+        return
+      }
+      let input = r["input"] as? [String: Any] ?? [:]
+      let d = Self.describePermission(tool: r["tool_name"] as? String ?? "Tool", input: input)
+      ask(key: id, title: d.title, detail: d.detail, reason: r["decision_reason"] as? String, rule: d.rule) { [weak self] allowed in
+        let answer: [String: Any] = allowed ? ["behavior": "allow", "updatedInput": input]
+          : ["behavior": "deny", "message": "The user denied this. Carry on without it, and say what you couldn't do."]
+        self?.send(["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": answer]])
+      }
+    case "control_cancel_request":
+      withdraw(key: e["request_id"] as? String ?? "")
     case "assistant":
       let content = (e["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
       for c in content {
@@ -1262,6 +1313,7 @@ final class AgentTask: ObservableObject, Identifiable {
       }
     case "result":
       let result = e["result"] as? String ?? lastMessage
+      closeInput()
       if (e["is_error"] as? Bool) == true || (e["subtype"] as? String).map({ $0 != "success" }) == true {
         finish(.failed(result.isEmpty ? "\(agent.name) stopped (\(e["subtype"] as? String ?? "error"))" : result))
       } else {
@@ -1366,6 +1418,280 @@ final class AgentTask: ObservableObject, Identifiable {
     return true
   }
 
+  // MARK: Permission requests (Settings › Agents › Ask me)
+
+  /// Something the agent wants to do that waits for the user's OK, shown on its card in Playback.
+  struct PermissionRequest: Identifiable {
+    let id = UUID()
+    /// The agent's own ID for it (to withdraw it by).
+    let key: String
+    /// What it wants to do, in a few words ("Run a command", "Use Gmail: send_email").
+    let title: String
+    /// The command, the file, the call's input.
+    let detail: String
+    /// Why, when the agent or its safety check said.
+    let reason: String?
+    /// Allowing it for the task (or daemon) allows every later request with the same rule, without asking.
+    let rule: String
+    fileprivate let respond: (Bool) -> Void
+  }
+  enum PermissionAnswer { case once, always, deny }
+  @Published private(set) var permissionRequests: [PermissionRequest] = []
+  /// What the user allowed for this task (`PermissionRequest.rule`s; a daemon's are in `monitor.allowed` too).
+  private var allowedRules: Set<String> = []
+  /// A request came that waits for the user (a notification, if Playback isn't open).
+  var onPermissionRequest: ((AgentTask) -> Void)?
+
+  private func ask(key: String, title: String, detail: String, reason: String?, rule: String, respond: @escaping (Bool) -> Void) {
+    activity += 1
+    if allowedRules.contains(rule) || monitor?.allowed?.contains(rule) == true {
+      add(.info, "Allowed (allowed before): " + title)
+      respond(true)
+      return
+    }
+    permissionRequests.append(PermissionRequest(key: key, title: title, detail: detail, reason: reason, rule: rule, respond: respond))
+    add(.info, "Asking you: " + title + (detail.isEmpty ? "" : "\n" + String(detail.prefix(300))))
+    onChange?()
+    onPermissionRequest?(self)
+  }
+
+  /// The user's answer: once, for the rest of the task (a daemon: for good), or no.
+  func answer(_ id: UUID, _ answer: PermissionAnswer) {
+    guard let i = permissionRequests.firstIndex(where: { $0.id == id }) else { return }
+    let r = permissionRequests.remove(at: i)
+    activity += 1
+    switch answer {
+    case .deny:
+      add(.info, "You denied: " + r.title)
+      r.respond(false)
+    case .once:
+      add(.info, "You allowed: " + r.title)
+      r.respond(true)
+    case .always:
+      allowedRules.insert(r.rule)
+      if monitor != nil { monitor?.allowed = Array(Set(monitor?.allowed ?? []).union([r.rule])).sorted() }
+      add(.info, "You allowed \(monitor != nil ? "for this daemon" : "for this task"): " + r.title)
+      r.respond(true)
+      // (Others waiting under the same rule go ahead too.)
+      for other in permissionRequests where other.rule == r.rule { other.respond(true) }
+      permissionRequests.removeAll { $0.rule == r.rule }
+    }
+    onChange?()
+  }
+
+  /// The agent no longer needs the answer.
+  private func withdraw(key: String) {
+    guard permissionRequests.contains(where: { $0.key == key }) else { return }
+    permissionRequests.removeAll { $0.key == key }
+    onChange?()
+  }
+
+  /// A request in words, and the rule that allowing it for the task allows: a command by its program
+  /// (`ffmpeg …`), any other tool by name (one MCP tool: Gmail's search, not its send).
+  nonisolated static func describePermission(tool: String, input: [String: Any]) -> (title: String, detail: String, rule: String) {
+    let text = { (key: String) in input[key] as? String ?? "" }
+    switch tool {
+    case "Bash":
+      let command = text("command")
+      return ("Run a command", command, "Bash:" + program(command))
+    case "Write", "Edit", "MultiEdit", "NotebookEdit":
+      return ("Change a file", text("file_path").isEmpty ? text("notebook_path") : text("file_path"), tool)
+    case "Read": return ("Read a file", text("file_path"), tool)
+    case "WebFetch": return ("Fetch a web page", text("url"), tool)
+    case "WebSearch": return ("Search the web", text("query"), tool)
+    default:
+      let parts = tool.components(separatedBy: "__")
+      let title = parts.count >= 3 && parts[0] == "mcp"
+        ? "Use \(mcpServerName(parts[1])): \(parts[2...].joined(separator: "__"))" : tool
+      return (title, json(input), tool)
+    }
+  }
+
+  /// `claude_ai_Gmail` → "Gmail".
+  nonisolated static func mcpServerName(_ s: String) -> String {
+    (s.hasPrefix("claude_ai_") ? String(s.dropFirst("claude_ai_".count)) : s).replacingOccurrences(of: "_", with: " ")
+  }
+
+  /// The program a command runs: `ffmpeg` for `cd x && FOO=1 /usr/bin/ffmpeg -i …` (after a `cd`, settings and
+  /// `env`/`sudo`-like prefixes).
+  nonisolated static func program(_ command: String) -> String {
+    var cmd = unwrapShell(command.trimmingCharacters(in: .whitespacesAndNewlines))
+    // (`cd somewhere && the command`: the command.)
+    if cmd.hasPrefix("cd "), let and = cmd.range(of: "&&") { cmd = String(cmd[and.upperBound...]) }
+    for token in cmd.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }) {
+      let t = token.trimmingCharacters(in: CharacterSet(charactersIn: "'\"("))
+      if t.isEmpty || (t.contains("=") && !t.hasPrefix("-")) { continue }
+      if ["sudo", "env", "command", "exec", "nohup", "time", "nice"].contains(t) { continue }
+      return (t as NSString).lastPathComponent
+    }
+    return cmd
+  }
+
+  nonisolated static func json(_ o: Any, limit: Int = 800) -> String {
+    guard JSONSerialization.isValidJSONObject(o),
+      let d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "" }
+    let s = String(decoding: d, as: UTF8.self)
+    return s.count > limit ? String(s.prefix(limit)) + "…" : s
+  }
+
+  nonisolated static func jsonLine(_ o: [String: Any]) -> String {
+    String(decoding: (try? JSONSerialization.data(withJSONObject: o, options: [.withoutEscapingSlashes])) ?? Data(), as: UTF8.self) + "\n"
+  }
+
+  /// The agent's input, kept open while it may ask for permission (and for Codex's app server, the whole run).
+  private var input: FileHandle?
+  private let inputQueue = DispatchQueue(label: "opticon.agent.input")
+
+  private func send(_ o: [String: Any]) {
+    guard let input else { return }
+    let bytes = Data(Self.jsonLine(o).utf8)
+    inputQueue.async { try? input.write(contentsOf: bytes) }
+  }
+
+  private func closeInput() {
+    guard let input else { return }
+    self.input = nil
+    inputQueue.async { try? input.close() }
+  }
+
+  // MARK: Codex's app server (Ask me)
+
+  /// A conversation with `codex app-server`: initialize, start (or resume) the thread, one turn, and the approvals it
+  /// asks for in between.
+  private struct CodexServer {
+    var next = 1
+    /// Requests sent and not yet answered: their methods.
+    var pending: [Int: String] = [:]
+    let firstInput: String
+    /// A daemon's thread, to resume (else a new one).
+    let resume: String?
+    let cwd: String
+    var thread: String?
+  }
+  private var codexServer: CodexServer?
+
+  private func codexCall(_ method: String, _ params: [String: Any]) {
+    guard var server = codexServer else { return }
+    let id = server.next
+    server.next += 1
+    server.pending[id] = method
+    codexServer = server
+    send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+  }
+
+  private func codexReply(_ id: Any, _ result: [String: Any]) { send(["jsonrpc": "2.0", "id": id, "result": result]) }
+
+  /// How the thread runs: in its workspace sandbox (its folder, no network), asking the user (not Codex's own
+  /// reviewer) for anything beyond it.
+  private var codexThreadSettings: [String: Any] {
+    var p: [String: Any] = ["cwd": codexServer?.cwd ?? "", "approvalPolicy": "on-request", "approvalsReviewer": "user",
+                            "sandbox": "workspace-write"]
+    if let model { p["model"] = model }
+    return p
+  }
+
+  private func handleCodexServer(_ e: [String: Any]) {
+    let method = e["method"] as? String
+    if let id = e["id"], let method {
+      return codexServerRequest(id: id, method: method, params: e["params"] as? [String: Any] ?? [:])
+    }
+    if let id = (e["id"] as? NSNumber)?.intValue, let called = codexServer?.pending.removeValue(forKey: id) {
+      if let error = e["error"] as? [String: Any] {
+        let message = error["message"] as? String ?? "Codex couldn't \(called)"
+        if !retryWithAnotherModel(error: message) { finish(.failed(message)) }
+        return
+      }
+      let result = e["result"] as? [String: Any] ?? [:]
+      switch called {
+      case "initialize":
+        send(["jsonrpc": "2.0", "method": "initialized"])
+        if let thread = codexServer?.resume {
+          codexCall("thread/resume", codexThreadSettings.merging(["threadId": thread]) { a, _ in a })
+        } else {
+          codexCall("thread/start", codexThreadSettings)
+        }
+      case "thread/start", "thread/resume":
+        guard let thread = (result["thread"] as? [String: Any])?["id"] as? String else { return finish(.failed("Codex didn't start a thread.")) }
+        sessionID = thread
+        codexServer?.thread = thread
+        var turn: [String: Any] = ["threadId": thread, "input": [["type": "text", "text": codexServer?.firstInput ?? ""]]]
+        if let model { turn["model"] = model }
+        codexCall("turn/start", turn)
+      default: break
+      }
+      return
+    }
+    let params = e["params"] as? [String: Any] ?? [:]
+    let item = params["item"] as? [String: Any] ?? [:]
+    switch (method, item["type"] as? String) {
+    case ("item/started", "commandExecution"):
+      add(.tool, "$ " + Self.unwrapShell(item["command"] as? String ?? ""))
+    case ("item/completed", "reasoning"):
+      let summary = (item["summary"] as? [String] ?? []) + (item["content"] as? [String] ?? [])
+      add(.thinking, summary.isEmpty ? "Thinking…" : summary.joined(separator: "\n"))
+    case ("item/completed", "agentMessage"):
+      noteMessage(item["text"] as? String ?? "")
+    case ("item/started", "mcpToolCall"):
+      add(.tool, [item["server"] as? String, item["tool"] as? String].compactMap { $0 }.joined(separator: ": "))
+    case ("item/started", "webSearch"):
+      add(.tool, "Search the web: " + (item["query"] as? String ?? ""))
+    case ("turn/completed", _):
+      let turn = params["turn"] as? [String: Any] ?? [:]
+      switch turn["status"] as? String {
+      case "completed":
+        closeInput()
+        complete(with: lastMessage)
+      default:
+        let err = (turn["error"] as? [String: Any])?["message"] as? String ?? "Codex stopped (\(turn["status"] as? String ?? "unknown"))."
+        if !retryWithAnotherModel(error: err) { finish(.failed(err)) }
+      }
+    case ("error", _):
+      // (Reconnects come as errors too: only a failed turn ends the task.)
+      let err = (params["error"] as? [String: Any])?["message"] as? String ?? "Codex error"
+      if CodexModels.unavailableModel(in: err) == nil { add(.info, err) }
+    default: break
+    }
+  }
+
+  /// Codex asks something of Opticon: approvals go to the user; anything else is declined.
+  private func codexServerRequest(id: Any, method: String, params p: [String: Any]) {
+    let key = "\(id)", reason = p["reason"] as? String
+    switch method {
+    case "item/commandExecution/requestApproval":
+      let command = Self.unwrapShell(p["command"] as? String ?? "")
+      let network = (p["networkApprovalContext"] as? [String: Any])?["host"] as? String
+      let title = p["kind"] as? String == "writeStdin" ? "Type into a running command"
+        : network != nil ? "Run a command with internet access (\(network!))" : "Run a command outside its sandbox"
+      ask(key: key, title: title, detail: command, reason: reason, rule: "cmd:" + Self.program(command)) { [weak self] allowed in
+        self?.codexReply(id, ["decision": allowed ? "accept" : "decline"])
+      }
+    case "item/fileChange/requestApproval":
+      ask(key: key, title: "Change files outside its folder", detail: p["grantRoot"] as? String ?? "", reason: reason, rule: "files") { [weak self] allowed in
+        self?.codexReply(id, ["decision": allowed ? "accept" : "decline"])
+      }
+    case "item/permissions/requestApproval":
+      let wanted = p["permissions"] as? [String: Any] ?? [:]
+      ask(key: key, title: "Have more access", detail: Self.json(wanted), reason: reason, rule: "permissions:" + Self.json(wanted)) { [weak self] allowed in
+        self?.codexReply(id, ["permissions": allowed ? wanted : [String: Any](), "scope": "turn"])
+      }
+    case "mcpServer/elicitation/request":
+      let server = p["serverName"] as? String ?? "An MCP server"
+      let detail = [p["message"] as? String, p["url"] as? String].compactMap { $0 }.joined(separator: "\n")
+      ask(key: key, title: "\(server) asks", detail: detail, reason: nil, rule: "mcp:" + server) { [weak self] allowed in
+        self?.codexReply(id, ["action": allowed ? "accept" : "decline"])
+      }
+    case "execCommandApproval", "applyPatchApproval":
+      let command = (p["command"] as? [String])?.joined(separator: " ") ?? ""
+      let isCommand = method == "execCommandApproval"
+      ask(key: key, title: isCommand ? "Run a command outside its sandbox" : "Change files outside its folder", detail: Self.unwrapShell(command),
+          reason: reason, rule: isCommand ? "cmd:" + Self.program(command) : "files") { [weak self] allowed in
+        self?.codexReply(id, ["decision": allowed ? "approved" : "denied"])
+      }
+    default:
+      send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Opticon doesn't handle \(method)."]])
+    }
+  }
+
   // MARK: Describing steps
 
   nonisolated static func describeTool(_ name: String, _ input: [String: Any]) -> String {
@@ -1456,7 +1782,13 @@ enum AgentPrompt {
       (`\(storage.path)`, the recordings and database). Treat the rest of the storage folder as read-only: never create,
       change or delete anything outside your working directory. Put extracted frames and other temporary files in
       this task's scratch folder `\(workDir.path)` (deleted afterwards, unless you set up a daemon in it).
-      Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.
+      Be quick: a few targeted queries usually suffice. Look at frame images when the question is visual.\(sandbox == .ask ? """
+
+
+        The user lets you reach beyond this (other files, commands, the internet, their MCP servers' tools) with their \
+        OK: anything out of the ordinary is shown to them in Playback to allow or deny, and you wait for the answer. Ask \
+        only for what the task needs; if they deny something, carry on without it and say what you couldn't do.
+        """ : "")
 
       ## Reports: an answer as a page
 
@@ -1515,8 +1847,8 @@ enum AgentPrompt {
       1. Write a check script, `check.sh` (bash) or `check.py` (python3), in your scratch folder. Opticon runs it every
          `interval` seconds for as long as the daemon exists, with that folder as its working directory. It gets
          `$OPTICON_DB` (the database: `sqlite3 -readonly "$OPTICON_DB"`) and `$OPTICON_STORAGE`. It has at most 60
-         seconds, and \(sandbox == .full ? "runs in a sandbox: no network, and it can write only inside its own folder."
-                        : sandbox == .internet ? "runs in a sandbox: it can use the network, and can write only inside its own folder."
+         seconds, and \(sandbox.forChecks == .full ? "runs in a sandbox: no network, and it can write only inside its own folder."
+                        : sandbox.forChecks == .internet ? "runs in a sandbox: it can use the network, and can write only inside its own folder."
                         : "runs without a sandbox (the user has allowed that): keep it to reading the database and writing in its own folder all the same.")
          - With nothing to report it must print nothing and exit 0. That's the usual case, every minute: keep it cheap
            (one or two queries over a recent stretch of time).
@@ -1862,6 +2194,20 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     content.sound = .default
     content.userInfo = ["url": url.absoluteString]
     center.add(UNNotificationRequest(identifier: report.id.string, content: content, trigger: nil))
+  }
+
+  /// An agent is waiting for the user's OK (Ask me): said at once if Playback is closed (open, it's on the task's card,
+  /// or for a daemon, in the column by the search bar). A click opens Playback.
+  @MainActor
+  func permission(_ task: AgentTask) {
+    guard let center, !PlaybackOpenFlag.shared.isOpen, let request = task.permissionRequests.last else { return }
+    let content = UNMutableNotificationContent()
+    content.title = "\(task.agent.name) asks: \(request.title)"
+    content.subtitle = task.monitor?.title ?? task.prompt
+    content.body = String(request.detail.prefix(300))
+    content.sound = .default
+    content.userInfo = ["permission": task.id.string]
+    center.add(UNNotificationRequest(identifier: "\(task.id.string)-ask-\(request.id.uuidString)", content: content, trigger: nil))
   }
 
   /// The answer's first text, as plain text.

@@ -2273,7 +2273,14 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.delegate = self
     // Full size from the start, and never sized to fit its content: otherwise the first layout can
     // happen at a smaller size and then grow (corner buttons sliding outward) as Playback opens.
-    let host = NSHostingView(rootView: PlaybackView(model: model, close: { [weak self] in self?.close() }))
+    // A link clicked anywhere in Playback (an agent's answer, a transcript, a daemon's record): a moment in the recordings
+    // is shown right here; anything else opens in its app, with Playback (which covers the screen) out of the way.
+    let host = NSHostingView(rootView: PlaybackView(model: model, close: { [weak self] in self?.close() })
+      .environment(\.openURL, OpenURLAction { [weak model] url in
+        guard let model else { return .systemAction }
+        ReportRow.open(url, model: model)
+        return .handled
+      }))
     host.sizingOptions = []
     host.frame = NSRect(origin: .zero, size: screen.frame.size)
     panel.setFrame(screen.frame, display: false)

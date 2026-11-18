@@ -98,7 +98,8 @@ struct AgentTasksColumn: View {
   @State private var contentHeight: CGFloat = 0
 
   var body: some View {
-    if !runner.tasks.isEmpty {
+    // (Daemons aren't here, they're in the Daemons list: only while one waits for the user's OK.)
+    if runner.tasks.contains(where: { $0.monitor == nil || !$0.permissionRequests.isEmpty }) {
       // Grows with its cards up to a limit, then scrolls (newest at the bottom, by the search bar).
       let maxHeight = max(240, (PlaybackController.screen?.visibleFrame.height ?? 900) - 320)
       ScrollView(showsIndicators: false) {
@@ -141,14 +142,22 @@ private struct AgentTaskSlot: View {
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
     } else if task.monitor != nil {
-      // A monitor is listed here as it is in the Monitors list (on any day: it's still watching); a click opens its record.
-      MonitorRow(task: task, runner: AgentRunner.shared) {
-        withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = task }
+      // A daemon isn't listed here, on any day (it's in the Daemons list, by the time row), except while it waits for
+      // the user to allow something.
+      if !task.permissionRequests.isEmpty {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(spacing: 6) {
+            Image(systemName: "eye.fill").font(.system(size: 11)).foregroundStyle(.green)
+            Text(task.monitor?.title ?? task.prompt).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+          }
+          PermissionRequestsView(task: task)
+        }
+        .padding(12)
+        .frame(width: AgentTasksColumn.width, alignment: .leading)
+        .background(AgentCardBackground())
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.18)))
+        .transition(.move(edge: .trailing).combined(with: .opacity))
       }
-      .frame(width: AgentTasksColumn.width)
-      .background(AgentCardBackground())
-      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
-      .transition(.move(edge: .trailing).combined(with: .opacity))
     } else if shown {
       AgentTaskCard(task: task, model: model, remove: remove)
         .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -170,6 +179,9 @@ struct AgentTaskCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       header
+      if !task.permissionRequests.isEmpty {
+        PermissionRequestsView(task: task).padding(.top, 10)
+      }
       switch task.state {
       case .queued:
         Text("Waiting for the task before it…").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -655,11 +667,27 @@ private struct SelectableText: NSViewRepresentable {
     view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.textStorage?.setAttributedString(text)
+    view.delegate = context.coordinator
+    context.coordinator.openURL = context.environment.openURL
     return view
   }
 
   func updateNSView(_ view: NSTextView, context: Context) {
     if !view.attributedString().isEqual(to: text) { view.textStorage?.setAttributedString(text) }
+    context.coordinator.openURL = context.environment.openURL
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
+  /// A link clicked goes where SwiftUI's would (Playback's handler: a moment here; anything else in its app, Playback
+  /// out of the way), not straight to the system.
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    var openURL: OpenURLAction?
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+      guard let openURL, let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+      MainActor.assumeIsolated { openURL(url) }
+      return true
+    }
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
@@ -1157,6 +1185,10 @@ struct MonitorRecordCard: View {
       }
       .padding(.horizontal, 16).padding(.vertical, 12)
       Divider()
+      if !task.permissionRequests.isEmpty {
+        PermissionRequestsView(task: task).padding(.horizontal, 16).padding(.vertical, 12)
+        Divider()
+      }
       // What the agent last said, first (it stays put while the events under it scroll).
       if let answer = task.answer, !answer.blocks.isEmpty {
         AgentAnswerView(answer: answer, model: model, maxHeight: 170)
@@ -1342,5 +1374,57 @@ struct AgentCardBackground: View {
   var body: some View {
     RoundedRectangle(cornerRadius: 12).fill(.ultraThinMaterial)
       .overlay(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.55)))
+  }
+}
+
+/// What an agent is waiting for the user to allow (Settings › Agents › Ask me), each with its buttons: once, for the
+/// rest of the task, or no. A daemon's are only for good or no (nobody is there to ask each time it runs).
+struct PermissionRequestsView: View {
+  @ObservedObject var task: AgentTask
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      ForEach(task.permissionRequests) { r in
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 6) {
+            Image(systemName: "hand.raised.fill").font(.system(size: 11)).foregroundStyle(.yellow)
+            Text("\(task.agent.shortName) asks to: \(r.title)").font(.system(size: 12, weight: .semibold)).lineLimit(2)
+          }
+          if !r.detail.isEmpty {
+            ScrollView {
+              Text(r.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 90).fixedSize(horizontal: false, vertical: true)
+            .padding(6).background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.3)))
+          }
+          if let reason = r.reason, !reason.isEmpty {
+            Text(reason).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(3)
+          }
+          HStack(spacing: 6) {
+            if task.monitor != nil {
+              button("Allow for this daemon", prominent: true) { task.answer(r.id, .always) }
+            } else {
+              button("Allow once", prominent: true) { task.answer(r.id, .once) }
+              button("Allow for this task") { task.answer(r.id, .always) }
+            }
+            Spacer(minLength: 0)
+            button("Deny") { task.answer(r.id, .deny) }
+          }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.yellow.opacity(0.35)))
+      }
+    }
+  }
+
+  private func button(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title).font(.system(size: 11, weight: .medium)).padding(.horizontal, 8).frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: 5).fill(prominent ? Color.accentColor.opacity(0.7) : Color.white.opacity(0.12)))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
   }
 }

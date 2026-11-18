@@ -216,16 +216,23 @@ final class Settings: ObservableObject {
     case full
     /// The same, with the internet.
     case internet
-    /// Nothing held back: any file, any command, the internet.
+    /// Anything (any file, any command, the internet, the user's MCP servers), but what isn't routine waits for the
+    /// user's OK in Playback: Claude Code in auto mode, its classifier passing on what it won't allow by itself;
+    /// Codex in its workspace sandbox, asking to go beyond it. A daemon's check still runs in the full sandbox.
+    case ask
+    /// Nothing held back: any file, any command, the internet, the user's MCP servers.
     case none
     var id: String { rawValue }
     var title: String {
       switch self {
       case .full: return "Full sandbox"
       case .internet: return "Sandbox with internet"
+      case .ask: return "Ask me"
       case .none: return "No sandbox (dangerous)"
       }
     }
+    /// The sandbox a daemon's check script runs in (nobody is there to ask, every minute).
+    var forChecks: AgentSandbox { self == .ask ? .full : self }
   }
   @Published var agentSandbox: AgentSandbox {
     didSet { defaults.set(agentSandbox.rawValue, forKey: "agentSandbox") }
@@ -291,7 +298,7 @@ final class Settings: ObservableObject {
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true
     batteryReading = defaults.string(forKey: "batteryReading").flatMap(BatteryReading.init) ?? .wait
-    agentSandbox = defaults.string(forKey: "agentSandbox").flatMap(AgentSandbox.init) ?? .full
+    agentSandbox = defaults.string(forKey: "agentSandbox").flatMap(AgentSandbox.init) ?? .ask
     useAccessibilityText = defaults.object(forKey: "useAccessibilityText") as? Bool ?? true
     bookmarkCopies = defaults.object(forKey: "bookmarkCopies") as? Bool ?? true
     playbackGestureEnabled = defaults.object(forKey: "playbackGestureEnabled") as? Bool ?? true
