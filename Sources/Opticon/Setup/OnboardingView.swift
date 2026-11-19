@@ -46,6 +46,9 @@ struct OnboardingView: View {
   @State private var captureVerified = false
   @State private var verifyingCapture = false
   @State private var captureError: String?
+  /// Opened straight from the disk image: Get Started moves Opticon to Applications first (see AppMover).
+  private let fromDiskImage = AppMover.runningFromDiskImage
+  @State private var moveError: String?
 
   var body: some View {
     HStack(spacing: 0) {
@@ -124,12 +127,25 @@ struct OnboardingView: View {
           .controlSize(.large)
       } else {
         Button(step == .welcome ? "Get Started" : nextLabel) {
-          if step == .screen && !captureVerified { verifyCapture() } else { go(1) }
+          if step == .welcome && fromDiskImage && moveError == nil { moveToApplications() }
+          else if step == .screen && !captureVerified { verifyCapture() } else { go(1) }
         }
           .keyboardShortcut(.defaultAction)
           .controlSize(.large)
           .disabled(!canContinue || verifyingCapture)
       }
+    }
+  }
+
+  /// Copies Opticon to Applications and opens it from there, at the next step. If it can't be (the password
+  /// asked for is cancelled), says why, and Get Started then goes on from where it is.
+  private func moveToApplications() {
+    settings.onboardingStep = SetupStep.screen.rawValue  // where the copy carries on
+    do {
+      try AppMover.moveToApplicationsAndRelaunch()
+    } catch {
+      settings.onboardingStep = step.rawValue
+      moveError = error.localizedDescription
     }
   }
 
@@ -205,6 +221,18 @@ struct OnboardingView: View {
         feature("eye.slash", "Pauses for private windows", "Recording pauses automatically while private windows are open.")
         feature("clock.arrow.circlepath", "Play back anything", "Hold ⌘⇧ and swipe sideways on the trackpad to go back in time.")
         feature("magnifyingglass", "Search what you've seen", "Search for any text ever on your screen.")
+      }
+      if let moveError {
+        Label(moveError + " Drag Opticon from its disk image to Applications, then open it from there.",
+              systemImage: "exclamationmark.triangle")
+          .font(.callout).foregroundStyle(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+      } else if fromDiskImage {
+        // Run from the disk image it would be gone once that's ejected, and couldn't open at login.
+        Label("Opticon is running from its disk image. Get Started moves it to your Applications folder and opens it from there.",
+              systemImage: "arrow.down.app")
+          .font(.callout).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
   }

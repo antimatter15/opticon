@@ -2823,10 +2823,13 @@ struct FrameWithHighlights: View {
             .frame(width: link.rect.width * fw + 6, height: link.rect.height * fh + 4)
             .offset(x: ox + link.rect.minX * fw - 3, y: oy + link.rect.minY * fh - 2)
         }
+        // (By place in the list: a box that's already there moves to where it's found next, as the rough
+        // boxes give way to exact ones, and only a new one fades in.)
         ForEach(Array(highlights.enumerated()), id: \.offset) { _, r in
           MatchHighlight(animated: highlights.count <= 8)
             .frame(width: r.width * fw + 6, height: r.height * fh + 4)
             .offset(x: ox + r.minX * fw - 3, y: oy + r.minY * fh - 2)
+            .modifier(FadesIn())
             .allowsHitTesting(false)
         }
         if model.selection == nil {
@@ -2948,6 +2951,18 @@ private struct PageLinkArea: View {
 
 /// A search match on the frame: a yellow box whose outline has a soft bright pulse gliding around it
 /// at a steady pace, so it's easy to spot on a busy screen. Still if the user prefers reduced motion.
+/// Fades in when it first appears, instead of being there all at once.
+struct FadesIn: ViewModifier {
+  var duration = 0.25
+  @State private var shown = false
+
+  func body(content: Content) -> some View {
+    content
+      .opacity(shown ? 1 : 0)
+      .onAppear { withAnimation(.easeOut(duration: duration)) { shown = true } }
+  }
+}
+
 struct MatchHighlight: View {
   /// Dense pages retain every match, using a plain outline without per-box animation clocks.
   var animated = true
