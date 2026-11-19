@@ -311,6 +311,7 @@ struct SettingsView: View {
   }
 
   @ViewBuilder private var about: some View {
+    AboutSection(updates: .shared, info: VersionInfo())
     Section("Acknowledgements") {
       AcknowledgementsList()
     }
