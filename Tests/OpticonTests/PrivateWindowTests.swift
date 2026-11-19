@@ -148,4 +148,22 @@ final class ExcludedSitesTests: XCTestCase {
     XCTAssertFalse(ExcludedSites.matches(nil, sites: sites))
     XCTAssertFalse(ExcludedSites.matches("https://chase.com", sites: []))
   }
+
+  /// Windows checked before are answered for without asking the browser; any new one isn't.
+  func testWindowsAlreadyCheckedNeedNoAsking() {
+    var known = CheckedWindows()
+    XCTAssertNil(known.answer(for: [1]), "nothing checked yet")
+    XCTAssertEqual(known.answer(for: []), CheckedWindows.Answer(privateOnes: []), "no windows: nothing private")
+    known.learn([1, 2, 3], privateOnes: [], browser: nil)
+    XCTAssertEqual(known.answer(for: [1, 3]), CheckedWindows.Answer(privateOnes: []), "one closed")
+    XCTAssertNil(known.answer(for: [1, 2, 3, 4]), "a new window could be a private one")
+    known.learn([1, 2, 3, 4], privateOnes: [4], browser: "Google Chrome")
+    XCTAssertEqual(known.answer(for: [1, 4]), CheckedWindows.Answer(privateOnes: [4], browser: "Google Chrome"))
+    XCTAssertEqual(known.answer(for: [2]), CheckedWindows.Answer(privateOnes: []), "the private one closed")
+    // Gone windows are forgotten: one with the same ID later is new.
+    known.keep(only: [1])
+    XCTAssertEqual(known.clear, [1])
+    XCTAssertTrue(known.privateOnes.isEmpty)
+    XCTAssertNil(known.answer(for: [1, 4]))
+  }
 }

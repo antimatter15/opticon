@@ -120,6 +120,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(note)
       }
       menu.addItem(item("Grant Accessibility Access…", #selector(grantAccessibility), icon: "lock.open"))
+    case .pausedChromeUnresponsive:
+      // How it isn't answering (for a report): it's checked for private windows before every frame.
+      if let why = controller.incognito.unresponsive?.why {
+        let note = NSMenuItem(title: "Checking for private windows: \(why)", action: nil, keyEquivalent: "")
+        note.isEnabled = false
+        menu.addItem(note)
+      }
     case .pausedFinderPermission:
       menu.addItem(item("Grant Finder Access…", #selector(requestFinderAccess), icon: "lock.open"))
     default:
@@ -277,6 +284,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     if state == .pausedExcluded, let reason = controller.exclusion { return reason.title }
     if state == .pausedIncognito, let b = controller.incognito.privateBrowser {
       return "Paused — Private window on screen in \(b)"
+    }
+    if state == .pausedChromeUnresponsive, let b = controller.incognito.unresponsive?.browser {
+      return "Paused — \(b) isn't responding"
     }
     if state == .pausedByUser, Settings.shared.pauseUntilCharging { return "Paused — until plugged in" }
     if state == .pausedByUser, Settings.shared.pauseUntilSleep { return "Paused — until sleep" }

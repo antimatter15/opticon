@@ -1,3 +1,4 @@
+import os
 import AppKit
 import ApplicationServices
 import Carbon
@@ -32,6 +33,8 @@ final class IncognitoMonitor: ObservableObject {
   @Published private(set) var privateBrowser: String?
   /// What permission is missing when `status == .needsPermission`.
   @Published private(set) var missingPermission: String?
+  /// Which browser didn't answer, and how, while `status == .unresponsive` (for the menu, and the log).
+  @Published private(set) var unresponsive: (browser: String?, why: String)?
   /// The private windows while `status == .incognitoOpen`; nil if one couldn't be located (then it
   /// counts as visible: fail closed).
   private(set) var privateWindowIDs: Set<CGWindowID>? = []
@@ -50,12 +53,18 @@ final class IncognitoMonitor: ObservableObject {
 
   nonisolated static let chromeBundleIDs = Browsers.chrome
 
-  private static let answerTimeout: TimeInterval = 3
+  /// How long a check may take before the browser counts as not answering. Only matters while it has
+  /// a window that hasn't been checked (frames wait for that anyway): with only checked ones, what
+  /// was found stands (`known`).
+  private static let answerTimeout: TimeInterval = 10
 
   private var timer: Timer?
   private let worker = DispatchQueue(label: "opticon.private-windows", qos: .userInitiated)
   private let chromeQuery = ChromeQuery()
   private var checkedFingerprint: [CGWindowID]?
+  /// The browser windows checked so far, and which were private: a window never becomes private
+  /// (a new private one is a new window), so they needn't be asked about again.
+  private var known = CheckedWindows()
   private var checkStartedAt: Date?
   private var recheckRequested = false
   private var observers: [pid_t: AXObserver] = [:]
@@ -108,16 +117,32 @@ final class IncognitoMonitor: ObservableObject {
     let browsers = runningBrowsers()
     guard !browsers.isEmpty else {
       checkedFingerprint = nil
+      known = CheckedWindows()
       hasUncheckedWindows = false
       set(.clear, browser: nil)
       return status
     }
     let fingerprint = windowFingerprint(pids: Set(browsers.map(\.pid)))
-    let unchecked = fingerprint != checkedFingerprint
+    known.keep(only: fingerprint)
+    var unchecked = fingerprint != checkedFingerprint
+    // Only windows already checked (one closed, say): what they are is known without asking.
+    if unchecked, !force, let answer = known.answer(for: fingerprint) {
+      apply(answer, fingerprint: fingerprint)
+      unchecked = false
+    }
     hasUncheckedWindows = unchecked
 
     if let started = checkStartedAt {
-      if Date().timeIntervalSince(started) > Self.answerTimeout { set(.unresponsive, browser: nil) }
+      if Date().timeIntervalSince(started) > Self.answerTimeout, status != .unresponsive {
+        if let answer = known.answer(for: fingerprint) {
+          // A recheck that's stuck on windows already checked: they're what they were.
+          apply(answer, fingerprint: fingerprint)
+        } else {
+          // (The check is still waiting on a browser: the one it's asking now.)
+          let asking = PrivateWindowDetector.asking.withLock { $0 }
+          setUnresponsive(asking, String(format: "no answer in %.0f s", Date().timeIntervalSince(started)))
+        }
+      }
       if force || unchecked { recheckRequested = true }
       // Windows changed while the check was running: the new ones aren't covered by it.
       if unchecked, status == .clear { set(.checking, browser: nil) }
@@ -144,9 +169,12 @@ final class IncognitoMonitor: ObservableObject {
           self.hasUncheckedWindows = false
           switch result {
           case .clear:
+            self.known.learn(fingerprint, privateOnes: [], browser: nil)
             self.set(.clear, browser: nil)
             self.checkedFingerprint = fingerprint
           case .privateWindow(let name, let ids):
+            // (Without the private windows' IDs, which windows they are isn't known: nothing is learned.)
+            if let ids { self.known.learn(fingerprint, privateOnes: ids, browser: name) }
             self.privateWindowIDs = ids
             self.set(.incognitoOpen, browser: name)
             self.checkedFingerprint = fingerprint
@@ -159,18 +187,27 @@ final class IncognitoMonitor: ObservableObject {
             // don't record until it can be read. A browser that stays unreadable shows as
             // unresponsive; windows that stay untitled can't be private ones and are accepted.
             self.unreadableStreak += 1
-            if result == .untitled, self.unreadableStreak > Self.maxUntitledRetries {
+            if let answer = self.known.answer(for: fingerprint) {
+              // Nothing new among them: the windows are what they were when they were checked.
+              self.apply(answer, fingerprint: fingerprint)
+              self.unreadableStreak = 0
+            } else if result == .untitled, self.unreadableStreak > Self.maxUntitledRetries {
+              self.known.learn(fingerprint, privateOnes: [], browser: nil)
               self.set(.clear, browser: nil)
               self.checkedFingerprint = fingerprint
             } else {
-              self.set(self.unreadableStreak > Self.maxUnreadableRetries ? .unresponsive : .checking, browser: nil)
+              if case .unreadable(let browser, let why) = result, self.unreadableStreak > Self.maxUnreadableRetries {
+                self.setUnresponsive(browser, "\(why), \(self.unreadableStreak) times in a row")
+              } else if self.status != .unresponsive {
+                self.set(.checking, browser: nil)
+              }
               self.checkedFingerprint = nil
               DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 MainActor.assumeIsolated { _ = self?.refresh(force: true) }
               }
             }
           }
-          if result != .unreadable, result != .untitled { self.unreadableStreak = 0 }
+          if case .unreadable = result {} else if result != .untitled { self.unreadableStreak = 0 }
           if self.recheckRequested {
             self.recheckRequested = false
             self.refresh(force: true)
@@ -184,9 +221,34 @@ final class IncognitoMonitor: ObservableObject {
   private static let maxUntitledRetries = 4
   private static let maxUnreadableRetries = 6
 
+  /// What windows already checked say: private ones among them or not.
+  private func apply(_ answer: CheckedWindows.Answer, fingerprint: [CGWindowID]) {
+    checkedFingerprint = fingerprint
+    hasUncheckedWindows = false
+    if let browser = answer.browser, !answer.privateOnes.isEmpty {
+      privateWindowIDs = answer.privateOnes
+      set(.incognitoOpen, browser: browser)
+    } else {
+      set(.clear, browser: nil)
+    }
+  }
+
+  /// Unresponsive: which browser, and how (said once in the log as it starts).
+  private func setUnresponsive(_ browser: String?, _ why: String) {
+    if status != .unresponsive {
+      NSLog("Opticon: paused: \(browser ?? "a browser") isn't answering about its windows (\(why))")
+    }
+    set(.unresponsive, browser: nil)
+    unresponsive = (browser, why)
+  }
+
   private func set(_ s: Status, browser: String?) {
     // The private windows are only known (and left out of frames) while one is open.
     if s != .incognitoOpen, privateWindowIDs != [] { privateWindowIDs = [] }
+    if s != .unresponsive, unresponsive != nil {
+      NSLog("Opticon: \(unresponsive?.browser ?? "the browser") is answering again")
+      unresponsive = nil
+    }
     if status != s { status = s }
     if privateBrowser != browser { privateBrowser = browser }
     if s != .needsPermission, missingPermission != nil { missingPermission = nil }
@@ -291,11 +353,14 @@ enum PrivateWindowDetector {
     case clear
     case privateWindow(String, Set<CGWindowID>?)   // browser name; the windows (nil: one couldn't be located)
     case cannotCheck(String)     // what's missing, e.g. "Accessibility access to check Safari"
-    case unreadable              // a browser's windows or titles couldn't be read right now
+    case unreadable(String, String)  // a browser's windows or titles couldn't be read right now: which, and how
     case untitled                // a window has no title yet (it may be opening)
   }
 
   static func kind(of bundleID: String) -> Kind? { Browsers.engine(of: bundleID) }
+
+  /// The browser being asked about its windows right now, if any: whom a check that's taking too long is waiting on.
+  static let asking = OSAllocatedUnfairLock<String?>(initialState: nil)
 
   /// Title markers of private windows: the English ones, and `markers` (the browser's own, in every
   /// language it has: see PrivateTitleMarkers).
@@ -319,7 +384,7 @@ enum PrivateWindowDetector {
   static func evaluate(_ browsers: [IncognitoMonitor.RunningBrowser], axTrusted: Bool, chromeQuery: ChromeQuery) -> Result {
     let cgWindows = windowTitlesByPID()
     var missing: String?
-    var unreadable = false, untitled = false
+    var unreadable: (String, String)?, untitled = false
     var privateName: String?
     var ids: Set<CGWindowID>? = []
     func found(_ name: String, _ id: CGWindowID?) {
@@ -335,7 +400,38 @@ enum PrivateWindowDetector {
 
       if axTrusted {
         // A failed read is not "no private window": fail closed.
-        guard let windows = axWindows(pid: b.pid) else { unreadable = true; continue }
+        asking.withLock { $0 = b.name }
+        let started = Date()
+        let read = axWindows(pid: b.pid)
+        asking.withLock { $0 = nil }
+        let windows: [(title: String?, id: CGWindowID?)]
+        switch read {
+        case .success(let w): windows = w
+        case .failure(let failure):
+          let ms = Int(Date().timeIntervalSince(started) * 1000)
+          // Chrome answers over Apple Events too (when it's allowed to be asked): "mode" of each window.
+          if IncognitoMonitor.chromeBundleIDs.contains(b.bundleID) {
+            asking.withLock { $0 = b.name }
+            let answer = chromeQuery.checkSync(bundleID: b.bundleID)
+            asking.withLock { $0 = nil }
+            switch answer {
+            case .incognito:
+              found(b.name, nil)
+              continue
+            case .clear:
+              continue
+            case .notPermitted, .failed:
+              break
+            }
+          }
+          // Accessibility said yes, but the system refuses the calls: the grant no longer matches this copy of Opticon.
+          if failure.error == .apiDisabled {
+            missing = missing ?? "Accessibility access (it's on in System Settings but not working: turn Opticon off and on again there)"
+          } else {
+            unreadable = unreadable ?? (b.name, "\(failure.what): \(Self.describe(failure.error)) after \(ms) ms")
+          }
+          continue
+        }
         for w in windows where w.title.map({ isPrivateTitle($0, kind: kind, markers: markers) }) ?? false { found(b.name, w.id) }
         if windows.contains(where: { ($0.title ?? "").isEmpty }) { untitled = true }
       } else if IncognitoMonitor.chromeBundleIDs.contains(b.bundleID) {
@@ -350,7 +446,7 @@ enum PrivateWindowDetector {
       }
     }
     if let missing { return .cannotCheck(missing) }
-    if unreadable { return .unreadable }
+    if let unreadable { return .unreadable(unreadable.0, unreadable.1) }
     if let privateName { return .privateWindow(privateName, ids) }
     if untitled { return .untitled }
     return .clear
@@ -370,23 +466,49 @@ enum PrivateWindowDetector {
 
   /// An app's windows, including minimized ones: title (nil if missing) and window ID (nil if it
   /// can't be found). nil when the window list itself can't be read. Bounded by a messaging timeout.
-  private static func axWindows(pid: pid_t) -> [(title: String?, id: CGWindowID?)]? {
+  struct ReadFailure: Error {
+    /// What was being read: "the window list", "a window's title".
+    let what: String
+    let error: AXError
+  }
+
+  /// An app's windows, including minimized ones: title (nil if missing) and window ID (nil if it
+  /// can't be found); a failure when the window list or a title can't be read. Bounded by a messaging timeout.
+  private static func axWindows(pid: pid_t) -> Swift.Result<[(title: String?, id: CGWindowID?)], ReadFailure> {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var value: AnyObject?
     let err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
-    if err == .noValue { return [] }  // no windows
-    guard err == .success, let windows = value as? [AXUIElement] else { return nil }
+    // No windows, or the app is gone (quit while being asked).
+    if err == .noValue || err == .invalidUIElement { return .success([]) }
+    guard err == .success, let windows = value as? [AXUIElement] else {
+      return .failure(ReadFailure(what: "the window list", error: err == .success ? .failure : err))
+    }
     var out: [(title: String?, id: CGWindowID?)] = []
     for w in windows {
       var t: AnyObject?
-      switch AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t) {
+      let read = AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &t)
+      switch read {
       case .success: out.append((t as? String, WebsiteGuard.windowID(of: w)))
       case .noValue, .attributeUnsupported: out.append((nil, WebsiteGuard.windowID(of: w)))
-      default: return nil  // timed out / cannot complete
+      // Closed while being asked: it's no window to worry about.
+      case .invalidUIElement: continue
+      default: return .failure(ReadFailure(what: "a window's title (of \(windows.count) windows)", error: read))
       }
     }
-    return out
+    return .success(out)
+  }
+
+  /// An Accessibility error as it's read in the log.
+  static func describe(_ error: AXError) -> String {
+    switch error {
+    case .cannotComplete: return "couldn't complete (busy or timed out)"
+    case .apiDisabled: return "Accessibility refused"
+    case .invalidUIElement: return "the window went away"
+    case .notImplemented: return "not implemented"
+    case .failure: return "failed"
+    default: return "error \(error.rawValue)"
+    }
   }
 }
 
@@ -649,5 +771,53 @@ final class WindowOwners {
       owners = owners.filter { live.contains($0.key) }
     }
     return ids.filter { id in owners[id].map { $0.normal && pids.contains($0.pid) } ?? false }.sorted()
+  }
+}
+
+/// The browser windows that have been checked for private ones (by window ID), and what each was.
+/// What a window is doesn't change: a private window is a new window (with a new ID), so a set of
+/// windows all checked before can be answered for without asking the browser again.
+struct CheckedWindows {
+  struct Answer: Equatable {
+    var privateOnes: Set<CGWindowID>
+    /// The browser with the private ones, if any.
+    var browser: String?
+  }
+
+  private(set) var clear: Set<CGWindowID> = []
+  private(set) var privateOnes: [CGWindowID: String] = [:]
+
+  /// What a check of `windows` found: `privateOnes` among them private (in `browser`), the rest not.
+  mutating func learn(_ windows: [CGWindowID], privateOnes found: Set<CGWindowID>, browser: String?) {
+    for id in windows {
+      if found.contains(id) {
+        privateOnes[id] = browser ?? "a browser"
+        clear.remove(id)
+      } else {
+        clear.insert(id)
+        privateOnes[id] = nil
+      }
+    }
+    // (A private window not in the list a check started from: still private.)
+    for id in found where privateOnes[id] == nil { privateOnes[id] = browser ?? "a browser" }
+  }
+
+  /// Forgets the windows that are gone (window IDs aren't used again soon, but the lists stay small).
+  mutating func keep(only windows: [CGWindowID]) {
+    let now = Set(windows)
+    clear.formIntersection(now)
+    privateOnes = privateOnes.filter { now.contains($0.key) }
+  }
+
+  /// What `windows` are, if every one of them was checked; nil if any is new.
+  func answer(for windows: [CGWindowID]) -> Answer? {
+    var answer = Answer(privateOnes: [])
+    for id in windows {
+      if clear.contains(id) { continue }
+      guard let browser = privateOnes[id] else { return nil }
+      answer.privateOnes.insert(id)
+      answer.browser = answer.browser ?? browser
+    }
+    return answer
   }
 }
