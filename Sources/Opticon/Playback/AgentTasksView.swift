@@ -63,7 +63,7 @@ struct AgentAskButton: View {
           HStack(spacing: 8) {
             Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
               .opacity(runner.activeAgent == a ? 1 : 0)
-            Text(a.name).font(.system(size: 13))
+            Text(a.shortName).font(.system(size: 13))
             Spacer(minLength: 12)
           }
           .padding(.horizontal, 10).padding(.vertical, 5)

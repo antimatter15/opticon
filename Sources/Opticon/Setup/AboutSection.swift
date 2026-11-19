@@ -33,7 +33,6 @@ struct VersionInfo {
     let chip = Self.sysctl("machdep.cpu.brand_string") ?? "?"
     let memory = ProcessInfo.processInfo.physicalMemory / (1 << 30)
     rows.append(Row(label: "Mac", value: "\(Self.sysctl("hw.model") ?? "?") · \(chip) · \(memory) GB"))
-    if let feed = info["SUFeedURL"] as? String { rows.append(Row(label: "Updates from", value: feed)) }
     self.rows = rows
   }
 

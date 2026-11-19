@@ -52,6 +52,8 @@ final class UpdateController: NSObject, SPUUserDriver, ObservableObject {
     guard updater == nil, Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return }
     let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: nil)
     updater.automaticallyChecksForUpdates = true
+    // Every hour (Sparkle's least; its default is a day, and the setting is kept, so it's set each launch).
+    updater.updateCheckInterval = 3600
     do {
       try updater.start()
       self.updater = updater

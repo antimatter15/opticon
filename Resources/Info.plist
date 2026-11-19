@@ -13,7 +13,7 @@
   <key>SUFeedURL</key><string>https://opticon-updates.s3.amazonaws.com/appcast.xml</string>
   <key>SUPublicEDKey</key><string>dRt4yYnuCIE8w+Ve9gOZyGqbzFQfQKi3xKygJQ3aVAA=</string>
   <key>SUEnableAutomaticChecks</key><true/>
-  <key>SUScheduledCheckInterval</key><integer>21600</integer>
+  <key>SUScheduledCheckInterval</key><integer>3600</integer>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>

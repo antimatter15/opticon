@@ -13,6 +13,12 @@ enum Acknowledgements {
 
   static let entries: [Entry] = [
     Entry(
+      name: "Land",
+      url: URL(string: "https://www.ramaytush.org")!,
+      note: "Opticon was principally developed on the unceded ancestral lands of the Ramaytush and Muwekma Ohlone peoples.",
+      license: nil
+    ),
+    Entry(
       name: "Dayflow",
       url: URL(string: "https://github.com/JerryZLiu/Dayflow")!,
       note: "Opticon's screen recorder (periodic screenshots saved as HEVC video) is adapted from Dayflow's.",

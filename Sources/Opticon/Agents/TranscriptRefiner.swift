@@ -95,15 +95,24 @@ enum TranscriptRefiner {
       Write the result as JSON to `\(scratch)/\(resultFile)` (with a script or a file write; it's read when \
       you finish), one entry per row, every row id above exactly once:
 
-      {"title": "Weekly design review",
-       "meetings": [{"title": "Weekly design review", "kind": "call", "start": 1762380000, "end": 1762383600,
+      {"title": "Weekly design review with Priya Shah",
+       "meetings": [{"title": "Weekly design review with Priya Shah", "kind": "call", "start": 1762380000, "end": 1762383600,
                      "summary": [{"type": "text", "text": "Priya walked through…"}, {"type": "moment", "time": 1762380412, "caption": "…"}]}],
        "speakers": [{"number": 12, "name": "Priya Shah", "evidence": "Her name tile at 4:02 PM; introduced as…"}],
        "captions": [{"id": 23808, "text": "The refined text of this row.", "speaker": "Priya Shah"}]}
 
       Each meeting's `title` names it in a few words, as a list of transcripts would show it: the meeting or call \
       (its calendar or window title if there is one), or the video ("Jared Isaacman interview, Everyday \
-      Astronaut"); for several interleaved things, the main one and "and N more". The top-level `title` names \
+      Astronaut"); for several interleaved things, the main one and "and N more". A call's title says who it's \
+      with: the other people on it (not the user), by name ("Call with Priya Shah", "Design review with Priya \
+      Shah and Sam Lee", "Call with Acme (3 people)" when there are many or only their company is known). Look \
+      for them in the call window's title, its participant tiles and list, the calendar event's guests, the \
+      FaceTime, Messages or phone contact, and names said in the call. Look at screenshots of the call too (a few \
+      frames from its start, middle and end, as the skill says to view them, cropped to the call window): the \
+      participant tiles, their name labels, the shared screen and the window's header show who's on it even \
+      where its text wasn't read or was misread. A generic title ("Zoom Meeting", \
+      "FaceTime", "Untitled") is replaced by who it's with. If who it's with can't be told, leave them out \
+      rather than guess. The top-level `title` names \
       the whole stretch the same way. Each meeting's `kind` says what it is: "call" (a meeting or call the user \
       took part in, or a conversation in the room: there are `microphone` rows, or the call app was open), "video", \
       "lecture" (a talk, class or presentation), "podcast" (or a radio show or audiobook), or "other". Each \

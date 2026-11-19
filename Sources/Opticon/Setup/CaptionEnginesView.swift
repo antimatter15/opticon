@@ -173,68 +173,60 @@ struct CaptionEnginesView: View {
         engines.loadLanguages()
       }
       .onDisappear { engines.stop() }
-      row("SpeechAnalyzer", "Apple's newer on-device model (macOS 26 and later). Much better with conversations, meetings and videos.") {
-        newerStatus
-      }
-      row("SFSpeechRecognizer", "Apple's older on-device dictation model. Used when the newer one isn't available.") {
-        olderStatus
+      // One line: the engine speech is transcribed with (and getting the newer one, where it can be had).
+      HStack(spacing: 12) {
+        Text("Speech engine")
+        Spacer(minLength: 8)
+        engine
       }
     }
   }
 
-  private func row<S: View>(_ name: String, _ detail: String, @ViewBuilder status: () -> S) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 12) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(name).font(.callout)
-        Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }
-      Spacer(minLength: 8)
-      status()
-    }
-  }
-
-  @ViewBuilder private var newerStatus: some View {
+  /// Apple's newer on-device model (SpeechAnalyzer, macOS 26 and later) when it's there, else the
+  /// older dictation one (SFSpeechRecognizer).
+  @ViewBuilder private var engine: some View {
     switch engines.newer {
-    case .needsNewerMacOS:
-      Text("Needs macOS 26").font(.caption).foregroundStyle(.secondary)
+    case .installed:
+      name("SpeechAnalyzer", "Apple's newer on-device model: better with conversations, meetings and videos.")
     case .checking:
       ProgressView().controlSize(.small)
-    case .unsupported:
-      Text("Not available for \(engines.language)").font(.caption).foregroundStyle(.secondary)
-    case .notDownloaded:
-      Button("Download") { engines.download() }
     case .downloading(let p):
       HStack(spacing: 6) {
+        Text("Downloading SpeechAnalyzer…").foregroundStyle(.secondary)
         if let p {
-          ProgressView(value: p).frame(width: 90)
+          ProgressView(value: p).frame(width: 70)
           Text("\(Int((p * 100).rounded()))%").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         } else {
           ProgressView().controlSize(.small)
-          Text("Downloading…").font(.caption).foregroundStyle(.secondary)
         }
       }
-    case .installed:
-      inUse
-    case .failed(let message):
-      VStack(alignment: .trailing, spacing: 4) {
-        Button("Try Again") { engines.download() }
-        Text(message).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.trailing)
-          .fixedSize(horizontal: false, vertical: true)
+    case .notDownloaded:
+      HStack(spacing: 8) {
+        older
+        Button("Get SpeechAnalyzer") { engines.download() }
+          .help("Download Apple's newer on-device model for \(engines.language): better with conversations, meetings and videos.")
       }
+    case .failed(let message):
+      HStack(spacing: 8) {
+        older
+        Button("Try Again") { engines.download() }
+          .help("SpeechAnalyzer couldn't be downloaded: \(message)")
+      }
+    case .needsNewerMacOS, .unsupported:
+      older
     }
   }
 
-  @ViewBuilder private var olderStatus: some View {
-    if !engines.olderAvailable {
-      Text("Not available for \(engines.language)").font(.caption).foregroundStyle(.secondary)
-    } else if engines.newer == .installed {
-      Text("Fallback").font(.caption).foregroundStyle(.secondary)
+  /// The older engine, or that there's none for the language.
+  @ViewBuilder private var older: some View {
+    if engines.olderAvailable {
+      name("SFSpeechRecognizer", "Apple's older on-device dictation model.")
     } else {
-      inUse
+      Text("None for \(engines.language)").foregroundStyle(.secondary)
     }
   }
 
-  private var inUse: some View {
-    Label("In use", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+  private func name(_ engine: String, _ what: String) -> some View {
+    Text(engine).foregroundStyle(.secondary).help(what)
   }
 }
