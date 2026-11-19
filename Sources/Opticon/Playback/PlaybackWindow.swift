@@ -30,6 +30,9 @@ final class PlaybackModel: ObservableObject {
   /// When the query was on screen, for the timeline.
   @Published private(set) var matchRanges: [ClosedRange<TimeInterval>] = []
   @Published private(set) var searching = false
+  /// The last search to finish found nothing. Kept while the next one runs (it changes only when that
+  /// one has an answer), so "No matches" doesn't blink off and on with every key typed.
+  @Published private(set) var noMatches = false
   @Published var selectedHit: Int?
   /// Return on a highlighted result put the list away (the query stays); typing or ↑/↓ bring it back.
   @Published var resultsDismissed = false
@@ -846,6 +849,7 @@ final class PlaybackModel: ObservableObject {
       makeRoom(forMatches: [], in: .zero)
       selectedHit = nil
       searching = false
+      noMatches = false
       refreshOverlay()
       guard inHistory else { return }
       searchTask = Task { [weak self] in
@@ -873,6 +877,7 @@ final class PlaybackModel: ObservableObject {
         self.matchRanges = t
         self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
         if final { self.searching = false }
+        if !self.hits.isEmpty || final { self.noMatches = self.hits.isEmpty }
         self.refreshOverlay()
       }
       // What the recent recordings turn up is shown at once; the rest of the history follows.
@@ -1224,13 +1229,23 @@ final class PlaybackModel: ObservableObject {
         self.highlights = []
         return
       }
+      // The lines with matches on this frame were read before (typing more of the query, the results
+      // coming in): the exact boxes at once, so they don't jump to rough ones and back.
+      let frameKey = "\(path)#\(ref.index)"
+      if let exact = await Task.detached(priority: .userInitiated, operation: {
+        HighlightLocator.locateIfRead(lines: lines, terms: terms, frame: frameKey)
+      }).value {
+        guard !Task.isCancelled, self.position == pos else { return }
+        self.highlights = exact
+        return
+      }
       // Rough boxes immediately, exact ones once scrubbing pauses.
       self.highlights = PlaybackModel.matchRects(lines, terms: terms)
       guard let frameImage else { return }
       try? await Task.sleep(nanoseconds: 150_000_000)
       guard !Task.isCancelled, self.position == pos else { return }
       let exact = await VisionWorker.shared.run(key: "highlight") {
-        HighlightLocator.locate(in: frameImage, lines: lines, terms: terms)
+        HighlightLocator.locate(in: frameImage, lines: lines, terms: terms, frame: frameKey)
       }
       guard let exact, !Task.isCancelled, self.position == pos else { return }
       self.highlights = exact
@@ -4050,7 +4065,7 @@ private struct SearchPanel: View {
           }
         }
         Divider()
-      } else if model.bookmarks == nil, !model.searching, TextDatabase.isSearchable(model.query) {
+      } else if model.bookmarks == nil, model.noMatches, TextDatabase.isSearchable(model.query) {
         // Searched, nothing found: said where the results would be.
         Text("No matches")
           .font(.system(size: 13)).foregroundStyle(.secondary)
@@ -4064,13 +4079,17 @@ private struct SearchPanel: View {
     VStack(spacing: 0) {
       results
 
-      HStack(spacing: 8) {
+      // (Lined up with the first line: a long question wraps onto more, and the icons and buttons stay put.)
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           .contentShape(Rectangle())
           .gesture(move)
         TextField(model.bookmarks != nil ? "Search bookmarks"
                     : model.prologue != nil ? "Search the history of the universe" : "Search everything you've seen",
-                  text: $model.query)
+                  text: $model.query, axis: .vertical)
+          // Grows as a long question wraps, up to six lines (then scrolls), rather than sliding what's
+          // typed out of sight to the left. Return still searches or asks (Option-Return is a new line).
+          .lineLimit(1...6)
           .disabled(model.deleting)
           .textFieldStyle(.plain)
           // Said to hold something AutoFill has nothing for; left unsaid, macOS offers to fill in a

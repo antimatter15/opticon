@@ -742,15 +742,20 @@ extension AVAssetImageGenerator {
 /// this re-reads just the lines that contain a match (tiny Vision passes) and asks Vision for each
 /// word's own box, instead of guessing from character counts (wrong for proportional fonts).
 enum HighlightLocator {
-  /// `lines` are the frame's stored line boxes; returns normalized top-left rects.
-  static func locate(in image: CGImage, lines: [TextDatabase.TextBox], terms: [String]) -> [CGRect] {
+  /// `lines` are the frame's stored line boxes; returns normalized top-left rects. With `frame` (which
+  /// frame `image` is, e.g. "segment#index"), what Vision reads of each line is kept and reused, so
+  /// typing more of a query, or the results coming in, marks the same words in the same places
+  /// instead of reading the lines again (and the boxes jumping as they're read a little differently).
+  static func locate(in image: CGImage, lines: [TextDatabase.TextBox], terms: [String], frame: String? = nil) -> [CGRect] {
     let near = MatchWords.near(for: lines.map(\.text), terms: terms)
     let candidates = lines.filter { !MatchWords.ranges(in: $0.text, terms: terms, near: near).isEmpty }
     var out: [CGRect] = []
     for line in candidates.prefix(24) {
       // Pad the line a little so edge characters aren't clipped, staying inside the image.
       let padded = TileOCREngine.clampToUnit(line.rect.insetBy(dx: -0.01, dy: -line.rect.height * 0.6))
-      let found = (try? words(in: image, region: padded, terms: terms, near: near)) ?? []
+      let read = frame.map { cache.read(frame: $0, region: padded) { (try? self.read(image, region: padded)) ?? [] } }
+        ?? (try? self.read(image, region: padded)) ?? []
+      let found = words(read, region: padded, terms: terms, near: near)
       // Fall back to the estimate if Vision reads the line differently this time.
       out += found.isEmpty ? PlaybackModel.matchRects([line], terms: terms, near: near) : found
     }
@@ -759,21 +764,74 @@ enum HighlightLocator {
     return out
   }
 
+  /// The exact boxes straight away if every line to read has been read for this frame already (nil if not).
+  static func locateIfRead(lines: [TextDatabase.TextBox], terms: [String], frame: String) -> [CGRect]? {
+    let near = MatchWords.near(for: lines.map(\.text), terms: terms)
+    let candidates = lines.filter { !MatchWords.ranges(in: $0.text, terms: terms, near: near).isEmpty }
+    var out: [CGRect] = []
+    for line in candidates.prefix(24) {
+      let padded = TileOCREngine.clampToUnit(line.rect.insetBy(dx: -0.01, dy: -line.rect.height * 0.6))
+      guard let read = cache.cached(frame: frame, region: padded) else { return nil }
+      let found = words(read, region: padded, terms: terms, near: near)
+      out += found.isEmpty ? PlaybackModel.matchRects([line], terms: terms, near: near) : found
+    }
+    out += PlaybackModel.matchRects(Array(candidates.dropFirst(24)), terms: terms, near: near)
+    return out
+  }
+
+  /// What Vision read of lines, by frame and region; only the last few frames.
+  private final class Cache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames: [(frame: String, lines: [String: [VNRecognizedText]])] = []
+    static let keep = 4
+
+    /// (CGRect is only Hashable from macOS 15.)
+    private func key(_ r: CGRect) -> String { "\(r.minX),\(r.minY),\(r.width),\(r.height)" }
+
+    func cached(frame: String, region: CGRect) -> [VNRecognizedText]? {
+      lock.withLock { frames.first { $0.frame == frame }?.lines[key(region)] }
+    }
+
+    func read(frame: String, region: CGRect, _ make: () -> [VNRecognizedText]) -> [VNRecognizedText] {
+      if let hit = cached(frame: frame, region: region) { return hit }
+      let read = make()
+      lock.withLock {
+        if let i = frames.firstIndex(where: { $0.frame == frame }) {
+          frames[i].lines[key(region)] = read
+        } else {
+          frames.append((frame, [key(region): read]))
+          if frames.count > Self.keep { frames.removeFirst() }
+        }
+      }
+      return read
+    }
+  }
+  private static let cache = Cache()
+
   /// Every match of `terms` anywhere in `image` (normalized, top-left origin), read fresh: for scenes
   /// with no stored text, like the history before the recordings.
   static func locate(in image: CGImage, terms: [String]) -> [CGRect] {
     (try? words(in: image, region: CGRect(x: 0, y: 0, width: 1, height: 1), terms: terms)) ?? []
   }
 
-  /// `near` nil: decided from what's read here (see `MatchWords.near`).
-  private static func words(in image: CGImage, region: CGRect, terms: [String], near: Int? = nil) throws -> [CGRect] {
+  private static func words(in image: CGImage, region: CGRect, terms: [String]) throws -> [CGRect] {
+    words(try read(image, region: region), region: region, terms: terms, near: nil)
+  }
+
+  /// The text Vision reads in `region` (normalized, top-left origin).
+  private static func read(_ image: CGImage, region: CGRect) throws -> [VNRecognizedText] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
-    let roi = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
-    request.regionOfInterest = roi
+    request.regionOfInterest = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
     try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-    let read = (request.results ?? []).compactMap { $0.topCandidates(1).first }
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first }
+  }
+
+  /// The boxes of the words `terms` pick out of what was read in `region`. `near` nil: decided from what's
+  /// read here (see `MatchWords.near`).
+  private static func words(_ read: [VNRecognizedText], region: CGRect, terms: [String], near: Int?) -> [CGRect] {
+    let roi = CGRect(x: region.minX, y: 1 - region.maxY, width: region.width, height: region.height)
     let near = near ?? MatchWords.near(for: read.map(\.string), terms: terms)
     var out: [CGRect] = []
     for c in read {

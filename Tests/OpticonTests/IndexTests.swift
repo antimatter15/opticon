@@ -56,6 +56,21 @@ final class IndexTests: XCTestCase {
     XCTAssertGreaterThan(abs(estimate.minX - e.x0), 0.01, "estimate should be off by >16 px here")
   }
 
+  /// Typing on ("mam" → "mammoth") on the same frame marks the word from what was read the first time,
+  /// in the same place, rather than reading the line again; another frame isn't answered from it.
+  func testHighlightReadsAreReusedWhileTyping() throws {
+    let lines = ["Alpha Beta Gamma", "illicit little lilies Mammoth WWWW"]
+    let image = screen(lines)
+    let ocr = try TileOCREngine().recognize(image, context: nil)
+    let frame = "test-\(UUID().uuidString)#0"
+    XCTAssertNil(HighlightLocator.locateIfRead(lines: ocr, terms: ["mam"], frame: frame), "nothing read yet")
+    let first = HighlightLocator.locate(in: image, lines: ocr, terms: ["mam"], frame: frame)
+    let again = try XCTUnwrap(HighlightLocator.locateIfRead(lines: ocr, terms: ["mammoth"], frame: frame))
+    XCTAssertEqual(again, first, "the same word, the same box")
+    XCTAssertEqual(again, HighlightLocator.locate(in: image, lines: ocr, terms: ["mammoth"]), "as a fresh read finds it")
+    XCTAssertNil(HighlightLocator.locateIfRead(lines: ocr, terms: ["mammoth"], frame: "test-other#1"))
+  }
+
   func testSelectionTextReadsOnlyTheRegionInOrder() {
     // screen() draws line i with its baseline at y = 900 - 120 - 70 i (bottom-left), x from 80.
     let image = screen(["First line of the note", "Second line follows here", "Third line is not selected"])

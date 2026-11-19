@@ -300,6 +300,18 @@
     landScrolled = Math.min(landHeight(), Math.max(0, n.scrollTop));
     setLand(landScrolled);
   };
+  /// Where the page was (how far down the landing page, the moment in the history and the zoom), kept across
+  /// a reload of this tab (see start).
+  const PLACE_KEY = 'opticon.place';
+  const savedPlace = () => {
+    try {
+      const at = JSON.parse(sessionStorage.getItem(PLACE_KEY) || 'null');
+      return at && isFinite(at.land) && isFinite(at.p) && isFinite(at.span) ? at : null;
+    } catch (e) { return null; }
+  };
+  const savePlace = () => {
+    try { sessionStorage.setItem(PLACE_KEY, JSON.stringify({ land: Math.round(S.land), p: S.p, span: S.span })); } catch (e) {}
+  };
   const setLand = (y) => {
     const next = Math.min(landHeight(), Math.max(0, y));
     if (next === S.land) return;
@@ -729,7 +741,7 @@
     ['clock.arrow.circlepath', 'Scroll back through time', 'Hold Shift-Command and swipe sideways anywhere to open Playback: your whole screen, as it was. Scroll or drag the timeline to move through hours, days or months, exactly as you are about to move through the universe.'],
     ['magnifyingglass', 'Search everything you have seen', 'Every frame is read on your Mac, so any word that was ever on your screen can be found again: that error message, the document you closed, the link from last week. Results jump straight to the moment, with the match highlighted.'],
     ['rectangle.dashed', 'Take it with you', 'Drag across a past screen to select a region, then copy its text or the image, or bookmark it. Pick a stretch of the timeline and save it as a video.'],
-    ['eye.slash', 'Private by design', 'Recording, reading and transcribing all happen on your Mac, with Apple’s frameworks and open models. Recording pauses by itself for private browsing windows, password managers and any apps, websites or folders you choose.'],
+    ['eye.slash', 'Private by design', 'Recording, reading and transcribing all happen on your Mac, with Apple’s frameworks and open models. Recording pauses by itself for private browsing windows, password managers and any apps, websites or folders you choose. It’s optimized to keep its impact on battery life to a minimum.'],
     ['captions.bubble', 'Captions for what you hear', 'If you turn it on, speech your Mac plays, and your side of a call, is transcribed on device, with each speaker told apart. It shows as subtitles in Playback and as a transcript you can copy.'],
     ['terminal', 'A memory for your agents', 'Ask Claude Code or Codex a question from the search bar and it answers from your own history, with charts and a full report when there is a lot to say. Ask it to tell you when something happens and it leaves a daemon watching.'],
   ];
@@ -1710,6 +1722,17 @@
     S.noLanding = given || S.embedded;
     S.land = S.noLanding ? landHeight() : 0;
     if (!S.noLanding && q && q.get('land')) setLand(+q.get('land'));
+    // Reloaded part way down the landing page, or in the history after it: back where it was, at the same zoom.
+    // (The landing page's scroller is a box of its own, not the page, so the browser doesn't put it back
+    // itself.) Kept for this tab only, as a page's scroll is.
+    else if (!S.noLanding) {
+      const at = savedPlace();
+      if (at) {
+        if (at.span > 0) S.span = at.span;
+        setLand(at.land);
+        if (at.land >= landHeight() && at.p > S.p) setPrologue(at.p);
+      }
+    }
     // For pictures of a state (not part of the app): ?span= &hover=x &clip=a,b &select=x,y,w,h &corner= &click=x,y &pick=i
     const numbers = (name) => (q && q.get(name) ? q.get(name).split(',').map(Number) : null);
     if (numbers('span')) S.span = numbers('span')[0];
@@ -1732,6 +1755,7 @@
     root.addEventListener('dblclick', doubleClick);
     root.addEventListener('wheel', wheel, { passive: false });
     root.addEventListener('scroll', landScroll, true);   // (scrolling doesn't bubble: caught on the way down)
+    if (!S.noLanding) window.addEventListener('pagehide', savePlace);
     for (const name of ['gesturestart', 'gesturechange', 'gestureend']) root.addEventListener(name, (e) => e.preventDefault());
     // (The landing page keeps the browser's menu: its text can be selected, and that's where Copy is.)
     root.addEventListener('contextmenu', (e) => { const name = actOf(e.target)[0]; if (name !== 'field' && name !== 'land') e.preventDefault(); });

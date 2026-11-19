@@ -289,7 +289,7 @@ enum AgentSkill {
       .ocr-pending/                   internal queue; ignore
       Agents/                         working folder for agents asked from Playback's search bar; ignore
       Audio/2026-11-04/               only if Settings › "Keep raw audio" is on (testing)
-        1762275012345-microphone.caf  ALAC audio; name = Unix ms of the first sample; source is system or microphone
+        1762275012345-microphone.aac  AAC audio, 16 kHz mono (older ones: .caf, lossless); name = Unix ms of the first sample; source is system or microphone
     ```
 
     - Frame N of a segment is shown at media time **N / {{FPS}} s** (the video plays at {{FPS}} fps; each frame is

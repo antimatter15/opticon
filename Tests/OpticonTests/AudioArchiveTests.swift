@@ -64,7 +64,7 @@ final class AudioArchiveTests: XCTestCase {
   }
 
   /// Continuous buffers go in one file named by its first sample; a gap starts a new file; files are
-  /// lossless with the right length; deleting a range removes the files overlapping it.
+  /// 16 kHz AAC with the right length; deleting a range removes the files overlapping it.
   func testKeepsContinuousFilesAndDeletesByRange() throws {
     let storage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: storage) }
@@ -78,14 +78,21 @@ final class AudioArchiveTests: XCTestCase {
     archive.waitUntilWritten()
 
     let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)!
-      .compactMap { $0 as? URL }.filter { $0.pathExtension == "caf" }
+      .compactMap { $0 as? URL }.filter { $0.pathExtension == "aac" }
       .sorted { $0.lastPathComponent < $1.lastPathComponent }
     let names = files.map(\.lastPathComponent)
-    XCTAssertTrue(names.contains("1762375471123-microphone.caf"), "\(names)")
-    XCTAssertTrue(names.contains("1762375481123-microphone.caf"), "\(names)")
-    let first = try AVAudioFile(forReading: files.first { $0.lastPathComponent == "1762375471123-microphone.caf" }!)
-    XCTAssertEqual(Double(first.length) / first.fileFormat.sampleRate, 2, accuracy: 0.01)
-    XCTAssertEqual(AudioArchive.parse("1762375471123-system.caf")?.source, .system)
+    // Named by the first decoded sample, the encoder's delay before the first captured one.
+    func name(_ t: Date) -> String { "\(Int64(((t.timeIntervalSince1970 - AudioArchive.encoderDelay) * 1000).rounded()))-microphone.aac" }
+    let firstName = name(t0), secondName = name(t0.addingTimeInterval(10))
+    XCTAssertTrue(names.contains(firstName), "\(names)")
+    XCTAssertTrue(names.contains(secondName), "\(names)")
+    let first = try AVAudioFile(forReading: files.first { $0.lastPathComponent == firstName }!)
+    XCTAssertEqual(first.fileFormat.sampleRate, 16000)
+    XCTAssertEqual(first.fileFormat.streamDescription.pointee.mFormatID, kAudioFormatMPEG4AAC)
+    // The encoder's delay first, then the audio, padded out to a whole packet (1024 samples).
+    XCTAssertEqual(Double(first.length) / first.fileFormat.sampleRate - AudioArchive.encoderDelay, 2, accuracy: 0.07)
+    XCTAssertEqual(AudioArchive.parse("1762375471123-system.aac")?.source, .system)
+    XCTAssertEqual(AudioArchive.parse("1762375471123-system.caf")?.source, .system, "older lossless files")
     XCTAssertEqual(AudioArchive.parse("1762375471123-system.caf")?.start ?? 0, 1_762_375_471.123, accuracy: 0.0001)
 
     // Discarding drops only the audio still held back; what was written stays.
@@ -94,13 +101,44 @@ final class AudioArchiveTests: XCTestCase {
     archive.discard()
     archive.waitUntilWritten()
     let afterDiscard = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)!
-      .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".caf") }
+      .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".aac") }
     XCTAssertEqual(afterDiscard.count, 2, "\(afterDiscard)")
 
     try AudioArchive.delete(from: t0.timeIntervalSince1970 + 9, to: t0.timeIntervalSince1970 + 10.5, in: storage)
     let left = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)!
-      .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".caf") }
-    XCTAssertTrue(left.contains("1762375471123-microphone.caf"), "the first file ends before the range")
-    XCTAssertFalse(left.contains("1762375481123-microphone.caf"), "overlaps the range")
+      .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".aac") }
+    XCTAssertTrue(left.contains(firstName), "the first file ends before the range")
+    XCTAssertFalse(left.contains(secondName), "overlaps the range")
+  }
+
+  /// A click captured at a known moment decodes at the sample the file's name puts it at: the name
+  /// allows for the encoder's delay, and going from 48 kHz to 16 kHz doesn't shift it.
+  func testFileNameLinesUpWithDecodedSamples() throws {
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: storage) }
+    let folder = AudioArchive.folder(in: storage)
+    let archive = AudioArchive(source: .system) { folder }
+    let rate = 48000.0
+    let fmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+    let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(2 * rate))!
+    b.frameLength = b.frameCapacity
+    for i in 0..<Int(b.frameLength) { b.floatChannelData![0][i] = 0 }
+    let click = Int(0.75 * rate)
+    for i in click..<click + 48 { b.floatChannelData![0][i] = i % 2 == 0 ? 0.8 : -0.8 }
+    let t0 = Date(timeIntervalSince1970: 1_762_375_471.5)
+    archive.append(b, at: t0)
+    archive.close()
+    archive.waitUntilWritten()
+
+    let url = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)!
+      .compactMap { $0 as? URL }.first { $0.pathExtension == "aac" })
+    let start = try XCTUnwrap(AudioArchive.parse(url.lastPathComponent)).start
+    let file = try AVAudioFile(forReading: url)
+    let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+    try file.read(into: buf)
+    let samples = UnsafeBufferPointer(start: buf.floatChannelData![0], count: Int(buf.frameLength))
+    let peak = samples.indices.max { abs(samples[$0]) < abs(samples[$1]) }!
+    let decodedAt = start + Double(peak) / file.processingFormat.sampleRate
+    XCTAssertEqual(decodedAt, t0.timeIntervalSince1970 + 0.75 + 0.0005, accuracy: 0.003)
   }
 }

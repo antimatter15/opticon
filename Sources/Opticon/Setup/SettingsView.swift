@@ -194,7 +194,7 @@ struct SettingsView: View {
         Toggle(isOn: $settings.keepRawAudio) {
           VStack(alignment: .leading, spacing: 2) {
             Text("Keep raw audio")
-            Text("For testing: also saves the captioned audio, lossless, in the Audio folder of your recordings. Uses about 100 MB per hour for each of system audio and the microphone.")
+            Text("For testing: also saves the captioned audio, compressed (AAC, 16 kHz), in the Audio folder of your recordings. Uses about 15 MB per hour for each of system audio and the microphone.")
               .font(.caption).foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
           }

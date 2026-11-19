@@ -251,6 +251,11 @@ final class RenderTests: XCTestCase {
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                  to: out.appendingPathComponent("playback-agent.png"))
     runner.tasks.forEach(runner.remove)
+    // A long question: the field wraps and grows; nothing matches it, said once above.
+    model.query = "can you write me a step by step guide for deploying the app to TestFlight external beta testers, with screenshots of each screen in App Store Connect"
+    for _ in 0..<150 where !model.noMatches { try await Task.sleep(nanoseconds: 20_000_000) }
+    try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                 to: out.appendingPathComponent("playback-long-query.png"))
     model.query = ""
     try await Task.sleep(nanoseconds: 300_000_000)
     try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
