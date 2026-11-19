@@ -3,6 +3,22 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.7 — 2026-11-18
+
+- **Import from Coast, Dayflow and Screenpipe:** Settings › Storage › Import finds their recordings on this
+  Mac too, beside Rewind's, and brings over the ones from times Opticon has none of. Coast's come with the
+  text on them and the app, window and page in front; Screenpipe's with the app, window and page (of the
+  screen it recorded most); Dayflow's are its screenshots. Opticon reads the text of those that have none.
+  Their own files are only read.
+- **About:** Settings › About shows the version, has Check for Updates (a new version downloads with a
+  progress bar, then Restart to Update), and Version Info (build, commit, macOS, Mac) to copy into a report.
+- **Fewer pauses for private windows:** a browser that's slow to answer no longer pauses recording when
+  all its windows have been checked before (a private window is always a new one); Chrome is also asked
+  over Apple Events when Accessibility can't read it, if Opticon is allowed to. When it does pause, the
+  menu says which browser and how it isn't answering, and an Accessibility grant gone stale says so.
+- **Storage:** the tab no longer flickers and jumps to the top when an import finishes; Last 30 days keeps
+  its place while it's measured.
+
 ## 0.5.6 — 2026-11-18
 
 - **A much smaller index:** the text on screen moves out of the database's tables into compact packs, by
