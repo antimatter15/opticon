@@ -3,6 +3,24 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.8 — 2026-11-19
+
+- **Calls named for who they're with:** Refine Transcript titles a call with the other people in it, by name,
+  from the call window, its tiles, the calendar's guests, the contact and names said. A generic title like
+  "Zoom Meeting" is replaced, and no one is guessed.
+- **Raw audio a tenth the size:** with Keep raw audio on, audio is kept as AAC at 16 kHz (about 15 MB an hour
+  instead of 130–180), using less CPU than before, and a file left open by a crash can still be played up to
+  where it stopped. Existing recordings are still read.
+- **Search while you type:** "No matches" no longer flashes on every key, a long question wraps onto more
+  lines instead of scrolling out of sight, and the highlights on the frame stay put instead of jumping as
+  results come in. They fade in, too.
+- **Opened from the disk image:** Get Started moves Opticon into Applications, ejects the disk image and
+  carries on with setup from there.
+- **Settings:** the speech engine is one line saying which is in use (or offering SpeechAnalyzer's download);
+  the agent menu says Claude and Grok; updates are looked for every hour.
+- The site is also at getopticon.app, and its landing page shows reports agents have written: guides to
+  something done once, research and a daily report.
+
 ## 0.5.7 — 2026-11-18
 
 - **Import from Coast, Dayflow and Screenpipe:** Settings › Storage › Import finds their recordings on this
