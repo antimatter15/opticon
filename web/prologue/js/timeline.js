@@ -579,6 +579,21 @@
     .ld-back { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.3); pointer-events: none; }
     .ld-section { display: flex; align-items: center; justify-content: center; }
     .ld-col { display: flex; flex-direction: column; align-items: flex-start; }
+    /* The first screen's rain of windows from the history (wide screens): each falls at its own pace, from above the
+       screen to below it, and starts again; the nearer ones bigger, brighter and faster. Faded in at the top and out
+       at the bottom. Without motion (if that's asked for), they stay where they are. */
+    .ld-rain { position: absolute; top: 0; right: 0; overflow: hidden; pointer-events: none; -webkit-user-select: none; user-select: none; }
+    .ld-rain { animation: ld-rain-in 1.6s ease-out; }
+    @keyframes ld-rain-in { from { opacity: 0; } to { opacity: 1; } }
+    .ld-drop { position: absolute; top: 0; will-change: transform; pointer-events: auto; }
+    /* Over a window of the rain: where they're from, and how to get there. */
+    .ld-rain-tip { position: fixed; z-index: 1000; pointer-events: none; display: flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 9px;
+      background: rgba(28, 28, 30, 0.92); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 8px 24px rgba(0, 0, 0, 0.4); color: rgba(255, 255, 255, 0.9);
+      font: 500 12.5px -apple-system, BlinkMacSystemFont, sans-serif; white-space: nowrap; opacity: 0; transition: opacity 0.15s ease-out; }
+    .ld-rain-tip.ld-on { opacity: 1; }
+    .ld-rain-tip::after { content: ''; position: absolute; left: var(--caret, 50%); top: 100%; margin-left: -6px; border: 6px solid transparent; border-top-color: rgba(28, 28, 30, 0.92); }
+    .ld-rain-tip.ld-below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: rgba(28, 28, 30, 0.92); }
+    .ld-drop > div { transform-origin: 0 0; }
     /* The page's words can be picked and copied (the pictures beside them are drawings, and stay as they are). */
     /* The page's words can be selected and copied, as on any page (a click on its empty parts lets a selection go); its pictures can't. */
     .ld-page { -webkit-user-select: text; user-select: text; cursor: auto; }
@@ -610,8 +625,6 @@
     .ld-feature { display: flex; gap: 24px; align-items: flex-start; }
     .ld-show { display: flex; align-items: center; min-width: 0; }
     .ld-show-in { display: flex; align-items: center; justify-content: center; transform-origin: 0 0; }
-    .ld-keys { display: flex; align-items: center; gap: 8px; color: rgba(255, 255, 255, 0.5); font-size: 17px; }
-    .ld-swipe { display: flex; align-items: center; gap: 10px; margin-left: 8px; height: 34px; padding: 0 14px; border-radius: 17px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); font-size: 13px; color: rgba(255, 255, 255, 0.7); }
     .ld-search { display: flex; flex-direction: column; justify-content: flex-end; }
     .ld-aside { display: flex; align-items: flex-start; gap: 10px; max-width: 320px; font-size: 14px; line-height: 1.5; color: rgba(255, 255, 255, 0.45); }
     .ld-aside .sym { margin-top: 4px; }
@@ -685,6 +698,67 @@
     .ld-daemons { padding: 12px; display: flex; flex-direction: column; gap: 12px; background: rgb(33, 33, 33); }
     .ld-daemons-head { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #fff; }
     .ld-report { padding: 12px; align-items: center; background: rgba(28, 28, 30, 0.95); }
+    .ld-guides { width: 600px; display: flex; flex-direction: column; gap: 12px; }
+    .ld-stack { position: relative; height: 412px; }
+    /* Every report the same size, overlapping; cut off at the foot, as a page would go on. */
+    .ld-rep-card { position: absolute; left: 0; top: 0; width: 340px; height: 400px; border-radius: 12px; overflow: hidden; cursor: pointer; transform-origin: 0 50%;
+      transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.45s; box-shadow: 0 16px 50px rgba(0, 0, 0, 0.5); }
+    .ld-rep-card > .ld-rep { height: 100%; box-sizing: border-box; position: relative; background: var(--rep-bg); }
+    .ld-rep-card > .ld-rep::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; background: linear-gradient(transparent, var(--rep-bg)); pointer-events: none; }
+    .ld-rep-card:hover { filter: brightness(1.08) !important; }
+    /* A report as it came out, in its dark style (the two agents wrote different ones). */
+    .ld-rep { border-radius: 12px; padding: 14px 15px 12px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); min-width: 0; font: 10px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+    .ld-rep h1 { font-size: 15px; line-height: 1.2; font-weight: 700; margin: 0 0 5px; }
+    .ld-rep h2 { display: flex; gap: 6px; align-items: baseline; font-size: 11.5px; line-height: 1.25; font-weight: 700; margin: 10px 0 4px; }
+    .ld-rep p { margin: 0 0 7px; }
+    .ld-rep img { display: block; width: 100%; height: auto; border-radius: 6px; }
+    .ld-rep u { text-decoration: none; }
+    .ld-rep-cap { font-size: 8.5px; margin: 5px 0 0 !important; }
+    .ld-rep-tf { --rep-bg: #161618; background: #161618; color: #f2f2f4; }
+    .ld-rep-tf .ld-rep-sub, .ld-rep-tf .ld-rep-cap { color: #a1a1a8; }
+    .ld-rep-tf u { color: #5aa9ff; }
+    .ld-rep-tf h2 i { flex: none; width: 16px; height: 16px; border-radius: 8px; background: #5aa9ff; color: #fff; font-size: 9px; font-style: normal; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; transform: translateY(-1px); }
+    .ld-rep-tf img { box-shadow: 0 0 0 1px #3a3a40; }
+    .ld-rep-pf { --rep-bg: #1c2530; background: #1c2530; color: #e5eaf0; font-size: 9.5px; }
+    .ld-rep-pf h1 { font-size: 14px; margin-top: 3px; }
+    .ld-rep-pf h2 { font-size: 11.5px; padding-top: 8px; border-top: 1px solid rgba(220, 226, 232, 0.15); }
+    .ld-rep-eyebrow { color: #e0763a; font-size: 7.5px; font-weight: 750; letter-spacing: 1.4px; }
+    .ld-rep-pf .ld-rep-cap { color: #adbdcc; }
+    .ld-rep-pf u { color: #83bdff; }
+    .ld-rep-pf img { box-shadow: 0 0 0 1px #3a4652; }
+    .ld-rep-fs { --rep-bg: #1c1c1e; background: #1c1c1e; color: #f2f2f4; }
+    .ld-rep-fs .ld-rep-sub { color: #a1a1a8; }
+    .ld-rep-fs u { color: #f08a3c; }
+    .ld-rep-fs h2 { padding-bottom: 3px; border-bottom: 1.5px solid #e8590c; margin-top: 8px; }
+    .ld-rep-step { display: flex; flex-direction: column; gap: 7px; padding: 8px; border-radius: 8px; background: #2a2a2d; }
+    .ld-rep-step b { font-size: 11px; display: flex; align-items: center; gap: 5px; margin-bottom: 3px; }
+    .ld-rep-step b i { flex: none; width: 14px; height: 14px; border-radius: 7px; background: #e8590c; color: #fff; font-size: 8.5px; font-style: normal; display: inline-flex; align-items: center; justify-content: center; }
+    .ld-rep-lora { --rep-bg: #161618; background: #161618; color: #f2f2f4; }
+    .ld-rep-lora .ld-rep-sub { color: #a1a1a8; }
+    .ld-rep-lora u { color: #3ccf96; }
+    .ld-rep-lora h2 { padding-bottom: 3px; border-bottom: 1px solid #3a3a40; }
+    .ld-rep-lora table { border-collapse: collapse; width: 100%; font-size: 9px; }
+    .ld-rep-lora th { text-align: left; font-weight: 600; color: #f2f2f4; background: #232326; padding: 4px 5px; }
+    .ld-rep-lora td { padding: 4px 5px; border-bottom: 1px solid #2e2e33; vertical-align: top; }
+    .ld-rep-day { --rep-bg: #1e1e1e; background: #1e1e1e; color: #e8e8ea; }
+    .ld-rep-day .ld-rep-sub { color: #9a9aa0; }
+    .ld-rep-day u { color: #7ab7ff; }
+    .ld-rep-day h2 { font-size: 11px; padding-bottom: 3px; border-bottom: 1px solid rgba(136, 136, 136, 0.27); margin: 8px 0 6px; }
+    .ld-rep-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 7px; }
+    .ld-rep-tiles div { background: #2a2a2a; border-radius: 6px; padding: 5px 7px; display: flex; flex-direction: column; }
+    .ld-rep-tiles b { font-size: 13px; color: #fff; }
+    .ld-rep-tiles span { font-size: 8.5px; color: #a1a1a8; }
+    .ld-rep-day img { border-radius: 0; }
+    .ld-rep-legend { display: flex; flex-wrap: wrap; gap: 3px 9px; font-size: 8.5px; color: #c8c8cc; margin-top: 4px; }
+    .ld-rep-legend span { display: flex; align-items: center; gap: 3px; }
+    .ld-rep-legend i { width: 7px; height: 7px; border-radius: 1.5px; }
+    .ld-rep-bars { display: flex; flex-direction: column; gap: 4px; }
+    .ld-rep-bars div { display: grid; grid-template-columns: 82px 1fr 40px; align-items: center; gap: 8px; font-size: 9px; }
+    .ld-rep-bars span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ld-rep-bars i { display: block; height: 8px; border-radius: 2px; min-width: 2px; }
+    .ld-rep-bars em { font-style: normal; text-align: right; color: #c8c8cc; }
+    .ld-gformats { display: flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 10.5px; color: rgba(235, 235, 245, 0.55); padding: 0 2px; }
+    .ld-gformats b { font-weight: 600; font-size: 10px; color: rgba(255, 255, 255, 0.85); padding: 3px 6px; border-radius: 10px; background: rgba(255, 255, 255, 0.1); }
     .ld-badge { flex: none; width: 60px; height: 60px; border-radius: 16px; display: flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); color: var(--tl-accent); }
     .ld-count { font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: rgba(255, 255, 255, 0.35); letter-spacing: 0.08em; }
     .ld-head { font-size: clamp(22px, 2.4vw, 30px); line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin-top: 6px; }
@@ -738,18 +812,14 @@
 
   // ---- the landing page: what Opticon is, before the history starts --------------------------------------
   const FEATURES = [
-    ['clock.arrow.circlepath', 'Scroll back through time', 'Hold Shift-Command and swipe sideways anywhere to open Playback: your whole screen, as it was. Scroll or drag the timeline to move through hours, days or months, exactly as you are about to move through the universe.'],
     ['magnifyingglass', 'Search everything you have seen', 'Every frame is read on your Mac, so any word that was ever on your screen can be found again: that error message, the document you closed, the link from last week. Results jump straight to the moment, with the match highlighted.'],
     ['rectangle.dashed', 'Take it with you', 'Drag across a past screen to select a region, then copy its text or the image, or bookmark it. Pick a stretch of the timeline and save it as a video.'],
     ['eye.slash', 'Private by design', 'Recording, reading and transcribing all happen on your Mac, with Apple’s frameworks and open models. Recording pauses by itself for private browsing windows, password managers and any apps, websites or folders you choose. It’s optimized to keep its impact on battery life to a minimum.'],
-    ['captions.bubble', 'Captions for what you hear', 'If you turn it on, speech your Mac plays, and your side of a call, is transcribed on device, with each speaker told apart. It shows as subtitles in Playback and as a transcript you can copy.'],
-    ['terminal', 'A memory for your agents', 'Ask Claude Code or Codex a question from the search bar and it answers from your own history, with charts and a full report when there is a lot to say. Ask it to tell you when something happens and it leaves a daemon watching.'],
+    ['captions.bubble', 'Captions for what you hear', 'Speech your Mac plays, and your side of a call, is transcribed on device, with each speaker told apart. It shows as subtitles in Playback and as a transcript you can copy, and a meeting can be turned into a summary and a cleaned-up transcript, informed by what was on your screen at the time, so names and terms come out right.'],
+    ['terminal', 'Ask, and you shall receive', 'Ask Claude Code or Codex a question from the search bar and it answers from your own history, with charts and a full report when there is a lot to say. Ask it to tell you when something happens and it leaves a daemon watching.'],
+    ['list.number', 'Document it after the fact', 'Did something once and now need to explain it? Ask for a guide to a workflow you’ve already been through, and it’s written from your recordings: every step in order, screenshots cropped to what matters with the button to click outlined, the settings you actually used, and a link back to each moment. As a page, a PDF, a Google Doc or Notion.'],
   ];
   // What's beside each feature's words: a picture of the thing (none of it does anything).
-  const keycap = (k) => div(Object.assign({ minWidth: 44, height: 34, padding: '0 8px', borderRadius: 7, background: white(0.1), display: 'flex', alignItems: 'center', justifyContent: 'center' }, border(white(0.18))),
-    T(k, { size: 17, weight: 'medium', nowrap: true }));
-  const showScroll = () => el('div', { class: 'ld-keys' }, keycap('⇧'), keycap('⌘'), el('span', null, '+'),
-    el('div', { class: 'ld-swipe' }, Sym('chevron.left', { size: 13, weight: 'semibold' }), el('span', null, 'two fingers, sideways'), Sym('chevron.right', { size: 13, weight: 'semibold' })));
 
   /// A piece of a past screen with a region dragged out on it, and the toolbar that comes with one.
   /// How far a feature's picture has played, 0 to 1: it plays as its section scrolls up the screen (from its
@@ -763,7 +833,7 @@
   const spinner = (size) => el('div', { class: 'ld-spin', style: { width: size, height: size } });
   /// A piece of a past screen: a region is dragged out on it, and the toolbar that comes with one appears.
   const showSelection = () => {
-    const t = showProgress(2), drag = P.smooth(t, 0.1, 0.7), tools = P.smooth(t, 0.74, 0.86);
+    const t = showProgress(1), drag = P.smooth(t, 0.1, 0.7), tools = P.smooth(t, 0.74, 0.86);
     const line = (w, o = 0.16) => div({ height: 8, width: w, borderRadius: 4, background: white(o) });
     return el('div', { class: 'ld-screen' },
       el('div', { class: 'ld-screen-bar' }, div({ width: 9, height: 9, borderRadius: 5, background: white(0.2) }), div({ width: 9, height: 9, borderRadius: 5, background: white(0.2) }), div({ width: 9, height: 9, borderRadius: 5, background: white(0.2) })),
@@ -792,7 +862,7 @@
   /// What runs where: everything that reads the screen and the sound, inside the Mac. The boxes come in along
   /// the way the data goes.
   const showPipeline = () => {
-    const t = showProgress(3);
+    const t = showProgress(2);
     const at = (k) => ({ opacity: P.smooth(t, 0.05 + k * 0.16, 0.2 + k * 0.16), transform: `translateY(${(1 - P.smooth(t, 0.05 + k * 0.16, 0.2 + k * 0.16)) * 6}px)` });
     const chip = (name, role, k) => el('div', { class: 'ld-chip', style: at(k) }, el('b', null, name), el('span', null, role));
     const arrow = (k) => el('div', { class: 'ld-arrow', style: at(k) }, Sym('chevron.right', { size: 10, weight: 'bold' }));
@@ -825,7 +895,7 @@
   ].map((l) => l.concat([l[3].split(' ')]));
   const TRANSCRIPT_WORDS = TRANSCRIPT.reduce((n, l) => n + l[4].length, 0);
   const showTranscript = () => {
-    const t = showProgress(4), colors = ['rgb(140, 212, 255)', 'rgb(255, 179, 214)', '#fff'];
+    const t = showProgress(3), colors = ['rgb(140, 212, 255)', 'rgb(255, 179, 214)', '#fff'];
     let left = Math.round(part(t, 0.04, 0.96) * TRANSCRIPT_WORDS);
     const lines = [];
     for (const [time, name, who, text, words] of TRANSCRIPT) {
@@ -846,7 +916,7 @@
   /// An agent task, a report and the daemons (AgentTasksView): each runs (a spinner, its counts going up), then
   /// settles with what it found.
   const showAgents = () => {
-    const t = showProgress(5);
+    const t = showProgress(4);
     const run = part(t, 0.05, 0.55), done = run >= 1, settle = P.smooth(t, 0.55, 0.75);
     const bars = [['Xcode', 0.92, '#5C8CFA'], ['Safari', 0.58, '#FA9E45'], ['Figma', 0.41, '#59C78C'], ['Mail', 0.2, '#E8617A']];
     const steps = Math.max(1, Math.ceil(run * 5)), seconds = Math.round(run * 42);
@@ -876,13 +946,89 @@
       el('div', { class: 'ld-task-title' }, el('b', null, 'Report ready: Deploying to TestFlight External Beta Testers'), el('span', null, '4:03 PM · report.html')), round('xmark'));
     return el('div', { class: 'ld-agents' }, task, el('div', { class: 'ld-agents-side' }, daemons, report));
   };
-  const LAND_SHOWS = [showScroll, null, showSelection, showPipeline, showTranscript, showAgents];
+  /// Reports agents wrote from what was recorded, as they came out (their report.html, each in its own dark style;
+  /// their words, cut short where marked, and their pictures), stacked: two guides to something done (TestFlight,
+  /// PreForm), one put together from a video watched and a page read (Form Studio Wash+Cure), some research (LoRa
+  /// modules looked at) and a daily report. All the same size, overlapping; a click
+  /// on the one in front sends it to the back, and a click on one behind brings it forward.
+  const REPORT = (() => {
+    const cap = (cls, ...kids) => el('p', { class: 'ld-rep-cap' }, ...kids);
+    const img = (src, alt) => el('img', { src, alt, draggable: 'false' });
+    return [
+      () => el('div', { class: 'ld-rep ld-rep-tf' },
+        el('h1', null, 'How to ship a build to TestFlight external testers'),
+        el('p', { class: 'ld-rep-sub' }, 'Based on how you released Unibrows 1.0 (18) on Mon Nov 9 and 1.0 (19) on Wed Nov 11, 2026. Each screenshot is from your screen recording; click one to open that moment in Playback. · ', el('u', null, 'PDF')),
+        el('h2', null, el('i', null, '5'), 'Add the external group and say what to test'),
+        el('p', null, 'Click the blue + next to the build’s groups, tick ', el('b', null, 'External Beta Testers'), ' and confirm (', el('b', null, 'Add Group'), '). A “What to Test” sheet follows…'),
+        img('land/testflight-what-to-test.jpg', 'App Store Connect’s What to Test sheet'),
+        cap(0, 'Nov 9, 9:23 AM. Build 18’s notes: “New absolute positioning HID driver, iPhone Duo support, faster operations”.')),
+      () => el('div', { class: 'ld-rep ld-rep-pf' },
+        el('div', { class: 'ld-rep-eyebrow' }, 'YOUR RECORDED WORKFLOW'),
+        el('h1', null, 'Onshape → PreForm', el('br', null), 'Export and print a part'),
+        el('h2', null, '4. Orient and fit the parts'),
+        el('p', null, 'Select each model and use ', el('b', null, 'Orient'), ' and its rotation controls to tilt it. Your recorded setup angles both case halves above the platform…'),
+        img('land/preform-orient.jpg', 'PreForm with both case halves tilted on the build platform, outlined'),
+        cap(0, 'Nov 19, 12:25 AM · ', el('u', null, 'View original recording'))),
+      () => el('div', { class: 'ld-rep ld-rep-fs' },
+        el('h1', null, 'Post-processing Form Studio 1 prints with Form Studio Wash+Cure'),
+        el('p', { class: 'ld-rep-sub' }, 'Sources: the Formlabs Support video ', el('i', null, 'How to Post-Process Form Studio 1 Prints'), ', which you watched today at 5:14 PM (', el('u', null, 'jump to it'), '), and the ', el('u', null, 'Form Studio Wash+Cure product page'), ', which you viewed at 3:08 PM.'),
+        el('h2', null, '1 · Wash'),
+        el('div', { class: 'ld-rep-step' }, img('land/formstudio-wash.jpg', 'The wash dial set to 10:00'),
+          el('div', null, el('b', null, el('i', null, '4'), 'Set the time and start'),
+            el('p', null, 'Turn the dial to your resin’s wash time, then press the dial to start. The impeller underneath stirs the solvent hard around the parts. When the wash ends, the unit chimes and shows ', el('b', null, 'End'), '.')))),
+      () => el('div', { class: 'ld-rep ld-rep-lora' },
+        el('h1', null, 'LoRa modules & Meshtastic devices you looked at'),
+        el('p', { class: 'ld-rep-sub' }, 'From your Opticon history · Wednesday, Nov 18, 2026, 2:05–3:40 PM · ', el('u', null, 'PDF')),
+        el('p', null, 'All of it happened today, in two sessions. From ', el('b', null, '2:05 to 2:12 PM'), ' you browsed ready-made Meshtastic devices; between ', el('b', null, '3:10 and 3:40 PM'), ' you looked at bare LoRa ', el('i', null, 'modules'), '.'),
+        el('h2', null, 'At a glance'),
+        el('table', null, el('tr', null, ['Item', 'Maker', 'Price seen', 'When'].map((h) => el('th', null, h))),
+          [['R1 Neo', 'muzi works', '$89.00', '2:05 PM'], ['ThinkNode M1', 'Elecrow', '~$60.40', '2:05 PM'], ['MeshPocket', 'Heltec', '$49–59', '2:05 PM'],
+            ['WisMesh Tag', 'RAKwireless', '$39.00', '2:07 PM'], ['Wio Tracker L2 Pro', 'Seeed', '$69.90', '2:10 PM'], ['Wio-E5', 'Seeed (JLCPCB)', '$7.80', '3:10 PM'],
+            ['Wio-SX1262', 'Seeed', '$4.39', '3:39 PM']].map((r) => el('tr', null, r.map((c, k) => el('td', null, k === 3 ? el('u', null, c) : c)))))),
+      () => el('div', { class: 'ld-rep ld-rep-day' },
+        el('h1', null, 'Daily report — Tuesday, November 17, 2026'),
+        el('p', { class: 'ld-rep-sub' }, 'Generated Nov 18, 6:13 AM from Opticon · ', el('u', null, 'PDF')),
+        el('div', { class: 'ld-rep-tiles' }, [['12h 47m', 'active screen time'], ['10', 'work sessions'], ['15', 'apps used']].map(([n, l]) => el('div', null, el('b', null, n), el('span', null, l)))),
+        el('p', null, 'Most of the day went to ', el('b', null, 'Google Chrome'), ' (10h 50m), ', el('b', null, 'Messages'), ' (38m)… Top websites: youtube.com (5h 22m), turns.dev (2h 35m)…'),
+        el('h2', null, 'Activity by hour'),
+        img('land/daily-hours.svg', 'Activity by hour: a bar for each hour of the day, coloured by app'),
+        el('div', { class: 'ld-rep-legend' }, [['Google Chrome', '#4e79a7'], ['Messages', '#f28e2b'], ['PreForm', '#59a14f'], ['iTerm2', '#e15759'], ['Zoom', '#76b7b2'],
+          ['Signal', '#edc948'], ['Opticon', '#b07aa1'], ['Other', '#9c755f']].map(([name, color]) => el('span', null, el('i', { style: { background: color } }), name))),
+        el('h2', null, 'Time per website'),
+        el('div', { class: 'ld-rep-bars' }, [['youtube.com', 1, '5h 22m'], ['turns.dev', 0.481, '2h 35m'], ['x.com', 0.18, '58m'], ['claude.ai', 0.087, '28m'], ['opticon.observer', 0.037, '12m']].map(([name, share, time], k) =>
+          el('div', null, el('span', null, name), el('i', { style: { width: share * 100 + '%', background: ['#4e79a7', '#f28e2b', '#59a14f', '#e15759', '#76b7b2'][k] } }), el('em', null, time))))),
+    ];
+  })();
+  /// Which report is where in the stack (the first in front); kept as it's clicked, so drawing it again keeps it.
+  let reportOrder = REPORT.map((_, i) => i);
+  /// Where a card goes in the stack, `fan` (0 to 1) of the way out from all on top of one another.
+  const reportPlace = (depth, fan) => ({
+    transform: `translate(${depth * 62 * fan}px, ${depth * 8 * fan}px) rotate(${depth * 1.6 * fan}deg) scale(${1 - depth * 0.035})`,
+    zIndex: String(REPORT.length - depth), filter: depth ? `brightness(${1 - depth * 0.1})` : 'none',
+  });
+  const showGuides = () => {
+    const t = showProgress(5), fan = P.smooth(t, 0.15, 0.6), rise = P.smooth(t, 0.02, 0.25);
+    const cards = REPORT.map((draw, i) => el('div', { class: 'ld-rep-card', 'data-report': String(i) }, draw()));
+    // (How far they're fanned out is worked out again on a click: the page may have scrolled since they were drawn.)
+    const place = (f) => cards.forEach((card, i) => Object.assign(card.style, reportPlace(reportOrder.indexOf(i), f)));
+    place(fan);
+    cards.forEach((card, i) => card.addEventListener('click', () => {
+      // The one in front goes to the back; one behind comes to the front (the ones before it going round behind).
+      const at = reportOrder.indexOf(i);
+      reportOrder = at === 0 ? reportOrder.slice(1).concat(reportOrder[0]) : reportOrder.slice(at).concat(reportOrder.slice(0, at));
+      place(P.smooth(showProgress(5), 0.15, 0.6));
+    }));
+    const formats = el('div', { class: 'ld-gformats', style: { opacity: P.smooth(t, 0.6, 0.85) } },
+      el('span', null, 'Click one to bring it forward · Saved as'), ['Page', 'PDF', 'Google Doc', 'Notion'].map((f) => el('b', null, f)));
+    return el('div', { class: 'ld-guides', style: { opacity: rise, transform: `translateY(${(1 - rise) * 10}px)` } }, el('div', { class: 'ld-stack' }, cards), formats);
+  };
+  const LAND_SHOWS = [null, showSelection, showPipeline, showTranscript, showAgents, showGuides];
 
   /// Beside "Search everything you have seen": the search bar as a picture. A query types itself in as the
   /// section scrolls into view (its results coming up as they would), and stays once it has.
   const DEMO_QUERY = 'asteroid';
   const showSearch = () => {
-    const q = DEMO_QUERY.slice(0, Math.floor(DEMO_QUERY.length * part(showProgress(1), 0.05, 0.8) + 0.001));
+    const q = DEMO_QUERY.slice(0, Math.floor(DEMO_QUERY.length * part(showProgress(0), 0.05, 0.8) + 0.001));
     const width = SHOW_W;
     const panel = searchPanel(Object.assign({}, S, { query: q, hits: isSearchable(q) ? search(q).slice(0, 3) : [], selectedHit: null, resultsDismissed: false, searchDrag: [0, 0], searchOffset: [0, 0] }), true, true);
     Object.assign(panel.style, { position: 'relative', left: 'auto', bottom: 'auto', width: width + 'px' });
@@ -891,12 +1037,12 @@
     // (Results grow upwards from the field, as they do on the screen: the field keeps its place.)
     return el('div', { class: 'ld-search', style: { height: 3 * 50 + 1 + 40 } }, panel);
   };
-  LAND_SHOWS[1] = showSearch;
+  LAND_SHOWS[0] = showSearch;
 
   /// The landing page's measurements for this window. Wide: each feature's words with its picture beside them.
   /// Under 900 points: the picture below the words. A picture is drawn 600 points wide and scaled to the room
   /// (`scale`), so its height is known without measuring anything.
-  const SHOW_W = 600, SHOW_H = [40, 191, 286, 400, 262, 284];
+  const SHOW_W = 600, SHOW_H = [191, 286, 400, 262, 284, 452];
   let landCache = null;
   const landSizes = () => {
     const w = S.w, h = S.h;
@@ -923,7 +1069,13 @@
       tops.push(top); heights.push(height); centres.push(centre);
       top += height;
     });
-    return (landCache = { w, h, stacked, narrow, margin, col, gap, scale, foot, hero, last, tops, heights, centres, lastTop: top, total: top + last });
+    // The first screen's rain of windows, where there's room for it beside the words: they move to the left of the
+    // column the features below line up in, and the windows fall down the rest.
+    const rain = w >= 1060 && h >= 560;
+    const heroLeft = rain ? Math.max(margin, (w - col) / 2) : 0, heroW = rain ? Math.min(600, Math.round(w * 0.46)) : 0;
+    const rainLeft = heroLeft + heroW + 40;
+    return (landCache = { w, h, stacked, narrow, margin, col, gap, scale, foot, hero, last, tops, heights, centres, lastTop: top, total: top + last,
+      rain, heroLeft, heroW, rainLeft });
   };
   const landHeight = () => landSizes().total;
   /// The page itself, lifted by how far it has been scrolled; under it, the history at its first moment.
@@ -935,6 +1087,158 @@
     landLive.set(slot, key);
     return el('div', Object.assign({ 'data-keep': key }, attrs), fresh ? build() : null);
   };
+  /// Windows from the history that fall down the first screen, beside its words (chapter.event in P.data.artifacts):
+  /// the most colourful and the easiest to tell at a glance, from the first cells to the Moon.
+  const RAIN = ['9.0', '10.4', '10.7', '11.0', '13.5', '14.1', '14.2', '15.11', '15.13', '15.14', '16.2', '16.4', '16.11', '17.8',
+    '18.4', '18.11', '19.16', '20.0', '20.5', '21.2', '21.3', '21.10', '22.0', '22.1', '22.3', '23.1'];
+  /// The rain: each window drawn once, as it is at the end of its event, small, and falling by CSS (nothing is
+  /// drawn again as it falls). Where each falls, how big and how fast is the same on every visit (P.rnd).
+  const rainView = (z) => {
+    const width = z.w - z.rainLeft, height = z.h, stage = P.Stage([z.w, z.h]);
+    const drops = [];
+    // Two layers, for depth: far back, smaller, dimmer windows falling slowly; in front, bigger ones falling faster,
+    // passing over them. In a layer, the windows are scattered over a sheet as wide as the room and much taller than
+    // the screen, each somewhere of its own (a place is tried again until it's clear of the others by a margin, the
+    // sheet's top and bottom counting as one: it loops), and the whole sheet falls at one speed. So in a layer they're
+    // spread out irregularly and never catch up with one another; between the layers, they cross.
+    const still = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const LAYERS = [
+      { scale: [0.3, 0.12], speed: 15, opacity: 0.55, fill: 0.45, pad: 24 },   // behind
+      { scale: [0.5, 0.22], speed: 30, opacity: 1, fill: 0.42, pad: 34 },      // in front
+    ];
+    LAYERS.forEach((layer, depth) => {
+      const items = [];
+      RAIN.forEach((key, i) => {
+        // (A third of them behind, the rest in front.)
+        if ((i % 3 === 1) !== (depth === 0)) return;
+        const [c, e] = key.split('.'), art = (P.data.artifacts[c] || {})[e];
+        if (!art) return;
+        const scale = Math.min(layer.scale[0] + layer.scale[1] * P.rnd(i, 71), (width * 0.62) / art.size[0]);
+        items.push({ key, art, i, scale, ww: art.size[0] * scale, wh: art.size[1] * scale });
+      });
+      if (!items.length) return;
+      const pad = layer.pad;
+      const tallest = Math.max(...items.map((d) => d.wh)), top = -tallest - 20;
+      const area = items.reduce((n, d) => n + (d.ww + pad) * (d.wh + pad), 0);
+      let length = Math.max(height + tallest + 40, area / (width * layer.fill));
+      // Bigger ones first (they're the hardest to fit); if one won't go anywhere, the sheet grows and they're placed again.
+      const order = items.slice().sort((a, b) => b.ww * b.wh - a.ww * a.wh);
+      for (let round = 0; round < 12; round++) {
+        const placed = [];
+        const clear = (x, y, d) => placed.every((o) => [-length, 0, length].every((shift) =>
+          x + d.ww + pad <= o.x || o.x + o.ww + pad <= x || y + d.wh + pad <= o.y + shift || o.y + shift + o.wh + pad <= y));
+        let fits = true;
+        for (const d of order) {
+          let spot = null;
+          for (let tries = 0; tries < 300 && !spot; tries++) {
+            const x = P.rnd(d.i * 31 + tries, 90 + round) * Math.max(0, width - d.ww), y = P.rnd(d.i * 31 + tries, 120 + round) * length;
+            if (clear(x, y, d)) spot = { x, y };
+          }
+          if (!spot) { fits = false; break; }
+          Object.assign(d, spot);
+          placed.push(d);
+        }
+        if (fits) break;
+        length *= 1.12;
+      }
+      items.forEach(({ key, art, i, scale, ww, wh, x, y }) => {
+        if (x === undefined) return;
+        const draw = (t) => P.desktopWindow(P.Win({ id: 'rain-' + key, title: art.title, size: art.size, center: [art.size[0] / 2, art.size[1] / 2],
+          content: { case: 'artifact', args: [art, t, null] }, bare: art.case === 'music' || art.case === 'rover' }), stage);
+        const win = draw(1);
+        if (!win) return;
+        // Each plays its event over and over as it falls (rainPlay), from its own place in it.
+        const inner = el('div', { style: { width: art.size[0], height: art.size[1], transform: `scale(${scale})` } }, win);
+        inner._rain = { draw, period: 7 + 5 * P.rnd(i, 75), offset: P.rnd(i, 76), shown: 1 };
+        const node = el('div', { class: 'ld-drop', style: { left: Math.round(x), width: ww, height: wh, zIndex: depth, opacity: layer.opacity } }, inner);
+        // The fall: a transform from fixed numbers, which the browser runs off the page's own thread (CSS variables in
+        // keyframes would keep it on it, and it would stutter whenever the page has work to do). Without motion, it
+        // stays where it would be.
+        if (still) node.style.transform = `translateY(${Math.round(top + y)}px)`;
+        else node.animate([{ transform: `translateY(${top}px)` }, { transform: `translateY(${top + length}px)` }],
+          { duration: (length / layer.speed) * 1000, iterations: Infinity, iterationStart: y / length, easing: 'linear' });
+        rainHover(node);
+        drops.push({ node });
+      });
+    });
+    rainPlay();
+    return drops.map((d) => d.node);
+  };
+  /// Hovering a window of the rain says what it is: a piece of the history further down the page. The tooltip is
+  /// pinned to the window (above it, or below it if there's no room) and falls with it.
+  let rainTip = null, rainTipOn = null, rainTipFrame = 0, rainPointer = [0, 0];
+  const rainTipHide = () => {
+    if (rainTip) rainTip.classList.remove('ld-on');
+    rainTipOn = null;
+    cancelAnimationFrame(rainTipFrame);
+  };
+  const rainTipFollow = () => {
+    const node = rainTipOn;
+    if (!node || !node.isConnected) { rainTipHide(); return; }
+    const r = node.getBoundingClientRect();
+    // (A window that's fallen out from under a pointer that stays still isn't told the pointer has left.)
+    const [px, py] = rainPointer;
+    if (px < r.left || px > r.right || py < r.top || py > r.bottom) { rainTipHide(); return; }
+    const w = rainTip.offsetWidth, h = rainTip.offsetHeight, gap = 9;
+    const below = r.top - gap - h < 40;   // (not up under the menu bar)
+    const x = P.clamp(r.left + r.width / 2 - w / 2, 8, window.innerWidth - w - 8);
+    rainTip.style.left = Math.round(x) + 'px';
+    rainTip.style.top = Math.round(below ? r.bottom + gap : r.top - gap - h) + 'px';
+    rainTip.classList.toggle('ld-below', below);
+    rainTip.style.setProperty('--caret', Math.round(P.clamp(r.left + r.width / 2 - x, 14, w - 14)) + 'px');
+    rainTipFrame = requestAnimationFrame(rainTipFollow);
+  };
+  const rainHover = (node) => {
+    node.addEventListener('pointerenter', (e) => {
+      if (!rainTip) {
+        rainTip = el('div', { class: 'ld-rain-tip' }, Sym('chevron.down', { size: 11, weight: 'semibold' }),
+          el('span', null, 'Scroll down to see everything, starting with the Big Bang'));
+        document.body.appendChild(rainTip);
+        // (Scrolled, the window has gone from under the pointer, but that's only noticed when the pointer next moves.)
+        document.addEventListener('scroll', rainTipHide, true);
+      }
+      rainPointer = [e.clientX, e.clientY];
+      cancelAnimationFrame(rainTipFrame);
+      rainTipOn = node;
+      rainTip.classList.add('ld-on');
+      rainTipFollow();
+    });
+    node.addEventListener('pointermove', (e) => { rainPointer = [e.clientX, e.clientY]; });
+    node.addEventListener('pointerleave', () => { if (rainTipOn === node) rainTipHide(); });
+  };
+  /// The rain's windows move: each plays its event (what's typed, what comes up, what changes) from the start
+  /// to the end, rests on the end a while, and plays again. A few times a second, only those on the screen, a
+  /// third of them at a time, and not at all if motion isn't wanted; it stops once the rain is gone.
+  let rainTimer = null;
+  const rainPlay = () => {
+    if (rainTimer || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+    let next = 0;
+    rainTimer = setInterval(() => {
+      const box = document.querySelector('.ld-rain');
+      if (!box) { clearInterval(rainTimer); rainTimer = null; return; }
+      if (document.hidden) return;
+      const start = performance.now(), now = start / 1000, room = box.getBoundingClientRect();
+      const all = box.querySelectorAll('.ld-drop > div');
+      // In turn, from where the last tick stopped, until about 5 ms have gone (a window takes a few to draw): the
+      // page keeps scrolling smoothly, and those on the screen move a few times a second.
+      for (let k = 0; k < all.length && performance.now() - start < 5; k++) {
+        const inner = all[next++ % all.length], r = inner._rain;
+        if (!r || r.still) continue;
+        const b = inner.getBoundingClientRect();
+        if (b.bottom < room.top || b.top > room.bottom) continue;
+        // Played over the first 70% of its period, then held at the end.
+        const phase = (now / r.period + r.offset) % 1;
+        const t = Math.round(Math.min(1, phase / 0.7) * 60) / 60;
+        if (t === r.shown) continue;
+        r.shown = t;
+        const began = performance.now(), drawn = r.draw(Math.max(0.02, t));
+        if (drawn && inner.firstChild) P.morph(inner.firstChild, drawn);
+        // (One that's slow to draw on this machine, a game drawn on a canvas, say, stays still from now on.)
+        if (performance.now() - began > 12) r.still = true;
+      }
+    }, 100);
+  };
+
   const landing = (S) => {
     const z = landSizes();
     if (S.land >= z.total) { landLive.clear(); return null; }
@@ -945,7 +1249,16 @@
     // fit between the menu bar and the timeline: its heading sized by the height too. (`safe`: if it still doesn't fit,
     // it runs on down the page, where it can be scrolled to, not up under the menu bar.)
     const short = S.h < 640;
-    const section = (height, kids) => kept('hero', 'hero|' + size, { class: 'ld-section', style: { height, paddingTop: 34, paddingBottom: z.foot, alignItems: 'safe center' } }, () => el('div', { class: 'ld-col' + (short ? ' ld-short' : ''), style: { width: colW } }, kids()));
+    // (With the rain beside it, the first section's words are on the left.)
+    const section = (height, kids) => kept('hero', 'hero|' + size, { class: 'ld-section', style: Object.assign({ height, paddingTop: 34, paddingBottom: z.foot, alignItems: 'safe center' },
+      z.rain ? { justifyContent: 'flex-start', paddingLeft: z.heroLeft, boxSizing: 'border-box' } : null) }, () => el('div', { class: 'ld-col' + (short ? ' ld-short' : ''), style: { width: z.rain ? z.heroW : colW } }, kids()));
+    // (In from under the menu bar, and gone before the search bar and the timeline at the foot of the screen.)
+    const fade = `linear-gradient(to bottom, transparent 20px, #000 ${Math.round(S.h * 0.16)}px, #000 ${S.h - z.foot - 90}px, transparent ${S.h - z.foot}px)`;
+    const rainStyle = { left: z.rainLeft, height: S.h, WebkitMaskImage: fade, maskImage: fade };
+    // (Once what draws the history's windows has loaded: the first screen comes up without waiting for it. Its place
+    // among the page's parts is taken from the start, so the parts after it keep theirs when it comes.)
+    const rain = z.rain && (P.everything ? kept('rain', 'rain|' + size, { class: 'ld-rain', style: rainStyle }, () => rainView(z))
+      : el('div', { 'data-keep': 'rain-waiting' }));
     // A feature's picture: drawn at its own size, scaled to the room.
     const show = (i) => el('div', { style: { width: SHOW_W * z.scale, height: SHOW_H[i] * z.scale, flex: 'none' } },
       el('div', { class: 'ld-show-in', style: { width: SHOW_W, height: SHOW_H[i], transform: z.scale === 1 ? null : `scale(${z.scale})` } }, LAND_SHOWS[i] ? LAND_SHOWS[i]() : null));
@@ -960,6 +1273,7 @@
     // (The menu bar is at the top of the page, and scrolls away with it.)
     const menu = kept('menu', 'menu|' + size, { style: { position: 'absolute', left: 0, top: 0, width: S.w, height: S.h, pointerEvents: 'none', overflow: 'hidden' } }, () => layer(Object.assign(P.Scenes.today(stage), { black: 0, today: 0 })));
     const page = el('div', { class: 'ld-page', 'data-act': 'land', style: { width: S.w } },
+      rain,
       section(z.hero, () => [
         el('img', { src: ICON, width: 96, height: 96, draggable: 'false', class: 'ld-icon' }),
         p('ld-name', 'Opticon'),

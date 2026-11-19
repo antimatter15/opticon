@@ -1,8 +1,12 @@
-// The web history (web/prologue) on Cloudflare, as static files at https://opticon.observer/.
+// The web history (web/prologue) on Cloudflare, as static files at https://opticon.observer/ (and the same at
+// https://getopticon.app/).
 // Deploy with scripts/web-deploy.sh, which copies the site to build/site first (the pictures are a link into Resources/).
 {
   "name": "opticon-observer",
   "compatibility_date": "2026-11-01",
   "assets": { "directory": "../build/site" },
-  "routes": [{ "pattern": "opticon.observer", "custom_domain": true }]
+  "routes": [
+    { "pattern": "opticon.observer", "custom_domain": true },
+    { "pattern": "getopticon.app", "custom_domain": true }
+  ]
 }

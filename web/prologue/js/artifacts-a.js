@@ -949,7 +949,7 @@
 
   // ---- ContactApp
   P.artifacts.tardygram = (a, t) => {
-    // A profile on "Tardygram" (a photo-sharing app, and she's 3.2 million years late to it): her picture and
+    // A profile on "Earlygram" (a photo-sharing app, 3.2 million years before it): her picture and
     // numbers, what she says about herself, then her photos in threes.
     const [name, subtitle, fields, photo] = a.args;
     const field = (key) => (fields.find((f) => f[0] === key) || ['', ''])[1];
@@ -972,7 +972,7 @@
     return V({ spacing: 0, style: Object.assign({ background: '#fff', color: ink(), alignItems: 'stretch', overflow: 'hidden' }, full) },
       H({ spacing: 16, style: { height: 44, padding: '0 16px', flex: 'none', boxShadow: `inset 0 -1px 0 ${ink(0.1)}` } },
         // (The name in a flowing hand, as the app it's modelled on writes its own.)
-        P.el('div', { style: { font: '700 25px "Snell Roundhand", "Savoye LET", "Brush Script MT", cursive', color: ink(), whiteSpace: 'nowrap', lineHeight: '44px', position: 'relative', top: 1 } }, 'Tardygram'),
+        P.el('div', { style: { font: '700 25px "Snell Roundhand", "Savoye LET", "Brush Script MT", cursive', color: ink(), whiteSpace: 'nowrap', lineHeight: '44px', position: 'relative', top: 1 } }, 'Earlygram'),
         Spacer(), Sym('plus.app', { size: 16, color: ink() }), Sym('heart', { size: 16, color: ink() }), Sym('paperplane', { size: 16, color: ink() })),
       H({ spacing: 26, align: 'top', style: { padding: '16px 22px 10px', alignItems: 'center', flex: 'none' } },
         avatar,

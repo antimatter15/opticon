@@ -85,7 +85,6 @@ circle.fill@regular.svg
 circle.hexagongrid.fill@regular.svg
 circle.lefthalf.filled@regular.svg
 circle@regular.svg
-clock.arrow.circlepath@medium.svg
 clock@medium.svg
 clock@regular.svg
 cloud.fog.fill@medium.svg

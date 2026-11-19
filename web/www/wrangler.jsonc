@@ -1,0 +1,11 @@
+// Redirects www.opticon.observer and www.getopticon.app to the same page without the www. (The site itself is
+// ../wrangler.jsonc.) Deploy with: cd web/www && npx wrangler deploy
+{
+  "name": "opticon-www",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "routes": [
+    { "pattern": "www.opticon.observer", "custom_domain": true },
+    { "pattern": "www.getopticon.app", "custom_domain": true }
+  ]
+}
