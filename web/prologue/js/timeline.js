@@ -950,7 +950,8 @@
   /// their words, cut short where marked, and their pictures), stacked: two guides to something done (TestFlight,
   /// PreForm), one put together from a video watched and a page read (Form Studio Wash+Cure), some research (LoRa
   /// modules looked at) and a daily report. All the same size, overlapping; a click
-  /// on the one in front sends it to the back, and a click on one behind brings it forward.
+  /// on the one in front sends it to the back, and a click on one behind brings it forward. They also go round by
+  /// themselves (reportCycle).
   const REPORT = (() => {
     const cap = (cls, ...kids) => el('p', { class: 'ld-rep-cap' }, ...kids);
     const img = (src, alt) => el('img', { src, alt, draggable: 'false' });
@@ -1006,21 +1007,49 @@
     transform: `translate(${depth * 62 * fan}px, ${depth * 8 * fan}px) rotate(${depth * 1.6 * fan}deg) scale(${1 - depth * 0.035})`,
     zIndex: String(REPORT.length - depth), filter: depth ? `brightness(${1 - depth * 0.1})` : 'none',
   });
+  /// Moves the reports to where reportOrder puts them, in whichever stack is on the page. `fan`: how far they're
+  /// fanned out (worked out now: the page may have scrolled since they were drawn).
+  const placeReports = (stack, fan = P.smooth(showProgress(5), 0.15, 0.6)) => {
+    for (const card of stack.querySelectorAll('.ld-rep-card')) Object.assign(card.style, reportPlace(reportOrder.indexOf(+card.dataset.report), fan));
+  };
+  /// The reports go round by themselves, the one in front to the back every few seconds, while the stack is on the
+  /// screen and the pointer isn't over any of them; a click puts it off for a while. Not if motion isn't wanted.
+  const REPORT_EVERY = 4000;
+  let reportTimer = null, reportNext = 0, reportHovered = false;
+  const reportCycle = () => {
+    if (reportTimer || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+    reportNext = Date.now() + REPORT_EVERY;
+    reportTimer = setInterval(() => {
+      const stack = document.querySelector('.ld-stack');
+      if (!stack) { clearInterval(reportTimer); reportTimer = null; return; }
+      const r = stack.getBoundingClientRect(), seen = r.bottom > 0 && r.top < window.innerHeight && !document.hidden;
+      // (Held back while hovered or out of sight, so the one in front has its full time once it's looked at again.)
+      if (!seen || reportHovered) { reportNext = Math.max(reportNext, Date.now() + REPORT_EVERY / 2); return; }
+      if (Date.now() < reportNext) return;
+      reportOrder = reportOrder.slice(1).concat(reportOrder[0]);
+      placeReports(stack);
+      reportNext = Date.now() + REPORT_EVERY;
+    }, 250);
+  };
   const showGuides = () => {
     const t = showProgress(5), fan = P.smooth(t, 0.15, 0.6), rise = P.smooth(t, 0.02, 0.25);
     const cards = REPORT.map((draw, i) => el('div', { class: 'ld-rep-card', 'data-report': String(i) }, draw()));
-    // (How far they're fanned out is worked out again on a click: the page may have scrolled since they were drawn.)
-    const place = (f) => cards.forEach((card, i) => Object.assign(card.style, reportPlace(reportOrder.indexOf(i), f)));
-    place(fan);
+    const stack = el('div', { class: 'ld-stack' }, cards);
+    placeReports(stack, fan);
+    // (Whether the pointer is over the reports. The stack's own box is only as tall as the cards, which overlap it.)
+    stack.addEventListener('pointerenter', () => { reportHovered = true; });
+    stack.addEventListener('pointerleave', () => { reportHovered = false; });
     cards.forEach((card, i) => card.addEventListener('click', () => {
       // The one in front goes to the back; one behind comes to the front (the ones before it going round behind).
       const at = reportOrder.indexOf(i);
       reportOrder = at === 0 ? reportOrder.slice(1).concat(reportOrder[0]) : reportOrder.slice(at).concat(reportOrder.slice(0, at));
-      place(P.smooth(showProgress(5), 0.15, 0.6));
+      placeReports(stack);
+      reportNext = Date.now() + REPORT_EVERY * 2;
     }));
+    reportCycle();
     const formats = el('div', { class: 'ld-gformats', style: { opacity: P.smooth(t, 0.6, 0.85) } },
       el('span', null, 'Click one to bring it forward · Saved as'), ['Page', 'PDF', 'Google Doc', 'Notion'].map((f) => el('b', null, f)));
-    return el('div', { class: 'ld-guides', style: { opacity: rise, transform: `translateY(${(1 - rise) * 10}px)` } }, el('div', { class: 'ld-stack' }, cards), formats);
+    return el('div', { class: 'ld-guides', style: { opacity: rise, transform: `translateY(${(1 - rise) * 10}px)` } }, stack, formats);
   };
   const LAND_SHOWS = [null, showSelection, showPipeline, showTranscript, showAgents, showGuides];
 

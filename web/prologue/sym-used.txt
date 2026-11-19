@@ -167,6 +167,7 @@ line.diagonal@regular.svg
 link@light.svg
 link@regular.svg
 list.bullet@regular.svg
+list.number@medium.svg
 list.number@regular.svg
 location.fill@regular.svg
 lock.fill@regular.svg
