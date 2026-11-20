@@ -95,53 +95,38 @@ final class SegmentTests: XCTestCase {
     XCTAssertEqual(fresh?.width, 5120, "copy/export retains full resolution")
   }
 
-  /// The list Playback opens with is kept between opens and only extended with new frames; it must
-  /// always equal a fresh read, including after frames are removed.
-  func testRecordingsListIsExtendedAndStartsOverAfterDeletes() throws {
+  /// A window of recordings is the recordings with a frame in its range, whole, as a fresh read has them; one whose
+  /// file is gone is left out; frame numbers are the index's after frames are removed.
+  func testWindowIsTheWholeRecordingsAroundIt() throws {
     let folder = tempFolder()
     let db = try XCTUnwrap(TextDatabase(folder: folder))
     let t0: TimeInterval = 1_800_000_000
     func file(_ name: String) -> String {
-      let url = folder.appendingPathComponent(name)
-      FileManager.default.createFile(atPath: url.path, contents: Data([0]))
+      FileManager.default.createFile(atPath: folder.appendingPathComponent(name).path, contents: Data([0]))
       return name
     }
-    func assertMatchesFreshRead(_ list: RecordingsList, file: StaticString = #filePath, line: UInt = #line) {
-      let segs = RecordingsLibrary.loadSegments(in: folder, db: db)
-      let frames = RecordingsLibrary.frames(for: segs)
-      XCTAssertEqual(list.segments.map(\.url), segs.map(\.url), file: file, line: line)
-      XCTAssertEqual(list.segments.map(\.frameTimes), segs.map(\.frameTimes), file: file, line: line)
-      XCTAssertEqual(list.segments.map(\.end), segs.map(\.end), file: file, line: line)
-      XCTAssertEqual(list.frames.map(\.time), frames.map(\.time), file: file, line: line)
-      XCTAssertEqual(list.frames.map(\.segment), frames.map(\.segment), file: file, line: line)
-      XCTAssertEqual(list.frames.map(\.index), frames.map(\.index), file: file, line: line)
-      XCTAssertEqual(list.sizes.count, segs.count, file: file, line: line)
-    }
-    RecordingsLibrary.forgetList()
-    let a = file("a.mp4"), b = file("b.mp4")
+    let a = file("a.mp4"), b = file("b.mp4"), c = file("c.mp4")
     for i in 0..<5 { _ = db.insertFrame(segmentPath: a, segmentStart: t0, index: i, time: t0 + Double(i) * 2, context: nil) }
-    let first = RecordingsLibrary.list(in: folder, db: db)
-    XCTAssertEqual(first.frames.count, 5)
-    assertMatchesFreshRead(first)
-
-    // More frames of the same video, a new video, and one whose file is gone.
-    for i in 5..<8 { _ = db.insertFrame(segmentPath: a, segmentStart: t0, index: i, time: t0 + Double(i) * 2, context: nil) }
     for i in 0..<4 { _ = db.insertFrame(segmentPath: b, segmentStart: t0 + 100, index: i, time: t0 + 100 + Double(i) * 2, context: nil) }
-    _ = db.insertFrame(segmentPath: "gone.mp4", segmentStart: t0 + 200, index: 0, time: t0 + 200, context: nil)
-    let second = RecordingsLibrary.list(in: folder, db: db)
-    XCTAssertEqual(second.frames.count, 12)
-    XCTAssertEqual(second.segments.count, 2)
-    assertMatchesFreshRead(second)
-    // Nothing new: the same again.
-    assertMatchesFreshRead(RecordingsLibrary.list(in: folder, db: db))
+    for i in 0..<3 { _ = db.insertFrame(segmentPath: c, segmentStart: t0 + 10_000, index: i, time: t0 + 10_000 + Double(i) * 2, context: nil) }
+    _ = db.insertFrame(segmentPath: "gone.mp4", segmentStart: t0 + 101, index: 0, time: t0 + 101, context: nil)
 
-    // Frames removed from the middle renumber the rest: the kept list can't be extended.
-    db.deleteFrames(segmentPath: a, from: t0 + 2, to: t0 + 6)
-    _ = db.insertFrame(segmentPath: b, segmentStart: t0 + 100, index: 4, time: t0 + 108, context: nil)
-    let third = RecordingsLibrary.list(in: folder, db: db)
-    XCTAssertEqual(third.frames.count, 10)
-    assertMatchesFreshRead(third)
-    RecordingsLibrary.forgetList()
+    // A range touching a's last frame and b's first: both, whole; not c (outside), not the one whose file is gone.
+    let w = RecordingsLibrary.window(in: folder, db: db, from: t0 + 8, to: t0 + 100)
+    XCTAssertEqual(w.segments.map(\.url.lastPathComponent), ["a.mp4", "b.mp4"])
+    XCTAssertEqual(w.frames.count, 9)
+    XCTAssertEqual(w.frames.map(\.time), w.frames.map(\.time).sorted())
+    XCTAssertEqual(w.sizes, [1, 1])
+    let fresh = RecordingsLibrary.loadSegments(in: folder, db: db).filter { ["a.mp4", "b.mp4"].contains($0.url.lastPathComponent) }
+    XCTAssertEqual(w.segments.map(\.frameTimes), fresh.map(\.frameTimes))
+
+    // a's first two frames removed (its video is cut too, so the rest are numbered again): the window's numbers are
+    // the index's.
+    db.deleteFrames(segmentPath: a, from: t0, to: t0 + 2)
+    let after = RecordingsLibrary.window(in: folder, db: db, from: t0, to: t0 + 10)
+    XCTAssertEqual(after.frames.map(\.time), [t0 + 4, t0 + 6, t0 + 8])
+    XCTAssertEqual(after.frames.map(\.index), [0, 1, 2])
+    XCTAssertEqual(RecordingsLibrary.window(in: folder, db: db, from: t0 + 20_000, to: t0 + 30_000).frames.count, 0)
   }
 
   func testDailyActivitySplitsAtMidnight() {
@@ -225,6 +210,88 @@ final class SegmentTests: XCTestCase {
     XCTAssertLessThan(model.position, 6)
   }
 
+  /// Playback holds only the recordings around where it is: ten days of one short recording each, it opens on the
+  /// newest days only; going far off moves its window; stepping back a frame at a time crosses the window's edges
+  /// without skipping or repeating a frame, to the very first (then into the history); the calendar, the ends, the
+  /// delete card and a clip still see every day.
+  @MainActor
+  func testPlaybackHoldsOnlyTheDaysAroundIt() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let first = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)).addingTimeInterval(10 * 3600)
+    var all: [TimeInterval] = []
+    for d in 0..<10 {
+      let start = first.addingTimeInterval(Double(d) * 86_400)
+      let url = SegmentFormat.newSegmentURL(in: folder, at: start)
+      let w = try XCTUnwrap(SegmentWriter(url: url, width: 320, height: 200))
+      for _ in 0..<3 {
+        var ok = false
+        for _ in 0..<50 where !ok {
+          ok = w.append(solidImage(320, 200, gray: 0.5))
+          if !ok { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+      }
+      w.finish()
+      let times = (0..<3).map { start.timeIntervalSince1970 + Double($0) * 2 }
+      all += times
+      db.addSegment(path: RecordingEditor.relativePath(url, in: folder), start: start.timeIntervalSince1970, times: times)
+    }
+    let model = PlaybackModel()
+    model.database = db
+    await model.load(folder: folder)
+    func settle() async throws { try await Task.sleep(nanoseconds: 60_000_000) }
+
+    // Opens on the newest frame, holding only the last few days; the ends are all of it.
+    XCTAssertEqual(model.currentTime?.timeIntervalSince1970, all.last)
+    XCTAssertLessThan(model.frames.count, 15)
+    XCTAssertEqual(model.libraryFirst, all.first)
+    XCTAssertEqual(model.libraryLast, all.last)
+    XCTAssertEqual(model.withinRecordings(0), all.first)
+
+    // Far off: the window moves there, and the frame asked for is shown.
+    model.seek(toTime: all[4])
+    try await settle()
+    XCTAssertEqual(model.currentTime?.timeIntervalSince1970, all[4])
+    XCTAssertFalse(model.windowCovers(all.last! + 1) && model.windowCovers(all.first! - 1))
+
+    // A day outside the window, from the calendar.
+    for _ in 0..<200 where model.dayActivity.count < 10 { try await Task.sleep(nanoseconds: 10_000_000) }
+    XCTAssertEqual(model.dayActivity.count, 10)
+    model.jump(toDay: Date(timeIntervalSince1970: all[27]))
+    try await settle()
+    XCTAssertEqual(Calendar.current.startOfDay(for: model.currentTime!), Calendar.current.startOfDay(for: Date(timeIntervalSince1970: all[27])))
+
+    // From the newest, back a frame at a time to the very first: every frame, in order.
+    model.seek(toTime: all.last!)
+    try await settle()
+    var seen = [model.currentTime!.timeIntervalSince1970]
+    for _ in 0..<40 {
+      model.step(-1)
+      try await settle()
+      let t = model.currentTime!.timeIntervalSince1970
+      if t != seen.last { seen.append(t) }
+    }
+    XCTAssertEqual(seen, all.reversed())
+    // Back past the first frame of all: into the history before the recordings.
+    model.scroll(delta: 10, precise: false)
+    XCTAssertNotNil(model.prologue)
+    model.setPrologue(CosmicPrologue.end + 1)
+    try await settle()
+    XCTAssertEqual(model.currentTime?.timeIntervalSince1970, all.first)
+
+    // The delete card and a clip, over every day (most of them outside the window).
+    let everything = Date(timeIntervalSince1970: all.first! - 1)...Date(timeIntervalSince1970: all.last! + 1)
+    await model.estimate(everything)
+    XCTAssertEqual(model.deleteFigures(everything)?.frames, 30)
+    let sizes = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+      .flatMap { (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.fileSizeKey])) ?? [] }
+      .reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    XCTAssertEqual(Double(model.deleteFigures(everything)?.bytes ?? 0), Double(sizes), accuracy: 2)
+    model.clipRange = all.first!...all.last!
+    for _ in 0..<100 where model.clipFrameCount != 30 { try await Task.sleep(nanoseconds: 10_000_000) }
+    XCTAssertEqual(model.clipFrameCount, 30)
+  }
+
   /// Clicking an empty part of today's timeline stays on today instead of jumping to yesterday's
   /// nearest frame; ⌘F brings back a collapsed search bar; an old delete error doesn't reappear.
   @MainActor
@@ -263,7 +330,8 @@ final class SegmentTests: XCTestCase {
     let firstToday = Date(timeIntervalSince1970: model.segments[1].frameTimes[0])
     XCTAssertEqual(model.bytesIn(firstToday...firstToday), sizes[1] / 3, accuracy: 2)
 
-    // The calendar knows both days, and picking yesterday goes there.
+    // The calendar knows both days (worked out in the background, after opening), and picking yesterday goes there.
+    for _ in 0..<200 where model.dayActivity.count < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
     XCTAssertEqual(Set(model.dayActivity.keys), [yesterday, today])
     XCTAssertEqual(model.dayActivity[today] ?? 0, 6, accuracy: 0.001)  // 3 frames, 2 s apart (last counts 2 s)
     model.jump(toDay: yesterday)

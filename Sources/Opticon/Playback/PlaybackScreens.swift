@@ -9,7 +9,8 @@ import SwiftUI
 
 /// A screen's picture while the current frame is on another: its display's latest frame at or before the moment.
 struct StandIn {
-  let index: Int
+  /// Which frame it is: its recording's file and frame number.
+  let frame: String
   let time: TimeInterval
   let image: CGImage
 }
@@ -37,24 +38,36 @@ extension PlaybackModel {
   /// Playback opened on): when two or more of them were recorded in the last day, each besides the main one.
   func setUpScreens(main: String?, connected: [String], now: Date = Date()) {
     mainScreenDisplay = main
-    let since = now.addingTimeInterval(-86_400)
-    let recent = Set(segments.indices.compactMap { i in segments[i].end >= since ? segmentDisplay[i] : nil })
+    // (Recordings started in the last day, and a little before: one started earlier may still have been going.)
+    let recent = database?.displaysRecorded(since: now.addingTimeInterval(-86_400 - 3600).timeIntervalSince1970) ?? []
     let shown = connected.filter(recent.contains)
     otherScreens = shown.count >= 2 ? shown.filter { $0 != main } : []
     indexDisplayFrames()
-    refreshStandIns()
   }
 
-  /// Lists each shown display's frames (again after the recordings are listed again).
+  /// Lists each shown display's frames (again after the recordings are listed again), in the background: one pass
+  /// over every frame, looking each up by its recording's slot (not its display's name), so Playback doesn't wait for
+  /// it as it opens. The screens get their pictures once it's done.
   func indexDisplayFrames() {
-    var wanted = Set(otherScreens)
-    if let main = mainScreenDisplay { wanted.insert(main) }
-    var lists: [String: [Int]] = [:]
     guard !otherScreens.isEmpty else { displayFrames = [:]; return }
-    for i in frames.indices {
-      if let d = display(of: i), wanted.contains(d) { lists[d, default: []].append(i) }
+    var wanted = otherScreens
+    if let main = mainScreenDisplay, !wanted.contains(main) { wanted.append(main) }
+    let slots = segmentDisplay.map { d in d.flatMap { wanted.firstIndex(of: $0) } ?? -1 }
+    let frames = self.frames, generation = windowGeneration
+    displayFramesTask?.cancel()
+    displayFramesTask = Task { [weak self] in
+      let lists = await Task.detached(priority: .userInitiated) { () -> [[Int]] in
+        var lists = Array(repeating: [Int](), count: wanted.count)
+        for i in frames.indices {
+          let s = frames[i].segment
+          if s < slots.count, slots[s] >= 0 { lists[slots[s]].append(i) }
+        }
+        return lists
+      }.value
+      guard let self, !Task.isCancelled, self.windowGeneration == generation else { return }
+      self.displayFrames = Dictionary(uniqueKeysWithValues: zip(wanted, lists))
+      self.refreshStandIns()
     }
-    displayFrames = lists
   }
 
   /// The latest frame of a display at or before `position` (an index into `frames`).
@@ -69,41 +82,56 @@ extension PlaybackModel {
   }
 
   /// Brings each screen's picture up to the moment: the screens not showing the current frame get their display's
-  /// latest frame at or before it (decoded a moment later, the newest asked for winning, while scrubbing).
+  /// latest frame at or before it (decoded a moment later, the newest asked for winning, while scrubbing). From the
+  /// window when it's there; from the index when it isn't (the display wasn't recorded in the window's days, or
+  /// only on a recording that started before them).
   func refreshStandIns() {
     guard !otherScreens.isEmpty, frames.indices.contains(position) else { return }
     let currentDisplay = display(of: position)
+    let now = frames[position].time
     var wanted = otherScreens.filter { $0 != currentDisplay }
     // (The main screen needs one only while the current frame is on another screen.)
     if let main = mainScreenDisplay, let d = currentDisplay, otherScreens.contains(d) { wanted.append(main) }
     for uuid in wanted {
-      guard let index = latestFrame(of: uuid, atOrBefore: position) else {
-        standInTasks[uuid]?.cancel()
-        standIns[uuid] = nil
-        continue
+      var known: (url: URL, index: Int, time: TimeInterval)?
+      if let i = latestFrame(of: uuid, atOrBefore: position), let lo = windowRange?.lowerBound, frames[i].time >= lo,
+        segments.indices.contains(frames[i].segment) {
+        known = (segments[frames[i].segment].url, frames[i].index, frames[i].time)
       }
-      if standIns[uuid]?.index == index { continue }
+      if let k = known, standIns[uuid]?.frame == "\(k.url.path)#\(k.index)" { continue }
       standInTasks[uuid]?.cancel()
-      let ref = frames[index]
-      guard segments.indices.contains(ref.segment) else { continue }
-      let segment = segments[ref.segment]
+      let db = database, folder = self.folder
       standInTasks[uuid] = Task { [weak self] in
         // (While scrubbing, only where it stops.)
         try? await Task.sleep(nanoseconds: 40_000_000)
         guard let self, !Task.isCancelled else { return }
-        var image = await self.standInDecoder.image(segment: segment, index: ref.index)
+        var frame = known
+        if frame == nil, let db {
+          frame = await Task.detached(priority: .userInitiated) {
+            db.latestFrame(ofDisplay: uuid, atOrBefore: now).map { (folder.appendingPathComponent($0.path), $0.index, $0.time) }
+          }.value
+        }
+        guard !Task.isCancelled else { return }
+        guard let f = frame else {
+          self.standIns[uuid] = nil
+          return
+        }
+        let key = "\(f.url.path)#\(f.index)"
+        if self.standIns[uuid]?.frame == key { return }
+        var image = await self.standInDecoder.image(url: f.url, index: f.index)
         if image == nil, !Task.isCancelled {
-          self.standInDecoder.forget(segment.url)
-          image = await self.standInDecoder.image(segment: segment, index: ref.index, exact: false)
+          self.standInDecoder.forget(f.url)
+          image = await self.standInDecoder.image(url: f.url, index: f.index, exact: false)
         }
         guard !Task.isCancelled, let image else { return }
-        self.standIns[uuid] = StandIn(index: index, time: ref.time, image: image)
+        self.standIns[uuid] = StandIn(frame: key, time: f.time, image: image)
       }
     }
   }
 
   /// Playback closed: what the other screens held goes.
   func clearScreens() {
+    displayFramesTask?.cancel()
     for t in standInTasks.values { t.cancel() }
     standInTasks = [:]
     standIns = [:]
@@ -129,7 +157,7 @@ struct OtherScreenView: View {
                               selection: model.selection,
                               debug: model.debugOverlay ? (boxes: model.debugBoxes, info: model.debugInfo) : nil,
                               onOtherScreen: true)
-          label(time: model.imageShownPosition.map { model.frames[$0].time }, current: true)
+          label(time: model.imageShownPosition.flatMap { model.frames.indices.contains($0) ? model.frames[$0].time : nil }, current: true)
         } else if let s = model.standIns[display] {
           StandInImage(image: s.image)
           label(time: s.time, current: false)

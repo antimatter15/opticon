@@ -7,6 +7,8 @@ struct Segment {
   let start: Date
   let end: Date
   let frameTimes: [TimeInterval]
+  /// The frame number (in the video) of the first of `frameTimes`: 0, unless frames at its start were removed.
+  var firstIndex: Int = 0
 }
 
 /// A single captured frame, addressed by segment + index inside the video. (Kept small: there's one
@@ -25,7 +27,7 @@ struct FrameRef {
   }
 }
 
-/// The recordings as Playback lists them: every segment and frame, oldest first.
+/// Recordings as Playback holds them (a window of them, `RecordingsLibrary.window`): segments and their frames, oldest first.
 struct RecordingsList: Sendable {
   var segments: [Segment] = []
   var frames: [FrameRef] = []
@@ -79,7 +81,7 @@ enum RecordingsLibrary {
     out.reserveCapacity(segments.reduce(0) { $0 + $1.frameTimes.count })
     for (si, seg) in segments.enumerated() {
       for (fi, t) in seg.frameTimes.enumerated() {
-        out.append(FrameRef(time: t, segment: si, index: fi))
+        out.append(FrameRef(time: t, segment: si, index: seg.firstIndex + fi))
       }
     }
     // Segments can overlap by a hair if the clock moves; keep it monotonic for binary search.
@@ -97,125 +99,34 @@ enum RecordingsLibrary {
     if !sorted { frames.sort { $0.time < $1.time } }
   }
 
-  // MARK: The list Playback opens with
+  // MARK: The window Playback holds
 
-  /// The list as last made, kept between opens of Playback: reading every frame's time out of the
-  /// index takes longer the more has been recorded, and all but the newest are the same as last time.
-  private final class Cache: @unchecked Sendable {
-    let lock = NSLock()
-    var entry: Entry?
-    var lastUsed = Date.distantPast
-  }
-
-  private struct Entry {
-    weak var db: TextDatabase?
-    var folder: URL
-    var version: Int
-    /// The newest frame row in the list: frames added since have higher ids.
-    var maxFrameID: Int64
-    /// Where each segment (by its id in the index) is in `list.segments`.
-    var segmentIndex: [Int64: Int]
-    /// Segments in the index whose file is gone: left out, and their new frames too.
-    var missing: Set<Int64>
-    var list: RecordingsList
-  }
-
-  private static let cache = Cache()
-  /// The kept list is let go this long after it was last used (it's tens of MB for months of recordings).
-  static let listKeptFor: TimeInterval = 30 * 60
-
-  /// Every segment and frame under `folder`, oldest first (segments whose video file is gone, or with
-  /// no frames, are left out). After the first time, only the frames recorded since are read; anything
-  /// that removes frames (deleting, collapsing idle stretches) makes the next call start over.
-  static func list(in folder: URL, db: TextDatabase?) -> RecordingsList {
-    guard let db else { return RecordingsList() }
-    let version = db.structureVersion
-    let kept = cache.lock.withLock { () -> Entry? in
-      guard let e = cache.entry, e.db === db, e.folder == folder, e.version == version else { return nil }
-      return e
-    }
-    var entry = kept.flatMap { extend($0, db: db) } ?? full(folder: folder, db: db, version: version)
-    entry.version = version
-    cache.lock.withLock {
-      // Frames were removed while this was being read: it may be from before or after. Use it this once.
-      cache.entry = db.structureVersion == version ? entry : nil
-      cache.lastUsed = Date()
-    }
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + listKeptFor + 1) {
-      cache.lock.withLock {
-        if Date().timeIntervalSince(cache.lastUsed) > listKeptFor { cache.entry = nil }
+  /// The recordings with a frame from `lo` to `hi`, whole (every frame of each, so frame numbers and times are as
+  /// they are in the files), as Playback holds them: only the stretch it's showing, not every frame there is.
+  /// Recordings whose file is gone are left out.
+  static func window(in folder: URL, db: TextDatabase, from lo: TimeInterval, to hi: TimeInterval) -> RecordingsList {
+    let rows = db.framesAround(from: lo, to: hi)
+    // Which files are there and their sizes, each folder read once.
+    var sizes: [String: Int64] = [:]
+    for dir in Set(rows.map { ($0.path as NSString).deletingLastPathComponent }) {
+      let url = dir.isEmpty ? folder : folder.appendingPathComponent(dir, isDirectory: true)
+      for f in (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey])) ?? [] {
+        sizes[dir.isEmpty ? f.lastPathComponent : dir + "/" + f.lastPathComponent] =
+          Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
       }
     }
-    return entry.list
-  }
-
-  /// Forgets the kept list (tests; the next call reads everything).
-  static func forgetList() { cache.lock.withLock { cache.entry = nil } }
-
-  private static func fileSize(_ url: URL) -> Int64 {
-    Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-  }
-
-  private static func full(folder: URL, db: TextDatabase, version: Int) -> Entry {
-    let (rows, maxID) = db.segmentFrames(afterID: 0)
-    var entry = Entry(db: db, folder: folder, version: version, maxFrameID: maxID ?? 0, segmentIndex: [:], missing: [],
-                      list: RecordingsList())
-    var found: [(id: Int64, segment: Segment)] = []
+    var found: [(segment: Segment, size: Int64)] = []
     for row in rows {
-      guard let first = row.times.first, let last = row.times.last else { continue }
-      let file = folder.appendingPathComponent(row.path)
-      guard FileManager.default.fileExists(atPath: file.path) else {  // file gone
-        entry.missing.insert(row.id)
-        continue
-      }
-      found.append((row.id, Segment(url: file, start: Date(timeIntervalSince1970: first),
-                                    end: Date(timeIntervalSince1970: last), frameTimes: row.times)))
+      guard let first = row.times.first, let last = row.times.last, let size = sizes[row.path] else { continue }
+      found.append((Segment(url: folder.appendingPathComponent(row.path), start: Date(timeIntervalSince1970: first),
+                            end: Date(timeIntervalSince1970: last), frameTimes: row.times, firstIndex: row.firstIndex), size))
     }
     found.sort { $0.segment.start < $1.segment.start }
-    entry.list.segments = found.map(\.segment)
-    for (i, f) in found.enumerated() { entry.segmentIndex[f.id] = i }
-    entry.list.frames = frames(for: entry.list.segments)
-    entry.list.sizes = entry.list.segments.map { fileSize($0.url) }
-    return entry
-  }
-
-  /// The kept list with the frames recorded since added; nil if they don't simply follow on from it
-  /// (then everything is read again).
-  private static func extend(_ kept: Entry, db: TextDatabase) -> Entry? {
-    let (rows, maxID) = db.segmentFrames(afterID: kept.maxFrameID)
-    guard let maxID else { return kept }
-    var entry = kept
-    entry.maxFrameID = maxID
-    var added: [FrameRef] = []
-    for row in rows where !entry.missing.contains(row.id) {
-      guard let last = row.times.last else { continue }
-      if let i = entry.segmentIndex[row.id] {
-        // More frames of a video that was still being written.
-        let old = entry.list.segments[i]
-        guard row.firstIndex == old.frameTimes.count else { return nil }
-        entry.list.segments[i] = Segment(url: old.url, start: old.start, end: Date(timeIntervalSince1970: last),
-                                         frameTimes: old.frameTimes + row.times)
-        entry.list.sizes[i] = fileSize(old.url)
-        for (k, t) in row.times.enumerated() { added.append(FrameRef(time: t, segment: i, index: row.firstIndex + k)) }
-      } else {
-        let file = entry.folder.appendingPathComponent(row.path)
-        guard FileManager.default.fileExists(atPath: file.path) else {
-          entry.missing.insert(row.id)
-          continue
-        }
-        let start = Date(timeIntervalSince1970: row.times[0])
-        // A new video starts after the ones already listed (they're kept in order of their starts).
-        guard row.firstIndex == 0, entry.list.segments.last.map({ $0.start <= start }) ?? true else { return nil }
-        let i = entry.list.segments.count
-        entry.list.segments.append(Segment(url: file, start: start, end: Date(timeIntervalSince1970: last), frameTimes: row.times))
-        entry.list.sizes.append(fileSize(file))
-        entry.segmentIndex[row.id] = i
-        for (k, t) in row.times.enumerated() { added.append(FrameRef(time: t, segment: i, index: k)) }
-      }
-    }
-    entry.list.frames.append(contentsOf: added)
-    sortByTime(&entry.list.frames)
-    return entry
+    var list = RecordingsList()
+    list.segments = found.map(\.segment)
+    list.sizes = found.map(\.size)
+    list.frames = frames(for: list.segments)
+    return list
   }
 
   /// Deletes recordings older than `days`. Never touches the segments currently being written.

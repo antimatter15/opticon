@@ -37,17 +37,20 @@ final class LibraryScaleProbe: XCTestCase {
     let spans = db.spanCount()
     print(String(format: "span count                          %8.0f ms   %d spans", ms(t), spans))
 
-    // The list Playback opens with: every segment and frame. (File sizes are read where the videos are.)
+    // What Playback opens with: the window around the newest frame (the days either side), and the per-day activity
+    // (every day's, from the frames' times; kept between opens after the first). (File sizes are read where the videos are.)
     let before = residentMB()
     t = Date()
-    let listed = RecordingsLibrary.list(in: videos ?? folder, db: db)
-    print(String(format: "list every frame (first open)       %8.0f ms   %d segments, %d frames, +%.0f MB", ms(t), listed.segments.count, listed.frames.count, residentMB() - before))
+    let last = db.lastFrameTime() ?? 0
+    let around = PlaybackModel.windowRange(around: last)
+    let window = RecordingsLibrary.window(in: videos ?? folder, db: db, from: around.lowerBound, to: around.upperBound)
+    print(String(format: "window around the newest frame      %8.0f ms   %d segments, %d frames, +%.0f MB", ms(t), window.segments.count, window.frames.count, residentMB() - before))
     t = Date()
-    _ = RecordingsLibrary.list(in: videos ?? folder, db: db)
-    print(String(format: "list every frame (again)            %8.0f ms", ms(t)))
+    let days = PlaybackModel.dayActivity(db: db)
+    print(String(format: "per-day activity (first)            %8.0f ms   %d days", ms(t), days.count))
     t = Date()
-    let rows = db.segmentFrames(afterID: 0)
-    print(String(format: "  of which reading frame times      %8.0f ms   %d segments", ms(t), rows.segments.count))
+    _ = PlaybackModel.dayActivity(db: db)
+    print(String(format: "per-day activity (again)            %8.0f ms", ms(t)))
 
     // Searches, as Playback runs them: the recent recordings' results first, then the whole history.
     let custom = ProcessInfo.processInfo.environment["OPTICON_QUERIES"]?.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
@@ -86,8 +89,8 @@ final class LibraryScaleProbe: XCTestCase {
     }
 
     // Reads Playback and Settings make around a moment in the middle of the library.
-    if let middle = listed.frames.isEmpty ? nil : listed.frames[listed.frames.count / 2] {
-      let day = 86400.0, at = middle.time
+    if let firstTime = db.firstFrameTime(), last > firstTime {
+      let day = 86400.0, at = (firstTime + last) / 2
       print("\naround \(Date(timeIntervalSince1970: at)):")
       t = Date()
       let samples = db.appSamples(from: at - day / 2, to: at + day / 2)
@@ -115,7 +118,9 @@ final class LibraryScaleProbe: XCTestCase {
     }
 
     // Decoding frames of the videos themselves, as scrubbing does: spread over the library, then
-    // neighbours within one video.
+    // neighbours within one video. (Every recording listed for it, as Playback no longer does.)
+    let everySegment = videos.map { RecordingsLibrary.loadSegments(in: $0, db: db) } ?? []
+    let listed = RecordingsList(segments: everySegment, frames: RecordingsLibrary.frames(for: everySegment), sizes: [])
     if let videos, !listed.frames.isEmpty {
       let decoder = await FrameDecoder()
       var spread: [Double] = [], width = 0, height = 0

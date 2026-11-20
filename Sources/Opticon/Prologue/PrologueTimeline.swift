@@ -117,7 +117,7 @@ struct PrologueTimeline: View {
     }
   }
 
-  private var epochDate: Date { model.frames.first.map { Date(timeIntervalSince1970: $0.time) } ?? Date() }
+  private var epochDate: Date { (model.libraryFirst ?? model.frames.first?.time).map { Date(timeIntervalSince1970: $0) } ?? Date() }
 
   private func labels(_ p: Double, width: CGFloat) -> some View {
     let chapters = CosmicPrologue.chapters

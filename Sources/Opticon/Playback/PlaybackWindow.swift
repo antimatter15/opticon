@@ -1,8 +1,9 @@
 import AppKit
+import os
 import SwiftUI
 
-/// State for the full-screen playback: every frame on disk, the one being shown, decoding,
-/// text search and range deletion.
+/// State for the full-screen playback: the frames of the recordings around where it is (a window of a few days,
+/// moved as it goes: `PlaybackWindow` below), the one being shown, decoding, text search and range deletion.
 @MainActor
 final class PlaybackModel: ObservableObject {
   @Published private(set) var segments: [Segment] = []
@@ -10,6 +11,24 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var position: Int = 0 {
     didSet { if position != oldValue, !otherScreens.isEmpty { refreshStandIns() } }
   }
+
+  // MARK: The window (Playback holds only the recordings around where it is)
+
+  /// The time Playback holds every frame of: the recordings with a frame in it, whole (some of their frames reach
+  /// past it). Moved, keeping the frame shown, when Playback goes near its edge or past it.
+  private(set) var windowRange: ClosedRange<TimeInterval>?
+  /// The first and last frame of all the recordings (not just the window's).
+  @Published private(set) var libraryFirst: TimeInterval?
+  @Published private(set) var libraryLast: TimeInterval?
+  /// Each recording's display, by path (all of them: a few thousand rows).
+  var displayOfPath: [String: String] = [:]
+  private var windowTask: Task<Void, Never>?
+  /// Counts the windows put in (what was worked out from an earlier one isn't used).
+  private(set) var windowGeneration = 0
+  /// Recordings outside the window looked for (search results): whether each one's file is there.
+  private var recordingsSeen: [String: Bool] = [:]
+  /// Where the window is being moved to (a seek waits for it).
+  private var windowTarget: TimeInterval?
 
   // MARK: Several screens (PlaybackScreens.swift)
 
@@ -26,6 +45,7 @@ final class PlaybackModel: ObservableObject {
   /// What a screen that isn't showing the current frame shows: its display's latest frame at or before it.
   @Published var standIns: [String: StandIn] = [:]
   var standInTasks: [String: Task<Void, Never>] = [:]
+  var displayFramesTask: Task<Void, Never>?
   let standInDecoder = FrameDecoder(keepsFrames: true)
   @Published private(set) var image: CGImage?
   @Published private(set) var loading = true
@@ -612,7 +632,8 @@ final class PlaybackModel: ObservableObject {
     if p > CosmicPrologue.end {
       guard !frames.isEmpty else { prologue = CosmicPrologue.end; return }
       prologue = nil
-      seek(to: 0)
+      // The very first recording (the window is moved there if it isn't on it).
+      if let first = libraryFirst, !windowCovers(first) { seek(toTime: first) } else { seek(to: 0) }
     } else {
       prologue = max(0, p)
     }
@@ -647,23 +668,59 @@ final class PlaybackModel: ObservableObject {
   /// Recorded time per local day (keyed by the day's midnight), for the calendar's shading.
   @Published private(set) var dayActivity: [Date: TimeInterval] = [:]
 
+  /// Works out `dayActivity` for every day there are recordings (in the background; the calendar's shading and the
+  /// week's zoom fill in once it's there). Kept between opens: only from the last day counted on is read again, unless
+  /// recordings were removed or added out of order since (then all of it).
+  func refreshDayActivity() {
+    guard let db = database else { return }
+    Task { [weak self] in
+      let days = await Task.detached(priority: .utility) { Self.dayActivity(db: db) }.value
+      self?.dayActivity = days
+    }
+  }
+
+  private struct ActivityKept {
+    let db: ObjectIdentifier
+    let version: Int
+    /// The start of the last day counted: it's counted again (more may have been recorded that day).
+    let lastDay: TimeInterval
+    let days: [Date: TimeInterval]
+  }
+  nonisolated private static let activityKept = OSAllocatedUnfairLock<ActivityKept?>(initialState: nil)
+
+  nonisolated static func dayActivity(db: TextDatabase) -> [Date: TimeInterval] {
+    let id = ObjectIdentifier(db), version = db.structureVersion
+    let kept = activityKept.withLock { k in k.flatMap { $0.db == id && $0.version == version ? $0 : nil } }
+    let times = db.frameTimes(since: kept?.lastDay ?? -Double.greatestFiniteMagnitude)
+    var days = kept?.days ?? [:]
+    for (day, seconds) in dailyActivity(times: times) { days[day] = seconds }
+    let lastDay = times.last.map { Calendar.current.startOfDay(for: Date(timeIntervalSince1970: $0)).timeIntervalSince1970 }
+      ?? kept?.lastDay ?? -Double.greatestFiniteMagnitude
+    activityKept.withLock { $0 = ActivityKept(db: id, version: version, lastDay: lastDay, days: days) }
+    return days
+  }
+
   /// Time covered by each day's frames: the gap to the next frame, capped so breaks and
   /// unrecorded stretches don't count.
   nonisolated static func dailyActivity(_ frames: [FrameRef]) -> [Date: TimeInterval] {
+    dailyActivity(times: frames.map(\.time))
+  }
+
+  nonisolated static func dailyActivity(times frames: [TimeInterval]) -> [Date: TimeInterval] {
     let cap: TimeInterval = 10
     let cal = Calendar.current
     var out: [Date: TimeInterval] = [:]
     // The calendar is asked once per day, not once per frame (there can be millions).
     var day = Date.distantPast, dayStart = TimeInterval.infinity, dayEnd = -TimeInterval.infinity, total: TimeInterval = 0
-    for (i, f) in frames.enumerated() {
-      if f.time < dayStart || f.time >= dayEnd {
+    for (i, t) in frames.enumerated() {
+      if t < dayStart || t >= dayEnd {
         if total > 0 { out[day, default: 0] += total }
         total = 0
-        day = cal.startOfDay(for: Date(timeIntervalSince1970: f.time))
+        day = cal.startOfDay(for: Date(timeIntervalSince1970: t))
         dayStart = day.timeIntervalSince1970
         dayEnd = cal.date(byAdding: .day, value: 1, to: day)?.timeIntervalSince1970 ?? dayStart + 86400
       }
-      total += i + 1 < frames.count ? min(cap, max(0, frames[i + 1].time - f.time)) : 2
+      total += i + 1 < frames.count ? min(cap, max(0, frames[i + 1] - t)) : 2
     }
     if total > 0 { out[day, default: 0] += total }
     return out
@@ -700,26 +757,36 @@ final class PlaybackModel: ObservableObject {
       if !Task.isCancelled, self?.loading == true, self?.image == nil { self?.loadingIsSlow = true }
     }
     defer { slowTimer.cancel() }
-    let db = database
-    let (segs, frs, activity, sizes, displays) = await Task.detached(priority: .userInitiated) {
-      // Kept between opens: after the first, only what's been recorded since is read.
-      let list = RecordingsLibrary.list(in: folder, db: db)
-      return (list.segments, list.frames, Self.dailyActivity(list.frames), list.sizes, db?.segmentDisplays() ?? [])
+    guard let db = database else {
+      loading = false
+      loaded = true
+      image = nil
+      return
+    }
+    // Only the recordings around where it opens (the newest, or the moment asked for): not every frame there is.
+    let (first, last, displays) = await Task.detached(priority: .userInitiated) {
+      (db.firstFrameTime(), db.lastFrameTime(), db.segmentDisplays())
     }.value
-    segments = segs
-    frames = frs
-    dayActivity = activity
-    segmentSizes = sizes
-    relativePaths = segs.map { RecordingEditor.relativePath($0.url, in: folder) }
-    segmentByPath = Dictionary(relativePaths.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-    let displayOf = Dictionary(displays.map { ($0.path, $0.uuid) }, uniquingKeysWith: { a, _ in a })
-    segmentDisplay = relativePaths.map { displayOf[$0] }
+    libraryFirst = first
+    libraryLast = last
+    displayOfPath = Dictionary(displays.map { ($0.path, $0.uuid) }, uniquingKeysWith: { a, _ in a })
     for d in displays { if let n = d.name { displayNames[d.uuid] = n } }
+    let start = startAt()
+    // (Opening on the history before the recordings: the first recording comes next, so the window is there.)
+    if let anchor = prologue != nil ? first : start ?? last {
+      let around = Self.windowRange(around: anchor)
+      let list = await Task.detached(priority: .userInitiated) { RecordingsLibrary.window(in: folder, db: db, from: around.lowerBound, to: around.upperBound) }.value
+      applyWindow(list, covering: around)
+    } else {
+      applyWindow(RecordingsList(), covering: nil)
+    }
+    refreshDayActivity()
+    let frs = frames
     loading = false
     if frs.isEmpty { image = nil }
     loaded = true
     if prologue == nil {
-      seek(to: startAt().map(index(nearest:)) ?? max(0, frs.count - 1))
+      seek(to: start.map(index(nearest:)) ?? max(0, frs.count - 1))
       // Scrolling done while it was opening counts from the newest frame.
       if let held = scrollBeforeLoaded {
         scrollBeforeLoaded = nil
@@ -734,10 +801,7 @@ final class PlaybackModel: ObservableObject {
     refreshRuns()
     refreshSuggestions()
     // (Listed again, e.g. after a delete: the other screens' frames are found again.)
-    if !otherScreens.isEmpty {
-      indexDisplayFrames()
-      refreshStandIns()
-    }
+    if !otherScreens.isEmpty { indexDisplayFrames() }
   }
 
   func seek(to index: Int) {
@@ -750,9 +814,16 @@ final class PlaybackModel: ObservableObject {
     requestDecode(clamped)
     // (Now, not once the frame has decoded: scrolling into another day starts loading its runs at once.)
     refreshRuns()
+    keepWindowAround()
   }
 
   func seek(toTime t: TimeInterval) {
+    // Outside the window: move it there first (the frame shown stays until it's in).
+    let t = withinRecordings(t)
+    if windowRange != nil, !windowCovers(t) {
+      moveWindow(to: t) { [weak self] in self?.seek(toTime: t) }
+      return
+    }
     guard !frames.isEmpty else { return }
     seek(to: index(nearest: t))
   }
@@ -760,6 +831,13 @@ final class PlaybackModel: ObservableObject {
   /// Seeks to the frame nearest `t` among those inside `range` (the day shown on the timeline);
   /// does nothing if that day has no frames, rather than jumping to another day.
   func seek(toTime t: TimeInterval, within range: ClosedRange<TimeInterval>) {
+    if windowRange != nil, !(windowCovers(range.lowerBound) && windowCovers(range.upperBound)) {
+      moveWindow(to: t) { [weak self] in
+        guard let self, self.windowCovers(range.lowerBound), self.windowCovers(range.upperBound) else { return }
+        self.seek(toTime: t, within: range)
+      }
+      return
+    }
     guard !frames.isEmpty else { return }
     let lo = index(nearest: range.lowerBound), hi = index(nearest: range.upperBound)
     let inDay = (lo...hi).filter { range.contains(frames[$0].time) }
@@ -779,6 +857,102 @@ final class PlaybackModel: ObservableObject {
 
   func step(_ delta: Int) { seek(to: position + delta) }
 
+  // MARK: Moving the window
+
+  /// How much either side of a moment the window holds.
+  nonisolated static let windowPad: TimeInterval = 2 * 86_400
+  /// Closer than this to the window's edge (where there are recordings beyond it), it's moved to be around the frame
+  /// shown again.
+  nonisolated static let windowMargin: TimeInterval = 18 * 3600
+
+  nonisolated static func windowRange(around t: TimeInterval) -> ClosedRange<TimeInterval> {
+    (t - windowPad)...(t + windowPad)
+  }
+
+  /// Whether the window holds every frame at `t` (all of them between its ends).
+  func windowCovers(_ t: TimeInterval) -> Bool { windowRange?.contains(t) ?? false }
+
+  /// Puts in a window's recordings, keeping what the frame-numbered state pointed at (the frame shown, the one being
+  /// decoded, the picture's, the trail's) on the same frames.
+  private func applyWindow(_ list: RecordingsList, covering range: ClosedRange<TimeInterval>?) {
+    // (Each by its recording and frame number, and time to find it again quickly.)
+    func key(_ i: Int?) -> (url: URL, index: Int, time: TimeInterval)? {
+      guard let i, frames.indices.contains(i), segments.indices.contains(frames[i].segment) else { return nil }
+      return (segments[frames[i].segment].url, frames[i].index, frames[i].time)
+    }
+    let current = key(position), shown = key(imagePosition), trail = key(mouseTrailPosition), pending = key(pendingPosition)
+    segments = list.segments
+    frames = list.frames
+    segmentSizes = list.sizes
+    relativePaths = list.segments.map { RecordingEditor.relativePath($0.url, in: folder) }
+    segmentByPath = Dictionary(relativePaths.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+    segmentDisplay = relativePaths.map { displayOfPath[$0] }
+    windowRange = range
+    windowGeneration += 1
+    func find(_ k: (url: URL, index: Int, time: TimeInterval)?) -> Int? {
+      guard let k, !frames.isEmpty else { return nil }
+      let near = index(nearest: k.time)
+      // (Frames at the same time on two displays sit side by side: look a little either way.)
+      for i in max(0, near - 8)...min(frames.count - 1, near + 8)
+      where frames[i].index == k.index && segments[frames[i].segment].url == k.url { return i }
+      return nil
+    }
+    let wasPosition = position
+    if let current { position = find(current) ?? index(nearest: current.time) }
+    imagePosition = find(shown)
+    mouseTrailPosition = find(trail)
+    if pending != nil { pendingPosition = find(pending) }
+    copyWhenShown = nil
+    if !otherScreens.isEmpty { indexDisplayFrames() }
+    if position != wasPosition { refreshRuns() }
+    // (A decode under way when the window changed is ignored when it's done: ask again for the frame shown.)
+    if prologue == nil, frames.indices.contains(position), imagePosition != position { requestDecode(position) }
+  }
+
+  /// Moves the window to be around `t` (reading its recordings in the background), then runs `then`. A newer move
+  /// replaces one still under way.
+  private func moveWindow(to t: TimeInterval, then: (@MainActor () -> Void)? = nil) {
+    guard let db = database else { return }
+    windowTask?.cancel()
+    windowTarget = t
+    let around = Self.windowRange(around: t), folder = self.folder
+    windowTask = Task { [weak self] in
+      let list = await Task.detached(priority: .userInitiated) {
+        RecordingsLibrary.window(in: folder, db: db, from: around.lowerBound, to: around.upperBound)
+      }.value
+      guard let self, !Task.isCancelled else { return }
+      self.applyWindow(list, covering: around)
+      self.windowTarget = nil
+      self.windowTask = nil
+      then?()
+    }
+  }
+
+  /// Near the window's edge, with recordings beyond it: move it to be around the frame shown, in the background.
+  private func keepWindowAround() {
+    guard windowTask == nil, let r = windowRange, frames.indices.contains(position) else { return }
+    let t = frames[position].time
+    let moreBefore = (libraryFirst ?? r.lowerBound) < r.lowerBound, moreAfter = (libraryLast ?? r.upperBound) > r.upperBound
+    if (moreBefore && t - r.lowerBound < Self.windowMargin) || (moreAfter && r.upperBound - t < Self.windowMargin) {
+      moveWindow(to: t)
+    }
+  }
+
+  /// Whether a recording's file is there (one in the window is; others are looked at once and remembered): search
+  /// results from recordings whose file is gone aren't shown.
+  func recordingExists(_ path: String) -> Bool {
+    if segmentByPath[path] != nil { return true }
+    if let known = recordingsSeen[path] { return known }
+    let there = FileManager.default.fileExists(atPath: folder.appendingPathComponent(path).path)
+    recordingsSeen[path] = there
+    return there
+  }
+
+  /// Whether the frame shown is the very first or last of all the recordings (not just of the window).
+  private var atLibraryStart: Bool {
+    position == 0 && (libraryFirst.map { f in frames.first.map { $0.time <= f } ?? true } ?? true)
+  }
+
   /// Positive delta moves back in time.
   func scroll(delta: CGFloat, precise: Bool) {
     // Still opening (the recordings aren't listed yet): hold the scrolling until they are. Taken now,
@@ -795,8 +969,9 @@ final class PlaybackModel: ObservableObject {
       setPrologue(p - Double(delta) * (precise ? 0.02 : 0.6) * prologueSpan / Self.defaultPrologueSpan)
       return
     }
-    // Back past the first frame (or with nothing recorded yet): into the prologue.
-    if delta > 0, frames.isEmpty || position == 0 {
+    // Back past the first frame of all (or with nothing recorded yet): into the prologue. (At the window's first frame
+    // with more before it, the window is already on its way there.)
+    if delta > 0, frames.isEmpty || atLibraryStart {
       scrollAccumulator += delta
       if scrollAccumulator > (precise ? 24 : 3) {
         scrollAccumulator = 0
@@ -916,7 +1091,7 @@ final class PlaybackModel: ObservableObject {
         guard let self, !flag.isCancelled, self.query.trimmingCharacters(in: .whitespaces) == q, self.prologue == nil else { return }
         let previous = self.selectedHit.flatMap { self.hits.indices.contains($0) ? self.hits[$0].id : nil }
         // (Agents' answers, reports and monitors, and named transcripts, first, newest first.)
-        let found = h.filter { $0.fromCaption || $0.item != nil || self.segmentByPath[$0.segmentPath] != nil }
+        let found = h.filter { $0.fromCaption || $0.item != nil || self.recordingExists($0.segmentPath) }
         self.hits = (Self.taskHits(q) + found.filter { $0.item != nil }).sorted { $0.time > $1.time } + found.filter { $0.item == nil }
         self.matchRanges = t
         self.selectedHit = previous.flatMap { id in self.hits.firstIndex { $0.id == id } }
@@ -1150,8 +1325,8 @@ final class PlaybackModel: ObservableObject {
   func thumbnail(at time: TimeInterval, region: CGRect?) async -> CGImage? {
     let maxPixels: CGFloat = 720
     let decoded: CGImage?
-    if frames.isEmpty {
-      // No recordings loaded (a transcript in its own window): the frame is looked up in the index.
+    if frames.isEmpty || !windowCovers(time) {
+      // No recordings loaded (a transcript in its own window), or not that moment's: the frame is looked up in the index.
       guard let db = database else { return nil }
       let folder = folder
       guard let found = await Task.detached(priority: .userInitiated, operation: { db.nearestFrame(to: time) }).value else { return nil }
@@ -1189,7 +1364,7 @@ final class PlaybackModel: ObservableObject {
     guard let db = database else { return nil }
     // The frames to try, newest first: the one nearest the time, then the ones before it.
     var candidates: [(path: String, index: Int, time: TimeInterval)] = []
-    if frames.isEmpty {
+    if frames.isEmpty || !windowCovers(time) {
       guard let found = await Task.detached(priority: .userInitiated, operation: { db.nearestFrame(to: time) }).value else { return nil }
       candidates = [found]
     } else {
@@ -1206,7 +1381,7 @@ final class PlaybackModel: ObservableObject {
       let frame: (path: String, index: Int, time: TimeInterval)
       if tries < candidates.count {
         frame = candidates[tries]
-      } else if frames.isEmpty, let last = candidates.last,
+      } else if frames.isEmpty || !windowCovers(time), let last = candidates.last,
         let earlier = await Task.detached(priority: .userInitiated, operation: { db.nearestFrame(to: last.time, beforeOnly: true) }).value {
         candidates.append(earlier)
         frame = earlier
@@ -1632,7 +1807,27 @@ final class PlaybackModel: ObservableObject {
 
   /// A stretch of time picked on the timeline (shift-click or shift-drag), to save or copy as video.
   @Published var clipRange: ClosedRange<TimeInterval>? {
-    didSet { if clipRange != oldValue { loadClipEdges() } }
+    didSet {
+      if clipRange != oldValue {
+        loadClipEdges()
+        countClipOutsideWindow()
+      }
+    }
+  }
+  /// How many frames a range reaching outside the window has (counted in the index; 0 until then).
+  @Published private(set) var clipFramesOutside: (range: ClosedRange<TimeInterval>, count: Int)?
+  private var clipCountTask: Task<Void, Never>?
+
+  private func countClipOutsideWindow() {
+    clipCountTask?.cancel()
+    guard let r = clipRange, !(windowCovers(r.lowerBound) && windowCovers(r.upperBound)), let db = database else { return }
+    clipCountTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 60_000_000)
+      guard !Task.isCancelled else { return }
+      let n = await Task.detached(priority: .userInitiated) { db.frameCount(from: r.lowerBound, to: r.upperBound) }.value
+      guard let self, !Task.isCancelled, self.clipRange == r else { return }
+      self.clipFramesOutside = (r, n)
+    }
   }
   /// The first and last frames inside the range (time and picture), shown at the range's ends on the timeline.
   @Published private(set) var clipEdges: [(time: TimeInterval, image: CGImage?)] = []
@@ -1647,7 +1842,7 @@ final class PlaybackModel: ObservableObject {
 
   /// `t`, kept between the first and the last recorded frame: a range's ends don't go past the timeline's.
   func withinRecordings(_ t: TimeInterval) -> TimeInterval {
-    guard let first = frames.first?.time, let last = frames.last?.time else { return t }
+    guard let first = libraryFirst ?? frames.first?.time, let last = libraryLast ?? frames.last?.time else { return t }
     return min(max(t, first), last)
   }
 
@@ -1681,6 +1876,29 @@ final class PlaybackModel: ObservableObject {
         if pred(frames[mid].time) { hi = mid } else { lo = mid + 1 }
       }
       return lo
+    }
+    // (Ends outside the window: their frames are looked up in the index, and their pictures read from the files.)
+    if !(windowCovers(r.lowerBound) && windowCovers(r.upperBound)), let db = database {
+      let folder = self.folder
+      self[keyPath: task] = Task { [weak self] in
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        guard let self, !Task.isCancelled else { return }
+        let ends = await Task.detached(priority: .userInitiated) { () -> [(path: String, index: Int, time: TimeInterval)] in
+          let first = db.firstFrameTime(after: r.lowerBound - 0.001).flatMap { $0 <= r.upperBound ? $0 : nil }
+          let last = db.lastFrameTime(before: r.upperBound + 0.001).flatMap { $0 >= r.lowerBound ? $0 : nil }
+          let times = first.flatMap { f in last.map { [f, $0] } } ?? [db.nearestFrame(to: r.lowerBound)?.time].compactMap { $0 }
+          return times.compactMap { db.nearestFrame(to: $0) }
+        }.value
+        guard !Task.isCancelled else { return }
+        let shown = self[keyPath: edges]
+        self[keyPath: edges] = ends.enumerated().map { i, f in (f.time, shown.indices.contains(i) ? shown[i].image : nil) }
+        var out: RangeEdges = []
+        for f in ends.count == 1 ? [ends[0], ends[0]] : ends {
+          out.append((f.time, await self.decoder.image(url: folder.appendingPathComponent(f.path), index: f.index)))
+        }
+        if !Task.isCancelled { self[keyPath: edges] = out }
+      }
+      return
     }
     var a = firstIndex { $0 >= r.lowerBound }, b = firstIndex { $0 > r.upperBound } - 1
     guard !frames.isEmpty else {
@@ -1777,13 +1995,15 @@ final class PlaybackModel: ObservableObject {
 
   var clipFrameCount: Int {
     if let r = prologueClip { return ClipExporter.historyFrameCount(r) }
-    return clipRange.map { ClipExporter.frameCount(frames, in: $0) } ?? 0
+    guard let r = clipRange else { return 0 }
+    if windowCovers(r.lowerBound), windowCovers(r.upperBound) { return ClipExporter.frameCount(frames, in: r) }
+    return clipFramesOutside.flatMap { $0.range == r ? $0.count : nil } ?? 0
   }
 
   /// "2:09:00 PM – 2:39:00 PM · 30 frames"; in the history "1844 – 1903 · 12 s"
   var clipSummary: String {
     if let r = prologueClip {
-      let year = { CosmicPrologue.yearText(at: $0, epochDate: self.frames.first.map { Date(timeIntervalSince1970: $0.time) } ?? Date()) }
+      let year = { CosmicPrologue.yearText(at: $0, epochDate: self.libraryFirst.map { Date(timeIntervalSince1970: $0) } ?? Date()) }
       return "\(year(r.lowerBound)) – \(year(r.upperBound)) · \(Int((Double(clipFrameCount) / Double(ClipExporter.historyFPS)).rounded())) s"
     }
     guard let r = clipRange else { return "" }
@@ -1862,7 +2082,15 @@ final class PlaybackModel: ObservableObject {
           self?.showFeedback("Exporting video… \(Int(done * 100))%", sticky: true)
         }
       } else if let range {
-        try await ClipExporter.export(segments: segments, frames: frames, range: range, crop: crop, to: url) { [weak self] done in
+        // (A range reaching outside the window: its recordings are read for it.)
+        var list = RecordingsList(segments: segments, frames: frames, sizes: [])
+        if !(windowCovers(range.lowerBound) && windowCovers(range.upperBound)), let db = database {
+          let folder = self.folder
+          list = await Task.detached(priority: .userInitiated) {
+            RecordingsLibrary.window(in: folder, db: db, from: range.lowerBound, to: range.upperBound)
+          }.value
+        }
+        try await ClipExporter.export(segments: list.segments, frames: list.frames, range: range, crop: crop, to: url) { [weak self] done in
           self?.showFeedback("Exporting video… \(Int(done * 100))%", sticky: true)
         }
       }
@@ -1915,6 +2143,55 @@ final class PlaybackModel: ObservableObject {
     return Int64(total)
   }
 
+  /// What deleting `range` removes, as the delete card shows it: frames and roughly how many bytes. Inside the window
+  /// at once; otherwise once `estimate(_:)` has counted it in the index (nil until then).
+  func deleteFigures(_ range: ClosedRange<Date>) -> (frames: Int, bytes: Int64)? {
+    if windowCovers(range.lowerBound.timeIntervalSince1970), windowCovers(range.upperBound.timeIntervalSince1970) {
+      return (framesIn(range), bytesIn(range))
+    }
+    return deleteEstimate.flatMap { $0.range == range ? ($0.frames, $0.bytes) : nil }
+  }
+
+  @Published private(set) var deleteEstimate: (range: ClosedRange<Date>, frames: Int, bytes: Int64)?
+
+  /// Counts a range reaching outside the window in the index (its frames, and its recordings' share of their files).
+  func estimate(_ range: ClosedRange<Date>) async {
+    let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
+    guard !(windowCovers(lo) && windowCovers(hi)), let db = database else { return }
+    let folder = self.folder
+    let figures = await Task.detached(priority: .userInitiated) { () -> (Int, Int64) in
+      let shares = db.recordingShares(from: lo, to: hi)
+      var sizes: [String: Int64] = [:]
+      for dir in Set(shares.map { ($0.path as NSString).deletingLastPathComponent }) {
+        let url = dir.isEmpty ? folder : folder.appendingPathComponent(dir, isDirectory: true)
+        for f in (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey])) ?? [] {
+          sizes[dir.isEmpty ? f.lastPathComponent : dir + "/" + f.lastPathComponent] = Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+      }
+      let bytes = shares.reduce(0.0) { sum, s in sum + Double(sizes[s.path] ?? 0) * Double(s.inRange) / Double(max(1, s.total)) }
+      return (shares.reduce(0) { $0 + $1.inRange }, Int64(bytes))
+    }.value
+    guard !Task.isCancelled else { return }
+    deleteEstimate = (range, figures.0, figures.1)
+  }
+
+  /// The time of the frame `offset` frames after the oldest, and how many frames there are (the delete card's
+  /// "oldest recordings").
+  func oldestFrames(share: Double) async -> (first: TimeInterval, end: TimeInterval?)? {
+    guard let db = database, let first = libraryFirst else { return nil }
+    return await Task.detached(priority: .userInitiated) { () -> (TimeInterval, TimeInterval?) in
+      let total = db.frameCount(from: -Double.greatestFiniteMagnitude, to: Double.greatestFiniteMagnitude)
+      let n = min(total, Int((share * Double(total)).rounded()))
+      return (first, n == 0 ? nil : db.frameTime(atOffset: n - 1))
+    }.value
+  }
+
+  /// When every frame was captured (for an app's or site's stretches among them); read from the index.
+  func allFrameTimes() async -> [TimeInterval] {
+    guard let db = database else { return [] }
+    return await Task.detached(priority: .userInitiated) { db.frameTimes(since: -Double.greatestFiniteMagnitude) }.value
+  }
+
   func framesIn(_ range: ClosedRange<Date>) -> Int {
     let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
     // (Frames are in time order: two binary searches, not a pass over every frame.)
@@ -1965,17 +2242,13 @@ final class PlaybackModel: ObservableObject {
         let l = PlaybackModel.busiestKeys(r)
         let captions = Caption.markingMusic(db.captions(from: lo, to: hi), sounds: db.sounds(from: lo, to: hi))
         let meetings = db.meetings(from: lo, to: hi)
-        // Read and condensed here, off the main thread: only the profiles are kept.
-        // Before the day and after it: naming someone later also suggests their name on earlier days.
-        let named = VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
-                                  + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
         return (r, l, db.bookmarks(from: from, to: to), db.idlePeriods(from: from, to: to),
-                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), named, meetings), from...to)
+                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), meetings), from...to)
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
-      if self.transcriptTime.map({ $0 >= start.timeIntervalSince1970 && $0 < end.timeIntervalSince1970 }) ?? true {
-        self.namedVoices = captions.2
-        self.dayMeetings = captions.3
+      let thisDay = { self.transcriptTime.map { $0 >= start.timeIntervalSince1970 && $0 < end.timeIntervalSince1970 } ?? true }
+      if thisDay() {
+        self.dayMeetings = captions.2
         self.dayCaptions = captions.0
         self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
         self.speakerSlots = captions.1
@@ -1996,6 +2269,16 @@ final class PlaybackModel: ObservableObject {
         }
       }
       self.runsCovered = covered
+      // The voices named on the days around, for suggesting who's speaking in the transcript: after the timeline, which
+      // doesn't need them (read and condensed off the main thread; only the profiles are kept). Before the day and
+      // after it: naming someone later also suggests their name on earlier days.
+      let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
+      let named = await Task.detached(priority: .utility) {
+        VoiceProfiles(db.namedCaptions(from: lo - PlaybackModel.voiceMemory, to: lo)
+                      + db.namedCaptions(from: hi, to: hi + PlaybackModel.voiceMemory))
+      }.value
+      guard !Task.isCancelled, self.loadedRunsDay == dayKey, thisDay() else { return }
+      self.namedVoices = named
     }
   }
 
@@ -2095,14 +2378,20 @@ final class PlaybackModel: ObservableObject {
     return await Task.detached(priority: .userInitiated) { Set(db.frameTimes(showing: target)) }.value
   }
 
-  /// Roughly how much video the frames at `times` take up.
+  /// Roughly how much video the frames at `times` take up: by the window's recordings' share of their files where
+  /// they're there, and at the window's average size of a frame for the rest.
   func bytes(of times: Set<TimeInterval>) -> Int64 {
-    var total: Double = 0
+    var total: Double = 0, counted = 0
+    var bytes = 0.0, frameCount = 0
     for (i, seg) in segments.enumerated() where i < segmentSizes.count && !seg.frameTimes.isEmpty {
       let n = seg.frameTimes.lazy.filter(times.contains).count
       total += Double(segmentSizes[i]) * Double(n) / Double(seg.frameTimes.count)
+      counted += n
+      bytes += Double(segmentSizes[i])
+      frameCount += seg.frameTimes.count
     }
-    return Int64(total)
+    let perFrame = frameCount > 0 ? bytes / Double(frameCount) : 0
+    return Int64(total + perFrame * Double(max(0, times.count - counted)))
   }
 
   /// Stops recording an app or website and removes every frame of it.
@@ -2146,8 +2435,8 @@ final class PlaybackModel: ObservableObject {
     decoder.reset()  // edited videos were replaced on disk
     loadedRunsDay = nil
     let q = query
-    await load(folder: folder)
-    if let keepTime { seek(toTime: keepTime) }
+    // (Read again around where it was: the window there, and the per-day activity, without what's gone.)
+    await load(folder: folder) { keepTime }
     if !q.isEmpty { scheduleSearch() }
   }
 }
@@ -4720,8 +5009,11 @@ private struct DeleteRangeCard: View {
   private var range: ClosedRange<Date> { min(from, to)...max(from, to) }
 
   var body: some View {
-    let count = excluding != nil ? excludedTimes?.count ?? 0 : model.framesIn(range)
-    let bytes = excluding != nil ? excludedBytes : model.bytesIn(range)
+    let figures = model.deleteFigures(range)
+    // (A range reaching outside the frames Playback holds is still being counted in the index.)
+    let counting = excluding == nil && figures == nil
+    let count = excluding != nil ? excludedTimes?.count ?? 0 : figures?.frames ?? 0
+    let bytes = excluding != nil ? excludedBytes : figures?.bytes ?? 0
     let running = model.excludeProgress != nil
     VStack(alignment: .leading, spacing: 16) {
       HStack {
@@ -4833,7 +5125,7 @@ private struct DeleteRangeCard: View {
 
       HStack {
         Text(model.deleteProgress.map { "Deleting… \(Int(($0 * 100).rounded()))%" }
-             ?? (count == 1 ? "1 frame" : "\(count) frames") + (count > 0 ? " · about \(formatBytes(bytes))" : ""))
+             ?? (counting ? "Counting frames…" : (count == 1 ? "1 frame" : "\(count) frames") + (count > 0 ? " · about \(formatBytes(bytes))" : "")))
           .foregroundStyle(.secondary).monospacedDigit()
           .help("Estimated video size; the actual space freed can differ a little")
         Spacer()
@@ -4894,6 +5186,12 @@ private struct DeleteRangeCard: View {
     // Asked for again from the menu while the card is open.
     .onChange(of: model.deletingTarget) { _, t in if let t, t != excluding { pick(t) } }
     // An end of the range was dragged on the timeline: these are its dates now (and no longer "the oldest").
+    // (A range reaching outside the frames Playback holds is counted in the index.)
+    .task(id: range) {
+      try? await Task.sleep(nanoseconds: 80_000_000)
+      guard !Task.isCancelled else { return }
+      await model.estimate(range)
+    }
     .onChange(of: model.pendingDeleteRange) { _, dragged in
       guard let dragged, excluding == nil, dragged != range else { return }
       oldest = false
@@ -4904,7 +5202,7 @@ private struct DeleteRangeCard: View {
 
   /// From the first recording to the last: the dates that can be picked.
   private var recorded: ClosedRange<Date> {
-    guard let first = model.frames.first?.time, let last = model.frames.last?.time else { return .distantPast...(.distantFuture) }
+    guard let first = model.libraryFirst, let last = model.libraryLast else { return .distantPast...(.distantFuture) }
     return Date(timeIntervalSince1970: first)...Date(timeIntervalSince1970: last)
   }
 
@@ -4968,7 +5266,9 @@ private struct DeleteRangeCard: View {
       guard excluding == t else { return }
       excludedBytes = model.bytes(of: times)
       excludedTimes = times
-      model.pendingDeleteStretches = RecordingEditor.stretches(of: times, among: model.frames.map(\.time))
+      let all = await model.allFrameTimes()
+      guard excluding == t else { return }
+      model.pendingDeleteStretches = RecordingEditor.stretches(of: times, among: all)
     }
   }
 
@@ -4981,12 +5281,13 @@ private struct DeleteRangeCard: View {
 
   /// Sets the range to the oldest recordings: from the first frame through the slider's share of them.
   private func pickOldest() {
-    let frames = model.frames
-    guard let first = frames.first else { return }
-    let n = min(frames.count, Int((oldestShare * Double(frames.count)).rounded()))
-    from = Date(timeIntervalSince1970: first.time - 1)
-    // (Nothing picked: a range that ends before the first frame.)
-    to = n == 0 ? from : Date(timeIntervalSince1970: frames[n - 1].time + 0.01)
+    let share = oldestShare
+    Task {
+      guard let found = await model.oldestFrames(share: share), share == oldestShare, oldest else { return }
+      from = Date(timeIntervalSince1970: found.first - 1)
+      // (Nothing picked: a range that ends before the first frame.)
+      to = found.end.map { Date(timeIntervalSince1970: $0 + 0.01) } ?? from
+    }
   }
 
   private func around(_ seconds: TimeInterval) -> ClosedRange<Date>? {
@@ -5495,7 +5796,7 @@ private struct DayTimeline: View {
         }
 
         // Just before the first recording: the way into the history of everything before it.
-        if let first = model.frames.first?.time, x(first) > 150, x(first) < geo.size.width + 150 {
+        if let first = model.libraryFirst, x(first) > 150, x(first) < geo.size.width + 150 {
           Button { model.setPrologue(CosmicPrologue.end) } label: {
             Label("Before your recordings", systemImage: "chevron.left")
               .font(.system(size: 11))

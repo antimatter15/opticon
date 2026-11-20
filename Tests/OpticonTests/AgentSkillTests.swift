@@ -20,7 +20,7 @@ final class AgentSkillTests: XCTestCase {
     _ = db
     let text = AgentSkill.contents(storage: dir)
     let expected: [String: [String]] = [
-      "segments": ["id", "path", "start", "compacted", "sealed"],
+      "segments": ["id", "path", "start", "compacted", "sealed", "display_id"],
       "frames": ["id", "segment_id", "frame_index", "time", "context_id", "ocr_state", "input",
                  "win_x", "win_y", "win_w", "win_h", "display_id"],
       "displays": ["id", "uuid", "cg_id", "name"],

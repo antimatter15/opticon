@@ -360,7 +360,8 @@ enum AgentSkill {
     ```sql
     segments(id, path TEXT,        -- relative to the storage folder, e.g. '2026-11-04/21-58-38.mp4'
              start REAL, compacted INTEGER,
-             sealed INTEGER)   -- internal: 1 once its text is also in the text store's packs
+             sealed INTEGER,   -- internal: 1 once its text is also in the text store's packs
+             display_id INTEGER)  -- the display it's a recording of (displays.id; each is of one), or NULL
     frames(id, segment_id, frame_index INTEGER, time REAL,
            context_id INTEGER,      -- what was on screen (contexts.id), may be NULL
            ocr_state INTEGER,       -- 0 not read yet, 1 read, 2 failed, 3 read with fast (low-power) OCR

@@ -318,6 +318,8 @@ final class TextDatabase: @unchecked Sendable {
       CREATE INDEX IF NOT EXISTS frames_context ON frames(context_id, time);
       CREATE INDEX IF NOT EXISTS frames_time ON frames(time);
       CREATE INDEX IF NOT EXISTS frames_seg_time ON frames(segment_id, time);
+      -- (An index briefly made for listing every frame: it grew with the library for little gain, and is gone.)
+      DROP INDEX IF EXISTS frames_list;
       CREATE TABLE IF NOT EXISTS frame_id_sequence(slot INTEGER PRIMARY KEY CHECK(slot=1), value INTEGER NOT NULL);
       INSERT OR IGNORE INTO frame_id_sequence(slot, value) VALUES (1, 0);
       -- Waiting for OCR / read with fast OCR, by time: the backlog takes the newest first.
@@ -438,6 +440,7 @@ final class TextDatabase: @unchecked Sendable {
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
+      && addSegmentDisplay()
   }
 
   /// The text on screen as it was first kept: each distinct line once, full-text indexed, and a
@@ -489,6 +492,18 @@ final class TextDatabase: @unchecked Sendable {
       && exec("UPDATE captions SET engine = 'SFSpeechRecognizer' WHERE engine IS NULL")
   }
 
+  /// `segments.display_id`: the display a recording is of (each is of one), so Playback across several screens
+  /// doesn't look it up through the frames every time it opens. Filled in from the frames when it's added.
+  private func addSegmentDisplay() -> Bool {
+    let has = query("SELECT 1 FROM pragma_table_info('segments') WHERE name = 'display_id'", []) { _ in true }.first ?? false
+    if has { return true }
+    return exec("ALTER TABLE segments ADD COLUMN display_id INTEGER REFERENCES displays(id)")
+      && exec("""
+        UPDATE segments SET display_id =
+          (SELECT f.display_id FROM main.frames f WHERE f.segment_id = segments.id AND f.display_id IS NOT NULL LIMIT 1)
+        """)
+  }
+
   /// SQL for "this segment (`s`) isn't one of these paths" (the segments still being written), with a
   /// placeholder per path.
   static func notAmong(_ paths: [String]) -> String {
@@ -512,6 +527,11 @@ final class TextDatabase: @unchecked Sendable {
       guard let segID = segmentID(path: segmentPath, start: segmentStart) else { return nil }
       let ctxID = context.flatMap { $0.isEmpty ? nil : contextID($0) }
       let dispID = display.flatMap { displayRowID($0) }
+      // (The recording's display, set by its first frame that has one.)
+      if let dispID, !segmentsWithDisplay.contains(segID) {
+        run("UPDATE segments SET display_id = ? WHERE id = ? AND display_id IS NULL", [dispID, segID])
+        segmentsWithDisplay.insert(segID)
+      }
       let w = context?.windowFrame
       if storeMode == .packs {
         return packsInsertFrame(segmentID: segID, index: index, time: time, contextID: ctxID, input: input, window: w, displayID: dispID)
@@ -529,6 +549,9 @@ final class TextDatabase: @unchecked Sendable {
       return queryOne("SELECT id FROM frames WHERE segment_id=? AND frame_index=?", [segID, index]) { int64($0, 0) }
     }
   }
+
+  /// Segments whose display has been set (on the queue).
+  private var segmentsWithDisplay = Set<Int64>()
 
   /// Rows of `displays` already looked up, by everything stored in them (so a renamed or renumbered
   /// display gets its row updated once).
@@ -661,15 +684,18 @@ final class TextDatabase: @unchecked Sendable {
   /// recordings' are each listed in its own order and put together (through the view of both, the
   /// whole of the first would be read before any of it could be put in order).
   private func segmentFrames(afterID: Int64, bothFiles: Bool) -> (segments: [SegmentFrames], maxID: Int64?) {
+    // (Each segment's path read once, not with each of its frames: a string per frame is most of the cost.)
+    let paths = Dictionary(query("SELECT id, path FROM main.segments", []) { (int64($0, 0), string($0, 1) ?? "") },
+                           uniquingKeysWith: { a, _ in a })
     if bothFiles {
       var all: [(start: Double, frames: SegmentFrames)] = []
       var maxID: Int64?
       for table in hasRecent ? ["main.frames", "recent.frames"] : ["main.frames"] {
-        for (id, path, t, index, row, start) in query("""
-          SELECT s.id, s.path, f.time, f.frame_index, f.id, s.start FROM \(table) f JOIN main.segments s ON s.id = f.segment_id
+        for (id, t, index, row, start) in query("""
+          SELECT s.id, f.time, f.frame_index, f.id, s.start FROM \(table) f JOIN main.segments s ON s.id = f.segment_id
           \(table == "recent.frames" ? "WHERE s.sealed <> 1" : "") ORDER BY s.start, s.id, f.frame_index
-          """, [], { (int64($0, 0), string($0, 1) ?? "", double($0, 2), Int(int64($0, 3)), int64($0, 4), double($0, 5)) }) {
-          if all.last?.frames.id != id { all.append((start, SegmentFrames(id: id, path: path, firstIndex: index, times: []))) }
+          """, [], { (int64($0, 0), double($0, 1), Int(int64($0, 2)), int64($0, 3), double($0, 4)) }) {
+          if all.last?.frames.id != id { all.append((start, SegmentFrames(id: id, path: paths[id] ?? "", firstIndex: index, times: []))) }
           all[all.count - 1].frames.times.append(t)
           maxID = max(maxID ?? row, row)
         }
@@ -682,21 +708,108 @@ final class TextDatabase: @unchecked Sendable {
       // (Listing everything walks the segments in order, with no sort; the few new ones are found by id.)
       let sql = afterID > 0
         ? """
-          SELECT s.id, s.path, f.time, f.frame_index, f.id FROM frames f JOIN segments s ON s.id = f.segment_id
+          SELECT s.id, f.time, f.frame_index, f.id FROM frames f JOIN segments s ON s.id = f.segment_id
           WHERE f.id > ? ORDER BY s.start, s.id, f.frame_index
           """
         : """
-          SELECT s.id, s.path, f.time, f.frame_index, f.id FROM frames f JOIN segments s ON s.id = f.segment_id
+          SELECT s.id, f.time, f.frame_index, f.id FROM frames f JOIN segments s ON s.id = f.segment_id
           ORDER BY s.start, s.id, f.frame_index
           """
-      for (id, path, t, index, row) in query(sql, afterID > 0 ? [afterID] : [], {
-        (int64($0, 0), string($0, 1) ?? "", double($0, 2), Int(int64($0, 3)), int64($0, 4))
+      for (id, t, index, row) in query(sql, afterID > 0 ? [afterID] : [], {
+        (int64($0, 0), double($0, 1), Int(int64($0, 2)), int64($0, 3))
       }) {
-        if out.last?.id != id { out.append(SegmentFrames(id: id, path: path, firstIndex: index, times: [])) }
+        if out.last?.id != id { out.append(SegmentFrames(id: id, path: paths[id] ?? "", firstIndex: index, times: [])) }
         out[out.count - 1].times.append(t)
         maxID = max(maxID ?? row, row)
       }
       return (out, maxID)
+    }
+  }
+
+  // MARK: Playback's window (it holds only the recordings around where it is)
+
+  /// Every frame of the recordings with a frame between `lo` and `hi` (whole recordings, so their frame numbers and
+  /// times are complete), in the same form and order as `segmentFrames`.
+  func framesAround(from lo: TimeInterval, to hi: TimeInterval) -> [SegmentFrames] {
+    if let reader { return reader.framesAround(from: lo, to: hi) }
+    return queue.sync {
+      // (In `.packs`, each of the two files the frames are in on its own, put together after: through the view of
+      // both, SQLite makes an index of its rows each time.)
+      let tables = storeMode == .packs && hasRecent ? ["main.frames", "recent.frames"] : ["frames"]
+      var all: [(start: Double, frames: SegmentFrames)] = []
+      for table in tables {
+        let open = table == "recent.frames" ? "AND s.sealed <> 1" : ""
+        for (id, path, t, index, start) in query("""
+          SELECT s.id, s.path, f.time, f.frame_index, s.start FROM \(table) f JOIN main.segments s ON s.id = f.segment_id
+          WHERE f.segment_id IN (SELECT DISTINCT segment_id FROM \(table) WHERE time BETWEEN ? AND ?) \(open)
+          ORDER BY s.start, s.id, f.frame_index
+          """, [lo, hi], { (int64($0, 0), string($0, 1) ?? "", double($0, 2), Int(int64($0, 3)), double($0, 4)) }) {
+          if all.last?.frames.id != id { all.append((start, SegmentFrames(id: id, path: path, firstIndex: index, times: []))) }
+          all[all.count - 1].frames.times.append(t)
+        }
+      }
+      return all.sorted { ($0.start, $0.frames.id) < ($1.start, $1.frames.id) }.map(\.frames)
+    }
+  }
+
+  /// Every frame's time from `since` on, in order (the per-day activity is worked out from them).
+  func frameTimes(since: TimeInterval) -> [TimeInterval] {
+    if let reader { return reader.frameTimes(since: since) }
+    return queue.sync { query("SELECT time FROM frames WHERE time >= ? ORDER BY time", [since]) { double($0, 0) } }
+  }
+
+  /// How many frames were captured from `lo` to `hi`.
+  func frameCount(from lo: TimeInterval, to hi: TimeInterval) -> Int {
+    if let reader { return reader.frameCount(from: lo, to: hi) }
+    return queue.sync { queryOne("SELECT count(*) FROM frames WHERE time BETWEEN ? AND ?", [lo, hi]) { Int(int64($0, 0)) } ?? 0 }
+  }
+
+  /// The time of the frame `offset` frames after the oldest (the oldest is 0), if there are that many.
+  func frameTime(atOffset offset: Int) -> TimeInterval? {
+    if let reader { return reader.frameTime(atOffset: offset) }
+    return queue.sync { queryOne("SELECT time FROM frames ORDER BY time LIMIT 1 OFFSET ?", [max(0, offset)]) { double($0, 0) } }
+  }
+
+  /// The recordings with frames from `lo` to `hi`: each one's path, how many of its frames are in the range, and how
+  /// many it has (what deleting the range frees is worked out from them and the files' sizes).
+  func recordingShares(from lo: TimeInterval, to hi: TimeInterval) -> [(path: String, inRange: Int, total: Int)] {
+    if let reader { return reader.recordingShares(from: lo, to: hi) }
+    return queue.sync {
+      query("""
+        SELECT s.path, sum(f.time BETWEEN ? AND ?), count(*) FROM frames f JOIN segments s ON s.id = f.segment_id
+        WHERE f.segment_id IN (SELECT DISTINCT segment_id FROM frames WHERE time BETWEEN ? AND ?) GROUP BY s.id
+        """, [lo, hi, lo, hi]) { (string($0, 0) ?? "", Int(int64($0, 1)), Int(int64($0, 2))) }
+    }
+  }
+
+  /// A display's latest frame at or before `time` (its recording's path, the frame's number in it, and when it was
+  /// captured), for Playback across several screens when it isn't among the frames Playback holds.
+  func latestFrame(ofDisplay uuid: String, atOrBefore time: TimeInterval) -> (path: String, index: Int, time: TimeInterval)? {
+    if let reader { return reader.latestFrame(ofDisplay: uuid, atOrBefore: time) }
+    return queue.sync {
+      // (Its latest few recordings that started by then, newest first; the frame in the first that has one.)
+      let recordings = query("""
+        SELECT s.id, s.path FROM segments s JOIN displays d ON d.id = s.display_id
+        WHERE d.uuid = ? AND s.start <= ? ORDER BY s.start DESC LIMIT 4
+        """, [uuid, time]) { (int64($0, 0), string($0, 1) ?? "") }
+      for (id, path) in recordings {
+        if let f = queryOne("""
+          SELECT frame_index, time FROM frames WHERE segment_id = ? AND time <= ? ORDER BY time DESC LIMIT 1
+          """, [id, time], { (Int(int64($0, 0)), double($0, 1)) }) {
+          return (path, f.0, f.1)
+        }
+      }
+      return nil
+    }
+  }
+
+  /// The displays with recordings started since `since` (their UUIDs).
+  func displaysRecorded(since: TimeInterval) -> Set<String> {
+    if let reader { return reader.displaysRecorded(since: since) }
+    return queue.sync {
+      Set(query("""
+        SELECT DISTINCT d.uuid FROM segments s JOIN displays d ON d.id = s.display_id WHERE s.start >= ?
+        """, [since]) { string($0, 0) ?? "" })
     }
   }
 
@@ -714,13 +827,25 @@ final class TextDatabase: @unchecked Sendable {
   /// When the last frame before `time` was captured (nil if none).
   func lastFrameTime(before time: TimeInterval) -> TimeInterval? {
     if let reader { return reader.lastFrameTime(before: time) }
-    return queue.sync { queryOne("SELECT max(time) FROM frames WHERE time < ?", [time]) { optionalDouble($0, 0) } ?? nil }
+    // (In this form the time index is walked back from `time`; max() with the bound can read every frame.)
+    return queue.sync { queryOne("SELECT time FROM frames WHERE time < ? ORDER BY time DESC LIMIT 1", [time]) { double($0, 0) } }
+  }
+
+  /// When the newest frame was captured.
+  func lastFrameTime() -> TimeInterval? {
+    if let reader { return reader.lastFrameTime() }
+    return queue.sync {
+      // (In `.packs`: the newest of each of the two the frames are in, by its index.)
+      queryOne(storeMode == .packs && hasRecent
+                 ? "SELECT max(t) FROM (SELECT max(time) AS t FROM main.frames UNION ALL SELECT max(time) FROM recent.frames)"
+                 : "SELECT max(time) FROM frames", []) { optionalDouble($0, 0) } ?? nil
+    }
   }
 
   /// When the first frame after `time` was captured (nil if none).
   func firstFrameTime(after time: TimeInterval) -> TimeInterval? {
     if let reader { return reader.firstFrameTime(after: time) }
-    return queue.sync { queryOne("SELECT min(time) FROM frames WHERE time > ?", [time]) { optionalDouble($0, 0) } ?? nil }
+    return queue.sync { queryOne("SELECT time FROM frames WHERE time > ? ORDER BY time LIMIT 1", [time]) { double($0, 0) } }
   }
 
   /// Capture times of one segment's frames, in video order.
@@ -1873,10 +1998,9 @@ final class TextDatabase: @unchecked Sendable {
   func segmentDisplays() -> [(path: String, uuid: String, name: String?)] {
     if let reader { return reader.segmentDisplays() }
     return queue.sync {
-      query("""
-        SELECT s.path, d.uuid, d.name FROM segments s
-        JOIN displays d ON d.id = (SELECT f.display_id FROM frames f WHERE f.segment_id = s.id AND f.display_id IS NOT NULL LIMIT 1)
-        """, []) { (string($0, 0) ?? "", string($0, 1) ?? "", string($0, 2)) }
+      query("SELECT s.path, d.uuid, d.name FROM segments s JOIN displays d ON d.id = s.display_id", []) {
+        (string($0, 0) ?? "", string($0, 1) ?? "", string($0, 2))
+      }
     }
   }
 
@@ -2335,15 +2459,18 @@ final class TextDatabase: @unchecked Sendable {
       query("""
         WITH b AS (
           -- Each bookmark's frame: matched with a little tolerance, since stored times can
-          -- differ from the frame's by a fraction of a millisecond.
-          SELECT *, (SELECT f.id FROM frames f WHERE f.segment_id = bookmarks.segment_id
-                     AND f.time BETWEEN bookmarks.time - 0.05 AND bookmarks.time + 0.05 LIMIT 1) AS frame_id
+          -- differ from the frame's by a fraction of a millisecond. (Its number and context taken there, by the
+          -- recording and time, which are indexed: joining the frame again by its id goes through every frame.)
+          SELECT *,
+            (SELECT f.frame_index FROM frames f WHERE f.segment_id = bookmarks.segment_id
+             AND f.time BETWEEN bookmarks.time - 0.05 AND bookmarks.time + 0.05 LIMIT 1) AS frame_index,
+            (SELECT f.context_id FROM frames f WHERE f.segment_id = bookmarks.segment_id
+             AND f.time BETWEEN bookmarks.time - 0.05 AND bookmarks.time + 0.05 LIMIT 1) AS context_id
           FROM bookmarks WHERE time BETWEEN ? AND ?
         )
-        SELECT b.id, s.path, coalesce(f.frame_index, 0), b.time, b.x, b.y, b.w, b.h, b.kind, b.text, c.app, c.window, c.url
+        SELECT b.id, s.path, coalesce(b.frame_index, 0), b.time, b.x, b.y, b.w, b.h, b.kind, b.text, c.app, c.window, c.url
         FROM b JOIN segments s ON s.id = b.segment_id
-        LEFT JOIN frames f ON f.id = b.frame_id
-        LEFT JOIN contexts c ON c.id = f.context_id
+        LEFT JOIN contexts c ON c.id = b.context_id
         ORDER BY b.time DESC LIMIT ?
         """, [from, to, limit]) {
         Bookmark(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2)), time: double($0, 3),
