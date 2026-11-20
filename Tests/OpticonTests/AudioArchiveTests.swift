@@ -104,6 +104,8 @@ final class AudioArchiveTests: XCTestCase {
       .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".aac") }
     XCTAssertEqual(afterDiscard.count, 2, "\(afterDiscard)")
 
+    // (Finder's .DS_Store beside the day folders, as when the folder has been opened in Finder: not a folder to look in.)
+    FileManager.default.createFile(atPath: AudioArchive.folder(in: storage).appendingPathComponent(".DS_Store").path, contents: Data([0]))
     try AudioArchive.delete(from: t0.timeIntervalSince1970 + 9, to: t0.timeIntervalSince1970 + 10.5, in: storage)
     let left = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)!
       .compactMap { ($0 as? URL)?.lastPathComponent }.filter { $0.hasSuffix(".aac") }

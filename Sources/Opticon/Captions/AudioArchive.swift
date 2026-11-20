@@ -200,7 +200,9 @@ final class AudioArchive: @unchecked Sendable {
     let fm = FileManager.default
     let base = folder(in: storage)
     guard fm.fileExists(atPath: base.path) else { return }
-    for day in try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil) {
+    // (Only the day folders: anything else there, like the .DS_Store Finder leaves, isn't a folder to look in.)
+    for day in try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
+    where SegmentFormat.dayFormatter.date(from: day.lastPathComponent) != nil {
       for f in try fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil) {
         guard let (start, _) = parse(f.lastPathComponent), start <= hi else { continue }
         // Upper bound on the length without opening it: files are at most maxFileLength long.
