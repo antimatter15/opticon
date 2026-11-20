@@ -23,6 +23,31 @@ final class RenderTests: XCTestCase {
     try snapshot(view, size: NSSize(width: 640, height: 720), to: out.appendingPathComponent("dense-highlights.png"))
   }
 
+  /// The debug view's mouse trail (Option held): a move, a drag, a double click and a scroll, and a click from an earlier frame, on a blank frame.
+  func testRenderMouseTrail() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    let json = """
+      [[0,-5800,300,120],[0,-4600,600,150],[2,-4300,640,160,0,1,"AXLink Docs"],[3,-4250,640,160,0],[0,-3000,300,350],[0,-1900,120,500],[0,-1700,300,420],[0,-1500,520,380],[0,-1300,700,400],[2,-1200,760,410,0,2,"AXButton Send"],[3,-1150,760,410,0],
+       [0,-900,800,600],[2,-700,820,640,0,1,"AXRow Inbox"],[1,-600,900,660,0],[1,-500,1000,700,0],[3,-450,1050,710,0],
+       [0,-300,1150,520],[4,-200,1160,500,0,-30,1],[0,-50,1200,480]]
+      """
+    let trail = MouseTrail(events: InputRecorder.stored(json), imageSize: CGSize(width: 1400, height: 900),
+                           frame: CGRect(x: 0, y: 0, width: 700, height: 450), labels: true)
+    try snapshot(ZStack { Color(white: 0.2); trail }, size: NSSize(width: 700, height: 450), to: out.appendingPathComponent("mouse-trail.png"))
+    // Dense and crossing itself (a figure eight at 60 events a second, slightly jittery), as real input is.
+    var dense: [InputRecorder.StoredEvent] = []
+    for i in 0..<330 {
+      let t = Double(i) / 330 * 2 * .pi * 1.6
+      let jitter = Double((i * 7919) % 5) - 2
+      dense.append(.init(kind: .move, ms: -5500 + i * 16, x: 700 + 420 * sin(t) + jitter, y: 450 + 220 * sin(2 * t) + jitter))
+    }
+    let eight = MouseTrail(events: dense, imageSize: CGSize(width: 1400, height: 900), frame: CGRect(x: 0, y: 0, width: 700, height: 450))
+    try snapshot(ZStack { Color(white: 0.2); eight }, size: NSSize(width: 700, height: 450), to: out.appendingPathComponent("mouse-trail-dense.png"))
+  }
+
   func testOnlyStorageTabStartsMeasurement() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared

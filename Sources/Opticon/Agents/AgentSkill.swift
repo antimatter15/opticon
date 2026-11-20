@@ -109,7 +109,11 @@ enum AgentSkill {
     return text.replacingOccurrences(of: "{{STORAGE}}", with: storage.path)
       .replacingOccurrences(of: "{{FPS}}", with: String(SegmentFormat.playbackFPS))
       .replacingOccurrences(of: "{{OPTICON}}", with: queryTool)
+      .replacingOccurrences(of: "{{OPTICON_APP}}", with: appProgram)
   }
+
+  /// The app's own program, for what only it does from the command line (`--frame`).
+  static var appProgram: String { Bundle.main.executablePath ?? "/Applications/Opticon.app/Contents/MacOS/Opticon" }
 
   /// What runs SQL on the index for agents and scripts (`<it> --sql "SELECT …"`): `OpticonQuery`,
   /// beside the app's own program, which is that and nothing else and so starts at once; or,
@@ -236,11 +240,11 @@ enum AgentSkill {
     cd "{{STORAGE}}" && "{{OPTICON}}" --sql "
 """#),
     (#"""
-                               AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)" |
-    while read -r id path idx x y w h; do
+      SELECT b.id, b.time, b.x, b.y, b.w, b.h FROM bookmarks b" |
+    while read -r id t x y w h; do
 """#, #"""
-                               AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)" | tail -n +2 |
-    while IFS=$'\t' read -r id path idx x y w h; do
+      SELECT b.id, b.time, b.x, b.y, b.w, b.h FROM bookmarks b" | tail -n +2 |
+    while IFS=$'\t' read -r id t x y w h; do
 """#),
     (#"""
     - `crop` (optional): `x,y,w,h`, normalized 0–1 with a top-left origin, like `line_spans` and `bookmarks`.
@@ -257,7 +261,7 @@ enum AgentSkill {
   private static let template = #"""
     ---
     name: opticon
-    description: Search and analyze the user's Opticon screen history — everything on their Mac's screen, recorded every couple of seconds, with OCR'd text, app names, window titles and browser URLs in SQLite. Use when the user asks what they were doing/reading/working on at some time, to find something they saw on screen ("that error", "the doc about X", "the link from yesterday"), how they spent their time, which apps or sites they used, or to pull a screenshot or clip from their past screen.
+    description: Search and analyze the user's Opticon screen history — everything on their Mac's screen, recorded every couple of seconds, with OCR'd text, app names, window titles and browser URLs in SQLite. Use when the user asks what they were doing/reading/working on at some time, to find something they saw on screen ("that error", "the doc about X", "the link from yesterday"), how they spent their time, which apps or sites they used, or to pull a screenshot from their past screen.
     ---
 
     # Opticon screen history
@@ -304,13 +308,19 @@ enum AgentSkill {
 
     ### Getting a frame as an image
 
+    Ask Opticon for it (no ffmpeg needed): in a task Opticon runs (and its check scripts) with `opticon-frame`, on
+    the PATH; anywhere else with `"{{OPTICON_APP}}" --frame`, which takes the same arguments:
     ```sh
-    # frame 185 of 2026-11-04/21-58-38.mp4  (185 / {{FPS}} = 12.333 s)
-    ffmpeg -loglevel error -ss 12.333 -i "{{STORAGE}}/2026-11-04/21-58-38.mp4" -frames:v 1 -y /tmp/frame.png
+    "{{OPTICON_APP}}" --frame 1762300712.4 frame.png     # or a local time: 2026-11-04T21:58:50
+    "{{OPTICON_APP}}" --frame 1762300712.4 --crop 0.1,0.2,0.5,0.4 --max 0 detail.png
     ```
-    Without ffmpeg (Swift, macOS): `AVAssetImageGenerator` with `requestedTimeToleranceBefore/After = .zero`.
-    Look at the image when the user's question is visual or OCR text is ambiguous. A short clip:
-    `ffmpeg -ss <start> -to <end> -i seg.mp4 -c copy clip.mp4`.
+    It saves the nearest captured frame with the mouse's trail over the seconds before it drawn on (moves blue,
+    drags orange, clicks as small rings, scrolls as arrows, fainter the longer before; `--no-trail` for the plain
+    frame), and prints the image's path, the frame's time, app, window and URL, and each click (with what was
+    clicked) and scroll in the trail, at their places in the image. `--crop X,Y,W,H` is normalized 0–1 from the
+    top left, like `frames.win_x/y/w/h`; `--max` is the longest side in pixels (default 1568, 0 for full size).
+    Look at the image when the user's question is visual or OCR text is ambiguous, and to see what the user did,
+    not only what was on screen.
 
     ## Database schema
 
@@ -716,25 +726,19 @@ enum AgentSkill {
     ORDER BY round(sp.y, 2), sp.x;
     ```
 
-    A bookmark as an image: extract its frame (`frame_index / {{FPS}}` seconds) and crop with ffmpeg's crop filter,
-    which accepts the normalized region directly (`crop=iw*w:ih*h:iw*x:ih*y`):
+    A bookmark as an image: its frame cropped to its region, without the mouse's trail (`opticon-frame` in a task
+    Opticon runs):
     ```sh
-    ffmpeg -loglevel error -ss 1.8 -i "{{STORAGE}}/2026-11-04/20-18-59.mp4" -frames:v 1 \
-      -vf "crop=iw*0.309:ih*0.0737:iw*0.328:ih*0.238" -y /tmp/bookmark-1.png
+    "{{OPTICON_APP}}" --frame 1762275534.82 --no-trail --crop 0.328,0.238,0.309,0.0737 --max 0 bookmark-1.png
     ```
     Export every bookmark to PNGs (look at them when the question is visual):
     ```sh
     cd "{{STORAGE}}" && sqlite3 -readonly -separator ' ' opticon.sqlite "
-      SELECT b.id, s.path, f.frame_index, b.x, b.y, b.w, b.h FROM bookmarks b JOIN segments s ON s.id = b.segment_id
-      JOIN frames f ON f.id = (SELECT f2.id FROM frames f2 WHERE f2.segment_id = b.segment_id
-                               AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)" |
-    while read -r id path idx x y w h; do
-      t=$(awk -v i="$idx" 'BEGIN { printf "%.4f", i / {{FPS}} }')
-      ffmpeg -loglevel error -ss "$t" -i "$path" -frames:v 1 -vf "crop=iw*$w:ih*$h:iw*$x:ih*$y" -y "/tmp/bookmark-$id.png"
+      SELECT b.id, b.time, b.x, b.y, b.w, b.h FROM bookmarks b" |
+    while read -r id t x y w h; do
+      "{{OPTICON_APP}}" --frame "$t" --no-trail --crop "$x,$y,$w,$h" --max 0 "/tmp/bookmark-$id.png"
     done
     ```
-    Without ffmpeg, decode the frame with `AVAssetImageGenerator` (zero tolerance) and crop
-    `x*W, y*H, w*W, h*H` in pixels.
 
     ## Earlier questions and answers
 

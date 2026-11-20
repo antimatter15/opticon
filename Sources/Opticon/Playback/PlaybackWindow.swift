@@ -48,6 +48,8 @@ final class PlaybackModel: ObservableObject {
   }
   @Published private(set) var debugBoxes: [TextDatabase.TextBox] = []
   @Published private(set) var debugInfo: [(key: String, value: String)] = []
+  /// The mouse input stored with the frame (what the pointer did since the frame before), for the debug view.
+  @Published private(set) var mouseTrail: [InputRecorder.StoredEvent] = []
 
   /// Leaves Playback and opens `url` in the browser.
   func openLink(_ url: URL) {
@@ -1195,6 +1197,7 @@ final class PlaybackModel: ObservableObject {
       pageLink = nil
       debugBoxes = []
       debugInfo = []
+      mouseTrail = []
       return
     }
     let ref = frames[position]
@@ -1203,10 +1206,15 @@ final class PlaybackModel: ObservableObject {
     let pos = position
     let frameImage = image
     let debug = debugOverlay
+    // The mouse trail: this frame's input and that of the frames before it (their events' times made relative to
+    // this frame's capture).
+    let trailFrames: [(path: String, index: Int, offset: Int)] = (max(0, position - 12)...position)
+      .filter { frames[$0].time <= ref.time && ref.time - frames[$0].time <= MouseTrail.reach }
+      .map { (relativePaths[frames[$0].segment], frames[$0].index, Int(((frames[$0].time - ref.time) * 1000).rounded())) }
     overlayTask = Task { [weak self] in
       // Database lookups are quick; do them first so the app/URL chip updates right away.
-      let (ctx, lines, awaits, link, debugBoxes, debugInfo) = await Task.detached(priority: .userInitiated) {
-        () -> (AppContext?, [TextDatabase.TextBox], Bool, (rect: CGRect, url: URL)?, [TextDatabase.TextBox], [(key: String, value: String)]) in
+      let (ctx, lines, awaits, link, debugBoxes, debugInfo, mouseTrail) = await Task.detached(priority: .userInitiated) {
+        () -> (AppContext?, [TextDatabase.TextBox], Bool, (rect: CGRect, url: URL)?, [TextDatabase.TextBox], [(key: String, value: String)], [InputRecorder.StoredEvent]) in
         let ctx = db.context(segmentPath: path, frameIndex: ref.index)
         let page = ctx?.url.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme ?? "") ? $0 : nil }
         // The text is needed for search matches, finding the page's address on the frame, and the debug view.
@@ -1228,13 +1236,30 @@ final class PlaybackModel: ObservableObject {
           }
           info.append(("address", link.flatMap { l in boxes.first { $0.rect == l.rect }?.text } ?? "not found on the frame"))
         }
-        return (ctx, terms.isEmpty ? [] : boxes, awaits, link, debug ? boxes : [], info)
+        let input = debug ? db.frameInput(segmentPath: path, frameIndex: ref.index).map(InputRecorder.stored) ?? [] : []
+        let trail = trailFrames.flatMap { f in
+          (db.frameInput(segmentPath: f.path, frameIndex: f.index).map(InputRecorder.stored) ?? []).map { e in
+            var e = e
+            e.ms += f.offset
+            return e
+          }
+        }.sorted { $0.ms < $1.ms }
+        if debug, !input.isEmpty {
+          let clicks = input.filter { $0.kind == .down }.count, scrolls = input.filter { $0.kind == .scroll }.count
+          let span = Double((input.map(\.ms).max() ?? 0) - (input.map(\.ms).min() ?? 0)) / 1000
+          info.append(("mouse", "\(input.count) events over \(String(format: "%.1f", span))s · \(clicks) click\(clicks == 1 ? "" : "s") · \(scrolls) scroll\(scrolls == 1 ? "" : "s")"))
+        }
+        if debug, !trail.isEmpty {
+          info.append(("trail", "\(trail.count) events from \(trailFrames.count) frames, the last \(Int(MouseTrail.reach))s"))
+        }
+        return (ctx, terms.isEmpty ? [] : boxes, awaits, link, debug ? boxes : [], info, trail)
       }.value
       guard let self, !Task.isCancelled, self.position == pos else { return }
       self.context = ctx
       self.pageLink = link
       self.debugBoxes = debugBoxes
       self.debugInfo = debugInfo
+      self.mouseTrail = mouseTrail
       self.frameAwaitsFullRead = awaits
       guard !terms.isEmpty else {
         self.highlights = []
@@ -2557,6 +2582,7 @@ struct PlaybackView: View {
         if let img = model.image {
           FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model,
                               pageLink: model.pageLink,
+                              mouseTrail: model.mouseTrail, selection: model.selection,
                               debug: model.debugOverlay ? (boxes: model.debugBoxes, info: model.debugInfo) : nil)
             .transition(.opacity)
         } else if model.loading && model.loadingIsSlow {
@@ -2789,6 +2815,10 @@ struct FrameWithHighlights: View {
   /// The page's address on the frame (clickable), and the debug view's text boxes and details (Option held).
   /// Passed in (not read from `model`, which this view doesn't observe) so it redraws when they change.
   let pageLink: (rect: CGRect, url: URL)?
+  /// What the pointer did in the last few seconds before the frame (stored in the frames' pixels).
+  let mouseTrail: [InputRecorder.StoredEvent]
+  /// The region selected for copying (normalized): the trail isn't drawn over it, as it isn't in what's copied.
+  let selection: CGRect?
   let debug: (boxes: [TextDatabase.TextBox], info: [(key: String, value: String)])?
 
   var body: some View {
@@ -2829,6 +2859,16 @@ struct FrameWithHighlights: View {
                           frame: CGRect(x: ox, y: oy, width: fw, height: fh))
             .allowsHitTesting(false)
         }
+        MouseTrail(events: mouseTrail, imageSize: CGSize(width: iw, height: ih), frame: CGRect(x: ox, y: oy, width: fw, height: fh),
+                   labels: debug != nil)
+          .mask {
+            Path { p in
+              p.addRect(CGRect(origin: .zero, size: geo.size))
+              if let sel = selection { p.addRect(CGRect(x: ox + sel.minX * fw, y: oy + sel.minY * fh, width: sel.width * fw, height: sel.height * fh)) }
+            }
+            .fill(style: FillStyle(eoFill: true))
+          }
+          .allowsHitTesting(false)
         if let link = pageLink {
           PageLinkArea(url: link.url, open: { model.openLink(link.url) })
             .frame(width: link.rect.width * fw + 6, height: link.rect.height * fh + 4)
@@ -2874,6 +2914,131 @@ struct FrameWithHighlights: View {
           }
           .onEnded { _ in model.endDragSelection(pictureSize: CGSize(width: fw, height: fh)) }
       )
+    }
+  }
+}
+
+/// Playback's drawing of the pointer up to the frame (always, not only in the debug view): the events of it and
+/// of the frames in the few seconds before it, their times relative to its capture. Its path (moves blue, drags
+/// orange), fainter the longer before the capture. Neither end is marked (it
+/// ends where the pointer was at the capture). Clicks are small rings (a double click's second faint; right clicks purple; in the debug view
+/// labelled with what was clicked and when), scrolls arrows. Off the frame (on another display): left out.
+struct MouseTrail: View {
+  /// How far back the trail goes, in seconds.
+  nonisolated static let reach: TimeInterval = 6
+  /// Times relative to the frame's capture, in order.
+  let events: [InputRecorder.StoredEvent]
+  let imageSize: CGSize
+  let frame: CGRect
+  /// Clicks labelled with what was clicked (its Accessibility role and title) and when: the debug view only.
+  var labels = false
+
+  var body: some View {
+    Canvas { ctx, _ in
+      guard !events.isEmpty, imageSize.width > 0, imageSize.height > 0 else { return }
+      func at(_ e: InputRecorder.StoredEvent) -> CGPoint? {
+        guard e.x >= 0, e.y >= 0, e.x <= imageSize.width, e.y <= imageSize.height else { return nil }
+        return CGPoint(x: frame.minX + e.x / imageSize.width * frame.width, y: frame.minY + e.y / imageSize.height * frame.height)
+      }
+      // How opaque, by how long before the capture: whole at it, fading to faint at the reach.
+      func opacity(_ ms: Int) -> Double {
+        let d = min(1, abs(Double(ms)) / (Self.reach * 1000))
+        return 0.1 + 0.9 * pow(1 - d, 1.5)
+      }
+      // The path: smoothed through the points (Catmull-Rom, as cubic curves), in pieces of one colour and fade,
+      // drawn oldest first in a layer where each replaces what's under it (no darker spots where pieces meet or the
+      // path crosses itself).
+      var chains: [[(p: CGPoint, e: InputRecorder.StoredEvent)]] = [[]]
+      for e in events {
+        guard let p = at(e) else { if !(chains.last?.isEmpty ?? true) { chains.append([]) }; continue }
+        // (Moves closer together than this add nothing but wiggles.)
+        // (The last is kept: the trail ends where the pointer was at the capture.)
+        if e.kind == .move || e.kind == .drag, e.ms != events.last?.ms, let q = chains[chains.count - 1].last?.p,
+          hypot(p.x - q.x, p.y - q.y) < 4 { continue }
+        chains[chains.count - 1].append((p, e))
+      }
+      // Smoothed: each move or drag pulled toward its neighbours (twice) where they're close, presses, releases and
+      // scrolls staying put.
+      for c in chains.indices where chains[c].count > 2 {
+        for _ in 0..<2 {
+          let pts = chains[c].map(\.p)
+          // (Not where the points are far apart: that's a real turn, not jitter.)
+          for i in 1..<(pts.count - 1) where (chains[c][i].e.kind == .move || chains[c][i].e.kind == .drag)
+            && hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) < 40 && hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y) < 40 {
+            chains[c][i].p = CGPoint(x: (pts[i - 1].x + 2 * pts[i].x + pts[i + 1].x) / 4, y: (pts[i - 1].y + 2 * pts[i].y + pts[i + 1].y) / 4)
+          }
+        }
+      }
+      ctx.drawLayer { layer in
+        layer.blendMode = .copy
+        let style = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+        for chain in chains where chain.count > 1 {
+          var piece = Path()
+          var key: (drag: Bool, fade: Int)?
+          func finish() {
+            guard let k = key, !piece.isEmpty else { return }
+            let color: Color = k.drag ? .orange : .cyan
+            layer.stroke(piece, with: .color(color.opacity(Double(k.fade) / 16)), style: style)
+          }
+          for i in 1..<chain.count {
+            let (p0, p1) = (chain[i - 1].p, chain[i].p)
+            let before = chain[max(0, i - 2)].p, after = chain[min(chain.count - 1, i + 1)].p
+            // (Each control point no further from its end than a third of the way to the other, so a short
+            // step beside a long one doesn't overshoot into a loop.)
+            let span = hypot(p1.x - p0.x, p1.y - p0.y)
+            func limited(_ dx: CGFloat, _ dy: CGFloat) -> CGVector {
+              let len = hypot(dx, dy), most = span / 3
+              return len > most && len > 0 ? CGVector(dx: dx * most / len, dy: dy * most / len) : CGVector(dx: dx, dy: dy)
+            }
+            let t0 = limited((p1.x - before.x) / 6, (p1.y - before.y) / 6), t1 = limited((after.x - p0.x) / 6, (after.y - p0.y) / 6)
+            let c1 = CGPoint(x: p0.x + t0.dx, y: p0.y + t0.dy)
+            let c2 = CGPoint(x: p1.x - t1.dx, y: p1.y - t1.dy)
+            let (pe, e) = (chain[i - 1].e, chain[i].e)
+            // (Dragging: from a press, through drags, to the release; not a click's press and release in one place.)
+            let dragging = span >= 2 && (e.kind == .drag || (e.kind == .up && (pe.kind == .drag || pe.kind == .down)))
+            let k = (drag: dragging, fade: max(1, Int((opacity((pe.ms + e.ms) / 2) * 16).rounded())))
+            if key.map({ $0.drag != k.drag || $0.fade != k.fade }) ?? true {
+              finish()
+              piece = Path()
+              piece.move(to: p0)
+              key = k
+            }
+            piece.addCurve(to: p1, control1: c1, control2: c2)
+          }
+          finish()
+        }
+      }
+      let shown = events.compactMap { e in at(e).map { (e, $0) } }
+      for (e, p) in shown {
+        let o = opacity(e.ms)
+        switch e.kind {
+        case .down:
+          // (Small and thin, so they mark the click without hiding what was clicked.)
+          let color: Color = e.button == 1 ? .purple : .red
+          // (A double or triple click: just a faint thinner ring close outside the first.)
+          for ring in 0..<max(1, min(e.clicks, 3)) {
+            let r = 5.5 + Double(ring) * 2.5
+            ctx.stroke(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
+                       with: .color(color.opacity((ring == 0 ? 0.6 : 0.25) * o)), lineWidth: ring == 0 ? 1.25 : 0.75)
+          }
+          guard labels else { continue }
+          let label = (e.target ?? "click") + String(format: "  %+.1fs", Double(e.ms) / 1000)
+          ctx.draw(Text(label).font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundStyle(.white.opacity(max(o, 0.35))),
+                   at: CGPoint(x: p.x + 10, y: p.y - 10), anchor: .leading)
+        case .scroll:
+          // (Positive dy is content moving down: the arrow points the way it moved.)
+          let up = e.dy > 0
+          var arrow = Path()
+          arrow.move(to: CGPoint(x: p.x, y: p.y + (up ? 8 : -8)))
+          arrow.addLine(to: CGPoint(x: p.x, y: p.y + (up ? -8 : 8)))
+          arrow.move(to: CGPoint(x: p.x - 4, y: p.y + (up ? -4 : 4)))
+          arrow.addLine(to: CGPoint(x: p.x, y: p.y + (up ? -8 : 8)))
+          arrow.addLine(to: CGPoint(x: p.x + 4, y: p.y + (up ? -4 : 4)))
+          ctx.stroke(arrow, with: .color(.yellow.opacity(o)), lineWidth: 1.5)
+        default:
+          break
+        }
+      }
     }
   }
 }

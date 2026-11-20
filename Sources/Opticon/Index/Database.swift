@@ -1857,6 +1857,32 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// The mouse input stored with a frame, as JSON text (stored as JSONB where SQLite has it), for the debug view.
+  func frameInput(segmentPath: String, frameIndex: Int) -> String? {
+    if let reader { return reader.frameInput(segmentPath: segmentPath, frameIndex: frameIndex) }
+    return queue.sync {
+      queryOne("""
+        SELECT json(f.input) FROM frames f JOIN segments s ON s.id = f.segment_id
+        WHERE s.path = ? AND f.frame_index = ? AND f.input IS NOT NULL
+        """, [segmentPath, frameIndex]) { string($0, 0) } ?? nil
+    }
+  }
+
+  /// The mouse input of a frame and of the frames on its display in the `reach` seconds before it, each as JSON text
+  /// with how long before the frame it was captured (ms, ≤ 0), oldest first: what a cursor trail is drawn from.
+  func inputBefore(segmentPath: String, frameIndex: Int, reach: TimeInterval) -> [(offset: Int, json: String)] {
+    if let reader { return reader.inputBefore(segmentPath: segmentPath, frameIndex: frameIndex, reach: reach) }
+    return queue.sync {
+      query("""
+        SELECT CAST(round((f.time - c.time) * 1000) AS INTEGER), json(f.input)
+        FROM (SELECT f2.time AS time, f2.display_id AS display FROM frames f2 JOIN segments s ON s.id = f2.segment_id
+              WHERE s.path = ? AND f2.frame_index = ?) c
+        JOIN frames f ON f.time BETWEEN c.time - ? AND c.time AND f.display_id IS c.display
+        WHERE f.input IS NOT NULL ORDER BY f.time
+        """, [segmentPath, frameIndex, reach]) { (Int(int64($0, 0)), string($0, 1) ?? "") }
+    }
+  }
+
   /// What's stored about a frame besides its text and context, for Playback's debug view (Option held).
   func frameDebugInfo(segmentPath: String, frameIndex: Int) -> [(key: String, value: String)] {
     if let reader { return reader.frameDebugInfo(segmentPath: segmentPath, frameIndex: frameIndex) }

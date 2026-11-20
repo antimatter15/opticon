@@ -127,6 +127,35 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertEqual(db.agentTasks().map(\.prompt), ["q2"])
   }
 
+  /// A refinement that divided its transcript into meetings: a card for each, in order, the task the first.
+  @MainActor
+  func testSplitTranscriptIsACardPerMeeting() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agent-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let runner = AgentRunner.shared
+    runner.attachForTesting(db)
+    defer { runner.attachForTesting(nil) }
+    let asked = Date(timeIntervalSince1970: 1_762_000_000)
+    let task = AgentTask(preview: "Refine the transcript from 2:00 PM to 3:30 PM", agent: .claudeCode, answer: nil, steps: [], asked: asked)
+    let other = AgentTask(preview: "later question", agent: .claudeCode, answer: nil, steps: [], asked: asked)
+    runner.addForPreview(task)
+    runner.addForPreview(other)
+    defer { for t in runner.tasks where t.asked == asked { runner.remove(t) } }
+
+    runner.split(task, into: [(1_762_003_000, "Design review"), (1_762_000_100, "Standup"), (1_762_005_000, "YouTube: SwiftUI talk")])
+    let mine = runner.tasks.filter { $0.asked == asked }
+    XCTAssertEqual(mine.map(\.prompt), ["Standup", "Design review", "YouTube: SwiftUI talk", "later question"])
+    XCTAssertEqual(mine.map(\.transcript), [1_762_000_100, 1_762_003_000, 1_762_005_000, nil])
+    XCTAssertTrue(mine[0] === task)
+    XCTAssertTrue(mine[1...2].allSatisfy { $0.state == .done && $0.collapsed })
+    // The new cards are saved, and come back opening their meetings.
+    let restored = db.agentTasks().compactMap(AgentTask.init(restoring:))
+    XCTAssertEqual(Set(restored.map(\.prompt)), ["Design review", "YouTube: SwiftUI talk"])
+    XCTAssertTrue(restored.allSatisfy { $0.state == .done && $0.collapsed && $0.transcript != nil })
+  }
+
   func testDescribesSteps() {
     XCTAssertEqual(AgentTask.unwrapShell("/bin/zsh -lc 'sqlite3 -readonly x.sqlite'"), "sqlite3 -readonly x.sqlite")
     XCTAssertEqual(AgentTask.describeTool("Read", ["file_path": "/tmp/a/frame.png"]), "Read frame.png")

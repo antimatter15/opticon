@@ -164,7 +164,8 @@ final class PDFRequests {
   /// Puts the commands in place (again if missing or out of date).
   nonisolated static func install(storage: URL) {
     try? FileManager.default.createDirectory(at: bin(storage: storage), withIntermediateDirectories: true)
-    for (file, text) in [(command(storage: storage), script), (refineCommand(storage: storage), refineScript)] {
+    for (file, text) in [(command(storage: storage), script), (refineCommand(storage: storage), refineScript),
+                         (FrameCommand.command(storage: storage), FrameCommand.script)] {
       if (try? String(contentsOf: file, encoding: .utf8)) == text { continue }
       try? text.write(to: file, atomically: true, encoding: .utf8)
       try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
@@ -190,7 +191,7 @@ final class PDFRequests {
     // video changes many files a second: not a walk of the whole folder for each).
     let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
       guard let info, let changed = (Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray) as? [String] else { return }
-      let requests = changed.filter { $0.hasSuffix(".pdf-request") || $0.hasSuffix(".refine-request") }
+      let requests = changed.filter { $0.hasSuffix(".pdf-request") || $0.hasSuffix(".refine-request") || $0.hasSuffix(".frame-request") }
       guard !requests.isEmpty else { return }
       let me = Unmanaged<PDFRequests>.fromOpaque(info).takeUnretainedValue()
       DispatchQueue.main.async { MainActor.assumeIsolated { requests.forEach { me.handle(URL(fileURLWithPath: $0)) } } }
@@ -218,7 +219,7 @@ final class PDFRequests {
   /// Answers the requests waiting in the task folders.
   func scan() {
     guard let agents, let walker = FileManager.default.enumerator(at: agents, includingPropertiesForKeys: nil, options: [.skipsPackageDescendants]) else { return }
-    for case let file as URL in walker where file.pathExtension == "pdf-request" || file.pathExtension == "refine-request" { handle(file) }
+    for case let file as URL in walker where ["pdf-request", "refine-request", "frame-request"].contains(file.pathExtension) { handle(file) }
   }
 
   private func handle(_ request: URL) {
@@ -232,6 +233,27 @@ final class PDFRequests {
       let name = request.path + (failure == nil ? ".done" : ".failed")
       try? (failure ?? ok).appending("\n").write(toFile: name, atomically: true, encoding: .utf8)
       handling.remove(request.path)
+    }
+    if request.pathExtension == "frame-request" {
+      // (Five lines: TIME, OUT, TRAIL, CROP, MAX.)
+      guard lines.count >= 6 else { return }
+      let req: FrameCommand.Request
+      switch FrameCommand.parse(lines) {
+      case .ok(let r): req = r
+      case .failed(let why): return answer(why)
+      }
+      if let out = req.out, Self.taskFolder(of: out, agents: agents) != task {
+        return answer("opticon-frame: the image must go in your own folder")
+      }
+      guard let storage, let db = AgentRunner.shared.database else { return answer("opticon-frame: Opticon isn't ready") }
+      handling.insert(request.path)
+      Task {
+        switch await FrameCommand.run(req, folder: request.deletingLastPathComponent(), storage: storage, db: db) {
+        case .ok(let text): answer(nil, ok: text)
+        case .failed(let why): answer(why)
+        }
+      }
+      return
     }
     if request.pathExtension == "refine-request" {
       guard let start = AgentAnswer.time(lines[0].trimmingCharacters(in: .whitespaces)) else {

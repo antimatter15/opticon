@@ -282,6 +282,44 @@ final class InputRecorder: @unchecked Sendable {
   }
 }
 
+extension InputRecorder {
+  /// One event as stored with a frame (see `json`): its time relative to the frame's capture and its place in the
+  /// frame's pixels.
+  struct StoredEvent: Equatable, Sendable {
+    var kind: InputEvent.Kind
+    var ms: Int
+    var x: Double, y: Double
+    var button = 0, clicks = 0
+    var target: String?
+    var dx = 0.0, dy = 0.0
+    var trackpad = false
+  }
+
+  /// What `json` wrote, read back (nothing for what can't be read).
+  static func stored(_ json: String) -> [StoredEvent] {
+    guard let data = json.data(using: .utf8), let rows = try? JSONSerialization.jsonObject(with: data) as? [[Any]] else { return [] }
+    let kinds: [InputEvent.Kind] = [.move, .drag, .down, .up, .scroll]
+    return rows.compactMap { row in
+      func num(_ i: Int) -> Double? { row.indices.contains(i) ? (row[i] as? NSNumber)?.doubleValue : nil }
+      guard let code = num(0).map(Int.init), kinds.indices.contains(code), let ms = num(1), let x = num(2), let y = num(3) else { return nil }
+      var e = StoredEvent(kind: kinds[code], ms: Int(ms), x: x, y: y)
+      switch e.kind {
+      case .drag, .up: e.button = Int(num(4) ?? 0)
+      case .down:
+        e.button = Int(num(4) ?? 0)
+        e.clicks = Int(num(5) ?? 1)
+        e.target = row.indices.contains(6) ? row[6] as? String : nil
+      case .scroll:
+        e.dx = num(4) ?? 0
+        e.dy = num(5) ?? 0
+        e.trackpad = (num(6) ?? 0) != 0
+      case .move: break
+      }
+      return e
+    }
+  }
+}
+
 private extension String {
   var nilIfEmpty: String? { isEmpty ? nil : self }
 }

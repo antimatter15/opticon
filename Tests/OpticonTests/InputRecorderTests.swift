@@ -52,4 +52,25 @@ final class InputRecorderTests: XCTestCase {
     let out = try indexRows(folder, "SELECT coalesce(json(input), 'null') FROM frames ORDER BY frame_index").map { $0[0] }
     XCTAssertEqual(out, [json, "null"])
   }
+
+  /// What's stored with a frame reads back as it was written (the debug view draws it).
+  func testStoredInputReadsBack() {
+    let t0 = 1_000.0
+    var down = InputEvent(kind: .down, time: t0 - 0.5, x: 300, y: 200, button: 0, clicks: 2)
+    down.target = "AXButton Send"
+    let events = [InputEvent(kind: .move, time: t0 - 1.5, x: 100, y: 100), InputEvent(kind: .move, time: t0 - 1, x: 200, y: 150),
+                  down, InputEvent(kind: .up, time: t0 - 0.45, x: 300, y: 200, button: 0),
+                  InputEvent(kind: .scroll, time: t0 - 0.2, x: 300, y: 200, dx: 0, dy: -12, precise: true)]
+    let json = InputRecorder.json(events, frameTime: t0, display: CGRect(x: 0, y: 0, width: 1000, height: 500),
+                                  frameSize: CGSize(width: 2000, height: 1000))
+    let back = InputRecorder.stored(json ?? "")
+    XCTAssertEqual(back.map(\.kind), [.move, .move, .down, .up, .scroll])
+    XCTAssertEqual(back.map(\.ms), [-1500, -1000, -500, -450, -200])
+    XCTAssertEqual(back[0].x, 200)   // the frame's pixels: twice the display's points here
+    XCTAssertEqual(back[2].clicks, 2)
+    XCTAssertEqual(back[2].target, "AXButton Send")
+    XCTAssertEqual(back[4].dy, -12)
+    XCTAssertTrue(back[4].trackpad)
+    XCTAssertTrue(InputRecorder.stored("not json").isEmpty)
+  }
 }

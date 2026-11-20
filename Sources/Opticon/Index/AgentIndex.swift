@@ -420,7 +420,10 @@ final class AgentIndex {
 enum AgentCommand {
   /// The app's storage folder: what it's been set to, or `~/Movies/Opticon`.
   static func storageFolder() -> URL {
-    if let path = UserDefaults.standard.string(forKey: "storageFolder") ?? UserDefaults(suiteName: "com.eponymous.opticon")?.string(forKey: "storageFolder") {
+    // (The app's settings: its own when this is the app's program, else read by its name. Asking for its own by name
+    // only logs a complaint.)
+    let settings = Bundle.main.bundleIdentifier == "com.eponymous.opticon" ? UserDefaults.standard : UserDefaults(suiteName: "com.eponymous.opticon")
+    if let path = UserDefaults.standard.string(forKey: "storageFolder") ?? settings?.string(forKey: "storageFolder") {
       return URL(fileURLWithPath: path, isDirectory: true)
     }
     return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/Opticon", isDirectory: true)

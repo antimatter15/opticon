@@ -521,6 +521,19 @@ final class AgentRunner: ObservableObject {
     next.start()
   }
 
+  /// A refinement divided its transcript into several meetings: `task` becomes the first (its title, opening it)
+  /// and each of the others gets a card of its own beside it, in order, rather than one card named for them all.
+  func split(_ task: AgentTask, into meetings: [(start: TimeInterval, title: String)]) {
+    let sorted = meetings.sorted { $0.start < $1.start }
+    guard let first = sorted.first else { return }
+    task.standFor(transcript: first.start, title: first.title)
+    guard sorted.count > 1, let at = tasks.firstIndex(where: { $0 === task }) else { return }
+    let more = sorted.dropFirst().map { AgentTask(transcript: $0.start, title: $0.title, from: task) }
+    for t in more { wire(t) }
+    tasks.insert(contentsOf: more, at: at + 1)
+    for t in more { save(t) }
+  }
+
   /// Adds a finished task (for screenshots and tests).
   func addForPreview(_ task: AgentTask) { tasks.append(task) }
 }
@@ -547,7 +560,7 @@ final class AgentTask: ObservableObject, Identifiable {
   /// What the user asked (or the task's title): shown and saved.
   @Published private(set) var prompt: String
   /// A Refine Transcript task: when its transcript starts. Clicking the task opens that transcript.
-  let transcript: TimeInterval?
+  private(set) var transcript: TimeInterval?
   /// What's sent to the agent: the prompt, or for a task Opticon asked for, its full instructions.
   private let request: String
   /// Instead of "the user typed this question into Playback's search bar": what this task is.
@@ -644,6 +657,30 @@ final class AgentTask: ObservableObject, Identifiable {
       answer = AgentAnswer(blocks: [.text(trimmed)])
       rawAnswer = (try? JSONSerialization.data(withJSONObject: ["blocks": [["type": "text", "text": trimmed]]])).flatMap { String(data: $0, encoding: .utf8) }
     }
+  }
+
+  /// Another of the meetings a refinement found (see `AgentRunner.split`): a finished card on the same day as the
+  /// task, opening that meeting's transcript.
+  init(transcript start: TimeInterval, title: String, from task: AgentTask) {
+    id = AgentTaskID()
+    prompt = title
+    request = title
+    purpose = nil
+    transcript = start
+    report = nil
+    agent = task.agent
+    asked = task.asked
+    prologue = task.prologue
+    historyContext = nil
+    executable = URL(fileURLWithPath: "/usr/bin/true")
+    storage = URL(fileURLWithPath: "/tmp")
+    viewing = nil
+    path = ""
+    equipped = false
+    started = task.started
+    finished = task.finished ?? Date()
+    state = .done
+    collapsed = true
   }
 
   // MARK: Monitor
@@ -923,6 +960,15 @@ final class AgentTask: ObservableObject, Identifiable {
       state = .failed("Stopped when Opticon quit.")
       finished = finished ?? started ?? asked
     }
+  }
+
+  /// A Refine Transcript task that found its captions to be several meetings: it stands for the first, opening
+  /// it, and `AgentRunner.split` adds a card for each of the others.
+  func standFor(transcript start: TimeInterval, title: String) {
+    transcript = start
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !t.isEmpty { prompt = t }
+    onChange?()
   }
 
   /// Gives the task a new title (a refined transcript's name, once the agent has one).
@@ -1847,7 +1893,7 @@ enum AgentPrompt {
         context += "\nThey have drawn a box over part of that frame: x \(f(r.minX)), y \(f(r.minY)), w \(f(r.width)), h \(f(r.height)) "
           + "(normalized 0–1, top-left origin, like `\(AgentSkill.textTable(storage: storage))` and `bookmarks`). \"This\" or \"here\" most likely means what's in "
           + "the box: read its text from the frame's `\(AgentSkill.textTable(storage: storage))` that overlap it (as for a bookmarked region), and crop the "
-          + "frame to it (ffmpeg `crop=iw*w:ih*h:iw*x:ih*y`) to look at it."
+          + "frame to it to look at it (`opticon-frame <time> --crop x,y,w,h --max 0 box.png`)."
       }
     }
     if history == nil, let r = selected.range {

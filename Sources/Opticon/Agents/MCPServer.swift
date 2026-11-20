@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import ImageIO
@@ -28,7 +29,10 @@ enum MCPServer {
 
   /// Where the recordings are: Opticon's setting, else ~/Movies/Opticon.
   static func storageFolder() -> URL {
-    if let path = UserDefaults.standard.string(forKey: "storageFolder") ?? UserDefaults(suiteName: "com.eponymous.opticon")?.string(forKey: "storageFolder") {
+    // (The app's settings: its own when this is the app's program, else read by its name. Asking for its own by name
+    // only logs a complaint.)
+    let settings = Bundle.main.bundleIdentifier == "com.eponymous.opticon" ? UserDefaults.standard : UserDefaults(suiteName: "com.eponymous.opticon")
+    if let path = UserDefaults.standard.string(forKey: "storageFolder") ?? settings?.string(forKey: "storageFolder") {
       return URL(fileURLWithPath: path, isDirectory: true)
     }
     return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/Opticon", isDirectory: true)
@@ -202,36 +206,24 @@ enum MCPServer {
         throw ToolError("`time` is required: Unix seconds (from search or frames.time) or a local \"YYYY-MM-DD HH:MM:SS\".")
       }
       let db = try database()
-      guard var ref = db.nearestFrame(to: t) else { throw ToolError("No recorded frames.") }
-      // The newest frames can be in the video still being written, not readable yet: step back.
-      var decoded = Self.decode(url: storage.appendingPathComponent(ref.path), index: ref.index)
-      var tries = 0
-      while decoded == nil, tries < 30, let earlier = db.nearestFrame(to: ref.time, beforeOnly: true) {
-        ref = earlier
-        decoded = Self.decode(url: storage.appendingPathComponent(ref.path), index: ref.index)
-        tries += 1
-      }
-      guard let full = decoded else { throw ToolError("Couldn't decode the frame at \(ref.path) #\(ref.index).") }
-      var img = full
+      var request = FrameCommand.Request(time: t)
+      request.trail = (args["mouse_trail"] as? Bool) ?? true
       if let r = args["region"] as? [String: Any] {
         func v(_ k: String, _ d: Double) -> Double { (r[k] as? NSNumber)?.doubleValue ?? d }
-        let W = Double(full.width), H = Double(full.height)
-        let rect = CGRect(x: v("x", 0) * W, y: v("y", 0) * H, width: v("w", 1) * W, height: v("h", 1) * H)
-          .integral.intersection(CGRect(x: 0, y: 0, width: W, height: H))
-        if !rect.isEmpty, let c = full.cropping(to: rect) { img = c }
+        let crop = CGRect(x: v("x", 0), y: v("y", 0), width: v("w", 1), height: v("h", 1)).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        if !crop.isEmpty { request.crop = crop }
       }
-      let maxSize = CGFloat(min(max((args["max_size"] as? Int) ?? 1568, 256), 4096))
-      guard let jpeg = Self.jpeg(Self.scaled(img, max: maxSize)) else { throw ToolError("Couldn't encode the image.") }
-      let f = DateFormatter()
-      f.dateFormat = "yyyy-MM-dd HH:mm:ss"
-      let ctx = db.context(segmentPath: ref.path, frameIndex: ref.index)
-      var caption = "Frame captured \(f.string(from: Date(timeIntervalSince1970: ref.time))) (time \(String(format: "%.3f", ref.time))"
-      if abs(ref.time - t) > 5 { caption += "; nearest to the requested time, \(Int(abs(ref.time - t))) s away" }
-      caption += ")"
-      if let ctx { caption += " — " + [ctx.app, ctx.window, ctx.url].compactMap { $0 }.joined(separator: " · ") }
+      request.maxSize = min(max((args["max_size"] as? Int) ?? 1568, 256), 4096)
+      guard let found = FrameCommand.load(request, storage: storage, db: db) else { throw ToolError("Couldn't read a recorded frame near that time.") }
+      // (The server reads its requests on the main thread: the trail is drawn there.)
+      let (img, lines) = MainActor.assumeIsolated {
+        _ = NSApplication.shared
+        return FrameCommand.picture(found, for: request)
+      }
+      guard let jpeg = Self.jpeg(img) else { throw ToolError("Couldn't encode the image.") }
       return ["content": [
         ["type": "image", "data": jpeg.base64EncodedString(), "mimeType": "image/jpeg"],
-        ["type": "text", "text": caption],
+        ["type": "text", "text": lines.joined(separator: "\n")],
       ]]
     }
 
@@ -303,7 +295,7 @@ enum MCPServer {
     [
       "name": "get_frame",
       "title": "See the screen at a moment",
-      "description": "The recorded screen at a moment, as an image (the nearest captured frame), with its app/window/URL. Optionally crop to a region.",
+      "description": "The recorded screen at a moment, as an image (the nearest captured frame), with its app/window/URL and the mouse's trail over the seconds before it (what was clicked and scrolled). Optionally crop to a region.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -312,6 +304,8 @@ enum MCPServer {
           "region": ["type": "object", "description": "Crop, normalized 0–1 with a top-left origin (like the boxes of on-screen text, and bookmarks)",
                      "properties": ["x": ["type": "number"], "y": ["type": "number"], "w": ["type": "number"], "h": ["type": "number"]]],
           "max_size": ["type": "integer", "description": "Longest side in pixels (default 1568)"],
+          "mouse_trail": ["type": "boolean",
+                          "description": "Draw the mouse's path over the 6 s before the frame (moves blue, drags orange, clicks as small rings, scrolls as arrows) and list its clicks and scrolls (default true)"],
         ],
         "required": ["time"],
       ],

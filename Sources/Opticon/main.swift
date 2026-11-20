@@ -8,13 +8,15 @@ if CommandLine.arguments.contains("--import-rewind") { RewindImportCommand.run()
 if CommandLine.arguments.contains("--text-store-status") { TextStoreCommand.status() }
 // `Opticon --sql "SELECT …"`: one read-only statement on the index, as agents and scripts ask it.
 if CommandLine.arguments.contains("--sql") { AgentCommand.sql() }
+// `Opticon --frame TIME [OUT.png]`: the recorded screen at a moment as an image, with the mouse's trail drawn on.
+if CommandLine.arguments.contains("--frame") { FrameCommand.commandLine() }
 // Any other `--option` isn't a command: say so and stop, rather than start the app. (Started by
 // mistake from a terminal, a build that isn't the installed one has none of its settings: it
 // would record, and tidy the library by the defaults, 30 days kept.)
 if let unknown = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") }) {
   FileHandle.standardError.write(Data("""
     Opticon: \(unknown) isn't something it does from the command line. It takes --mcp, --import-rewind, \
-    --text-store-status and --sql "<statement>"; with none of them it starts the app.
+    --text-store-status, --sql "<statement>" and --frame <time>; with none of them it starts the app.
 
     """.utf8))
   exit(64)

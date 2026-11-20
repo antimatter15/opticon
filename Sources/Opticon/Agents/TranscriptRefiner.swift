@@ -250,9 +250,15 @@ final class TranscriptRefinements: ObservableObject {
         if started?.state != .cancelled { error = "The agent didn't return a refined transcript." }
         return
       }
-      // The task stays a one-line card named after the transcript; clicking it opens the transcript.
+      // The task stays a one-line card named after the transcript; clicking it opens the transcript. Divided into
+      // several meetings, each is a card of its own (the task the first of them).
       if let task = started {
-        if let t = result.title ?? result.meetings.flatMap({ m in m.compactMap(\.title).isEmpty ? nil : m.compactMap(\.title).joined(separator: ", ") }) {
+        let meetings = result.meetings ?? []
+        if meetings.count > 1 {
+          AgentRunner.shared.split(task, into: meetings.map { m in
+            (m.start, m.title ?? "Transcript from \(f.string(from: Date(timeIntervalSince1970: m.start)))")
+          })
+        } else if let t = result.title ?? meetings.first?.title {
           task.rename(t)
         }
         task.collapsed = true
