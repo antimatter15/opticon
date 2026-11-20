@@ -154,6 +154,9 @@ final class PermissionRequestFlowController {
         }
         switch outcome {
         case .userCancelled:
+            // Opticon: the card flies home to its row, in the window the flow was started
+            // from. That's under Settings' by now: it's put in front again first.
+            returnTo(sourceWindow)
             await runReverseTransition(
                 sourceFrame: reverseSourceFrame,
                 targetFrame: targetFrame,
@@ -181,6 +184,8 @@ final class PermissionRequestFlowController {
                 timeout: .seconds(10)
             )
             clearActiveState()
+            // Opticon: granted, there's nothing more to do in Settings: back to where it was asked for.
+            if granted { returnTo(sourceWindow) }
             return granted ? .authorized : .timedOut
         }
     }
@@ -242,6 +247,20 @@ final class PermissionRequestFlowController {
                 sourceWindow?.order(.below, relativeTo: settings.number)
             }
         }
+    }
+
+    /// Opticon: back to the window the flow was started from, which `bringSystemSettingsForward`
+    /// put under Settings': in front again, as it was for the card's flight out. Only an
+    /// ordinary window that's still open (started from the menu bar icon, there's nothing of
+    /// this app's to come back to, and Settings keeps the front).
+    private func returnTo(_ window: NSWindow?) {
+        guard let window, window.isVisible, window.level == .normal else { return }
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        window.orderFrontRegardless()
     }
 
     private func activateSystemSettings() {
