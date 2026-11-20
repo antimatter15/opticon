@@ -139,6 +139,11 @@ struct LinePreviewView: View {
   let time: TimeInterval
   static let size = CGSize(width: 340, height: 236)
   @State private var image: CGImage?
+  /// The full frame's size and the mouse's trail before it (drawn over the picture, in the frame's pixels).
+  @State private var frameSize: CGSize = .zero
+  @State private var trail: [InputRecorder.StoredEvent] = []
+  /// When the frame shown was captured: earlier than the line for the newest moments, not written out yet.
+  @State private var frameTime: TimeInterval?
   /// The moment `image` is of: while another one's is read, the last one stays, dimmed, rather than a blank.
   @State private var imageTime: TimeInterval?
   @State private var looked = false
@@ -149,6 +154,12 @@ struct LinePreviewView: View {
         RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06))
         if let image {
           Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+            .overlay {
+              GeometryReader { geo in
+                MouseTrail(events: trail, imageSize: frameSize, frame: CGRect(origin: .zero, size: geo.size))
+              }
+              .allowsHitTesting(false)
+            }
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .opacity(imageTime == time ? 1 : 0.4)
           if imageTime != time { ProgressView().controlSize(.small) }
@@ -162,6 +173,10 @@ struct LinePreviewView: View {
       HStack {
         Text(Date(timeIntervalSince1970: time), format: .dateTime.hour().minute().second())
           .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+        if imageTime == time, let frameTime, time + 0.5 - frameTime > 8 {
+          Text("· screen \(Int((time + 0.5 - frameTime).rounded())) s before")
+            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+        }
         Spacer()
         Text("Click to open in Playback").font(.system(size: 11)).foregroundStyle(.secondary)
       }
@@ -175,10 +190,16 @@ struct LinePreviewView: View {
     .onTapGesture { model.show(moment: time + 0.5, region: nil) }
     .task(id: time) {
       looked = false
-      let found = await model.thumbnail(at: time + 0.5, region: nil)
+      let found = await model.preview(at: time + 0.5)
       // (A newer line picked meanwhile: its own reading shows instead.)
       guard !Task.isCancelled else { return }
-      if let found { image = found; imageTime = time } else if imageTime != time { image = nil }
+      if let found {
+        (image, frameSize, trail, frameTime) = (found.image, found.frameSize, found.trail, found.frameTime)
+        imageTime = time
+      } else if imageTime != time {
+        image = nil
+        trail = []
+      }
       looked = true
     }
   }

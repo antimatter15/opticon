@@ -48,6 +48,40 @@ final class RenderTests: XCTestCase {
     try snapshot(ZStack { Color(white: 0.2); eight }, size: NSSize(width: 700, height: 450), to: out.appendingPathComponent("mouse-trail-dense.png"))
   }
 
+  /// The agent tasks' column, open (with the caret above it) and folded into its pill.
+  @MainActor
+  func testRenderAgentTasksFolding() throws {
+    guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
+    _ = NSApplication.shared
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    let runner = AgentRunner.shared
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-fold-\(UUID())")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    runner.attachForTesting(TextDatabase(folder: scratch))
+    defer { runner.attachForTesting(nil) }
+    let answer = AgentTask(preview: "how did I spend this afternoon?", agent: .claudeCode, answer: AgentAnswer.parse("Mostly in iTerm2."), steps: [])
+    answer.collapsed = true
+    let refine = AgentTask(preview: "Refine", agent: .claudeCode, answer: nil, steps: [])
+    let transcript = AgentTask(transcript: 1_762_000_000, title: "Weekly design review", from: refine)
+    let running = AgentTask(preview: "what was the error in the terminal?", agent: .codex, answer: nil, steps: ["$ sqlite3 …"], running: true)
+    for t in [answer, transcript, running] { runner.addForPreview(t) }
+    defer { for t in [answer, transcript, running] { runner.remove(t) } }
+    let model = PlaybackModel()
+    let saved = UserDefaults.standard.object(forKey: "agentTasksFolded")
+    defer { UserDefaults.standard.set(saved, forKey: "agentTasksFolded") }
+    for folded in [false, true] {
+      UserDefaults.standard.set(folded, forKey: "agentTasksFolded")
+      let view = ZStack(alignment: .bottomLeading) {
+        Color(white: 0.25)
+        AgentTasksColumn(runner: runner, model: model).padding(20)
+      }
+      try snapshot(view.environment(\.colorScheme, .dark), size: NSSize(width: 440, height: 420),
+                   to: out.appendingPathComponent("agent-tasks-\(folded ? "folded" : "open").png"), light: false)
+    }
+  }
+
   func testOnlyStorageTabStartsMeasurement() throws {
     guard ProcessInfo.processInfo.environment["OPTICON_RENDER"] == "1" else { throw XCTSkip("set OPTICON_RENDER=1") }
     _ = NSApplication.shared

@@ -50,6 +50,9 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var debugInfo: [(key: String, value: String)] = []
   /// The mouse input stored with the frame (what the pointer did since the frame before), for the debug view.
   @Published private(set) var mouseTrail: [InputRecorder.StoredEvent] = []
+  /// The frame `mouseTrail` is for (it's only drawn over that one).
+  @Published private(set) var mouseTrailPosition: Int?
+  private var trailTask: Task<Void, Never>?
 
   /// Leaves Playback and opens `url` in the browser.
   func openLink(_ url: URL) {
@@ -836,6 +839,7 @@ final class PlaybackModel: ObservableObject {
           imagePosition = t
           // (A copy asked for while this frame was still on its way.)
           if let copy = copyWhenShown, copy.position == t { copyWhenShown = nil; copy.run() } else { copyWhenShown = nil }
+          refreshTrail()
           refreshOverlay()
           refreshRuns()
         }
@@ -1124,11 +1128,20 @@ final class PlaybackModel: ObservableObject {
       guard let db = database else { return nil }
       let folder = folder
       guard let found = await Task.detached(priority: .userInitiated, operation: { db.nearestFrame(to: time) }).value else { return nil }
-      decoded = await thumbnailDecoder.image(url: folder.appendingPathComponent(found.path), index: found.index)
+      let url = folder.appendingPathComponent(found.path)
+      var image = await thumbnailDecoder.image(url: url, index: found.index)
+      // (Its reader may have been opened when the file, still being written, was shorter.)
+      if image == nil { thumbnailDecoder.forget(url); image = await thumbnailDecoder.image(url: url, index: found.index) }
+      decoded = image
     } else {
       let ref = frames[index(nearest: time)]
       guard segments.indices.contains(ref.segment) else { return nil }
-      decoded = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
+      var image = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
+      if image == nil {
+        thumbnailDecoder.forget(segments[ref.segment].url)
+        image = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
+      }
+      decoded = image
     }
     guard let full = decoded else { return nil }
     // (Cropped and scaled off the main thread: a full frame resampled there is a hitch, and a summary
@@ -1136,6 +1149,65 @@ final class PlaybackModel: ObservableObject {
     return await Task.detached(priority: .userInitiated) {
       Self.scaledDown(full, region: region, maxPixels: maxPixels)
     }.value
+  }
+
+  /// A preview of the moment with what the mouse did in the seconds before it (the transcript window's): the picture
+  /// scaled down, the full frame's size (the trail is in its pixels), the trail's events, and when the frame shown was
+  /// captured. The newest moments are in the video still being written: its reader is opened again in case the file
+  /// has grown since, and if the frame still can't be read (not written out yet, the last half-minute or so), the
+  /// newest frame before it that can be is shown.
+  func preview(at time: TimeInterval) async
+    -> (image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent], frameTime: TimeInterval)?
+  {
+    guard let db = database else { return nil }
+    // The frames to try, newest first: the one nearest the time, then the ones before it.
+    var candidates: [(path: String, index: Int, time: TimeInterval)] = []
+    if frames.isEmpty {
+      guard let found = await Task.detached(priority: .userInitiated, operation: { db.nearestFrame(to: time) }).value else { return nil }
+      candidates = [found]
+    } else {
+      var i = index(nearest: time)
+      while i >= 0, candidates.count < 40 {
+        let ref = frames[i]
+        if relativePaths.indices.contains(ref.segment) { candidates.append((relativePaths[ref.segment], ref.index, ref.time)) }
+        i -= 1
+      }
+    }
+    var reopened = Set<String>()
+    var tries = 0
+    while tries < 40 {
+      let frame: (path: String, index: Int, time: TimeInterval)
+      if tries < candidates.count {
+        frame = candidates[tries]
+      } else if frames.isEmpty, let last = candidates.last,
+        let earlier = await Task.detached(priority: .userInitiated, operation: { db.nearestFrame(to: last.time, beforeOnly: true) }).value {
+        candidates.append(earlier)
+        frame = earlier
+      } else {
+        return nil
+      }
+      tries += 1
+      let url = folder.appendingPathComponent(frame.path)
+      var decoded = await thumbnailDecoder.image(url: url, index: frame.index)
+      if decoded == nil, !reopened.contains(frame.path) {
+        // (The reader may have been opened when the file was shorter.)
+        reopened.insert(frame.path)
+        thumbnailDecoder.forget(url)
+        decoded = await thumbnailDecoder.image(url: url, index: frame.index)
+      }
+      guard let full = decoded else { continue }
+      return await Task.detached(priority: .userInitiated) {
+        let trail = db.inputBefore(segmentPath: frame.path, frameIndex: frame.index, reach: MouseTrail.reach).flatMap { part in
+          InputRecorder.stored(part.json).map { e in
+            var e = e
+            e.ms += part.offset
+            return e
+          }
+        }.sorted { $0.ms < $1.ms }
+        return (Self.scaledDown(full, region: nil, maxPixels: 720), CGSize(width: full.width, height: full.height), trail, frame.time)
+      }.value
+    }
+    return nil
   }
 
   nonisolated private static func scaledDown(_ full: CGImage, region: CGRect?, maxPixels: CGFloat) -> CGImage {
@@ -1189,6 +1261,33 @@ final class PlaybackModel: ObservableObject {
   }
 
   /// Loads the current frame's app/window/URL and the boxes of words matching the query.
+  /// Loads the mouse's trail for the frame shown (one query: its input and that of the frames on its display in the
+  /// seconds before it). On its own, as soon as the frame is shown, so it isn't held up by, or dropped with, the
+  /// rest of the frame's details when frames go by quickly (playing, scrubbing).
+  private func refreshTrail() {
+    trailTask?.cancel()
+    guard let db = database, frames.indices.contains(position), relativePaths.indices.contains(frames[position].segment) else {
+      mouseTrail = []
+      mouseTrailPosition = nil
+      return
+    }
+    let pos = position, path = relativePaths[frames[position].segment], index = frames[position].index
+    trailTask = Task { [weak self] in
+      let trail = await Task.detached(priority: .userInitiated) {
+        db.inputBefore(segmentPath: path, frameIndex: index, reach: MouseTrail.reach).flatMap { part in
+          InputRecorder.stored(part.json).map { e in
+            var e = e
+            e.ms += part.offset
+            return e
+          }
+        }.sorted { $0.ms < $1.ms }
+      }.value
+      guard let self, !Task.isCancelled else { return }
+      self.mouseTrail = trail
+      self.mouseTrailPosition = pos
+    }
+  }
+
   private func refreshOverlay() {
     overlayTask?.cancel()
     guard let db = database, frames.indices.contains(position) else {
@@ -1197,7 +1296,6 @@ final class PlaybackModel: ObservableObject {
       pageLink = nil
       debugBoxes = []
       debugInfo = []
-      mouseTrail = []
       return
     }
     let ref = frames[position]
@@ -1206,15 +1304,10 @@ final class PlaybackModel: ObservableObject {
     let pos = position
     let frameImage = image
     let debug = debugOverlay
-    // The mouse trail: this frame's input and that of the frames before it (their events' times made relative to
-    // this frame's capture).
-    let trailFrames: [(path: String, index: Int, offset: Int)] = (max(0, position - 12)...position)
-      .filter { frames[$0].time <= ref.time && ref.time - frames[$0].time <= MouseTrail.reach }
-      .map { (relativePaths[frames[$0].segment], frames[$0].index, Int(((frames[$0].time - ref.time) * 1000).rounded())) }
     overlayTask = Task { [weak self] in
       // Database lookups are quick; do them first so the app/URL chip updates right away.
-      let (ctx, lines, awaits, link, debugBoxes, debugInfo, mouseTrail) = await Task.detached(priority: .userInitiated) {
-        () -> (AppContext?, [TextDatabase.TextBox], Bool, (rect: CGRect, url: URL)?, [TextDatabase.TextBox], [(key: String, value: String)], [InputRecorder.StoredEvent]) in
+      let (ctx, lines, awaits, link, debugBoxes, debugInfo) = await Task.detached(priority: .userInitiated) {
+        () -> (AppContext?, [TextDatabase.TextBox], Bool, (rect: CGRect, url: URL)?, [TextDatabase.TextBox], [(key: String, value: String)]) in
         let ctx = db.context(segmentPath: path, frameIndex: ref.index)
         let page = ctx?.url.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme ?? "") ? $0 : nil }
         // The text is needed for search matches, finding the page's address on the frame, and the debug view.
@@ -1237,29 +1330,18 @@ final class PlaybackModel: ObservableObject {
           info.append(("address", link.flatMap { l in boxes.first { $0.rect == l.rect }?.text } ?? "not found on the frame"))
         }
         let input = debug ? db.frameInput(segmentPath: path, frameIndex: ref.index).map(InputRecorder.stored) ?? [] : []
-        let trail = trailFrames.flatMap { f in
-          (db.frameInput(segmentPath: f.path, frameIndex: f.index).map(InputRecorder.stored) ?? []).map { e in
-            var e = e
-            e.ms += f.offset
-            return e
-          }
-        }.sorted { $0.ms < $1.ms }
         if debug, !input.isEmpty {
           let clicks = input.filter { $0.kind == .down }.count, scrolls = input.filter { $0.kind == .scroll }.count
           let span = Double((input.map(\.ms).max() ?? 0) - (input.map(\.ms).min() ?? 0)) / 1000
           info.append(("mouse", "\(input.count) events over \(String(format: "%.1f", span))s · \(clicks) click\(clicks == 1 ? "" : "s") · \(scrolls) scroll\(scrolls == 1 ? "" : "s")"))
         }
-        if debug, !trail.isEmpty {
-          info.append(("trail", "\(trail.count) events from \(trailFrames.count) frames, the last \(Int(MouseTrail.reach))s"))
-        }
-        return (ctx, terms.isEmpty ? [] : boxes, awaits, link, debug ? boxes : [], info, trail)
+        return (ctx, terms.isEmpty ? [] : boxes, awaits, link, debug ? boxes : [], info)
       }.value
       guard let self, !Task.isCancelled, self.position == pos else { return }
       self.context = ctx
       self.pageLink = link
       self.debugBoxes = debugBoxes
       self.debugInfo = debugInfo
-      self.mouseTrail = mouseTrail
       self.frameAwaitsFullRead = awaits
       guard !terms.isEmpty else {
         self.highlights = []
@@ -1312,6 +1394,8 @@ final class PlaybackModel: ObservableObject {
   /// Which frame `image` shows. It lags `position` while the next frame decodes (or if decoding
   /// it failed); copying and bookmarking only use it when they match.
   private var imagePosition: Int?
+  /// The frame the picture shown is of.
+  var imageShownPosition: Int? { imagePosition }
   private var currentImage: CGImage? {
     if prologue != nil { return prologueImage() }
     return imagePosition == position ? image : nil
@@ -2582,7 +2666,8 @@ struct PlaybackView: View {
         if let img = model.image {
           FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model,
                               pageLink: model.pageLink,
-                              mouseTrail: model.mouseTrail, selection: model.selection,
+                              mouseTrail: model.mouseTrailPosition == model.imageShownPosition ? model.mouseTrail : [],
+                              selection: model.selection,
                               debug: model.debugOverlay ? (boxes: model.debugBoxes, info: model.debugInfo) : nil)
             .transition(.opacity)
         } else if model.loading && model.loadingIsSlow {

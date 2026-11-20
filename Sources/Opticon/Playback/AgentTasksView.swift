@@ -96,25 +96,109 @@ struct AgentTasksColumn: View {
   @ObservedObject var model: PlaybackModel
   static let width: CGFloat = 380
   @State private var contentHeight: CGFloat = 0
+  /// The whole column folded away into a pill (the caret above it); kept across launches. (A @State, saved by hand:
+  /// a change to an @AppStorage value doesn't carry the animation it was made with.)
+  @State private var folded = UserDefaults.standard.bool(forKey: Self.foldedKey)
+  static let foldedKey = "agentTasksFolded"
+
+  /// The cards showing here now (as AgentTaskSlot decides).
+  private var shownTasks: [AgentTask] { runner.tasks.filter { AgentTaskSlot.shows($0, model: model) } }
 
   var body: some View {
-    // (Daemons aren't here, they're in the Daemons list: only while one waits for the user's OK.)
-    if runner.tasks.contains(where: { $0.monitor == nil || !$0.permissionRequests.isEmpty }) {
-      // Grows with its cards up to a limit, then scrolls (newest at the bottom, by the search bar).
-      let maxHeight = max(240, (PlaybackController.screen?.visibleFrame.height ?? 900) - 320)
-      ScrollView(showsIndicators: false) {
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(runner.tasks) { task in
-            AgentTaskSlot(task: task, model: model) { withAnimation(AgentTaskCard.spring) { runner.remove(task) } }
+    let shown = shownTasks
+    Group {
+      if !shown.isEmpty {
+        // Folding, the cards roll down into the bar (hidden from the top down, not moved or shrunk) and the pill
+        // rises into place; unfolding, the other way.
+        // (The column stays in place either way: its height animates to nothing and back, clipped from the top, as
+        // a card folds its answer. The pill sits at its bottom.)
+        ZStack(alignment: .bottomLeading) {
+          VStack(alignment: .leading, spacing: 6) {
+            caret
+            column
           }
+          .frame(height: folded ? 0 : nil, alignment: .bottom)
+          .clipped()
+          .opacity(folded ? 0 : 1)
+          .allowsHitTesting(!folded)
+          .accessibilityHidden(folded)
+          foldedPill(shown)
+            .opacity(folded ? 1 : 0)
+            .offset(y: folded ? 0 : 8)
+            .allowsHitTesting(folded)
+            .accessibilityHidden(!folded)
         }
-        .measuringHeight { contentHeight = $0 }
       }
-      .defaultScrollAnchor(.bottom)
-      .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)), alignment: .bottom)
-      // The column's height is measured after its cards change; follow them with the same spring.
-      .animation(AgentTaskCard.spring, value: contentHeight)
     }
+    // A task started while it's folded opens it, so its progress shows.
+    .onChange(of: runner.activeTasks.count) { old, new in if new > old { setFolded(false) } }
+  }
+
+  private var column: some View {
+    // Grows with its cards up to a limit, then scrolls (newest at the bottom, by the search bar).
+    let maxHeight = max(240, (PlaybackController.screen?.visibleFrame.height ?? 900) - 350)
+    return ScrollView(showsIndicators: false) {
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(runner.tasks) { task in
+          AgentTaskSlot(task: task, model: model) { withAnimation(AgentTaskCard.spring) { runner.remove(task) } }
+        }
+      }
+      .measuringHeight { contentHeight = $0 }
+    }
+    .defaultScrollAnchor(.bottom)
+    .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)), alignment: .bottom)
+    // The column's height is measured after its cards change; follow them with the same spring.
+    .animation(AgentTaskCard.spring, value: contentHeight)
+  }
+
+  /// The caret above the cards: folds them away.
+  private var caret: some View {
+    Button { setFolded(true) } label: {
+      Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+        .frame(width: 22, height: 16)
+        .background(Capsule().fill(Color.black.opacity(0.55)))
+        
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .focusEffectDisabled()
+    .foregroundStyle(.secondary)
+    .help("Hide these")
+  }
+
+  /// Folded: what's there in a word, and the caret to bring it back.
+  private func foldedPill(_ shown: [AgentTask]) -> some View {
+    let running = shown.contains { $0.state == .running || $0.state == .queued }
+    let busy = shown.filter { $0.state == .running || $0.state == .queued }.count
+    let transcripts = shown.filter { $0.transcript != nil && $0.state.isFinished }.count
+    let reports = shown.filter { $0.report != nil }.count
+    let others = shown.count - busy - transcripts - reports
+    let parts = (busy > 0 ? ["\(busy) running"] : []) + [(others, "answer"), (transcripts, "transcript"), (reports, "report")]
+      .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+    return Button { setFolded(false) } label: {
+      HStack(spacing: 6) {
+        if running { ProgressView().controlSize(.mini).scaleEffect(0.8) } else { Image(systemName: "sparkles").font(.system(size: 10)) }
+        Text(parts.joined(separator: " · ")).font(.system(size: 11, weight: .medium)).lineLimit(1).fixedSize()
+        Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold))
+      }
+      .padding(.horizontal, 10).frame(height: 24)
+      .background(Capsule().fill(Color.black.opacity(0.6)))
+      
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .focusEffectDisabled()
+    .foregroundStyle(.secondary)
+    .frame(width: Self.width, alignment: .bottomLeading)
+    .help("Show them")
+  }
+
+  static let fold = Animation.spring(response: 0.38, dampingFraction: 0.86)
+
+  private func setFolded(_ f: Bool) {
+    guard f != folded else { return }
+    UserDefaults.standard.set(f, forKey: Self.foldedKey)
+    withAnimation(Self.fold) { folded = f }
   }
 }
 
@@ -126,12 +210,20 @@ private struct AgentTaskSlot: View {
   @ObservedObject var model: PlaybackModel
   let remove: () -> Void
 
-  private var shown: Bool {
+  private var shown: Bool { Self.onItsDay(task, model: model) }
+
+  @MainActor static func onItsDay(_ task: AgentTask, model: PlaybackModel) -> Bool {
     guard task.collapsed else { return true }
     // Asked in the history before the recordings: it stays there (and others stay out of it).
     if task.prologue != nil || model.prologue != nil { return task.prologue != nil && model.prologue != nil }
     guard let day = model.currentTime else { return true }
     return Calendar.current.isDate(task.asked, inSameDayAs: day)
+  }
+
+  /// Whether a task has a card in the column now: a daemon only while it waits for the user's OK, anything else on
+  /// its day (see `shown`).
+  @MainActor static func shows(_ task: AgentTask, model: PlaybackModel) -> Bool {
+    task.monitor != nil && task.report == nil ? !task.permissionRequests.isEmpty : onItsDay(task, model: model)
   }
 
   var body: some View {
