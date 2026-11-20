@@ -204,7 +204,8 @@ final class AudioArchive: @unchecked Sendable {
     for day in try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
     where SegmentFormat.dayFormatter.date(from: day.lastPathComponent) != nil {
       for f in try fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil) {
-        guard let (start, _) = parse(f.lastPathComponent), start <= hi else { continue }
+        // (Files at most maxFileLength long that start before that ended before the range: not opened to see.)
+        guard let (start, _) = parse(f.lastPathComponent), start <= hi, start + maxFileLength >= lo else { continue }
         // Upper bound on the length without opening it: files are at most maxFileLength long.
         let length = (try? AVAudioFile(forReading: f)).map { Double($0.length) / $0.fileFormat.sampleRate }
           ?? maxFileLength

@@ -2128,32 +2128,115 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
-  /// When every frame with an app or website in front was captured, oldest first.
+  /// When every frame with an app or website in front was captured, oldest first; for words, every frame a search
+  /// for them finds: with them on screen, or in the app's name, the window's title or the page's address.
   func frameTimes(showing target: ExclusionTarget) -> [TimeInterval] {
     if let reader { return reader.frameTimes(showing: target) }
-    if case .text(let raw) = target {
-      // Every frame captured while all the words were on screen (as a search finds them).
-      let terms = Self.queryTerms(raw)
-      guard !terms.isEmpty else { return [] }
-      return queue.sync {
-        var times = Set<TimeInterval>()
-        for iv in textIntervals(terms) {
-          for t in query("SELECT time FROM frames WHERE segment_id=? AND time BETWEEN ? AND ?",
-                         [iv.segmentID, iv.start - 0.001, iv.end + 0.001], { double($0, 0) }) { times.insert(t) }
-        }
-        return times.sorted()
-      }
-    }
     return queue.sync {
-      let contexts: [Int64] = query("SELECT id, app, bundle_id, url FROM contexts", []) { st -> Int64? in
-        let c = AppContext(app: string(st, 1), bundleID: string(st, 2), window: nil, url: string(st, 3))
-        return target.isShown(in: c) ? int64(st, 0) : nil
-      }.compactMap { $0 }
+      // (A list sorted once, repeats dropped: an app can have 1.6 million frames, slow to put in a set.)
       var times: [TimeInterval] = []
-      for id in contexts {
-        times += query("SELECT time FROM frames WHERE context_id=?", [id]) { double($0, 0) }
+      if case .text(let raw) = target {
+        guard !Self.queryTerms(raw).isEmpty else { return [] }
+        for iv in textIntervals(Self.queryTerms(raw)) {
+          times += query("SELECT time FROM frames WHERE segment_id=? AND time BETWEEN ? AND ?",
+                         [iv.segmentID, iv.start - 0.001, iv.end + 0.001], { double($0, 0) })
+        }
       }
-      return times.sorted()
+      let contexts = contextIDs(showing: target)
+      for table in framesTables where !contexts.isEmpty {
+        times += query("SELECT time FROM \(table) WHERE context_id IN (SELECT value FROM json_each(?))", [Self.jsonList(contexts)], { double($0, 0) })
+      }
+      times.sort()
+      var out: [TimeInterval] = []
+      out.reserveCapacity(times.count)
+      for t in times where out.last != t { out.append(t) }
+      return out
+    }
+  }
+
+  /// The contexts (app, window, page) whose frames show `target`: an app or site in front; for words, those a search
+  /// finds by the app's name, the window's title or the page's address. On the queue.
+  private func contextIDs(showing target: ExclusionTarget) -> [Int64] {
+    if case .text(let raw) = target {
+      guard let match = Self.ftsQuery(raw) else { return [] }
+      return query("""
+        SELECT rowid FROM contexts_fts WHERE contexts_fts MATCH ? UNION SELECT id FROM contexts WHERE url LIKE ? ESCAPE '\\'
+        """, [match, Self.urlPart(raw).map(Self.likePattern)]) { int64($0, 0) }
+    }
+    return query("SELECT id, app, bundle_id, url FROM contexts", []) { st -> Int64? in
+      let c = AppContext(app: string(st, 1), bundleID: string(st, 2), window: nil, url: string(st, 3))
+      return target.isShown(in: c) ? int64(st, 0) : nil
+    }.compactMap { $0 }
+  }
+
+  /// When what was said that a search for `raw` finds was said: each caption line with every word (as stretches to
+  /// delete, with the audio then).
+  func saidSpans(matching raw: String) -> [ClosedRange<TimeInterval>] {
+    if let reader { return reader.saidSpans(matching: raw) }
+    guard let match = Self.ftsQuery(raw) else { return [] }
+    return queue.sync {
+      query("""
+        SELECT c.start, c.end FROM captions_fts JOIN captions c ON c.id = captions_fts.rowid WHERE captions_fts MATCH ? ORDER BY c.start
+        """, [match]) { double($0, 0)...max(double($0, 0), double($0, 1)) }
+    }
+  }
+
+  /// Deletes the named transcripts whose title or summary has every word of `raw` (as a search finds them). Returns
+  /// how many.
+  @discardableResult
+  func deleteMeetings(matching raw: String) -> Int {
+    let terms = Self.queryTerms(raw)
+    guard !terms.isEmpty else { return 0 }
+    return queue.sync {
+      let ids = query("SELECT id, title, summary FROM meetings", []) { st -> Int64? in
+        let summary = string(st, 2).map { AgentAnswer.parse($0).plainText } ?? ""
+        return Self.hasAll((string(st, 1) ?? "") + "\n" + summary, terms: terms) ? int64(st, 0) : nil
+      }.compactMap { $0 }
+      for id in ids { run("DELETE FROM meetings WHERE id=?", [id]) }
+      return ids.count
+    }
+  }
+
+  /// The tables the frames are in, each read on its own (through the view of both, SQLite can't use their indexes as
+  /// well). On the queue.
+  private var framesTables: [String] { storeMode == .packs && hasRecent ? ["main.frames", "recent.frames"] : ["frames"] }
+
+  /// Ids as a JSON array, for `IN (SELECT value FROM json_each(?))`: one query for thousands of them (an app can have
+  /// 100,000 contexts, a window title or page each), instead of one each.
+  static func jsonList(_ ids: [Int64]) -> String { "[" + ids.map(String.init).joined(separator: ",") + "]" }
+
+  /// The recordings with a frame showing `target` (as `frameTimes(showing:)` finds them): each one's path and how many
+  /// frames it has in all, for deleting them whole (Coarse).
+  func recordings(showing target: ExclusionTarget) -> [(path: String, frames: Int)] {
+    if let reader { return reader.recordings(showing: target) }
+    return queue.sync {
+      var ids = Set<Int64>()
+      if case .text(let raw) = target {
+        let terms = Self.queryTerms(raw)
+        guard !terms.isEmpty else { return [] }
+        for iv in textIntervals(terms) { ids.insert(iv.segmentID) }
+      }
+      let contexts = contextIDs(showing: target)
+      if !contexts.isEmpty {
+        for table in framesTables {
+          ids.formUnion(query("SELECT DISTINCT segment_id FROM \(table) WHERE context_id IN (SELECT value FROM json_each(?))",
+                              [Self.jsonList(contexts)]) { int64($0, 0) })
+        }
+      }
+      guard !ids.isEmpty else { return [] }
+      // (Every recording's count at once, each of the index's files on its own: 80 ms at 2.6 million frames, where
+      // one at a time through the view of both took seconds for an app in 15,000 recordings.)
+      var counts: [Int64: Int] = [:]
+      for table in framesTables {
+        for (id, n) in query("SELECT segment_id, count(*) FROM \(table) GROUP BY segment_id", [], { (int64($0, 0), Int(int64($0, 1))) })
+        where ids.contains(id) {
+          counts[id, default: 0] += n
+        }
+      }
+      return query("SELECT id, path FROM main.segments", []) { (int64($0, 0), string($0, 1) ?? "") }.compactMap { id, path in
+        guard ids.contains(id), let n = counts[id] else { return nil }
+        return (path, n)
+      }
     }
   }
 

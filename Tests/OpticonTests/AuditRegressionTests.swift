@@ -75,19 +75,25 @@ final class SearchReviewRegressionTests: XCTestCase {
 
 final class PlaybackReviewRegressionTests: XCTestCase {
   @MainActor
-  func testEscapeCannotDismissRunningDeletion() async {
+  func testEscapeStopsRunningDeletion() async {
     let model = PlaybackModel()
     model.deleting = true
-    model.performDelete = { _, _ in
-      try? await Task.sleep(nanoseconds: 100_000_000)
-      return nil
+    let stopped = StopFlag()
+    model.performDelete = { _, _, stop, _ in
+      for _ in 0..<200 where !stop.isSet { try? await Task.sleep(nanoseconds: 5_000_000) }
+      if stop.isSet { stopped.set() }
+      return stop.isSet ? "Stopped." : nil
     }
     let operation = Task { await model.delete(Date(timeIntervalSince1970: 100)...Date(timeIntervalSince1970: 200)) }
     for _ in 0..<20 where model.deleteProgress == nil { await Task.yield() }
     XCTAssertNotNil(model.deleteProgress)
     model.cancelDelete()
-    XCTAssertTrue(model.deleting, "Esc must respect the same in-progress guard as the disabled Cancel button")
+    XCTAssertTrue(model.deleting, "Esc stops the delete; the card stays to say what happened")
+    XCTAssertTrue(model.stoppingDelete)
     await operation.value
+    XCTAssertTrue(stopped.isSet)
+    XCTAssertEqual(model.deleteMessage, "Stopped.")
+    XCTAssertFalse(model.stoppingDelete)
   }
 
   @MainActor
@@ -101,7 +107,7 @@ final class PlaybackReviewRegressionTests: XCTestCase {
     model.database = db
     await model.load(folder: folder)
     XCTAssertEqual(model.frames.count, 1)
-    model.performDelete = { _, _ in
+    model.performDelete = { _, _, _, _ in
       db.deleteSegments(pathPrefix: "removed.mp4")
       return "The next segment could not be rewritten"
     }

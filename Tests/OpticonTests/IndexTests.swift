@@ -731,6 +731,7 @@ final class IndexTests: XCTestCase {
     // The website: subdomains too, and only pages on it.
     let site = ExclusionTarget.site("chase.com")
     XCTAssertEqual(db.frameTimes(showing: site), [4, 16].map { t0 + $0 })
+    XCTAssertEqual(db.recordings(showing: site).map(\.frames), [8])  // (A, as it is now: 8 frames)
     _ = try RecordingEditor.deleteFrames(at: Set(db.frameTimes(showing: site)), folder: folder, db: db)
     segs = RecordingsLibrary.loadSegments(in: folder, db: db)
     XCTAssertEqual(segs[0].frameTimes, [0, 6, 8, 10, 12, 18].map { t0 + $0 })
@@ -748,11 +749,33 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(db.frameTimes(showing: .text("budget")), [500, 502, 506].map { t0 + $0 })
     XCTAssertEqual(db.frameTimes(showing: .text("secret budget")), [502, 506].map { t0 + $0 })
     XCTAssertTrue(db.frameTimes(showing: .text("zzz")).isEmpty)
+    // Coarse would delete the whole recording they're in: its four frames.
+    let whole = db.recordings(showing: .text("secret budget"))
+    XCTAssertEqual(whole.map(\.frames), [4])
+    XCTAssertEqual(whole.first?.path, RecordingEditor.relativePath(c, in: folder))
+    XCTAssertTrue(db.recordings(showing: .text("zzz")).isEmpty)
     _ = try RecordingEditor.deleteFrames(at: Set(db.frameTimes(showing: .text("secret budget"))), folder: folder, db: db)
     let left = try XCTUnwrap(RecordingsLibrary.loadSegments(in: folder, db: db).first { $0.url.lastPathComponent == c.lastPathComponent })
     XCTAssertEqual(left.frameTimes, [500, 504].map { t0 + $0 })
     XCTAssertTrue(db.search("secret").isEmpty)
     XCTAssertEqual(db.search("budget").count, 1)
+
+    // Everything else a search finds them in: a window's title, what was said, a transcript's title.
+    let review = AppContext(app: "Keynote", bundleID: "com.apple.Keynote", window: "Pricing review", url: nil)
+    _ = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(800), count: 2, contexts: [review, notes])
+    db.addCaptions([Caption(start: t0 + 900, end: t0 + 902, text: "the pricing is final"),
+                    Caption(start: t0 + 950, end: t0 + 951, text: "something else")])
+    // (A transcript at another time, named for it: it goes by its title, not by when.)
+    db.replaceMeetings(refined: (t0 + 1100)...(t0 + 1300), with: [Meeting(start: t0 + 1100, end: t0 + 1110, title: "Pricing call"),
+                                                                Meeting(start: t0 + 1200, end: t0 + 1210, title: "Standup")], task: nil)
+    XCTAssertEqual(db.frameTimes(showing: .text("pricing")), [t0 + 800])
+    XCTAssertEqual(db.saidSpans(matching: "pricing"), [(t0 + 900)...(t0 + 902)])
+    _ = try RecordingEditor.deleteFrames(at: Set(db.frameTimes(showing: .text("pricing"))), said: db.saidSpans(matching: "pricing"),
+                                         folder: folder, db: db)
+    XCTAssertEqual(db.deleteMeetings(matching: "pricing"), 1)
+    XCTAssertTrue(db.frameTimes(showing: .text("pricing")).isEmpty)
+    XCTAssertEqual(db.captions(from: t0 + 800, to: t0 + 1000).map(\.text), ["something else"])
+    XCTAssertEqual(db.meetings(from: t0, to: t0 + 2000).map(\.title), ["Standup"])
   }
 
   func testDeleteRangeTrimsAndRemovesSegments() async throws {
@@ -792,6 +815,80 @@ final class IndexTests: XCTestCase {
       let img = try XCTUnwrap(decoded)
       XCTAssertEqual(gray(img), original[oldIndex], accuracy: 0.02, "new frame \(newIndex)")
     }
+  }
+
+  /// Stopped after the first of the two videos it re-encodes: that one's done, the second left as it was.
+  func testStoppedDeleteKeepsWhatItDid() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let a = try await writeSegment(in: folder, db: db, start: base, count: 10)
+    let b = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(30), count: 10)
+    let bBefore = try Data(contentsOf: b)
+    let stop = StopFlag()
+    // Frames 5...9 of A and 0...4 of B.
+    let r = try RecordingEditor.deleteRange(base.addingTimeInterval(10)...base.addingTimeInterval(38), folder: folder, db: db, stop: stop) { _ in stop.set() }
+    XCTAssertTrue(r.stopped)
+    XCTAssertEqual(r.segmentsTrimmed, 1)
+    XCTAssertEqual(r.framesDeleted, 5)
+    XCTAssertEqual(r.doneUntil, base.timeIntervalSince1970 + 30)
+    XCTAssertEqual(db.stats().frames, 15)
+    XCTAssertEqual(db.frameTimes(segmentPath: RecordingEditor.relativePath(a, in: folder)).count, 5)
+    XCTAssertEqual(try Data(contentsOf: b), bBefore)
+    let files = try FileManager.default.contentsOfDirectory(atPath: a.deletingLastPathComponent().path)
+    XCTAssertEqual(files.filter { $0.hasSuffix(".rewrite.mp4") }, [])
+
+    // Again, not stopped: the rest goes.
+    let done = try RecordingEditor.deleteRange(base.addingTimeInterval(10)...base.addingTimeInterval(38), folder: folder, db: db)
+    XCTAssertEqual(done.segmentsTrimmed, 1)
+    XCTAssertEqual(done.framesDeleted, 5)
+    XCTAssertEqual(db.stats().frames, 10)
+  }
+
+  /// Coarse: the videos with a frame in the range go whole, nothing re-encoded; what was said goes only in the range.
+  func testCoarseDeleteRemovesWholeVideos() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let a = try await writeSegment(in: folder, db: db, start: base, count: 10)
+    let b = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(30), count: 10)
+    let c = try await writeSegment(in: folder, db: db, start: base.addingTimeInterval(100), count: 10)
+    // Said during A before the range, during B after it, and during C.
+    let t0 = base.timeIntervalSince1970
+    db.addCaptions([Caption(start: t0 + 2, end: t0 + 3, text: "early in A"), Caption(start: t0 + 45, end: t0 + 46, text: "late in B"),
+                    Caption(start: t0 + 105, end: t0 + 106, text: "during C")])
+    let r = try RecordingEditor.deleteRange(base.addingTimeInterval(10)...base.addingTimeInterval(38), folder: folder, db: db, coarse: true)
+    XCTAssertEqual(r.wholeSpans, [base.timeIntervalSince1970...(base.timeIntervalSince1970 + 18),
+                                  (base.timeIntervalSince1970 + 30)...(base.timeIntervalSince1970 + 48)])
+    // What was said goes with the whole recordings, not only the range.
+    XCTAssertEqual(db.captions(from: 0, to: .greatestFiniteMagnitude).map(\.text), ["during C"])
+    XCTAssertEqual(r.segmentsDeleted, 2)
+    XCTAssertEqual(r.segmentsTrimmed, 0)
+    XCTAssertEqual(r.framesDeleted, 20)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: a.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: b.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: c.path))
+    XCTAssertEqual(db.stats().frames, 10)
+  }
+
+  /// Stopped partway through re-encoding a video: the new file is thrown away and the video left as it was.
+  func testStopDuringReencodeLeavesTheVideo() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+    let a = try await writeSegment(in: folder, db: db, start: base, count: 10)
+    let before = try Data(contentsOf: a)
+    let stop = StopFlag()
+    stop.set()
+    let tmp = folder.appendingPathComponent("stopped.mp4")
+    XCTAssertThrowsError(try RecordingEditor.reencode(source: a, keep: [0, 1, 2], to: tmp, stop: stop))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: tmp.path))
+    XCTAssertEqual(try Data(contentsOf: a), before)
+    let r = try RecordingEditor.deleteRange(base.addingTimeInterval(4)...base.addingTimeInterval(8), folder: folder, db: db, stop: stop)
+    XCTAssertTrue(r.stopped)
+    XCTAssertEqual(r.framesDeleted, 0)
+    XCTAssertEqual(db.stats().frames, 10)
+    XCTAssertEqual(try Data(contentsOf: a), before)
   }
 
   /// Brightness of a background pixel (bottom-left corner area, away from text).

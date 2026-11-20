@@ -140,6 +140,12 @@ final class SegmentWriter {
     return true
   }
 
+  /// Stops writing and removes what was written.
+  func cancel() {
+    if writer.status == .writing { writer.cancelWriting() }
+    try? FileManager.default.removeItem(at: url)
+  }
+
   /// Blocks until the file is finalized. Returns false if it couldn't be.
   /// Empty segments are deleted. A segment whose writer failed after frames were written is kept:
   /// it's fragmented, so everything up to the last fragment still plays (the index is trimmed to

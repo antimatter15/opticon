@@ -215,10 +215,15 @@ final class PlaybackModel: ObservableObject {
     bookmarks = m
   }
 
-  var performDelete: ((ClosedRange<Date>, @escaping @MainActor (Double) -> Void) async -> String?)?
+  /// (A range, whether coarse, a stop, progress.)
+  var performDelete: ((ClosedRange<Date>, Bool, StopFlag, @escaping @MainActor (Double) -> Void) async -> String?)?
   /// How far a delete of a time range has got (0…1) while it runs.
   @Published private(set) var deleteProgress: Double?
-  var performExclude: ((ExclusionTarget, @escaping @MainActor (Double) -> Void) async -> String?)?
+  var performExclude: ((ExclusionTarget, Bool, StopFlag, @escaping @MainActor (Double) -> Void) async -> String?)?
+  /// Set to stop the delete under way (what it's done by then stays done).
+  private var deleteStop: StopFlag?
+  /// Stop was pressed and the delete is stopping.
+  @Published private(set) var stoppingDelete = false
   /// How far along "Exclude & Delete" is (0…1) while it runs.
   @Published private(set) var excludeProgress: Double?
   /// Closes Playback (set by the controller).
@@ -2048,9 +2053,16 @@ final class PlaybackModel: ObservableObject {
     if selection != nil, prologue != nil { takeProloguePicture() }
   }
 
-  /// Puts the delete card away without deleting.
+  /// Stops the delete under way: the recordings done by then stay deleted; the one being re-encoded is left as it was.
+  func stopDeleting() {
+    guard let deleteStop, excludeProgress != nil || deleteProgress != nil else { return }
+    deleteStop.set()
+    stoppingDelete = true
+  }
+
+  /// Puts the delete card away without deleting (or stops the delete under way).
   func cancelDelete() {
-    guard excludeProgress == nil, deleteProgress == nil else { return }  // videos are being rewritten: it can't be stopped halfway
+    if excludeProgress != nil || deleteProgress != nil { return stopDeleting() }
     deleting = false
     deletingOldest = false
     deletingTarget = nil
@@ -2240,21 +2252,33 @@ final class PlaybackModel: ObservableObject {
 
   /// What deleting `range` removes, as the delete card shows it: frames and roughly how many bytes. Inside the window
   /// at once; otherwise once `estimate(_:)` has counted it in the index (nil until then).
-  func deleteFigures(_ range: ClosedRange<Date>) -> (frames: Int, bytes: Int64)? {
+  /// `coarse`: the whole recordings with a frame in it go (every frame of them, and their files).
+  func deleteFigures(_ range: ClosedRange<Date>, coarse: Bool = false) -> (frames: Int, bytes: Int64)? {
     if windowCovers(range.lowerBound.timeIntervalSince1970), windowCovers(range.upperBound.timeIntervalSince1970) {
-      return (framesIn(range), bytesIn(range))
+      return coarse ? wholeRecordings(in: range) : (framesIn(range), bytesIn(range))
     }
-    return deleteEstimate.flatMap { $0.range == range ? ($0.frames, $0.bytes) : nil }
+    return deleteEstimate.flatMap { $0.range == range ? (coarse ? $0.whole : ($0.frames, $0.bytes)) : nil }
   }
 
-  @Published private(set) var deleteEstimate: (range: ClosedRange<Date>, frames: Int, bytes: Int64)?
+  /// The recordings with a frame in `range` (among those held): how many frames they have, and their files' size.
+  func wholeRecordings(in range: ClosedRange<Date>) -> (frames: Int, bytes: Int64) {
+    let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
+    var frames = 0, bytes: Int64 = 0
+    for (i, seg) in segments.enumerated() where seg.frameTimes.contains(where: { $0 >= lo && $0 <= hi }) {
+      frames += seg.frameTimes.count
+      if i < segmentSizes.count { bytes += segmentSizes[i] }
+    }
+    return (frames, bytes)
+  }
+
+  @Published private(set) var deleteEstimate: (range: ClosedRange<Date>, frames: Int, bytes: Int64, whole: (frames: Int, bytes: Int64))?
 
   /// Counts a range reaching outside the window in the index (its frames, and its recordings' share of their files).
   func estimate(_ range: ClosedRange<Date>) async {
     let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
     guard !(windowCovers(lo) && windowCovers(hi)), let db = database else { return }
     let folder = self.folder
-    let figures = await Task.detached(priority: .userInitiated) { () -> (Int, Int64) in
+    let figures = await Task.detached(priority: .userInitiated) { () -> (Int, Int64, (frames: Int, bytes: Int64)) in
       let shares = db.recordingShares(from: lo, to: hi)
       var sizes: [String: Int64] = [:]
       for dir in Set(shares.map { ($0.path as NSString).deletingLastPathComponent }) {
@@ -2264,10 +2288,11 @@ final class PlaybackModel: ObservableObject {
         }
       }
       let bytes = shares.reduce(0.0) { sum, s in sum + Double(sizes[s.path] ?? 0) * Double(s.inRange) / Double(max(1, s.total)) }
-      return (shares.reduce(0) { $0 + $1.inRange }, Int64(bytes))
+      let whole = (shares.reduce(0) { $0 + $1.total }, shares.reduce(Int64(0)) { $0 + (sizes[$1.path] ?? 0) })
+      return (shares.reduce(0) { $0 + $1.inRange }, Int64(bytes), whole)
     }.value
     guard !Task.isCancelled else { return }
-    deleteEstimate = (range, figures.0, figures.1)
+    deleteEstimate = (range, figures.0, figures.1, figures.2)
   }
 
   /// The time of the frame `offset` frames after the oldest, and how many frames there are (the delete card's
@@ -2509,6 +2534,31 @@ final class PlaybackModel: ObservableObject {
     }
   }
 
+  /// The recordings with a frame showing `target`, as Coarse deletes them: how many there are, how many frames they
+  /// have in all, and their files' size (read off the main thread).
+  func wholeRecordings(showing target: ExclusionTarget) async -> (recordings: Int, frames: Int, bytes: Int64) {
+    guard let db = database else { return (0, 0, 0) }
+    let folder = self.folder
+    return await Task.detached(priority: .userInitiated) { () -> (Int, Int, Int64) in
+      let found = db.recordings(showing: target)
+      return (found.count, found.reduce(0) { $0 + $1.frames }, Self.fileSizes(found.map(\.path), in: folder).values.reduce(0, +))
+    }.value
+  }
+
+  /// The size of each of `paths` (relative to `folder`) that's there, each folder they're in listed once.
+  nonisolated static func fileSizes(_ paths: [String], in folder: URL) -> [String: Int64] {
+    let wanted = Set(paths)
+    var sizes: [String: Int64] = [:]
+    for dir in Set(paths.map { ($0 as NSString).deletingLastPathComponent }) {
+      let url = dir.isEmpty ? folder : folder.appendingPathComponent(dir, isDirectory: true)
+      for f in (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey])) ?? [] {
+        let path = dir.isEmpty ? f.lastPathComponent : dir + "/" + f.lastPathComponent
+        if wanted.contains(path) { sizes[path] = Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+      }
+    }
+    return sizes
+  }
+
   /// When every frame showing `target` was captured (read off the main thread).
   func frameTimes(showing target: ExclusionTarget) async -> Set<TimeInterval> {
     guard let db = database else { return [] }
@@ -2532,22 +2582,32 @@ final class PlaybackModel: ObservableObject {
   }
 
   /// Stops recording an app or website and removes every frame of it.
-  func excludeAndDelete(_ target: ExclusionTarget) async {
+  /// `coarse`: the whole recordings it's in go, instead of each re-encoded without it.
+  func excludeAndDelete(_ target: ExclusionTarget, coarse: Bool = false) async {
     guard let performExclude, excludeProgress == nil, deleteProgress == nil else { return }
     excludeProgress = 0
-    let error = await performExclude(target) { [weak self] p in self?.excludeProgress = p }
+    let stop = StopFlag()
+    deleteStop = stop
+    let error = await performExclude(target, coarse, stop) { [weak self] p in self?.excludeProgress = p }
     excludeProgress = nil
+    deleteStop = nil
+    stoppingDelete = false
     await finishDelete(error: error)
   }
 
-  func delete(_ range: ClosedRange<Date>) async {
+  /// `coarse`: the whole recordings with a frame in `range` go, instead of each re-encoded without those frames.
+  func delete(_ range: ClosedRange<Date>, coarse: Bool = false) async {
     guard let performDelete, deleteProgress == nil, excludeProgress == nil else { return }
     deleteMessage = "Deleting…"
     deleteProgress = 0
-    let error = await performDelete(range) { [weak self] p in
+    let stop = StopFlag()
+    deleteStop = stop
+    let error = await performDelete(range, coarse, stop) { [weak self] p in
       if self?.deleteProgress != nil { self?.deleteProgress = p }
     }
     deleteProgress = nil
+    deleteStop = nil
+    stoppingDelete = false
     await finishDelete(error: error)
   }
 
@@ -2734,10 +2794,10 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   var onVisibilityChange: (Bool) -> Void = { _ in }
   var database: () -> TextDatabase? = { nil }
   /// Deletes a range; returns an error message on failure.
-  var deleteRange: (ClosedRange<Date>, @escaping @MainActor (Double) -> Void) async -> String? = { _, _ in nil }
+  var deleteRange: (ClosedRange<Date>, Bool, StopFlag, @escaping @MainActor (Double) -> Void) async -> String? = { _, _, _, _ in nil }
   /// Excludes an app or website and deletes every frame of it, reporting progress (0…1); returns an
   /// error message on failure.
-  var excludeAndDelete: (ExclusionTarget, @escaping @MainActor (Double) -> Void) async -> String? = { _, _ in nil }
+  var excludeAndDelete: (ExclusionTarget, Bool, StopFlag, @escaping @MainActor (Double) -> Void) async -> String? = { _, _, _, _ in nil }
   /// Why OCR isn't running right now, if it isn't.
   var indexPausedReason: () -> String? = { nil }
 
@@ -2828,8 +2888,8 @@ final class PlaybackController: NSObject, NSWindowDelegate {
 
     let model = PlaybackModel()
     model.database = database()
-    model.performDelete = { [weak self] range, progress in await self?.deleteRange(range, progress) }
-    model.performExclude = { [weak self] target, progress in await self?.excludeAndDelete(target, progress) }
+    model.performDelete = { [weak self] range, coarse, stop, progress in await self?.deleteRange(range, coarse, stop, progress) }
+    model.performExclude = { [weak self] target, coarse, stop, progress in await self?.excludeAndDelete(target, coarse, stop, progress) }
     model.pausedReason = { [weak self] in self?.indexPausedReason() }
     model.bookmarkCopies = Settings.shared.bookmarkCopies
     model.dismiss = { [weak self] in self?.close() }
@@ -5142,15 +5202,21 @@ private struct DeleteRangeCard: View {
   @State private var excludedTimes: Set<TimeInterval>?
   /// Roughly how much video those frames take up (worked out once, when they're counted).
   @State private var excludedBytes: Int64 = 0
+  /// The recordings with those frames, as Coarse deletes them (once counted).
+  @State private var excludedWhole: (recordings: Int, frames: Int, bytes: Int64)?
+  /// Whole recordings: those with a frame to delete go, every frame of them (nothing re-encoded, so it's quick).
+  @State private var coarse = false
   /// The range picked, whichever way round the two times are.
   private var range: ClosedRange<Date> { min(from, to)...max(from, to) }
 
   var body: some View {
-    let figures = model.deleteFigures(range)
+    let figures = model.deleteFigures(range, coarse: coarse)
     // (A range reaching outside the frames Playback holds is still being counted in the index.)
-    let counting = excluding == nil && figures == nil
-    let count = excluding != nil ? excludedTimes?.count ?? 0 : figures?.frames ?? 0
-    let bytes = excluding != nil ? excludedBytes : figures?.bytes ?? 0
+    let counting = excluding == nil ? figures == nil : excludedTimes == nil || (coarse && excludedWhole == nil)
+    let count = excluding != nil ? (coarse ? excludedWhole?.frames : excludedTimes?.count) ?? 0 : figures?.frames ?? 0
+    let bytes = excluding != nil ? (coarse ? excludedWhole?.bytes ?? 0 : excludedBytes) : figures?.bytes ?? 0
+    // (Coarse, an app's, site's or words' recordings: "the 2,150 recordings with Messages in front, 284,897 frames in all".)
+    let recordings = excludedWhole.map { "the \($0.recordings.formatted()) \($0.recordings == 1 ? "recording" : "recordings")" } ?? ""
     let running = model.excludeProgress != nil
     VStack(alignment: .leading, spacing: 16) {
       HStack {
@@ -5204,16 +5270,18 @@ private struct DeleteRangeCard: View {
       if let excluding {
         VStack(alignment: .leading, spacing: 8) {
           Text(!excluding.excludes
-               ? (excludedTimes == nil ? "Counting frames with \(Self.label(excluding)) on screen…"
+               ? (counting ? "Counting frames with \(Self.label(excluding)) on screen…"
                   : count == 0 ? "No frames have \(Self.label(excluding)) on screen."
+                  : coarse ? "Removes \(recordings) with \(Self.label(excluding)) on screen, \(count.formatted()) frames in all, freeing about \(formatBytes(bytes))."
                   : "Removes all \(count) frames with \(Self.label(excluding)) on screen, freeing about \(formatBytes(bytes)).")
-               : excludedTimes == nil ? "Counting frames of \(Self.label(excluding))…"
+               : counting ? "Counting frames of \(Self.label(excluding))…"
                : count == 0 ? "No frames of \(Self.label(excluding)) are recorded. It will be excluded from now on."
-               : "Removes all \(count) frames of \(Self.label(excluding)), freeing about \(formatBytes(bytes)), and adds it to the excluded \(Self.isSite(excluding) ? "websites" : "apps").")
+               : (coarse ? "Removes \(recordings) with \(Self.label(excluding)) in front, \(count.formatted()) frames in all"
+                  : "Removes all \(count) frames of \(Self.label(excluding))") + ", freeing about \(formatBytes(bytes)), and adds it to the excluded \(Self.isSite(excluding) ? "websites" : "apps").")
             .font(.callout).monospacedDigit()
             .fixedSize(horizontal: false, vertical: true)
           Text(!excluding.excludes
-               ? "Found the way a search finds it, in text read off the screen: frames not read yet aren't included, and what was said aloud isn't either. It can still be recorded again."
+               ? "Found the way a search finds it: on screen, in a window's title or a page's address, said aloud (those lines and the audio then) and in a transcript's title or summary. Frames whose text isn't read yet aren't included. It can still be recorded again."
                : Self.isSite(excluding)
                ? "Only frames where it was the page in front are removed. It may still be visible in frames where another window was in front of it."
                : "Only frames where it was the app in front are removed. It may still be visible in frames where another app was in front of it.")
@@ -5221,7 +5289,7 @@ private struct DeleteRangeCard: View {
             .fixedSize(horizontal: false, vertical: true)
           if let p = model.excludeProgress {
             ProgressView(value: p) {
-              Text("Rewriting recordings… \(Int((p * 100).rounded()))%").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+              Text("\(model.stoppingDelete ? "Stopping" : "Deleting")… \(Int((p * 100).rounded()))%").font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             .accessibilityLabel("Removing recordings")
           }
@@ -5256,33 +5324,48 @@ private struct DeleteRangeCard: View {
         }
       }
 
+      Toggle(isOn: $coarse) {
+        Text("Coarse: delete the whole recordings they're in")
+        Text(excluding != nil
+             ? "Faster: nothing is re-encoded, but the rest of those recordings goes too, whatever was in front, with what was said and heard then."
+             : "Faster: nothing is re-encoded, but the recordings at either end go whole, reaching past the range, with what was said and heard then.")
+      }
+      .toggleStyle(.checkbox)
+      .disabled(running || model.deleteProgress != nil)
+
       if let msg = model.deleteMessage, model.deleteProgress == nil {
         Text(msg).font(.callout).foregroundStyle(msg == "Deleting…" ? Color.secondary : Color.orange)
       }
 
       HStack {
-        Text(model.deleteProgress.map { "Deleting… \(Int(($0 * 100).rounded()))%" }
+        Text(model.deleteProgress.map { "\(model.stoppingDelete ? "Stopping" : "Deleting")… \(Int(($0 * 100).rounded()))%" }
              ?? (counting ? "Counting frames…" : (count == 1 ? "1 frame" : "\(count) frames") + (count > 0 ? " · about \(formatBytes(bytes))" : "")))
           .foregroundStyle(.secondary).monospacedDigit()
           .help("Estimated video size; the actual space freed can differ a little")
         Spacer()
-        Button("Cancel") { model.cancelDelete() }
-          .disabled(running)
+        if running || model.deleteProgress != nil {
+          Button("Stop") { model.stopDeleting() }
+            .disabled(model.stoppingDelete)
+            .help("Stops after the recordings done so far: what's deleted by then stays deleted, the rest is left as it was")
+        } else {
+          Button("Cancel") { model.cancelDelete() }
+        }
         if let excluding {
           if confirming {
-            Button(!excluding.excludes ? "Delete \(count) frames" : count == 0 ? "Exclude" : "Exclude & Delete \(count) frames", role: .destructive) {
-              Task { await model.excludeAndDelete(excluding) }
+            Button(!excluding.excludes ? "Delete \(count) frames"
+                   : count == 0 ? "Exclude" : "Exclude & Delete \(count) frames", role: .destructive) {
+              Task { await model.excludeAndDelete(excluding, coarse: coarse) }
             }
             .buttonStyle(.borderedProminent).tint(.red)
             .disabled(running)
           } else {
             Button(excluding.excludes ? "Exclude & Delete…" : "Delete…") { confirming = true }
               .buttonStyle(.borderedProminent).tint(.red)
-              .disabled(excludedTimes == nil || (!excluding.excludes && count == 0))
+              .disabled(counting || (!excluding.excludes && count == 0))
           }
         } else if confirming {
           Button("Delete \(count) frames", role: .destructive) {
-            Task { await model.delete(range) }
+            Task { await model.delete(range, coarse: coarse) }
           }
           .buttonStyle(.borderedProminent).tint(.red)
           .disabled(model.deleteMessage == "Deleting…")
@@ -5397,7 +5480,13 @@ private struct DeleteRangeCard: View {
     confirming = false
     excluding = t
     excludedTimes = nil
+    excludedWhole = nil
     model.pendingDeleteRange = nil
+    Task {
+      let whole = await model.wholeRecordings(showing: t)
+      guard excluding == t else { return }
+      excludedWhole = whole
+    }
     Task {
       let times = await model.frameTimes(showing: t)
       guard excluding == t else { return }

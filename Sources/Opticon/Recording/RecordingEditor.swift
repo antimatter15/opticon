@@ -127,10 +127,13 @@ enum RecordingEditor {
   enum EditError: Error, LocalizedError {
     case cannotRead(String)
     case cannotWrite(String)
+    /// Its `StopFlag` was set.
+    case stopped
     var errorDescription: String? {
       switch self {
       case .cannotRead(let s): return "Couldn't read \(s)"
       case .cannotWrite(let s): return "Couldn't write \(s)"
+      case .stopped: return "Stopped"
       }
     }
   }
@@ -141,11 +144,16 @@ enum RecordingEditor {
     var segmentsDeleted = 0
     var segmentsTrimmed = 0
     var framesDeleted = 0
+    /// Stopped partway: the videos done by then are done, the rest as they were.
+    var stopped = false
+    /// What's deleted reaches up to here (of what the delete was of): everything if it wasn't stopped, otherwise up
+    /// to the first frame of the videos it didn't get to.
+    var doneUntil = TimeInterval.infinity
+    /// Coarse: the time each recording deleted whole spans (from its first frame to its last). What was said and
+    /// heard, the app history and the agents' answers then go too, not only those in what was asked for.
+    var wholeSpans: [ClosedRange<TimeInterval>] = []
   }
 
-  /// Removes every frame captured in `range` from disk and from the text index.
-  /// Segments entirely inside the range are deleted; others are re-encoded without those frames.
-  /// `progress` is told how far along it is (0…1) as each video is done.
   /// How many frames a range has, and roughly how much video they take up (each video's size shared
   /// out among its frames).
   static func measure(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?) -> (frames: Int, bytes: Int64) {
@@ -161,52 +169,111 @@ enum RecordingEditor {
     return (frames, Int64(bytes))
   }
 
-  static func deleteRange(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?,
-                          progress: (Double) -> Void = { _ in }) throws -> DeleteResult {
-    try SegmentRewrites.withLock { try deleteRangeLocked(range, folder: folder, db: db, progress: progress) }
+  /// The recordings with a frame from `lo` to `hi` (whole) whose video is there.
+  private static func segments(from lo: TimeInterval, to hi: TimeInterval, folder: URL, db: TextDatabase) -> [Segment] {
+    db.framesAround(from: lo, to: hi).compactMap { row in
+      guard let first = row.times.first, let last = row.times.last else { return nil }
+      let url = folder.appendingPathComponent(row.path)
+      guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+      return Segment(url: url, start: Date(timeIntervalSince1970: first), end: Date(timeIntervalSince1970: last),
+                     frameTimes: row.times, firstIndex: row.firstIndex)
+    }
   }
 
-  private static func deleteRangeLocked(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?,
-                                        progress: (Double) -> Void) throws -> DeleteResult {
-    var result = DeleteResult()
-    let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
-    db?.deleteCaptions(from: lo, to: hi)
-    db?.deleteAppSwitches(from: lo, to: hi)
-    try AudioArchive.delete(from: lo, to: hi, in: folder)
-    let fm = FileManager.default
-    // The videos that lose frames (known first, so progress can be told as each is done).
-    let affected = RecordingsLibrary.loadSegments(in: folder, db: db).filter { seg in
-      seg.end.timeIntervalSince1970 >= lo && seg.start.timeIntervalSince1970 <= hi
-        && seg.frameTimes.contains { $0 >= lo && $0 <= hi }
-    }
-    for (n, seg) in affected.enumerated() {
-      defer { progress(Double(n + 1) / Double(affected.count)) }
-      let keep = seg.frameTimes.indices.filter { seg.frameTimes[$0] < lo || seg.frameTimes[$0] > hi }
-      let removed = seg.frameTimes.count - keep.count
-      let rel = relativePath(seg.url, in: folder)
+  /// A video's part in a delete: removed whole, or re-encoded without some of its frames.
+  private struct Edit {
+    let segment: Segment
+    /// Which of its frames stay (by their place among `frameTimes`); empty: it goes whole.
+    let keep: [Int]
+    let change: Rewrite.Change
+    /// When the first of its frames that go was captured.
+    let firstRemoved: TimeInterval
+    var removed: Int { segment.frameTimes.count - keep.count }
+  }
 
-      if keep.isEmpty {
-        try apply(Rewrite(segment: rel, replacement: nil, change: .removeSegment), folder: folder, db: db)
-        result.segmentsDeleted += 1
-      } else {
-        let tmp = seg.url.deletingPathExtension().appendingPathExtension("rewrite.mp4")
-        defer { try? fm.removeItem(at: tmp) }
-        try reencode(source: seg.url, keep: Set(keep), to: tmp)
-        try apply(Rewrite(segment: rel, replacement: relativePath(tmp, in: folder), change: .deleteFrames(from: lo, to: hi)),
-                  folder: folder, db: db)
-        result.segmentsTrimmed += 1
+  /// Carries out a delete a video at a time, oldest first: each that loses some of its frames is re-encoded without
+  /// them into a new file beside it (the original left as it is meanwhile), which then takes its place, the index
+  /// changed to match (journaled, `apply`); those all of whose frames go are removed. `progress` is told as each is
+  /// done. `stop` ends it before the next video, or partway through re-encoding one, whose new file is thrown away
+  /// and which is left as it was. Then `speech` is told how far it got (`doneUntil`), for what was said and heard.
+  /// `coarse`: what was said and heard and the app history go over the whole time of each recording it deleted, too.
+  private static func perform(_ edits: [Edit], folder: URL, db: TextDatabase?, coarse: Bool, stop: StopFlag?,
+                              progress: (Double) -> Void, speech: (TimeInterval) throws -> Void) throws -> DeleteResult {
+    let fm = FileManager.default
+    let edits = edits.sorted { $0.firstRemoved < $1.firstRemoved }
+    var result = DeleteResult()
+    // (Also when something fails partway: what's done is done.)
+    func finish() throws {
+      try speech(result.doneUntil)
+      for span in result.wholeSpans {
+        db?.deleteCaptions(from: span.lowerBound, to: span.upperBound)
+        db?.deleteAppSwitches(from: span.lowerBound, to: span.upperBound)
+        try AudioArchive.delete(from: span.lowerBound, to: span.upperBound, in: folder)
       }
-      result.framesDeleted += removed
+      removeEmptyDayFolders(in: folder)
     }
-    // Remove now-empty day folders.
-    if let days = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
-      for d in days where SegmentFormat.dayFormatter.date(from: d.lastPathComponent) != nil {
-        if (try? fm.contentsOfDirectory(atPath: d.path))?.filter({ !$0.hasPrefix(".") }).isEmpty == true {
-          try? fm.removeItem(at: d)
+    var at = 0
+    do {
+      for (n, edit) in edits.enumerated() {
+        at = n
+        if stop?.isSet == true {
+          result.stopped = true
+          result.doneUntil = edit.firstRemoved
+          break
         }
+        let seg = edit.segment
+        let rel = relativePath(seg.url, in: folder)
+        if edit.keep.isEmpty {
+          try apply(Rewrite(segment: rel, replacement: nil, change: .removeSegment), folder: folder, db: db)
+          result.segmentsDeleted += 1
+          if coarse, let first = seg.frameTimes.first, let last = seg.frameTimes.last { result.wholeSpans.append(first...last) }
+        } else {
+          let tmp = seg.url.deletingPathExtension().appendingPathExtension("rewrite.mp4")
+          defer { try? fm.removeItem(at: tmp) }  // (once it's taken the original's place, it isn't there)
+          do {
+            try reencode(source: seg.url, keep: Set(edit.keep.map { seg.firstIndex + $0 }), to: tmp, stop: stop)
+          } catch EditError.stopped {
+            result.stopped = true
+            result.doneUntil = edit.firstRemoved
+            break
+          }
+          try apply(Rewrite(segment: rel, replacement: relativePath(tmp, in: folder), change: edit.change), folder: folder, db: db)
+          result.segmentsTrimmed += 1
+        }
+        result.framesDeleted += edit.removed
+        progress(Double(n + 1) / Double(edits.count))
+      }
+    } catch {
+      if at < edits.count { result.doneUntil = edits[at].firstRemoved }
+      try? finish()
+      throw error
+    }
+    try finish()
+    return result
+  }
+
+  /// Removes every frame captured in `range` from disk and from the text index, and what was said and heard then.
+  /// Segments entirely inside the range are deleted; others are re-encoded without those frames. `progress` is
+  /// told how far along it is (0…1) as each video is done. `stop` stops it (`stopped`) with the videos done by then
+  /// done, and what was said and heard up to the first it didn't get to (`doneUntil`) gone. `coarse`: every video with
+  /// a frame in the range is deleted whole, none re-encoded (quick, but the frames of them outside it go too).
+  static func deleteRange(_ range: ClosedRange<Date>, folder: URL, db: TextDatabase?, coarse: Bool = false, stop: StopFlag? = nil,
+                          progress: (Double) -> Void = { _ in }) throws -> DeleteResult {
+    try SegmentRewrites.withLock {
+      let lo = range.lowerBound.timeIntervalSince1970, hi = range.upperBound.timeIntervalSince1970
+      let edits: [Edit] = (db.map { segments(from: lo, to: hi, folder: folder, db: $0) } ?? []).compactMap { seg in
+        let keep = seg.frameTimes.indices.filter { seg.frameTimes[$0] < lo || seg.frameTimes[$0] > hi }
+        guard keep.count < seg.frameTimes.count, let first = seg.frameTimes.first(where: { $0 >= lo && $0 <= hi }) else { return nil }
+        return Edit(segment: seg, keep: coarse ? [] : keep, change: .deleteFrames(from: lo, to: hi), firstRemoved: first)
+      }
+      return try perform(edits, folder: folder, db: db, coarse: coarse, stop: stop, progress: progress) { until in
+        let end = until.isFinite ? min(hi, until - 0.0005) : hi
+        guard end >= lo else { return }
+        db?.deleteCaptions(from: lo, to: end)
+        db?.deleteAppSwitches(from: lo, to: end)
+        try AudioArchive.delete(from: lo, to: end, in: folder)
       }
     }
-    return result
   }
 
   /// The stretches of time covered by `times` (frames to remove), given every frame there is: frames
@@ -234,12 +301,15 @@ enum RecordingEditor {
 
   /// Removes the frames captured at `times` (and what was said and heard during those stretches) from
   /// disk and from the index. Each video is re-encoded once, however many stretches it loses.
-  /// `progress` is told how far along it is (0…1) as each video is done.
-  static func deleteFrames(at times: Set<TimeInterval>, folder: URL, db: TextDatabase?,
+  /// `progress`, `stop` and `coarse` as for `deleteRange`; `stretches` are those done (all of them, unless it was stopped).
+  /// `said`: more stretches whose captions, audio and app history go (words said aloud that were searched for).
+  static func deleteFrames(at times: Set<TimeInterval>, said: [ClosedRange<TimeInterval>] = [], folder: URL, db: TextDatabase?,
+                           coarse: Bool = false, stop: StopFlag? = nil,
                            progress: (Double) -> Void = { _ in }) throws -> (result: DeleteResult, stretches: [ClosedRange<TimeInterval>]) {
     try SegmentRewrites.withLock {
-      var result = DeleteResult()
-      let segments = RecordingsLibrary.loadSegments(in: folder, db: db)
+      guard let db else { return (DeleteResult(), []) }
+      // (Only the recordings with a frame from the first to the last of them: others' frames can't be between.)
+      let segments = times.isEmpty ? [] : segments(from: times.min()!, to: times.max()!, folder: folder, db: db)
       let stretches = stretches(of: times, among: segments.flatMap(\.frameTimes))
       func removed(_ t: TimeInterval) -> Bool {
         // The last stretch starting at or before t.
@@ -250,35 +320,27 @@ enum RecordingEditor {
         }
         return lo > 0 && stretches[lo - 1].contains(t)
       }
-      for s in stretches {
-        db?.deleteCaptions(from: s.lowerBound, to: s.upperBound)
-        db?.deleteAppSwitches(from: s.lowerBound, to: s.upperBound)
-        try AudioArchive.delete(from: s.lowerBound, to: s.upperBound, in: folder)
-      }
-      let fm = FileManager.default
-      let affected = segments.filter { $0.frameTimes.contains(where: removed) }
-      for (n, seg) in affected.enumerated() {
+      let edits: [Edit] = segments.compactMap { seg in
         let keep = seg.frameTimes.indices.filter { !removed(seg.frameTimes[$0]) }
-        let rel = relativePath(seg.url, in: folder)
-        if keep.isEmpty {
-          try apply(Rewrite(segment: rel, replacement: nil, change: .removeSegment), folder: folder, db: db)
-          result.segmentsDeleted += 1
-        } else {
-          let first = seg.frameTimes[0], last = seg.frameTimes[seg.frameTimes.count - 1]
-          let inside = stretches.filter { $0.upperBound >= first && $0.lowerBound <= last }
-          let tmp = seg.url.deletingPathExtension().appendingPathExtension("rewrite.mp4")
-          defer { try? fm.removeItem(at: tmp) }
-          try reencode(source: seg.url, keep: Set(keep), to: tmp)
-          try apply(Rewrite(segment: rel, replacement: relativePath(tmp, in: folder),
-                            change: .deleteStretches(stretches: inside.map { [$0.lowerBound, $0.upperBound] })),
-                    folder: folder, db: db)
-          result.segmentsTrimmed += 1
-        }
-        result.framesDeleted += seg.frameTimes.count - keep.count
-        progress(Double(n + 1) / Double(affected.count))
+        guard keep.count < seg.frameTimes.count else { return nil }
+        let a = seg.frameTimes[0], b = seg.frameTimes[seg.frameTimes.count - 1]
+        let inside = stretches.filter { $0.upperBound >= a && $0.lowerBound <= b }
+        return Edit(segment: seg, keep: coarse ? [] : keep, change: .deleteStretches(stretches: inside.map { [$0.lowerBound, $0.upperBound] }),
+                    firstRemoved: seg.frameTimes.first(where: removed) ?? a)
       }
-      removeEmptyDayFolders(in: folder)
-      return (result, stretches)
+      var done: [ClosedRange<TimeInterval>] = []
+      let result = try perform(edits, folder: folder, db: db, coarse: coarse, stop: stop, progress: progress) { until in
+        done = (stretches + said).compactMap { s in
+          let end = until.isFinite ? min(s.upperBound, until - 0.0005) : s.upperBound
+          return end >= s.lowerBound ? s.lowerBound...end : nil
+        }
+        for s in done {
+          db.deleteCaptions(from: s.lowerBound, to: s.upperBound)
+          db.deleteAppSwitches(from: s.lowerBound, to: s.upperBound)
+          try AudioArchive.delete(from: s.lowerBound, to: s.upperBound, in: folder)
+        }
+      }
+      return (result, done)
     }
   }
 
@@ -294,7 +356,7 @@ enum RecordingEditor {
 
   /// Decodes `source` and writes the frames in `keep` (by index) to a new segment at `dest`.
   /// The caller updates the index to match (frames are renumbered there).
-  static func reencode(source: URL, keep: Set<Int>, to dest: URL) throws {
+  static func reencode(source: URL, keep: Set<Int>, to dest: URL, stop: StopFlag? = nil) throws {
     let asset = AVURLAsset(url: source)
     guard let track = asset.tracks(withMediaType: .video).first,
       let reader = try? AVAssetReader(asset: asset)
@@ -309,6 +371,11 @@ enum RecordingEditor {
     var index = 0
     while let sample = output.copyNextSampleBuffer() {
       defer { index += 1 }
+      if stop?.isSet == true {
+        reader.cancelReading()
+        writer?.cancel()
+        throw EditError.stopped
+      }
       guard keep.contains(index), let pb = CMSampleBufferGetImageBuffer(sample) else { continue }
       if writer == nil {
         writer = SegmentWriter(url: dest, width: CVPixelBufferGetWidth(pb) & ~1, height: CVPixelBufferGetHeight(pb) & ~1)

@@ -94,8 +94,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // Clicking "Claude Code answered" opens Playback, where the answer is.
     AgentRunner.shared.openPlayback = { [weak self] in self?.playback.show() }
     AgentRunner.shared.openMonitor = { [weak self] task in self?.playback.show(monitor: task) }
-    playback.deleteRange = { [weak self] range, progress in await self?.deleteRecordings(range, progress: progress) }
-    playback.excludeAndDelete = { [weak self] target, progress in await self?.excludeAndDelete(target, progress: progress) }
+    playback.deleteRange = { [weak self] range, coarse, stop, progress in
+      await self?.deleteRecordings(range, coarse: coarse, stop: stop, progress: progress)
+    }
+    playback.excludeAndDelete = { [weak self] target, coarse, stop, progress in
+      await self?.excludeAndDelete(target, coarse: coarse, stop: stop, progress: progress)
+    }
     playback.indexPausedReason = { [weak self] in
       guard let self else { return nil }
       if !self.settings.ocrEnabled { return "text reading is off" }
@@ -445,8 +449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     idx.start()
   }
 
-  /// Deletes recordings in `range` from disk and the index. Returns an error message on failure.
-  func deleteRecordings(_ range: ClosedRange<Date>, progress: @escaping @MainActor (Double) -> Void = { _ in }) async -> String? {
+  /// Deletes recordings in `range` from disk and the index. Returns an error message on failure, or says how much
+  /// went if `stop` stopped it.
+  func deleteRecordings(_ range: ClosedRange<Date>, coarse: Bool = false, stop: StopFlag? = nil,
+                        progress: @escaping @MainActor (Double) -> Void = { _ in }) async -> String? {
     let folder = settings.storageFolder
     let indexer = indexBox.indexer
     let db = indexer?.db
@@ -454,30 +460,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     await controller.recorder.finishSegment()
     controller.recorder.sink.forgetNewestFrame()
     // On a plain thread: re-encoding can take a while and would tie up Swift's shared pool.
-    let error = await onBackgroundThread { () -> String? in
+    let outcome = await onBackgroundThread { () -> (error: String?, until: TimeInterval, whole: [ClosedRange<TimeInterval>]) in
       defer {
         // Screenshots of deleted frames still waiting for OCR, and deleted words in the search index.
         indexer?.discardStaleSpills()
         db?.purgeDeleted()
       }
       do {
-        let r = try RecordingEditor.deleteRange(range, folder: folder, db: db) { p in
+        let r = try RecordingEditor.deleteRange(range, folder: folder, db: db, coarse: coarse, stop: stop) { p in
           Task { @MainActor in progress(p) }
         }
-        NSLog("Opticon: deleted \(r.framesDeleted) frames (\(r.segmentsDeleted) segments removed, \(r.segmentsTrimmed) trimmed)")
-        return nil
+        NSLog("Opticon: deleted \(r.framesDeleted) frames (\(r.segmentsDeleted) segments removed, \(r.segmentsTrimmed) trimmed)\(r.stopped ? ", stopped" : "")")
+        return (r.stopped ? Self.stoppedMessage(r) : nil, r.doneUntil, r.wholeSpans)
       } catch {
-        return error.localizedDescription
+        return (error.localizedDescription, .infinity, [])
       }
     }
-    // Agent answers about that time go too (they summarize and show it).
-    AgentRunner.shared.purge(from: range.lowerBound.timeIntervalSince1970, to: range.upperBound.timeIntervalSince1970, db: db)
-    return error
+    // Agent answers about that time go too (they summarize and show it): as far as it got, if it was stopped.
+    let lo = range.lowerBound.timeIntervalSince1970
+    let end = min(range.upperBound.timeIntervalSince1970, outcome.until.isFinite ? outcome.until - 0.0005 : .infinity)
+    if end >= lo { AgentRunner.shared.purge(from: lo, to: end, db: db) }
+    // (Coarse: and over the whole of each recording it deleted.)
+    if !outcome.whole.isEmpty { AgentRunner.shared.purge(stretches: outcome.whole, db: db) }
+    return outcome.error
   }
 
   /// Stops recording an app or website from now on, and removes every frame that shows it. `progress`
   /// (0…1) is reported on the main thread as videos are rewritten. Returns an error message on failure.
-  func excludeAndDelete(_ target: ExclusionTarget, progress: @escaping @MainActor (Double) -> Void) async -> String? {
+  func excludeAndDelete(_ target: ExclusionTarget, coarse: Bool = false, stop: StopFlag? = nil, progress: @escaping @MainActor (Double) -> Void) async -> String? {
     // Excluded first: nothing more of it is recorded while the old frames are removed.
     switch target {
     case .app(let id, _):
@@ -500,17 +510,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       guard let db else { return ("The index isn't open", []) }
       do {
         let times = Set(db.frameTimes(showing: target))
-        let r = try RecordingEditor.deleteFrames(at: times, folder: folder, db: db) { p in
+        // Words: what a search finds of them said aloud goes too.
+        var said: [ClosedRange<TimeInterval>] = []
+        if case .text(let raw) = target { said = db.saidSpans(matching: raw) }
+        let r = try RecordingEditor.deleteFrames(at: times, said: said, folder: folder, db: db, coarse: coarse, stop: stop) { p in
           Task { @MainActor in progress(p) }
         }
-        NSLog("Opticon: excluded and deleted \(r.result.framesDeleted) frames (\(r.result.segmentsDeleted) segments removed, \(r.result.segmentsTrimmed) trimmed)")
-        return (nil, r.stretches)
+        // And named transcripts with them in their title or summary.
+        if case .text(let raw) = target, !r.result.stopped { db.deleteMeetings(matching: raw) }
+        NSLog("Opticon: excluded and deleted \(r.result.framesDeleted) frames (\(r.result.segmentsDeleted) segments removed, \(r.result.segmentsTrimmed) trimmed)\(r.result.stopped ? ", stopped" : "")")
+        return (r.result.stopped ? Self.stoppedMessage(r.result) : nil, r.stretches + r.result.wholeSpans)
       } catch {
         return (error.localizedDescription, [])
       }
     }
     AgentRunner.shared.purge(stretches: outcome.stretches, db: db)
     return outcome.error
+  }
+
+  /// What a delete that was stopped says: how much it had deleted.
+  nonisolated static func stoppedMessage(_ r: RecordingEditor.DeleteResult) -> String {
+    "Stopped. \(r.framesDeleted.formatted()) \(r.framesDeleted == 1 ? "frame was" : "frames were") deleted; the rest are still there."
   }
 
   /// Settings › Delete All Recordings. Deliberately hard to do by accident: a warning with what
@@ -607,7 +627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       let alert = NSAlert()
       alert.messageText = "Delete recordings from \(label)?"
       let what = frames == 0 ? "No frames are recorded then, but this removes"
-        : "This removes \(frames.formatted()) \(frames == 1 ? "frame" : "frames") (about \(formatBytes(bytes))):"
+        : "This removes \(frames.formatted()) \(frames == 1 ? "frame" : "frames")(about \(formatBytes(bytes))):"
       alert.informativeText = "\(what) the video, screen text, app history and agent answers about that time. It can't be undone."
       alert.alertStyle = .warning
       alert.addButton(withTitle: "Delete")
