@@ -26,6 +26,8 @@ final class TextDatabase: @unchecked Sendable {
   /// renumber what's left: bumped before each one starts and after it's committed. Something that
   /// listed the frames at one count can add just the newer frames to its list for as long as the
   /// count hasn't moved (new frames are only ever added at the end).
+  /// This open index, told apart from any other (also one opened later at the same place in memory).
+  let instance = UUID()
   var structureVersion: Int { structure.withLock { $0 } }
   private let structure = OSAllocatedUnfairLock(initialState: 0)
   func structureChanged() { structure.withLock { $0 += 1 } }
@@ -441,6 +443,11 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
       && addSegmentDisplay()
+      // (A summary of the timeline, by five minutes, briefly kept: its triggers and tables go.)
+      && exec("""
+        DROP TRIGGER IF EXISTS main.frames_timeline_ai; DROP TRIGGER IF EXISTS main.frames_timeline_ad;
+        DROP TRIGGER IF EXISTS main.frames_timeline_au; DROP TABLE IF EXISTS timeline_buckets; DROP TABLE IF EXISTS timeline_dirty;
+        """)
   }
 
   /// The text on screen as it was first kept: each distinct line once, full-text indexed, and a
@@ -755,7 +762,26 @@ final class TextDatabase: @unchecked Sendable {
   /// Every frame's time from `since` on, in order (the per-day activity is worked out from them).
   func frameTimes(since: TimeInterval) -> [TimeInterval] {
     if let reader { return reader.frameTimes(since: since) }
-    return queue.sync { query("SELECT time FROM frames WHERE time >= ? ORDER BY time", [since]) { double($0, 0) } }
+    return queue.sync {
+      // (In `.packs`, each of the two files on its own, in order by its time index, then merged: through the view of
+      // both, millions of times are sorted.)
+      guard storeMode == .packs, hasRecent else {
+        return query("SELECT time FROM frames WHERE time >= ? ORDER BY time", [since]) { double($0, 0) }
+      }
+      let main = query("SELECT time FROM main.frames WHERE time >= ? ORDER BY time", [since]) { double($0, 0) }
+      let open = query("""
+        SELECT r.time FROM recent.frames r WHERE r.time >= ?
+        AND NOT EXISTS (SELECT 1 FROM main.segments s WHERE s.id = r.segment_id AND s.sealed = 1) ORDER BY r.time
+        """, [since]) { double($0, 0) }
+      guard !open.isEmpty else { return main }
+      var out: [TimeInterval] = []
+      out.reserveCapacity(main.count + open.count)
+      var i = 0, j = 0
+      while i < main.count || j < open.count {
+        if j == open.count || (i < main.count && main[i] <= open[j]) { out.append(main[i]); i += 1 } else { out.append(open[j]); j += 1 }
+      }
+      return out
+    }
   }
 
   /// How many frames were captured from `lo` to `hi`.
@@ -829,6 +855,25 @@ final class TextDatabase: @unchecked Sendable {
     if let reader { return reader.lastFrameTime(before: time) }
     // (In this form the time index is walked back from `time`; max() with the bound can read every frame.)
     return queue.sync { queryOne("SELECT time FROM frames WHERE time < ? ORDER BY time DESC LIMIT 1", [time]) { double($0, 0) } }
+  }
+
+  /// When the `n`th frame before `time` (`n` = 1: the last one before it) was captured, by the time index; nil if
+  /// there aren't that many. (In `.packs` the sealed recordings' alone: a view of both would sort them.)
+  func frameTime(_ n: Int, before time: TimeInterval) -> TimeInterval? {
+    if let reader { return reader.frameTime(n, before: time) }
+    return queue.sync {
+      queryOne("SELECT time FROM \(storeMode == .packs ? "main.frames" : "frames") WHERE time < ? ORDER BY time DESC LIMIT 1 OFFSET ?",
+               [time, max(0, n - 1)]) { double($0, 0) }
+    }
+  }
+
+  /// When the `n`th frame after `time` was captured; nil if there aren't that many (or, in `.packs`, that many sealed).
+  func frameTime(_ n: Int, after time: TimeInterval) -> TimeInterval? {
+    if let reader { return reader.frameTime(n, after: time) }
+    return queue.sync {
+      queryOne("SELECT time FROM \(storeMode == .packs ? "main.frames" : "frames") WHERE time > ? ORDER BY time LIMIT 1 OFFSET ?",
+               [time, max(0, n - 1)]) { double($0, 0) }
+    }
   }
 
   /// When the newest frame was captured.
@@ -2009,13 +2054,16 @@ final class TextDatabase: @unchecked Sendable {
   func inputBefore(segmentPath: String, frameIndex: Int, reach: TimeInterval) -> [(offset: Int, json: String)] {
     if let reader { return reader.inputBefore(segmentPath: segmentPath, frameIndex: frameIndex, reach: reach) }
     return queue.sync {
-      query("""
-        SELECT CAST(round((f.time - c.time) * 1000) AS INTEGER), json(f.input)
-        FROM (SELECT f2.time AS time, f2.display_id AS display FROM frames f2 JOIN segments s ON s.id = f2.segment_id
-              WHERE s.path = ? AND f2.frame_index = ?) c
-        JOIN frames f ON f.time BETWEEN c.time - ? AND c.time AND f.display_id IS c.display
-        WHERE f.input IS NOT NULL ORDER BY f.time
-        """, [segmentPath, frameIndex, reach]) { (Int(int64($0, 0)), string($0, 1) ?? "") }
+      // (The frame first, by its recording and number; then the frames in the seconds before it, by the time index. As
+      // one query joined through `frames`, in `.packs` the view of both files, it read far more: 160 ms a frame.)
+      guard let c = queryOne("""
+        SELECT f.time, f.display_id FROM frames f WHERE f.segment_id = (SELECT id FROM segments WHERE path = ?) AND f.frame_index = ?
+        """, [segmentPath, frameIndex], { (double($0, 0), optionalInt($0, 1).map(Int64.init)) })
+      else { return [] }
+      return query("""
+        SELECT CAST(round((time - ?) * 1000) AS INTEGER), json(input) FROM frames
+        WHERE time BETWEEN ? AND ? AND display_id IS ? AND input IS NOT NULL ORDER BY time
+        """, [c.0, c.0 - reach, c.0, c.1]) { (Int(int64($0, 0)), string($0, 1) ?? "") }
     }
   }
 

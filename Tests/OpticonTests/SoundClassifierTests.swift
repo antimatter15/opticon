@@ -125,6 +125,34 @@ final class MusicCaptionTests: XCTestCase {
     XCTAssertEqual(marked.map(\.isMusic), [true, false, false])
   }
 
+  /// The way it's worked out (each kind's stretches joined, then searched) marks what looking at every stretch for
+  /// every line did, on a day's worth of made-up lines and overlapping stretches.
+  func testMarksAsLookingAtEveryStretchDid() {
+    var rng = SystemRandomNumberGenerator()
+    func r(_ x: Double) -> Double { Double.random(in: 0..<x, using: &rng) }
+    let labels = ["music", "singing", "speech", "laughter"]
+    let sounds = (0..<600).map { _ -> SoundSpan in
+      let a = r(20_000)
+      return sound(a, a + 1 + r(r(1) < 0.1 ? 900 : 30), labels.randomElement()!, r(1) < 0.3 ? .microphone : .system)
+    }
+    let lines = (0..<800).map { _ -> Caption in let a = r(20_000); return line(a, a + r(1) * (r(1) < 0.05 ? 0 : 12), r(1) < 0.3 ? .microphone : .system) }
+    func covered(_ c: Caption, by labels: Set<String>) -> Double {
+      var spans = sounds.filter { $0.source == c.source && labels.contains($0.label) && $0.end > c.start && $0.start < c.end }
+        .map { (max($0.start, c.start), min($0.end, c.end)) }.sorted { $0.0 < $1.0 }
+      var total = 0.0, reach = c.start
+      while !spans.isEmpty {
+        let (a, b) = spans.removeFirst()
+        if b > reach { total += b - max(a, reach); reach = b }
+      }
+      return total / max(c.end - c.start, 0.01)
+    }
+    let expected = lines.map { c in
+      covered(c, by: ["music", "singing"]) >= 0.5 && (covered(c, by: ["speech"]) < 0.5 || covered(c, by: ["singing"]) >= 0.5)
+    }
+    XCTAssertEqual(Caption.markingMusic(lines, sounds: sounds).map(\.isMusic), expected)
+    XCTAssertTrue(expected.contains(true))
+  }
+
   func testSungAndSaidLinesArentMerged() {
     var a = line(0, 3), b = line(3.5, 6)
     a.speaker = 1; b.speaker = 1; a.isMusic = true

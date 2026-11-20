@@ -23,6 +23,8 @@ final class PlaybackModel: ObservableObject {
   /// Each recording's display, by path (all of them: a few thousand rows).
   var displayOfPath: [String: String] = [:]
   private var windowTask: Task<Void, Never>?
+  /// A read-only connection of the window's own (to the same index).
+  private var windowReader: TextDatabase?
   /// Counts the windows put in (what was worked out from an earlier one isn't used).
   private(set) var windowGeneration = 0
   /// Recordings outside the window looked for (search results): whether each one's file is there.
@@ -339,8 +341,7 @@ final class PlaybackModel: ObservableObject {
   @Published private(set) var dayCaptions: [Caption] = [] {
     didSet {
       mergedTranscript = nil
-      speakerNames = SpeakerNames(dayCaptions, history: namedVoices)
-      recolorSpeakers()
+      refreshSpeakers()
     }
   }
   /// The day's meetings (named transcripts, from Refine Transcript): they set where transcripts start and end.
@@ -349,7 +350,7 @@ final class PlaybackModel: ObservableObject {
   }
   /// Voices named in the two weeks before or after the day shown (condensed): they suggest names on this day too.
   private var namedVoices = VoiceProfiles() {
-    didSet { speakerNames = SpeakerNames(dayCaptions, history: namedVoices) }
+    didSet { refreshSpeakers() }
   }
   /// Names for the day's speakers: given to lines, or suggested for others of the same voice.
   @Published private(set) var speakerNames = SpeakerNames() {
@@ -367,19 +368,31 @@ final class PlaybackModel: ObservableObject {
   }
   /// Each speaker's color (a slot in `CaptionText.speakerColors`), from their voice.
   @Published private(set) var speakerSlots: [Int: Int] = [:] {
-    didSet { recolorSpeakers() }
+    didSet { refreshSpeakers() }
   }
 
   /// The day `speakerColors` were worked out for (the start of `captionRange`).
   private var coloredDay: TimeInterval?
+  private var speakersTask: Task<Void, Never>?
 
-  /// Works the colors out again. While it's still the same day (more lines came in, or a name was given),
-  /// a name that has a color keeps it.
-  private func recolorSpeakers() {
-    let day = captionRange?.lo
-    speakerColors = SpeakerColors(slots: speakerSlots, captions: dayCaptions, names: speakerNames,
-                                  keeping: day == coloredDay ? speakerColors.byName : [:])
-    coloredDay = day
+  /// Works the names and colors out again, in the background: each of the day's lines is compared with every named
+  /// voice, seconds of it on a day of thousands of lines, which held up scrolling into the day. While it's still the
+  /// same day (more lines came in, or a name was given), a name that has a color keeps it. (Several changes at once
+  /// are one refresh: the newest asked for wins.)
+  private func refreshSpeakers() {
+    let captions = dayCaptions, history = namedVoices, slots = speakerSlots, day = captionRange?.lo
+    let keeping = day == coloredDay ? speakerColors.byName : [:]
+    speakersTask?.cancel()
+    speakersTask = Task { [weak self] in
+      let (names, colors) = await Task.detached(priority: .userInitiated) { () -> (SpeakerNames, SpeakerColors) in
+        let names = SpeakerNames(captions, history: history)
+        return (names, SpeakerColors(slots: slots, captions: captions, names: names, keeping: keeping))
+      }.value
+      guard let self, !Task.isCancelled else { return }
+      self.speakerNames = names
+      self.speakerColors = colors
+      self.coloredDay = day
+    }
   }
   /// Colors for the day's lines: by name where they have one (given or suggested), else by voice.
   @Published private(set) var speakerColors = SpeakerColors()
@@ -663,6 +676,8 @@ final class PlaybackModel: ObservableObject {
     timelineSpan = min(max(span, 10 * 60), maxTimelineSpan)
     // Zoomed out far enough to need the neighboring days (or back in): load them.
     if Self.loadsWide(timelineSpan), !loadedRunsWide { refreshRuns() }
+    // (Zoomed out, the window holds more either side: widened now, before scrolling reaches its edge.)
+    keepWindowAround()
   }
 
   /// Recorded time per local day (keyed by the day's midnight), for the calendar's shading.
@@ -673,14 +688,23 @@ final class PlaybackModel: ObservableObject {
   /// recordings were removed or added out of order since (then all of it).
   func refreshDayActivity() {
     guard let db = database else { return }
+    let folder = self.folder
     Task { [weak self] in
-      let days = await Task.detached(priority: .utility) { Self.dayActivity(db: db) }.value
-      self?.dayActivity = days
+      // (Read on a connection of its own: the first time it reads every frame's time, and the timeline mustn't wait.)
+      let days = await Task.detached(priority: .utility) {
+        Self.dayActivity(db: db, reading: TextDatabase.readOnly(folder: folder) ?? db)
+      }.value
+      guard let self else { return }
+      let first = self.dayActivity.isEmpty
+      self.dayActivity = days
+      // (The timeline's runs were loaded without knowing which days are recorded: again, reaching across gaps.)
+      if first, !days.isEmpty { self.refreshRuns(force: true) }
     }
   }
 
   private struct ActivityKept {
-    let db: ObjectIdentifier
+    /// The index it's of (`TextDatabase.instance`: not its address, which a later one can have).
+    let db: UUID
     let version: Int
     /// The start of the last day counted: it's counted again (more may have been recorded that day).
     let lastDay: TimeInterval
@@ -688,10 +712,11 @@ final class PlaybackModel: ObservableObject {
   }
   nonisolated private static let activityKept = OSAllocatedUnfairLock<ActivityKept?>(initialState: nil)
 
-  nonisolated static func dayActivity(db: TextDatabase) -> [Date: TimeInterval] {
-    let id = ObjectIdentifier(db), version = db.structureVersion
+  /// `reading`: the connection to read on (the same index as `db`, which says whether what's kept is still right).
+  nonisolated static func dayActivity(db: TextDatabase, reading: TextDatabase? = nil) -> [Date: TimeInterval] {
+    let id = db.instance, version = db.structureVersion
     let kept = activityKept.withLock { k in k.flatMap { $0.db == id && $0.version == version ? $0 : nil } }
-    let times = db.frameTimes(since: kept?.lastDay ?? -Double.greatestFiniteMagnitude)
+    let times = (reading ?? db).frameTimes(since: kept?.lastDay ?? -Double.greatestFiniteMagnitude)
     var days = kept?.days ?? [:]
     for (day, seconds) in dailyActivity(times: times) { days[day] = seconds }
     let lastDay = times.last.map { Calendar.current.startOfDay(for: Date(timeIntervalSince1970: $0)).timeIntervalSince1970 }
@@ -772,10 +797,15 @@ final class PlaybackModel: ObservableObject {
     displayOfPath = Dictionary(displays.map { ($0.path, $0.uuid) }, uniquingKeysWith: { a, _ in a })
     for d in displays { if let n = d.name { displayNames[d.uuid] = n } }
     let start = startAt()
+    // (The window is read on a connection of its own: moving it doesn't wait behind the timeline's reads.)
+    if windowReader == nil { windowReader = await Task.detached(priority: .userInitiated) { TextDatabase.readOnly(folder: folder) }.value }
+    let windowDB = windowReader ?? db, span = timelineSpan
     // (Opening on the history before the recordings: the first recording comes next, so the window is there.)
     if let anchor = prologue != nil ? first : start ?? last {
-      let around = Self.windowRange(around: anchor)
-      let list = await Task.detached(priority: .userInitiated) { RecordingsLibrary.window(in: folder, db: db, from: around.lowerBound, to: around.upperBound) }.value
+      let (around, list) = await Task.detached(priority: .userInitiated) { () -> (ClosedRange<TimeInterval>, RecordingsList) in
+        let around = Self.windowRange(around: anchor, span: span, in: windowDB)
+        return (around, RecordingsLibrary.window(in: folder, db: windowDB, from: around.lowerBound, to: around.upperBound))
+      }.value
       applyWindow(list, covering: around)
     } else {
       applyWindow(RecordingsList(), covering: nil)
@@ -855,7 +885,16 @@ final class PlaybackModel: ObservableObject {
     return lo
   }
 
-  func step(_ delta: Int) { seek(to: position + delta) }
+  func step(_ delta: Int) {
+    var target = position + delta
+    // Not past the frames the window holds all of onto a long recording's few beyond them (days on, the days between
+    // not there yet): at the edge until the window has moved, which it's already doing.
+    if let held = heldFrames {
+      if delta < 0, position >= held.lowerBound, target < held.lowerBound, held.lowerBound > 0 { target = held.lowerBound }
+      if delta > 0, position <= held.upperBound, target > held.upperBound, held.upperBound < frames.count - 1 { target = held.upperBound }
+    }
+    seek(to: target)
+  }
 
   // MARK: Moving the window
 
@@ -865,8 +904,44 @@ final class PlaybackModel: ObservableObject {
   /// shown again.
   nonisolated static let windowMargin: TimeInterval = 18 * 3600
 
-  nonisolated static func windowRange(around t: TimeInterval) -> ClosedRange<TimeInterval> {
-    (t - windowPad)...(t + windowPad)
+  nonisolated static func windowRange(around t: TimeInterval, span: TimeInterval = defaultTimelineSpan) -> ClosedRange<TimeInterval> {
+    let pad = pad(span)
+    return (t - pad)...(t + pad)
+  }
+
+  /// How much either side the window holds at a zoom (`timelineSpan`): zoomed out, scrolling covers more time, so
+  /// three times what the timeline spans (at least `windowPad`).
+  nonisolated static func pad(_ span: TimeInterval) -> TimeInterval { max(windowPad, 3 * span) }
+  /// How near its edge the window is moved again: half of what it holds either side.
+  nonisolated static func margin(_ span: TimeInterval) -> TimeInterval { max(windowMargin, pad(span) / 2) }
+  /// And in frames: as many as a couple of seconds of fast scrolling go through at this zoom (zoomed out, a scroll goes
+  /// through hundreds at a time). Where little was recorded, days of it can be a few frames, gone in one scroll.
+  nonisolated static func frameMargin(_ span: TimeInterval) -> Int {
+    let pointsPerFrame = 4 * min(1, defaultTimelineSpan / span)
+    return Int(scrollAhead / pointsPerFrame)
+  }
+  /// How many points of scrolling the frame margin is (0 in tests of the window by days alone, on a few frames).
+  nonisolated(unsafe) static var scrollAhead: Double = 2000
+
+  /// The window around `t` as it's read: `windowPad` either side, and each end reaching on to the nearest frame beyond
+  /// it, however far off (a gap of days with nothing recorded, or between this Mac's recordings and an imported
+  /// library's): so the frame before the window's first (and after its last) is always in it, and going a frame at a
+  /// time crosses any gap. (Only that frame's recording comes along: there's nothing else in a gap.)
+  nonisolated static func windowRange(around t: TimeInterval, span: TimeInterval = defaultTimelineSpan,
+                                       in db: TextDatabase) -> ClosedRange<TimeInterval> {
+    let plain = windowRange(around: t, span: span)
+    // (And a pad's worth of time on beyond that frame: across a gap, scrolling carries on while the next window is read.)
+    let pad = pad(span)
+    var before = db.lastFrameTime(before: plain.lowerBound).map { $0 - pad } ?? plain.lowerBound
+    var after = db.firstFrameTime(after: plain.upperBound).map { $0 + pad } ?? plain.upperBound
+    // (And twice the frame margin either side at least, however long ago that reaches: the margin's worth of scrolling
+    // after it's moved, before it's moved again.)
+    let frames = 2 * frameMargin(span)
+    if frames > 0 {
+      before = min(before, db.frameTime(frames, before: t) ?? db.firstFrameTime() ?? before)
+      after = max(after, db.frameTime(frames, after: t) ?? db.lastFrameTime() ?? after)
+    }
+    return min(plain.lowerBound, before)...max(plain.upperBound, after)
   }
 
   /// Whether the window holds every frame at `t` (all of them between its ends).
@@ -912,13 +987,14 @@ final class PlaybackModel: ObservableObject {
   /// Moves the window to be around `t` (reading its recordings in the background), then runs `then`. A newer move
   /// replaces one still under way.
   private func moveWindow(to t: TimeInterval, then: (@MainActor () -> Void)? = nil) {
-    guard let db = database else { return }
+    guard let db = windowReader ?? database else { return }
     windowTask?.cancel()
     windowTarget = t
-    let around = Self.windowRange(around: t), folder = self.folder
+    let folder = self.folder, span = timelineSpan
     windowTask = Task { [weak self] in
-      let list = await Task.detached(priority: .userInitiated) {
-        RecordingsLibrary.window(in: folder, db: db, from: around.lowerBound, to: around.upperBound)
+      let (around, list) = await Task.detached(priority: .userInitiated) { () -> (ClosedRange<TimeInterval>, RecordingsList) in
+        let around = Self.windowRange(around: t, span: span, in: db)
+        return (around, RecordingsLibrary.window(in: folder, db: db, from: around.lowerBound, to: around.upperBound))
       }.value
       guard let self, !Task.isCancelled else { return }
       self.applyWindow(list, covering: around)
@@ -930,12 +1006,28 @@ final class PlaybackModel: ObservableObject {
 
   /// Near the window's edge, with recordings beyond it: move it to be around the frame shown, in the background.
   private func keepWindowAround() {
-    guard windowTask == nil, let r = windowRange, frames.indices.contains(position) else { return }
+    guard windowTask == nil, let r = windowRange, frames.indices.contains(position), let held = heldFrames else { return }
     let t = frames[position].time
+    let first = frames[held.lowerBound].time, last = frames[held.upperBound].time
     let moreBefore = (libraryFirst ?? r.lowerBound) < r.lowerBound, moreAfter = (libraryLast ?? r.upperBound) > r.upperBound
-    if (moreBefore && t - r.lowerBound < Self.windowMargin) || (moreAfter && r.upperBound - t < Self.windowMargin) {
+    let margin = Self.margin(timelineSpan), frameMargin = Self.frameMargin(timelineSpan)
+    // (How near the first and last frames it holds all of, not its ends: those can be far into a gap with nothing in
+    // it. In time and in frames.)
+    if (moreBefore && (position < held.lowerBound || t - first < margin || position - held.lowerBound < frameMargin))
+      || (moreAfter && (position > held.upperBound || last - t < margin || held.upperBound - position < frameMargin)) {
       moveWindow(to: t)
     }
+  }
+
+  /// The frames the window holds every one of (those between its ends), by index. Before and after them it can have a
+  /// few more: those of a recording reaching in from beyond its ends (one that went on for days, the Mac asleep in
+  /// between), without the other recordings' frames from those days.
+  var heldFrames: ClosedRange<Int>? {
+    guard let r = windowRange, !frames.isEmpty else { return frames.isEmpty ? nil : 0...(frames.count - 1) }
+    let moreBefore = (libraryFirst ?? r.lowerBound) < r.lowerBound, moreAfter = (libraryLast ?? r.upperBound) > r.upperBound
+    let lo = moreBefore ? Self.firstIndex(in: frames) { $0 >= r.lowerBound } : 0
+    let hi = moreAfter ? Self.firstIndex(in: frames) { $0 > r.upperBound } - 1 : frames.count - 1
+    return lo <= hi ? lo...hi : nil
   }
 
   /// Whether a recording's file is there (one in the window is; others are looked at once and remembered): search
@@ -1475,6 +1567,9 @@ final class PlaybackModel: ObservableObject {
     }
     let pos = position, path = relativePaths[frames[position].segment], index = frames[position].index
     trailTask = Task { [weak self] in
+      // (While scrolling, only where it stops: a query a frame, gone by, would hold up what the next one needs.)
+      try? await Task.sleep(nanoseconds: 40_000_000)
+      guard !Task.isCancelled else { return }
       let trail = await Task.detached(priority: .userInitiated) {
         db.inputBefore(segmentPath: path, frameIndex: index, reach: MouseTrail.reach).flatMap { part in
           InputRecorder.stored(part.json).map { e in
@@ -2221,11 +2316,25 @@ final class PlaybackModel: ObservableObject {
     // stays wide for the day (zooming back in needs nothing more).
     let wide = Self.loadsWide(timelineSpan) || (loadedRunsWide && loadedRunsDay == dayKey)
     guard force || loadedRunsDay != dayKey || loadedRunsWide != wide else { return }
+    let wasWide = loadedRunsWide
     loadedRunsDay = dayKey
     loadedRunsWide = wide
+    // As many recorded days either side as fill what the timeline can show (however far apart they are: across a
+    // gap of weeks with nothing recorded, the recordings on its far side), from the per-day activity.
+    let needed = wide ? maxTimelineSpan * 1.2 : 8 * 3600
+    let reach = recordedDays(around: start, needed: needed)
+    // (Loaded half as far again, so moving on a day or two still finds it all there.)
+    let loadReach = recordedDays(around: start, needed: needed * 1.6)
+    // What's loaded already reaches that far both ways (moving on a day, scrolling): the runs stay as they are, and
+    // only the new day's captions are read.
+    let keepRuns: Bool = {
+      guard !force, wide == wasWide, let covered = runsCovered, let from = reach.from, let to = reach.to else { return false }
+      return covered.lowerBound <= min(from, start.timeIntervalSince1970) && covered.upperBound >= max(to, end.timeIntervalSince1970)
+    }()
     runsTask?.cancel()
     runsTask = Task { [weak self] in
-      let (runs, keys, marks, idle, captions, covered) = await Task.detached(priority: .userInitiated) {
+      // The timeline first: the day's captions (for the transcript and its strip) after it, which it doesn't need.
+      let loaded = keepRuns ? nil : await Task.detached(priority: .userInitiated) {
         let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
         // The timeline shows a window around the playhead, so it reaches into the neighboring
         // days (a week each way when zoomed out): load a margin on each side. Colors go by
@@ -2235,24 +2344,15 @@ final class PlaybackModel: ObservableObject {
         // margin (asleep overnight): reach back to the last one before the day and on to the next one
         // after it, and a margin beyond each. Without them the time before the day's first recording
         // would be laid out as plain clock time: an empty stretch, with no midnight in it.
-        let from = min(lo, db.lastFrameTime(before: lo) ?? lo) - pad
-        let to = max(hi, db.firstFrameTime(after: hi) ?? hi) + pad
-        let samples = db.appSamples(from: from, to: to)
-        let r = PlaybackModel.buildRuns(samples)
+        let before = db.lastFrameTime(before: lo) ?? lo, after = db.firstFrameTime(after: hi) ?? hi
+        let from = min(min(lo, before) - pad, loadReach.from ?? .infinity)
+        let to = max(max(hi, after) + pad, loadReach.to ?? -.infinity)
+        let r = PlaybackModel.buildRuns(db.appSamples(from: from, to: to))
         let l = PlaybackModel.busiestKeys(r)
-        let captions = Caption.markingMusic(db.captions(from: lo, to: hi), sounds: db.sounds(from: lo, to: hi))
-        let meetings = db.meetings(from: lo, to: hi)
-        return (r, l, db.bookmarks(from: from, to: to), db.idlePeriods(from: from, to: to),
-                (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), meetings), from...to)
+        return (r, l, db.bookmarks(from: from, to: to), db.idlePeriods(from: from, to: to), from...to)
       }.value
       guard let self, !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
-      let thisDay = { self.transcriptTime.map { $0 >= start.timeIntervalSince1970 && $0 < end.timeIntervalSince1970 } ?? true }
-      if thisDay() {
-        self.dayMeetings = captions.2
-        self.dayCaptions = captions.0
-        self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
-        self.speakerSlots = captions.1
-      }
+      if let (runs, keys, marks, idle, covered) = loaded {
       self.dayBookmarks = marks
       self.dayIdle = idle
       self.dayRuns = runs
@@ -2269,6 +2369,20 @@ final class PlaybackModel: ObservableObject {
         }
       }
       self.runsCovered = covered
+      }
+      let captions = await Task.detached(priority: .userInitiated) {
+        let lo = start.timeIntervalSince1970, hi = end.timeIntervalSince1970
+        let captions = Caption.markingMusic(db.captions(from: lo, to: hi), sounds: db.sounds(from: lo, to: hi))
+        return (captions, Caption.speakerSlots(captions, slots: CaptionText.speakerColors.count), db.meetings(from: lo, to: hi))
+      }.value
+      guard !Task.isCancelled, self.loadedRunsDay == dayKey else { return }
+      let thisDay = { self.transcriptTime.map { $0 >= start.timeIntervalSince1970 && $0 < end.timeIntervalSince1970 } ?? true }
+      if thisDay() {
+        self.dayMeetings = captions.2
+        self.dayCaptions = captions.0
+        self.captionRange = (start.timeIntervalSince1970, end.timeIntervalSince1970)
+        self.speakerSlots = captions.1
+      }
       // The voices named on the days around, for suggesting who's speaking in the transcript: after the timeline, which
       // doesn't need them (read and condensed off the main thread; only the profiles are kept). Before the day and
       // after it: naming someone later also suggests their name on earlier days.
@@ -2280,6 +2394,29 @@ final class PlaybackModel: ObservableObject {
       guard !Task.isCancelled, self.loadedRunsDay == dayKey, thisDay() else { return }
       self.namedVoices = named
     }
+  }
+
+  /// From the start of the earliest day and to the end of the latest that, with the days between with recordings,
+  /// have `needed` of recorded time before `day` and after it (nil on a side with no recordings, or before the per-day
+  /// activity is in).
+  func recordedDays(around day: Date, needed: TimeInterval) -> (from: TimeInterval?, to: TimeInterval?) {
+    guard !dayActivity.isEmpty else { return (nil, nil) }
+    let days = dayActivity.keys.sorted()
+    let cal = Calendar.current
+    var from: TimeInterval?, to: TimeInterval?
+    var total: TimeInterval = 0
+    for d in days.reversed() where d < day {
+      total += dayActivity[d] ?? 0
+      from = d.timeIntervalSince1970
+      if total >= needed { break }
+    }
+    total = 0
+    for d in days where d > day {
+      total += dayActivity[d] ?? 0
+      to = cal.date(byAdding: .day, value: 1, to: d)?.timeIntervalSince1970
+      if total >= needed { break }
+    }
+    return (from, to)
   }
 
   /// Zoomed out this far, the runs are loaded for the days around the shown one.
@@ -4064,7 +4201,7 @@ private struct CaptionsView: View {
 /// The colors of a day's speakers: lines with a name (given or suggested) take that name's color, so
 /// a name looks the same everywhere, even across voice numbers; others take their voice's
 /// (`Caption.speakerSlots`). A name's color is the one its voice has on most of its lines.
-struct SpeakerColors: Equatable {
+struct SpeakerColors: Equatable, Sendable {
   var bySpeaker: [Int: Int] = [:]
   var byName: [String: Int] = [:]
 
@@ -5338,6 +5475,18 @@ private struct PlaybackHUD: View {
     f.dateFormat = "EEEE, MMMM d"
     return f
   }()
+  /// (Another year's: with the year.)
+  private static let dayOfYearFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "EEEE, MMMM d, yyyy"
+    return f
+  }()
+
+  /// The day shown above the timeline ("Friday, December 13"), with its year when that isn't this one.
+  static func dayLabel(_ t: Date, now: Date = Date()) -> String {
+    let cal = Calendar.current
+    return (cal.component(.year, from: t) == cal.component(.year, from: now) ? dayFormat : dayOfYearFormat).string(from: t)
+  }
 
   /// From the top padding down to the time labels. The date/time row and the tooltip share the strip above
   /// the bar with the time labels, which are blurred where they pass under the row's two ends.
@@ -5381,7 +5530,7 @@ private struct PlaybackHUD: View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text(Self.timeFormat.string(from: t)).font(.system(size: 13, weight: .semibold).monospacedDigit())
-        DateWithCalendar(model: model, date: t, label: Self.dayFormat.string(from: t), showCalendar: $showCalendar)
+        DateWithCalendar(model: model, date: t, label: Self.dayLabel(t), showCalendar: $showCalendar)
         if let there = TimeFormat.elsewhere(t, zone: model.context?.timeZone) {
           Text("(\(there))").font(.system(size: 12)).foregroundStyle(.secondary)
             .help("The time where this was recorded")

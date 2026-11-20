@@ -216,6 +216,9 @@ final class SegmentTests: XCTestCase {
   /// delete card and a clip still see every day.
   @MainActor
   func testPlaybackHoldsOnlyTheDaysAroundIt() async throws {
+    // (By days alone: the window's floor of frames, for fast scrolling, would hold all of these few.)
+    PlaybackModel.scrollAhead = 0
+    defer { PlaybackModel.scrollAhead = 2000 }
     let folder = tempFolder()
     let db = try XCTUnwrap(TextDatabase(folder: folder))
     let first = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)).addingTimeInterval(10 * 3600)
@@ -243,7 +246,7 @@ final class SegmentTests: XCTestCase {
 
     // Opens on the newest frame, holding only the last few days; the ends are all of it.
     XCTAssertEqual(model.currentTime?.timeIntervalSince1970, all.last)
-    XCTAssertLessThan(model.frames.count, 15)
+    XCTAssertLessThan(model.frames.count, 30)
     XCTAssertEqual(model.libraryFirst, all.first)
     XCTAssertEqual(model.libraryLast, all.last)
     XCTAssertEqual(model.withinRecordings(0), all.first)
@@ -290,6 +293,48 @@ final class SegmentTests: XCTestCase {
     model.clipRange = all.first!...all.last!
     for _ in 0..<100 where model.clipFrameCount != 30 { try await Task.sleep(nanoseconds: 10_000_000) }
     XCTAssertEqual(model.clipFrameCount, 30)
+  }
+
+  /// Days and days with nothing recorded (a holiday, or between this Mac's recordings and an imported library's):
+  /// stepping a frame at a time crosses them both ways, as the window always reaches the recording beyond its end.
+  @MainActor
+  func testSteppingCrossesLongGaps() async throws {
+    let folder = tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let first = Date(timeIntervalSince1970: 1_800_000_000)
+    var all: [TimeInterval] = []
+    for days in [0.0, 10, 40] {
+      let start = first.addingTimeInterval(days * 86_400)
+      let url = SegmentFormat.newSegmentURL(in: folder, at: start)
+      let w = try XCTUnwrap(SegmentWriter(url: url, width: 320, height: 200))
+      for _ in 0..<2 {
+        var ok = false
+        for _ in 0..<50 where !ok {
+          ok = w.append(solidImage(320, 200, gray: 0.5))
+          if !ok { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+      }
+      w.finish()
+      let times = (0..<2).map { start.timeIntervalSince1970 + Double($0) * 2 }
+      all += times
+      db.addSegment(path: RecordingEditor.relativePath(url, in: folder), start: start.timeIntervalSince1970, times: times)
+    }
+    let model = PlaybackModel()
+    model.database = db
+    await model.load(folder: folder)
+    var seen = [model.currentTime!.timeIntervalSince1970]
+    for _ in 0..<12 {
+      model.step(-1)
+      try await Task.sleep(nanoseconds: 60_000_000)
+      if let t = model.currentTime?.timeIntervalSince1970, t != seen.last { seen.append(t) }
+    }
+    XCTAssertEqual(seen, all.reversed())
+    for _ in 0..<12 {
+      model.step(1)
+      try await Task.sleep(nanoseconds: 60_000_000)
+      if let t = model.currentTime?.timeIntervalSince1970, t != seen.last { seen.append(t) }
+    }
+    XCTAssertEqual(Array(seen.suffix(5)), Array(all.dropFirst()))
   }
 
   /// Clicking an empty part of today's timeline stays on today instead of jumping to yesterday's

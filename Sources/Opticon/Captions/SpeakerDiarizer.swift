@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreML
 import Foundation
@@ -397,7 +398,12 @@ final class SpeakerDiarizer: @unchecked Sendable {
     return n > 0 && n.isFinite ? v.map { $0 / n } : v
   }
 
-  static func cosine(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).reduce(0) { $0 + $1.0 * $1.1 } }
+  /// (Of unit-length voices: their dot product. With Accelerate: a day's lines are each compared with every named voice.)
+  static func cosine(_ a: [Float], _ b: [Float]) -> Float {
+    var out: Float = 0
+    vDSP_dotpr(a, 1, b, 1, &out, vDSP_Length(min(a.count, b.count)))
+    return out
+  }
 
   /// Buffers (any format) as one stream of 16 kHz mono samples.
   static func mono16k(_ buffers: [AVAudioPCMBuffer]) -> [Float] {

@@ -51,17 +51,31 @@ struct Caption: Sendable, Equatable, Identifiable {
   /// singing (talk over music: a podcast's music bed, a video's soundtrack).
   static func markingMusic(_ lines: [Caption], sounds: [SoundSpan]) -> [Caption] {
     guard !sounds.isEmpty else { return lines }
-    func covered(_ c: Caption, by labels: Set<String>) -> Double {
-      let length = max(c.end - c.start, 0.01)
-      // (Stretches of different labels can overlap: the union of the line's time they cover.)
-      var spans = sounds.filter { $0.source == c.source && labels.contains($0.label) && $0.end > c.start && $0.start < c.end }
-        .map { (max($0.start, c.start), min($0.end, c.end)) }.sorted { $0.0 < $1.0 }
-      var total = 0.0, reach = c.start
-      while !spans.isEmpty {
-        let (a, b) = spans.removeFirst()
-        if b > reach { total += b - max(a, reach); reach = b }
+    // Each kind's stretches from each source, joined where they overlap (different labels can), in order: a line's
+    // share of them is then found by a binary search, not by looking through every stretch for every line.
+    var unions: [(source: Caption.Source, labels: Set<String>, spans: [(start: Double, end: Double)])] = []
+    func union(_ source: Caption.Source, _ labels: Set<String>) -> [(start: Double, end: Double)] {
+      if let u = unions.first(where: { $0.source == source && $0.labels == labels }) { return u.spans }
+      var out: [(start: Double, end: Double)] = []
+      for s in sounds.filter({ $0.source == source && labels.contains($0.label) }).sorted(by: { $0.start < $1.start }) {
+        if let last = out.last, s.start <= last.end { out[out.count - 1].end = max(last.end, s.end) } else { out.append((s.start, s.end)) }
       }
-      return total / length
+      unions.append((source, labels, out))
+      return out
+    }
+    func covered(_ c: Caption, by labels: Set<String>) -> Double {
+      let spans = union(c.source, labels)
+      var lo = 0, hi = spans.count
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if spans[mid].end > c.start { hi = mid } else { lo = mid + 1 }
+      }
+      var total = 0.0
+      while lo < spans.count, spans[lo].start < c.end {
+        total += max(0, min(spans[lo].end, c.end) - max(spans[lo].start, c.start))
+        lo += 1
+      }
+      return total / max(c.end - c.start, 0.01)
     }
     return lines.map { c in
       var c = c
@@ -186,7 +200,8 @@ extension Caption {
     var sums: [Int: [Float]] = [:], talk: [Int: Double] = [:]
     for c in lines {
       guard let s = c.speaker, let e = c.embedding, e.count == dims else { continue }
-      sums[s] = sums[s].map { zip($0, e).map(+) } ?? e
+      // (Added up in place: a new array for every line was most of the time.)
+      if sums[s] == nil { sums[s] = e } else { sums[s]!.withUnsafeMutableBufferPointer { p in for i in 0..<dims { p[i] += e[i] } } }
       talk[s, default: 0] += c.end - c.start
     }
     guard !sums.isEmpty else { return [:] }
