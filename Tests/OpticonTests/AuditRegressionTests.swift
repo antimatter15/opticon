@@ -249,7 +249,8 @@ extension PlaybackReviewRegressionTests {
     model.query = "searchableconversation"
     for _ in 0..<100 where model.hits.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
     XCTAssertEqual(model.hits.count, 1)
-    model.selectHit(0)
+    // (Opening it, as Return or a click does: picking it with ↑/↓ only moves to its moment.)
+    model.selectHit(0, opening: true)
     for _ in 0..<100 where model.transcriptLines.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
     XCTAssertEqual(model.transcriptTime, 1000)
     XCTAssertEqual(model.transcriptLines.map(\.text), ["searchableconversation"])
