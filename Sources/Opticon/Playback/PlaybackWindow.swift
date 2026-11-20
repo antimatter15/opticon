@@ -7,7 +7,26 @@ import SwiftUI
 final class PlaybackModel: ObservableObject {
   @Published private(set) var segments: [Segment] = []
   @Published private(set) var frames: [FrameRef] = []
-  @Published private(set) var position: Int = 0
+  @Published private(set) var position: Int = 0 {
+    didSet { if position != oldValue, !otherScreens.isEmpty { refreshStandIns() } }
+  }
+
+  // MARK: Several screens (PlaybackScreens.swift)
+
+  /// The other connected screens Playback also shows (their displays' UUIDs), each with its display's latest frame.
+  @Published var otherScreens: [String] = []
+  /// The display of the screen Playback (and its timeline) is on.
+  var mainScreenDisplay: String?
+  /// Each display's name, by UUID.
+  var displayNames: [String: String] = [:]
+  /// Which display each segment is of (by index, as `segments`).
+  var segmentDisplay: [String?] = []
+  /// Each shown display's frames, by index into `frames`, in order.
+  var displayFrames: [String: [Int]] = [:]
+  /// What a screen that isn't showing the current frame shows: its display's latest frame at or before it.
+  @Published var standIns: [String: StandIn] = [:]
+  var standInTasks: [String: Task<Void, Never>] = [:]
+  let standInDecoder = FrameDecoder(keepsFrames: true)
   @Published private(set) var image: CGImage?
   @Published private(set) var loading = true
   /// Set once the first frame is on screen; the backdrop stays opaque from then on.
@@ -682,10 +701,10 @@ final class PlaybackModel: ObservableObject {
     }
     defer { slowTimer.cancel() }
     let db = database
-    let (segs, frs, activity, sizes) = await Task.detached(priority: .userInitiated) {
+    let (segs, frs, activity, sizes, displays) = await Task.detached(priority: .userInitiated) {
       // Kept between opens: after the first, only what's been recorded since is read.
       let list = RecordingsLibrary.list(in: folder, db: db)
-      return (list.segments, list.frames, Self.dailyActivity(list.frames), list.sizes)
+      return (list.segments, list.frames, Self.dailyActivity(list.frames), list.sizes, db?.segmentDisplays() ?? [])
     }.value
     segments = segs
     frames = frs
@@ -693,6 +712,9 @@ final class PlaybackModel: ObservableObject {
     segmentSizes = sizes
     relativePaths = segs.map { RecordingEditor.relativePath($0.url, in: folder) }
     segmentByPath = Dictionary(relativePaths.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+    let displayOf = Dictionary(displays.map { ($0.path, $0.uuid) }, uniquingKeysWith: { a, _ in a })
+    segmentDisplay = relativePaths.map { displayOf[$0] }
+    for d in displays { if let n = d.name { displayNames[d.uuid] = n } }
     loading = false
     if frs.isEmpty { image = nil }
     loaded = true
@@ -711,6 +733,11 @@ final class PlaybackModel: ObservableObject {
     // The timeline's runs, without waiting for the first frame to decode.
     refreshRuns()
     refreshSuggestions()
+    // (Listed again, e.g. after a delete: the other screens' frames are found again.)
+    if !otherScreens.isEmpty {
+      indexDisplayFrames()
+      refreshStandIns()
+    }
   }
 
   func seek(to index: Int) {
@@ -2272,6 +2299,8 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   private static var openOn: NSScreen?
 
   private var panel: PlaybackPanel?
+  /// Playback's windows on the other screens (PlaybackScreens.swift).
+  private var otherPanels: [OtherScreenPanel] = []
   private var model: PlaybackModel?
   private let recorder: ScreenRecorder
 
@@ -2532,6 +2561,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
         self?.model === model ? self?.pendingMoment?.time : nil
       }
       guard self.model === model else { return }
+      openOtherScreens(model, main: screen)
       if initialScroll != 0 { model.scroll(delta: initialScroll, precise: true) }
       if let m = pendingMoment {
         model.show(moment: m.time, region: m.region)
@@ -2542,8 +2572,60 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   }
 
   func close() {
+    closeOtherScreens()
     panel?.orderOut(nil)
     panel?.close()
+  }
+
+  /// Opens Playback on each other screen whose display was recorded in the last day too (when two or more were).
+  private func openOtherScreens(_ model: PlaybackModel, main: NSScreen) {
+    closeOtherScreens()
+    let screens = NSScreen.screens.compactMap { s in s.displayUUID.map { ($0, s) } }
+    guard screens.count > 1 else { return }
+    model.setUpScreens(main: main.displayUUID, connected: screens.map(\.0))
+    for uuid in model.otherScreens {
+      guard let screen = screens.first(where: { $0.0 == uuid })?.1 else { continue }
+      let p = OtherScreenPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+      p.level = .screenSaver
+      p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+      p.isOpaque = false
+      p.backgroundColor = .clear
+      p.hasShadow = false
+      p.isReleasedWhenClosed = false
+      p.animationBehavior = .none
+      p.onScroll = { [weak model] e in
+        model?.scroll(delta: ScrollAxisLock.shared.delta(dy: e.scrollingDeltaY, dx: e.scrollingDeltaX,
+                                                         precise: e.hasPreciseScrollingDeltas, began: e.phase == .began),
+                      precise: e.hasPreciseScrollingDeltas)
+      }
+      let host = FirstClickHostingView(rootView: OtherScreenView(model: model, display: uuid)
+        .environment(\.openURL, OpenURLAction { [weak model] url in
+          guard let model else { return .systemAction }
+          ReportRow.open(url, model: model)
+          return .handled
+        }))
+      host.sizingOptions = []
+      host.frame = NSRect(origin: .zero, size: screen.frame.size)
+      p.setFrame(screen.frame, display: false)
+      p.contentView = host
+      p.alphaValue = 0
+      p.orderFrontRegardless()
+      NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0.15
+        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        p.animator().alphaValue = 1
+      }
+      otherPanels.append(p)
+    }
+  }
+
+  private func closeOtherScreens() {
+    for p in otherPanels {
+      p.orderOut(nil)
+      p.close()
+    }
+    otherPanels = []
+    model?.clearScreens()
   }
 
   /// A pinch seen by the event tap: Playback's when it's up and the pointer is on its screen.
@@ -2568,6 +2650,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
   }
 
   func windowWillClose(_ notification: Notification) {
+    // (The other screens' windows don't have this as their delegate: only the main one's closing gets here.)
+    guard (notification.object as? NSWindow) === panel else { return }
+    closeOtherScreens()
     model?.playbackClosing()
     model?.stopIndexPolling()
     Self.openOn = nil
@@ -2663,7 +2748,10 @@ struct PlaybackView: View {
       // The frame (or spinner / empty state). The first frame fades in; the animation is scoped to
       // this container so nothing else (the corner buttons, search bar) animates with it.
       ZStack {
-        if let img = model.image {
+        if let standIn = model.mainStandIn {
+          // The current frame is on another screen (its display's): this one shows its own display as it was then.
+          StandInImage(image: standIn.image)
+        } else if let img = model.image {
           FrameWithHighlights(image: img, highlights: model.highlights, bookmarks: model.bookmarkRegionsOnFrame, model: model,
                               pageLink: model.pageLink,
                               mouseTrail: model.mouseTrailPosition == model.imageShownPosition ? model.mouseTrail : [],
@@ -2905,6 +2993,9 @@ struct FrameWithHighlights: View {
   /// The region selected for copying (normalized): the trail isn't drawn over it, as it isn't in what's copied.
   let selection: CGRect?
   let debug: (boxes: [TextDatabase.TextBox], info: [(key: String, value: String)])?
+  /// Drawn on another of Playback's screens (PlaybackScreens.swift): the timeline and the clip toolbar aren't there,
+  /// so it doesn't move them out of the way or show the toolbar.
+  var onOtherScreen = false
 
   var body: some View {
     GeometryReader { geo in
@@ -2979,17 +3070,19 @@ struct FrameWithHighlights: View {
         SelectionOverlay(model: model, frameRect: CGRect(x: ox, y: oy, width: fw, height: fh),
                          containerSize: geo.size)
         // A time range but no region: the whole screen is what gets saved.
-        ClipToolbar(model: model)
-          .frame(width: geo.size.width, height: geo.size.height)
+        if !onOtherScreen {
+          ClipToolbar(model: model)
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
       }
       .contentShape(Rectangle())
       // A search match drawn where the timeline sits: move the timeline out of its way.
-      .onAppear { model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size) }
+      .onAppear { if !onOtherScreen { model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size) } }
       .onChange(of: highlights) { _, _ in
-        model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size)
+        if !onOtherScreen { model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: geo.size) }
       }
       .onChange(of: geo.size) { _, size in
-        model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: size)
+        if !onOtherScreen { model.makeRoom(forMatches: matchRects(ox: ox, oy: oy, fw: fw, fh: fh), in: size) }
       }
       .gesture(
         DragGesture(minimumDistance: 4)

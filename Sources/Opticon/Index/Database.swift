@@ -1868,6 +1868,18 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// Which display each recording is of (its path and the display's UUID; a recording is of one display), with the
+  /// display's name: for Playback across several screens.
+  func segmentDisplays() -> [(path: String, uuid: String, name: String?)] {
+    if let reader { return reader.segmentDisplays() }
+    return queue.sync {
+      query("""
+        SELECT s.path, d.uuid, d.name FROM segments s
+        JOIN displays d ON d.id = (SELECT f.display_id FROM frames f WHERE f.segment_id = s.id AND f.display_id IS NOT NULL LIMIT 1)
+        """, []) { (string($0, 0) ?? "", string($0, 1) ?? "", string($0, 2)) }
+    }
+  }
+
   /// The mouse input of a frame and of the frames on its display in the `reach` seconds before it, each as JSON text
   /// with how long before the frame it was captured (ms, ≤ 0), oldest first: what a cursor trail is drawn from.
   func inputBefore(segmentPath: String, frameIndex: Int, reach: TimeInterval) -> [(offset: Int, json: String)] {
