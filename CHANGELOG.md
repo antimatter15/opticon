@@ -3,6 +3,33 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.9 — 2026-11-19
+
+- **Playback on every screen:** with more than one display connected, and recordings of them from the last
+  day, Playback opens on each screen. Every screen shows its own display as it was at the moment you're on,
+  so scrubbing updates the screen whose display changed; the current frame (with its highlights, mouse trail
+  and selection) is on the screen it was recorded on. A display that isn't connected shows on the screen with
+  the timeline.
+- **Mouse trails:** Playback draws where the pointer went in the few seconds before each frame, smoothed and
+  fading with time, with clicks as small rings and scrolls as arrows. Hold Option to see what was clicked.
+  The transcript window's preview shows it too.
+- **Menu bar:** Open Live Transcript appears above Playback while something was captioned in the last minute.
+  Start Microphone (or a right click on the icon) captions the microphone even when no other app is using it.
+- **Transcript window:** picking a line shows the screen at that moment beside it; double-click, or Open in
+  Playback, opens it there. The newest lines show the screen too (they said nothing was recorded).
+- **Better text from Accessibility:** apps' own text is merged with what's read off the screen more
+  carefully (cut-off titles stay cut off, look-alike letters are fixed, hidden text isn't added), only from
+  windows actually on screen, and it's kept for frames read later on battery.
+- **Agents:**
+  - Daemons' check scripts can be written in JavaScript, run by Opticon itself (`Opticon --js`), so nothing
+    needs installing.
+  - Agents can get a frame as an image with the mouse's trail and their own annotations drawn on (an SVG
+    overlay), without ffmpeg: `opticon-frame` in Opticon's tasks, `Opticon --frame` elsewhere, and
+    `get_frame` for Claude Desktop.
+  - A transcript a refinement splits into several meetings gets a card for each.
+- **Tasks column:** a caret folds the column of answers, transcripts and reports into a small pill by the
+  search bar.
+
 ## 0.5.8 — 2026-11-19
 
 - **Calls named for who they're with:** Refine Transcript titles a call with the other people in it, by name,
