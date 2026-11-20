@@ -12,6 +12,9 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
   private var window: NSWindow?
   private var model: PlaybackModel?
   private var closing: AnyCancellable?
+  /// The screen at the picked line, in a panel beside the window, level with the line.
+  private var preview: NSPanel?
+  private var previewing: AnyCancellable?
 
   /// `openMoment`: opens Playback at a moment (a thumbnail in the summary was clicked).
   func show(around time: TimeInterval, database: TextDatabase?, openMoment: @escaping (TimeInterval, CGRect?) -> Void) {
@@ -39,6 +42,9 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
     closing = model.$transcriptTime.dropFirst().sink { [weak self] time in
       if time == nil { DispatchQueue.main.async { self?.window?.close() } }
     }
+    previewing = model.$linePreview.removeDuplicates().sink { [weak self] line in
+      DispatchQueue.main.async { self?.showPreview(line) }
+    }
     // To the front, over whatever app is active (Opticon usually isn't: Playback doesn't activate it).
     // A menu bar app's windows can't take the keyboard: while this one is open Opticon is an ordinary
     // app (in the Dock and the app switcher), like while Settings is.
@@ -58,7 +64,47 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
 
   var isOpen: Bool { window?.isVisible == true }
 
+  /// The preview beside the window, level with the picked line (to the right, or the left if there's no room);
+  /// gone with no line picked, several, or the line scrolled out of sight.
+  private func showPreview(_ line: PlaybackModel.LinePreview?) {
+    guard let line, let window, let model, let content = window.contentView,
+          line.y > 0, line.y < content.bounds.height else {
+      preview?.orderOut(nil)
+      return
+    }
+    let panel = preview ?? {
+      let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+      p.isOpaque = false
+      p.backgroundColor = .clear
+      p.hasShadow = true
+      p.hidesOnDeactivate = false
+      preview = p
+      return p
+    }()
+    // (One view, given the new moment: shown at once, its picture filled in when it's read.)
+    if let host = panel.contentView as? NSHostingView<LinePreviewView> {
+      if host.rootView.time != line.time { host.rootView = LinePreviewView(model: model, time: line.time) }
+    } else {
+      panel.contentView = NSHostingView(rootView: LinePreviewView(model: model, time: line.time))
+    }
+    let size = LinePreviewView.size
+    // The line's middle, on the screen. SwiftUI's y is from the top of the window's content; the content view
+    // (an NSHostingView) is flipped, counting from the top too, so it's used as it is.
+    let local = NSPoint(x: 0, y: content.isFlipped ? line.y : content.bounds.height - line.y)
+    let mid = window.convertPoint(toScreen: content.convert(local, to: nil)).y
+    let visible = window.screen?.visibleFrame ?? .infinite
+    var x = window.frame.maxX + 10
+    if x + size.width > visible.maxX { x = window.frame.minX - 10 - size.width }
+    let y = min(max(mid - size.height / 2, visible.minY + 8), visible.maxY - size.height - 8)
+    panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+    if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
+    panel.orderFront(nil)
+  }
+
   func windowWillClose(_ notification: Notification) {
+    previewing = nil
+    if let preview { window?.removeChildWindow(preview); preview.orderOut(nil) }
+    preview = nil
     closing = nil
     model = nil
     window = nil
@@ -84,5 +130,56 @@ private struct StandaloneTranscript: View {
     .onReceive(TranscriptRefinements.shared.$revision.dropFirst()) { _ in model.reloadCaptions() }
     .onExitCommand { model.transcriptTime = nil }
     .environment(\.colorScheme, .dark)
+  }
+}
+
+/// Beside the transcript's own window: the screen at the picked line's moment. Clicking it opens Playback there.
+struct LinePreviewView: View {
+  @ObservedObject var model: PlaybackModel
+  let time: TimeInterval
+  static let size = CGSize(width: 340, height: 236)
+  @State private var image: CGImage?
+  /// The moment `image` is of: while another one's is read, the last one stays, dimmed, rather than a blank.
+  @State private var imageTime: TimeInterval?
+  @State private var looked = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ZStack {
+        RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.06))
+        if let image {
+          Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .opacity(imageTime == time ? 1 : 0.4)
+          if imageTime != time { ProgressView().controlSize(.small) }
+        } else if looked {
+          Text("Nothing recorded then").font(.system(size: 12)).foregroundStyle(.secondary)
+        } else {
+          ProgressView().controlSize(.small)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      HStack {
+        Text(Date(timeIntervalSince1970: time), format: .dateTime.hour().minute().second())
+          .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+        Spacer()
+        Text("Click to open in Playback").font(.system(size: 11)).foregroundStyle(.secondary)
+      }
+    }
+    .padding(8)
+    .frame(width: Self.size.width, height: Self.size.height)
+    .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.14)))
+    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.12)))
+    .environment(\.colorScheme, .dark)
+    .contentShape(Rectangle())
+    .onTapGesture { model.show(moment: time + 0.5, region: nil) }
+    .task(id: time) {
+      looked = false
+      let found = await model.thumbnail(at: time + 0.5, region: nil)
+      // (A newer line picked meanwhile: its own reading shows instead.)
+      guard !Task.isCancelled else { return }
+      if let found { image = found; imageTime = time } else if imageTime != time { image = nil }
+      looked = true
+    }
   }
 }

@@ -364,6 +364,13 @@ final class PlaybackModel: ObservableObject {
     }
   }
   /// Lines picked in the transcript card (`Caption.id`s), for ⌘C.
+  /// In the transcript's own window, one line picked: its moment, and how far down the window it is (points from
+  /// the top of the window's content), for the preview of the screen beside the window (TranscriptWindowController).
+  struct LinePreview: Equatable {
+    var time: TimeInterval
+    var y: CGFloat
+  }
+  @Published var linePreview: LinePreview?
   @Published var transcriptSelection: Set<String> = [] {
     didSet { if transcriptSelection != oldValue { selectTimeOfTranscriptSelection() } }
   }
@@ -3797,10 +3804,23 @@ struct TranscriptCard: View {
                 .background(GeometryReader { g in
                   Color.clear.preference(key: RowFrames.self, value: [c.id: g.frame(in: .named("transcriptLines"))])
                 })
+                .background {
+                  // (In its own window, the one line picked: where it is, for the preview of the screen beside it.)
+                  if model.isStandalone, model.transcriptSelection == [c.id] {
+                    GeometryReader { g in
+                      let y = g.frame(in: .global).midY
+                      Color.clear
+                        .onAppear { model.linePreview = .init(time: c.start, y: y) }
+                        .onChange(of: y) { _, y in model.linePreview = .init(time: c.start, y: y) }
+                        .onDisappear { if model.linePreview?.time == c.start { model.linePreview = nil } }
+                    }
+                  }
+                }
             }
           }
           .coordinateSpace(name: "transcriptLines")
           .onPreferenceChange(RowFrames.self) { rowFrames.frames = $0 }
+          .onChange(of: model.transcriptSelection) { _, picked in if picked.count != 1 { model.linePreview = nil } }
           // Drag over lines to pick them (with ⌘, added to those already picked).
           .gesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named("transcriptLines"))
@@ -3883,6 +3903,11 @@ struct TranscriptCard: View {
                 : isNow ? Color.white.opacity(0.1) : Color.clear)
     .contentShape(Rectangle())
     .contextMenu {
+      // (In the transcript's own window: Playback isn't open behind it to go to the line's moment.)
+      if model.isStandalone {
+        Button("Open in Playback") { model.show(moment: c.start + 0.5, region: nil) }
+        Divider()
+      }
       let inSelection = model.transcriptSelection.contains(c.id) && model.transcriptSelection.count > 1
       Button(inSelection ? "Copy \(model.transcriptSelection.count) Lines" : "Copy Line") {
         if !inSelection { model.transcriptSelection = [c.id] }
@@ -3893,6 +3918,12 @@ struct TranscriptCard: View {
       Button("Name Speaker…") { naming = c.id }
     }
     .onTapGesture {
+      // Double-clicked in the transcript's own window: Playback at the line. (Told from the click's own count, not
+      // a second tap gesture, which would hold every single click back to see whether a second one comes.)
+      if model.isStandalone, NSApp.currentEvent?.clickCount == 2 {
+        model.show(moment: c.start + 0.5, region: nil)
+        return
+      }
       let flags = NSEvent.modifierFlags
       if flags.contains(.shift), let a = anchor, let i = lines.firstIndex(where: { $0.id == a }),
         let j = lines.firstIndex(where: { $0.id == c.id })

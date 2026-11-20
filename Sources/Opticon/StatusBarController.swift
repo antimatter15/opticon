@@ -12,14 +12,33 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   private var countdownTimer: Timer?
   /// Agent questions running or queued (badge on the icon, items in the menu).
   private var agentsActive = 0
+  private let menu = NSMenu()
+
+  /// A right click on the icon starts or stops the microphone (Start Microphone), where the menu offers that; any
+  /// other click, or a right click while it doesn't (recording paused), opens the menu.
+  @objc private func clicked() {
+    let right = NSApp.currentEvent?.type == .rightMouseUp
+    if right, controller.state != .notSetUp, !controller.isUserPaused {
+      actions.setMicrophone(!actions.microphoneOn)
+      return
+    }
+    // (The menu is the item's only while it's open, so the item's own clicks come here the rest of the time.)
+    statusItem.menu = menu
+    statusItem.button?.performClick(nil)
+  }
 
   init(controller: RecordingController, actions: AppActions) {
     self.controller = controller
     self.actions = actions
     super.init()
-    let menu = NSMenu()
     menu.delegate = self
-    statusItem.menu = menu
+    // A left click opens the menu; a right click starts or stops the microphone (see clicked).
+    statusItem.button?.target = self
+    statusItem.button?.action = #selector(clicked)
+    statusItem.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
+    NotificationCenter.default.publisher(for: .opticonMicrophoneChanged).sink { [weak self] _ in
+      DispatchQueue.main.async { if let self { self.updateIcon(self.controller.state) } }
+    }.store(in: &bag)
     controller.$state.sink { [weak self] s in self?.updateIcon(s) }.store(in: &bag)
     // A dot on the icon while agents are answering questions.
     AgentRunner.shared.$activeTasks.sink { [weak self] tasks in
@@ -40,7 +59,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   private func updateIcon(_ state: RecordingController.State) {
     let symbol: String
     switch state {
-    case .recording: symbol = controller.problem == nil ? "record.circle" : "exclamationmark.circle"
+    // (The microphone on from the menu: its own icon, so a right click on the icon shows what it did.)
+    case .recording: symbol = controller.problem != nil ? "exclamationmark.circle" : actions.microphoneOn ? "mic.circle" : "record.circle"
     case .pausedByUser, .pausedSystem, .pausedPlayback: symbol = "pause.circle"
     case .pausedIncognito, .pausedFolder, .pausedExcluded: symbol = "eye.slash.circle"
     case .pausedChromePermission, .pausedChromeUnresponsive, .pausedFinderPermission, .pausedFinderUnresponsive,
@@ -54,7 +74,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     image?.isTemplate = true
     statusItem.button?.image = image
     let agents = agentsActive == 0 ? "" : " · \(agentsActive) agent question\(agentsActive == 1 ? "" : "s") running"
-    statusItem.button?.toolTip = "Opticon — \(headerTitle(state))\(agents)"
+    let mic = actions.microphoneOn ? " · listening to the microphone" : ""
+    let rightClick = state != .notSetUp && !controller.isUserPaused
+      ? "\nRight-click to \(actions.microphoneOn ? "stop" : "start") the microphone" : ""
+    statusItem.button?.toolTip = "Opticon — \(headerTitle(state))\(mic)\(agents)\(rightClick)"
   }
 
   /// The icon with a dot at its top right (cut out of the icon so it reads at menu bar size).
@@ -163,10 +186,23 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     menu.addItem(.separator())
+    // Something was said or played in the last minute: what's being said, first.
+    if actions.liveTranscriptAvailable {
+      menu.addItem(item("Open Live Transcript", #selector(openLiveTranscript), icon: "captions.bubble"))
+    }
     let playback = item("Playback", #selector(openPlayback), key: "r", icon: "clock.arrow.circlepath")
     playback.toolTip = "Or hold ⌘⇧ and swipe sideways on the trackpad"
     menu.addItem(playback)
     menu.addItem(item("Bookmarks…", #selector(openBookmarks), key: "k", icon: "bookmark"))
+    // Captions from the microphone even when no other app is recording from it (otherwise only in meetings, with
+    // their captions on). Not while recording is paused: it wouldn't listen.
+    if state != .notSetUp, !controller.isUserPaused {
+      let mic = actions.microphoneOn
+      let toggle = item(mic ? "Stop Microphone" : "Start Microphone", #selector(toggleMicrophone), icon: mic ? "mic.slash" : "mic")
+      toggle.toolTip = mic ? "Stop listening to the microphone"
+        : "Caption what the microphone hears, not only while another app is recording from it"
+      menu.addItem(toggle)
+    }
     menu.addItem(item("Open Recordings Folder", #selector(openFolder), icon: "folder"))
     let deleteItem = NSMenuItem(title: "Delete Recordings", action: nil, keyEquivalent: "")
     deleteItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
@@ -312,6 +348,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   func menuDidClose(_ menu: NSMenu) {
     countdownTimer?.invalidate()
     countdownTimer = nil
+    statusItem.menu = nil
   }
   @objc private func openPlayback() { actions.showPlayback() }
   @objc private func openPlaybackToDelete() { actions.showPlaybackToDelete(oldest: false) }
@@ -321,6 +358,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   }
   @objc private func openPlaybackToDeleteOldest() { actions.showPlaybackToDelete(oldest: true) }
   @objc private func openBookmarks() { actions.showBookmarks() }
+  @objc private func openLiveTranscript() { actions.showLiveTranscript() }
+  @objc private func toggleMicrophone() { actions.setMicrophone(!actions.microphoneOn) }
   @objc private func openSettings() { actions.showSettings() }
   @objc private func showOnboarding() { actions.showOnboarding() }
   @objc private func openFolder() {
@@ -418,6 +457,13 @@ protocol AppActions: AnyObject {
   /// Playback with the delete card open on this app or website, to delete everything of it and exclude it.
   func showPlaybackToExclude(_ target: ExclusionTarget)
   func showBookmarks()
+  /// Something was being captioned in the last minute (the Mac playing audio, or the microphone in a meeting).
+  var liveTranscriptAvailable: Bool { get }
+  /// The transcript window, at what's being said now.
+  func showLiveTranscript()
+  /// The microphone was started from the menu.
+  var microphoneOn: Bool { get }
+  func setMicrophone(_ on: Bool)
   func showSettings()
   func showOnboarding()
   /// nil = since midnight.

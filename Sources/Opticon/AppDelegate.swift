@@ -1,5 +1,7 @@
+import AVFoundation
 import AppKit
 import Combine
+import Speech
 import SwiftUI
 
 @MainActor
@@ -249,6 +251,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   func showPlayback() { playback.show() }
   func showPlaybackToDelete(oldest: Bool) { playback.showForDeleting(oldest: oldest) }
   func showPlaybackToExclude(_ target: ExclusionTarget) { playback.showForDeleting(target: target) }
+
+  var liveTranscriptAvailable: Bool { audioCaptions?.captionedRecently ?? false }
+
+  var microphoneOn: Bool { audioCaptions?.micByUser ?? false }
+
+  /// Start Microphone / Stop Microphone. Starting asks for the microphone, then speech recognition, if they
+  /// haven't been asked (captions may never have been turned on); one that was turned down opens its page in
+  /// System Settings instead.
+  func setMicrophone(_ on: Bool) {
+    guard on else { audioCaptions.setMicByUser(false); return }
+    let privacy = { (pane: String) in NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!) }
+    let speech = { [weak self] in
+      if CaptionTranscriber.isAuthorized { self?.audioCaptions.setMicByUser(true); return }
+      guard SFSpeechRecognizer.authorizationStatus() == .notDetermined else { privacy("Privacy_SpeechRecognition"); return }
+      CaptionTranscriber.requestAuthorization { ok in
+        DispatchQueue.main.async { if ok { self?.audioCaptions.setMicByUser(true) } }
+      }
+    }
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized:
+      speech()
+    case .notDetermined:
+      AVCaptureDevice.requestAccess(for: .audio) { granted in DispatchQueue.main.async { if granted { speech() } } }
+    default:
+      privacy("Privacy_Microphone")
+    }
+  }
+
+  /// The transcript window, at what's being said now (it reads in lines as they're said); its thumbnails open
+  /// Playback at their moment.
+  func showLiveTranscript() {
+    TranscriptWindowController.shared.show(around: Date().timeIntervalSince1970, database: indexBox.indexer?.db) { [weak self] time, region in
+      self?.playback.show(moment: time, region: region)
+    }
+  }
 
   func showBookmarks() {
     guard let db = indexBox.indexer?.db else {

@@ -838,6 +838,24 @@ final class AudioCaptions {
   }
   /// Last problem, for Settings.
   private(set) var lastError: String?
+  /// When captions were last being made (what the Mac plays, or the microphone in a meeting): the menu offers
+  /// Open Live Transcript for a minute after.
+  private(set) var lastCaptioning: Date?
+  /// The microphone was started from the menu (Start Microphone): it's captioned whether or not another app is
+  /// recording from it, and whether or not captions are on in Settings, until Stop Microphone (or a quit). Still
+  /// stopped while recording isn't allowed (a private window, a pause). Not kept across launches.
+  private(set) var micByUser = false
+
+  func setMicByUser(_ on: Bool) {
+    guard on != micByUser else { return }
+    micByUser = on
+    note(on ? "mic: started from the menu" : "mic: stopped from the menu")
+    NotificationCenter.default.post(name: .opticonMicrophoneChanged, object: nil)
+    // (Turned off: stopped at the next tick if no other app is recording, not 3 seconds later.)
+    if !on { meetingEndedSince = .distantPast }
+    tick()
+  }
+  var captionedRecently: Bool { lastCaptioning.map { Date().timeIntervalSince($0) < 60 } ?? false }
   /// Raw audio kept for testing (Settings › Keep raw audio); the folder is nil while that's off.
   private let archiveFolder = OSAllocatedUnfairLock<URL?>(initialState: nil)
   private lazy var systemArchive = AudioArchive(source: .system) { [archiveFolder] in archiveFolder.withLock { $0 } }
@@ -930,7 +948,7 @@ final class AudioCaptions {
 
   private func tick() {
     // Privacy pauses stop capture immediately, even while a previous query is slow.
-    guard (settings.captureAudio || settings.captureMeetingAudio), isAllowed() else {
+    guard (settings.captureAudio || settings.captureMeetingAudio || micByUser), isAllowed() else {
       tick(activity: AudioActivity.Snapshot(), privacyAllowed: false)
       return
     }
@@ -941,8 +959,9 @@ final class AudioCaptions {
     }
     activityGeneration += 1
     let generation = activityGeneration
-    let system = settings.captureAudio || settings.captureMeetingAudio
-    let meeting = settings.captureMeetingAudio
+    // (With the microphone on from the menu, what's playing is still needed: it's the echo canceller's reference.)
+    let system = settings.captureAudio || settings.captureMeetingAudio || micByUser
+    let meeting = settings.captureMeetingAudio || micByUser
     activityTask = Task { [weak self] in
       guard let self else { return }
       let activity = await activityReader.read(system: system, meeting: meeting)
@@ -974,7 +993,7 @@ final class AudioCaptions {
     let keep = settings.keepRawAudio ? AudioArchive.folder(in: settings.storageFolder) : nil
     archiveFolder.withLock { $0 = keep }
     // Nothing to do with both kinds of captions off (and nothing running from when they were on).
-    guard settings.captureAudio || settings.captureMeetingAudio || capture != nil || mic != nil || !held.isEmpty || !heldSounds.isEmpty else { return }
+    guard settings.captureAudio || settings.captureMeetingAudio || micByUser || capture != nil || mic != nil || !held.isEmpty || !heldSounds.isEmpty else { return }
     // (Asked once for both kinds: it looks at every browser and Finder window.)
     let permitted = privacyAllowed && isAllowed()
     acceptingCaptions = permitted
@@ -988,6 +1007,7 @@ final class AudioCaptions {
       heldSounds.removeAll()
     }
     tickMeeting(permitted: permitted, activity: activity)
+    if mic != nil || (capture != nil && systemCaptionsOn.withLock({ $0 })) { lastCaptioning = Date() }
     writeStatus()
     guard #available(macOS 14.2, *) else { return }
     // System audio runs for its own captions, and during a meeting as the echo canceller's reference.
@@ -1099,7 +1119,7 @@ final class AudioCaptions {
   /// call), and stops a few seconds after that app does. How it's captured follows the calling app:
   /// see `MicrophoneMode`.
   private func tickMeeting(permitted: Bool, activity: AudioActivity.Snapshot) {
-    let allowed = settings.captureMeetingAudio && permitted
+    let allowed = (settings.captureMeetingAudio || micByUser) && permitted
       && CaptionTranscriber.isAuthorized && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     guard allowed else {
       stopMic(keep: false)
@@ -1119,6 +1139,14 @@ final class AudioCaptions {
       usualInputChannels[input.uid] = min(input.channels, usualInputChannels[input.uid] ?? .max)
     }
 
+    // Started from the menu with no one else recording: the microphone, the ordinary way (no call app to
+    // follow into voice processing).
+    if others.isEmpty, micByUser {
+      meetingEndedSince = nil
+      if mic != nil, micMode == .voiceProcessed { stopMic(keep: true, reason: "the call ended; on from the menu") }
+      if mic == nil { startMic(.plain, recorders: ["started from the menu"]) }
+      return
+    }
     guard !others.isEmpty else {
       meetingVoiceProcessingFailed = false
       micStartFailureNoted = false

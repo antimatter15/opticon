@@ -517,6 +517,8 @@ struct ExcludedAppsEditor: View {
 extension Notification.Name {
   /// Posted after Delete All Recordings finishes.
   static let opticonRecordingsDeleted = Notification.Name("opticonRecordingsDeleted")
+  /// The microphone was started or stopped from the menu (Start Microphone, or a right click on the icon).
+  static let opticonMicrophoneChanged = Notification.Name("opticonMicrophoneChanged")
   /// Posted (on the main thread) after newly transcribed caption lines are stored: open transcripts read them in.
   static let opticonCaptionsAdded = Notification.Name("opticonCaptionsAdded")
 }
