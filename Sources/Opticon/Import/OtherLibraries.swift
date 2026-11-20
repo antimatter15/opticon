@@ -4,9 +4,12 @@ import Foundation
 /// them, and how they're read.
 enum ImportApp: String, CaseIterable, Sendable {
   case rewind, coast, dayflow, screenpipe
+  /// Another Opticon library (a storage folder of its own: an old one, or another Mac's), wherever it's been put.
+  case opticon
 
   var name: String {
     switch self {
+    case .opticon: return "Another Opticon library"
     case .rewind: return "Rewind"
     case .coast: return "Coast"
     case .dayflow: return "Dayflow"
@@ -21,6 +24,7 @@ enum ImportApp: String, CaseIterable, Sendable {
     case .coast: return "inc.attention.rem"
     case .dayflow: return "teleportlabs.com.Dayflow"
     case .screenpipe: return "screenpi.pe"
+    case .opticon: return "com.eponymous.opticon"
     }
   }
 
@@ -35,6 +39,8 @@ enum ImportApp: String, CaseIterable, Sendable {
       return "Its screen recordings (a picture every few seconds). Dayflow kept no text, so Opticon reads it itself; its timeline isn't imported."
     case .screenpipe:
       return "Screen recordings with the app, window and web page in front (of the screen it recorded most); Opticon reads their text itself. Audio isn't imported."
+    case .opticon:
+      return "Its recordings with the text read on them, the app, window and web page in front, and its bookmarks. Captions, mouse input and agents' answers aren't imported."
     }
   }
 
@@ -46,6 +52,8 @@ enum ImportApp: String, CaseIterable, Sendable {
     case .coast: return support.appendingPathComponent("inc.attention.rem", isDirectory: true)
     case .dayflow: return support.appendingPathComponent("Dayflow", isDirectory: true)
     case .screenpipe: return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".screenpipe", isDirectory: true)
+    // (Nowhere in particular: it's imported from the folder chosen.)
+    case .opticon: return URL(fileURLWithPath: "/nonexistent-opticon-library", isDirectory: true)
     }
   }
 
@@ -60,6 +68,7 @@ enum ImportApp: String, CaseIterable, Sendable {
     case .coast: return (try? CoastLibrary(folder))?.found()
     case .dayflow: return (try? DayflowLibrary(folder))?.found()
     case .screenpipe: return (try? ScreenpipeLibrary(folder))?.found()
+    case .opticon: return (try? OpticonLibrary(folder))?.found()
     }
   }
 
@@ -73,6 +82,16 @@ enum ImportApp: String, CaseIterable, Sendable {
     case .coast: library = try CoastLibrary(folder)
     case .dayflow: library = try DayflowLibrary(folder)
     case .screenpipe: library = try ScreenpipeLibrary(folder)
+    case .opticon:
+      // (Into the storage folder it's not: a library isn't imported into itself.)
+      guard folder.standardizedFileURL.resolvingSymlinksInPath() != storage.standardizedFileURL.resolvingSymlinksInPath() else {
+        throw LibraryImport.Failure(description: "that's the library Opticon is using")
+      }
+      let opticon = try OpticonLibrary(folder)
+      var summary = try LibraryImport.run(opticon, storage: storage, database: database, limit: limit, mark: rawValue,
+                                          progress: progress, stop: stop)
+      if let db = database ?? TextDatabase(folder: storage) { summary.bookmarks += opticon.importBookmarks(into: db) }
+      return summary
     }
     return try LibraryImport.run(library, storage: storage, database: database, limit: limit, mark: rawValue, progress: progress, stop: stop)
   }
@@ -321,5 +340,93 @@ final class ScreenpipeLibrary: ForeignLibrary {
       out.append(ForeignFrame(id: r.int(0), index: Int(r.int(1)), time: time, app: r.string(3), window: r.string(4), url: r.string(5)))
     }
     return out
+  }
+}
+
+/// Another Opticon library (a storage folder: `opticon.sqlite` and its day folders of videos), read only: its index
+/// says which videos there are, each frame's time and what was in front, and has the text read on each frame (in
+/// its packs, or its tables), which comes along so nothing is read again. Read as Opticon reads its own: its frames
+/// in both its files (the index's and the open recordings').
+final class OpticonLibrary: ForeignLibrary {
+  private let folder: URL
+  private let sql: AgentIndex
+  /// The same index as Playback reads it, for the text on the frames.
+  private let index: TextDatabase
+  /// Each video's path in the library, by its id (the text of a frame is asked for by its recording's path).
+  private var paths: [Int64: String] = [:]
+  /// Each frame's video and whether it was read, by the frame's id.
+  private var frameInfo: [Int64: (video: Int64, read: Bool)] = [:]
+
+  init(_ folder: URL) throws {
+    self.folder = folder
+    guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("opticon.sqlite").path),
+      let sql = AgentIndex(folder: folder), let index = TextDatabase.readOnly(folder: folder) else {
+      throw LibraryImport.Failure(description: "\(folder.lastPathComponent) isn't an Opticon library")
+    }
+    self.sql = sql
+    self.index = index
+  }
+
+  private func rows(_ statement: String, _ args: [Any] = []) -> [[Any]] {
+    (try? sql.values(statement, arguments: args, maxRows: Int.max).rows) ?? []
+  }
+
+  private static func int(_ v: Any) -> Int64 { (v as? Int64) ?? Int64((v as? Double) ?? 0) }
+  private static func double(_ v: Any) -> Double { (v as? Double) ?? Double((v as? Int64) ?? 0) }
+  private static func string(_ v: Any) -> String? { v as? String }
+
+  func found() -> LibraryImport.Found? {
+    let spans = rows("SELECT s.path, min(f.time), max(f.time) FROM segments s JOIN frames f ON f.segment_id = s.id GROUP BY s.id")
+      .compactMap { r -> (start: TimeInterval, end: TimeInterval, bytes: Int64)? in
+        guard let path = Self.string(r[0]) else { return nil }
+        return (Self.double(r[1]), Self.double(r[2]), Int64(LibraryImport.size(folder.appendingPathComponent(path))))
+      }
+    return spans.isEmpty ? nil : LibraryImport.Found(folder: folder, spans: spans)
+  }
+
+  func videos() -> [ForeignVideo] {
+    rows("SELECT id, path FROM segments WHERE EXISTS (SELECT 1 FROM frames f WHERE f.segment_id = segments.id) ORDER BY start, id")
+      .compactMap { r in
+        guard let path = Self.string(r[1]) else { return nil }
+        let id = Self.int(r[0])
+        paths[id] = path
+        return ForeignVideo(id: id, file: folder.appendingPathComponent(path), label: path)
+      }
+  }
+
+  func frames(of video: ForeignVideo) -> [ForeignFrame] {
+    rows("""
+      SELECT f.id, f.frame_index, f.time, c.bundle_id, c.app, c.window, c.url, f.ocr_state
+      FROM frames f LEFT JOIN contexts c ON c.id = f.context_id WHERE f.segment_id = ? ORDER BY f.frame_index
+      """, [video.id]).map { r in
+      let id = Self.int(r[0]), state = Self.int(r[7])
+      frameInfo[id] = (video.id, state == 1 || state == 3)
+      return ForeignFrame(id: id, index: Int(Self.int(r[1])), time: Self.double(r[2]), bundleID: Self.string(r[3]), app: Self.string(r[4]),
+                          window: Self.string(r[5]), url: Self.string(r[6]))
+    }
+  }
+
+  func text(of frames: [ForeignFrame]) -> [[TextDatabase.TextBox]?] {
+    frames.map { f in
+      guard let info = frameInfo[f.id], let path = paths[info.video] else { return nil }
+      let boxes = index.boxes(segmentPath: path, frameIndex: f.index)
+      // (A frame it never read has no text yet: Opticon reads it itself in time. One read with nothing on it: none.)
+      return boxes.isEmpty && !info.read ? nil : boxes
+    }
+  }
+
+  /// Its bookmarks, on the frames imported (where there's an imported frame at their moment): how many were added.
+  func importBookmarks(into target: TextDatabase) -> Int {
+    var added = 0
+    var existing = Set(target.bookmarks().map { Int(($0.time * 100).rounded()) })
+    for r in rows("SELECT time, x, y, w, h, kind FROM bookmarks ORDER BY time") {
+      let t = Self.double(r[0])
+      guard let frame = target.nearestFrame(to: t), abs(frame.time - t) < 0.05,
+        existing.insert(Int((frame.time * 100).rounded())).inserted else { continue }
+      let region = CGRect(x: Self.double(r[1]), y: Self.double(r[2]), width: Self.double(r[3]), height: Self.double(r[4]))
+      let kind = TextDatabase.Bookmark.Kind(rawValue: Self.string(r[5]) ?? "") ?? .bookmark
+      if target.addBookmark(segmentPath: frame.path, time: frame.time, region: region, kind: kind) != nil { added += 1 }
+    }
+    return added
   }
 }

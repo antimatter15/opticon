@@ -17,6 +17,23 @@ struct ImportSection: View {
         ImportSourceRow(source: source, activity: center.activity(of: source), othersBusy: center.activity.isBusy && center.current != source.id,
                         start: { start(source) }, stop: { center.stop() })
       }
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Text("Another Opticon library").foregroundStyle(.secondary)
+          Spacer()
+          if importingOpticon && center.activity.isBusy {
+            Button("Stop") { center.stop() }
+              .disabled(center.activity == .stopping)
+          } else {
+            Button("Choose…") { chooseOpticonLibrary() }
+              .disabled(center.activity.isBusy)
+          }
+        }
+        // Its import as it goes, and what came of it.
+        if importingOpticon, let status = opticonStatus {
+          Text(status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+      }
     } header: {
       Text("Import")
     } footer: {
@@ -27,21 +44,66 @@ struct ImportSection: View {
     .onAppear { center.look() }
   }
 
+  /// Picks the folder of another Opticon library (an old storage folder, or one from another Mac) to import from.
+  private func chooseOpticonLibrary() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.message = "Choose the folder of another Opticon library (the one with opticon.sqlite in it)."
+    panel.prompt = "Choose"
+    NSApp.activate(ignoringOtherApps: true)
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard FileManager.default.fileExists(atPath: url.appendingPathComponent("opticon.sqlite").path) else {
+      let alert = NSAlert()
+      alert.messageText = "That isn't an Opticon library"
+      alert.informativeText = "Choose the folder with opticon.sqlite in it, where its recordings' day folders are."
+      alert.runModal()
+      return
+    }
+    // When its recordings are from (a moment: its index is read), for keeping them; then it's imported.
+    Task {
+      let oldest = await Task.detached(priority: .userInitiated) { ImportApp.opticon.find(in: url)?.oldest }.value
+      guard keepsRecordings(from: oldest, name: "the library's") else { return }
+      center.importOpticon(from: url)
+    }
+  }
+
+  private var importingOpticon: Bool { center.current == ImportCenter.opticonID }
+
+  /// The Opticon library's import in words: how far it's got, or what came of it.
+  private var opticonStatus: String? {
+    switch center.activity {
+    case .idle: return nil
+    case .reading: return "Reading its index…"
+    case .importing(let videos, let total, let day, let frames):
+      return "Importing \(day): \(videos.formatted()) of \(total.formatted()) videos, \(frames.formatted()) frames so far"
+    case .stopping: return "Stopping after this video…"
+    case .finished(let s), .failed(let s): return s
+    }
+  }
+
+  /// Recordings from `oldest` on would be deleted again by "Keep recordings for": asks to keep them forever (false:
+  /// not to import after all).
+  private func keepsRecordings(from oldest: Date?, name: String) -> Bool {
+    let days = settings.retentionDays
+    guard days > 0, let oldest, oldest < Date().addingTimeInterval(-Double(days) * 86_400) else { return true }
+    let alert = NSAlert()
+    alert.messageText = "Keep recordings forever?"
+    alert.informativeText = "Opticon is set to keep recordings for \(Settings.label(forRetention: days)), and most of \(name) are older than that: "
+      + "they'd be deleted again after being imported. To import them, “Keep recordings for” will be set to Forever."
+    alert.addButton(withTitle: "Keep Forever and Import")
+    alert.addButton(withTitle: "Cancel")
+    NSApp.activate(ignoringOtherApps: true)
+    guard alert.runModal() == .alertFirstButtonReturn else { return false }
+    settings.retentionDays = 0
+    return true
+  }
+
   /// Imports, after seeing to it that what's imported is kept: recordings older than "Keep
   /// recordings for" are deleted, and another app's are mostly older than that.
   private func start(_ source: ImportCenter.Source) {
-    let days = settings.retentionDays
-    if days > 0, let oldest = source.oldest, oldest < Date().addingTimeInterval(-Double(days) * 86_400) {
-      let alert = NSAlert()
-      alert.messageText = "Keep recordings forever?"
-      alert.informativeText = "Opticon is set to keep recordings for \(Settings.label(forRetention: days)), and most of \(source.name)'s are older than that: "
-        + "they'd be deleted again after being imported. To import them, “Keep recordings for” will be set to Forever."
-      alert.addButton(withTitle: "Keep Forever and Import")
-      alert.addButton(withTitle: "Cancel")
-      NSApp.activate(ignoringOtherApps: true)
-      guard alert.runModal() == .alertFirstButtonReturn else { return }
-      settings.retentionDays = 0
-    }
+    guard keepsRecordings(from: source.oldest, name: "\(source.name)'s") else { return }
     center.start(source)
   }
 }

@@ -55,7 +55,7 @@ final class ImportCenter: ObservableObject {
 
   private let database: () -> TextDatabase?
   private let storage: () -> URL
-  private let folders: [ImportApp: URL]
+  private var folders: [ImportApp: URL]
   private var stopping: StopFlag?
 
   /// `database`: the index the app has open, as it is when asked. `storage`: its storage folder.
@@ -87,7 +87,8 @@ final class ImportCenter: ObservableObject {
       if !busy { RewindImporter.removeLeftovers(in: folder) }
       var found: [Source] = []
       let recorded = db.map { LibraryImport.Stretches($0.recordedStretches(joining: LibraryImport.joining)) }
-      for app in ImportApp.allCases {
+      // (Another Opticon library isn't looked for: it's imported from the folder chosen, `importOpticon(from:)`.)
+      for app in ImportApp.allCases where app != .opticon {
         guard let place = folders[app], let library = app.find(in: place) else { continue }
         var source = Source(id: app.rawValue, app: app, name: app.name, bundleID: app.bundleID, videos: library.videos,
                             bytes: library.bytes, oldest: library.oldest, newest: library.newest)
@@ -106,6 +107,17 @@ final class ImportCenter: ObservableObject {
         }
       }
     }
+  }
+
+  /// The id of an import of another Opticon library (`current` while one is under way).
+  static let opticonID = "opticon"
+
+  /// Imports another Opticon library, from the folder chosen (it isn't listed with the apps' libraries).
+  func importOpticon(from folder: URL) {
+    guard !activity.isBusy else { return }
+    folders[.opticon] = folder
+    start(Source(id: Self.opticonID, app: .opticon, name: ImportApp.opticon.name, bundleID: ImportApp.opticon.bundleID,
+                 videos: 0, bytes: 0))
   }
 
   /// Whether two folders are on one volume (a copy between them can share the original's space).
