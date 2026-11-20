@@ -50,6 +50,11 @@ extension TextDatabase {
         -- or, `base` being another frame of the recording whose text is whole, as what's the same as
         -- there and what isn't (`encode(boxes:against:)`): a screen is mostly as it was a few frames ago.
         CREATE TABLE IF NOT EXISTS recent.frame_text(frame_id INTEGER PRIMARY KEY, fast INTEGER NOT NULL, raw INTEGER NOT NULL, text BLOB NOT NULL, base INTEGER);
+        -- The text Accessibility gave at capture, for a frame not yet read at full quality (`AXStore.swift`).
+        CREATE TABLE IF NOT EXISTS recent.frame_ax(frame_id INTEGER PRIMARY KEY, items BLOB NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS recent.frames_ax_gone AFTER DELETE ON frames BEGIN
+          DELETE FROM frame_ax WHERE frame_id = old.id;
+        END;
         """)
       else {
         exec("DETACH DATABASE recent")

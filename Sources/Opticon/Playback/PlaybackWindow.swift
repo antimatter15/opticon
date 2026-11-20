@@ -248,7 +248,11 @@ final class PlaybackModel: ObservableObject {
       }
       guard let boxes, let boxes else { return }
       let stored = await Task.detached(priority: .userInitiated) {
-        db.setFullText(segmentPath: path, frameIndex: ref.index, boxes: TextIndexer.merged(boxes, []))
+        // (With what Accessibility gave when the frame was captured, if it was kept for this.)
+        let kept = db.keptAXText(segmentPath: path, frameIndex: ref.index)
+        let done = db.setFullText(segmentPath: path, frameIndex: ref.index, boxes: TextIndexer.merged(boxes, kept))
+        if done { db.dropKeptAXText(segmentPath: path, frameIndex: ref.index) }
+        return done
       }.value
       if stored, self.position == pos { self.refreshOverlay() }
     }

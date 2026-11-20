@@ -166,6 +166,7 @@ final class TextDatabase: @unchecked Sendable {
       exec("PRAGMA optimize = 0x10002")
     }
     guard queue.sync(execute: { openTextStore() }) else { return nil }
+    queue.sync { sweepKeptAXTextLocked() }
     reader = TextDatabase(readerFor: url, mode: mode)
     searchReader = TextDatabase(readerFor: url, mode: mode)
     let record: @Sendable (StoreCheck) -> Void = { [weak self] check in self?.record(check) }
@@ -322,6 +323,12 @@ final class TextDatabase: @unchecked Sendable {
       -- Waiting for OCR / read with fast OCR, by time: the backlog takes the newest first.
       CREATE INDEX IF NOT EXISTS frames_pending_time ON frames(time) WHERE ocr_state = 0;
       CREATE INDEX IF NOT EXISTS frames_fast_time ON frames(time) WHERE ocr_state = 3;
+      -- The text Accessibility gave at capture, for a frame not yet read at full quality, where there's no
+      -- file of open recordings to keep it in (`AXStore.swift`).
+      CREATE TABLE IF NOT EXISTS frame_ax(frame_id INTEGER PRIMARY KEY, items BLOB NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS main.frames_ax_gone AFTER DELETE ON frames BEGIN
+        DELETE FROM frame_ax WHERE frame_id = old.id;
+      END;
       CREATE INDEX IF NOT EXISTS segments_start ON segments(start);
 
       \(textTables ? Self.textTables : "")
@@ -1048,6 +1055,8 @@ final class TextDatabase: @unchecked Sendable {
       if let expected, expected.id != frameID || pendingFrameLocked(id: frameID) != expected { return }
       if storeMode == .packs {
         packsSetText(frameID: frameID, boxes: boxes, fast: fast)
+        // (Read in full: the Accessibility text kept for that has been merged in, or wasn't there.)
+        if !fast { dropKeptAXTextLocked(frameID: frameID) }
         return
       }
       guard let (segID, t) = queryOne("SELECT segment_id, time FROM frames WHERE id=?", [frameID], { (int64($0, 0), double($0, 1)) })
@@ -1058,6 +1067,7 @@ final class TextDatabase: @unchecked Sendable {
       flushSpans(segmentID: segID)
       run("UPDATE frames SET ocr_state=? WHERE id=?", [fast ? OCRState.doneFast.rawValue : OCRState.done.rawValue, frameID])
       recentSetText(frameID: frameID, boxes: boxes, fast: fast)
+      if !fast { dropKeptAXTextLocked(frameID: frameID) }
       exec("COMMIT")
       textChanged(in: segID)
       pruneOpenSpans(keeping: segID, now: t)

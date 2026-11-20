@@ -419,13 +419,20 @@ final class TextIndexer: @unchecked Sendable {
                                        index: index, time: time.timeIntervalSince1970, context: context, input: input,
                                        display: display)
     else { return }
+    // Not read in full now (on battery, read fast or left for later; or too busy): what Accessibility gave is kept
+    // for when it is, from the video, where there's no asking it. (Not while reading text is off.)
+    let keepAX = { [db] in
+      guard !axText.isEmpty, self.mode() != .off else { return }
+      db.keepAXText(frameID: frameID, Self.scrubbed(axText))
+    }
     if let ocr = precomputedOCR, mode() != .off, !lock.withLock({ stopped }) {
       // Already read before saving (redaction); just store it.
       let fast = mode() != .accurate
+      if fast { keepAX() }
       liveQueue.async { [self] in db.setText(frameID: frameID, boxes: Self.merged(ocr, axText, cache: liveCache.state(for: cacheKey).merge), fast: fast) }
       return
     }
-    guard readsNewFrames() else { return }
+    guard readsNewFrames() else { keepAX(); return }
     let accept = lock.withLock { () -> Bool in
       guard liveBacklog < maxLiveBacklog else { return false }
       liveBacklog += 1
@@ -434,10 +441,12 @@ final class TextIndexer: @unchecked Sendable {
     guard accept else {
       // Busy: save the screenshot and OCR it as soon as there's room, rather than waiting
       // (up to 30 min) for this segment to close so the backfill can decode it.
+      keepAX()
       spill(image, frameID: frameID, time: time.timeIntervalSince1970, axText: axText)
       return
     }
     let m = mode()
+    if m == .fast { keepAX() }
     liveQueue.async { [self] in
       autoreleasepool {
         do {
@@ -454,6 +463,13 @@ final class TextIndexer: @unchecked Sendable {
       }
       if idle { drainSpilled(limit: 2) }
     }
+  }
+
+  /// Accessibility text with what's scrubbed from everything stored scrubbed from it too, before it's kept.
+  static func scrubbed(_ items: [AXTextItem]) -> [AXTextItem] {
+    let kinds = scrubKinds
+    guard !kinds.isEmpty else { return items }
+    return items.map { AXTextItem(text: SecretPatterns.scrub($0.text, kinds: kinds), rect: $0.rect, isLabel: $0.isLabel) }
   }
 
   /// Kinds of sensitive text (API keys, personal information) scrubbed from everything stored.
@@ -548,13 +564,14 @@ final class TextIndexer: @unchecked Sendable {
       autoreleasepool {
         defer { spillFiles.remove(entry) }
         let axURL = spillFolder.appendingPathComponent(entry.sidecar)
-        let axText = (try? Data(contentsOf: axURL)).flatMap { try? JSONDecoder().decode([AXTextItem].self, from: $0) } ?? []
+        let sidecar = (try? Data(contentsOf: axURL)).flatMap { try? JSONDecoder().decode([AXTextItem].self, from: $0) } ?? []
         guard let (frameID, time) = entry.frame,
           db.isPending(frameID: frameID, time: time),
           let src = CGImageSourceCreateWithURL(spillFolder.appendingPathComponent(entry.name) as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
         else { return }
         let fast = mode() == .fast
+        let axText = sidecar.isEmpty ? db.keptAXText(frameID: frameID) : sidecar
         do {
           let ocr = try spillEngine.recognize(image, context: "spill", level: fast ? .fast : .accurate)
           db.setText(frameID: frameID, boxes: Self.merged(ocr, axText), fast: fast)
@@ -691,7 +708,9 @@ final class TextIndexer: @unchecked Sendable {
         return (frame, SegmentRewrites.generation, image)
       }
       guard let (frame, generation, image) = decoded else { return }
-      let result = Result { Self.merged(try recognize(image, frame.segmentPath), []) }
+      // (What Accessibility gave at capture, kept for this: the video has only the pixels.)
+      let kept = db.keptAXText(frameID: id)
+      let result = Result { Self.merged(try recognize(image, frame.segmentPath), kept) }
       SegmentRewrites.withLock {
         guard backlogAllowed(), SegmentRewrites.generation == generation else { return }
         switch result {
