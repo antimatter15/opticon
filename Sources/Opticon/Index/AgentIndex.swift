@@ -144,15 +144,18 @@ final class AgentIndex {
     return Answer(columns: columns, rows: rows, more: more)
   }
 
-  /// The same, with each value as what it is: an Int64, a Double, a String, or NSNull for NULL (a blob: its size, as
-  /// text). For scripts (`Opticon --js`).
+  /// The same, with each value as what it is: an Int64, a Double, a String, Data for a blob, or NSNull for NULL.
+  /// For scripts (`Opticon --js`).
   func values(_ statement: String, arguments: [Any] = [], maxRows: Int = 10_000) throws -> (columns: [String], rows: [[Any]], more: Bool) {
     try execute(statement, arguments: arguments, maxRows: maxRows) { stmt, i -> Any in
       switch sqlite3_column_type(stmt, i) {
       case SQLITE_NULL: return NSNull()
       case SQLITE_INTEGER: return sqlite3_column_int64(stmt, i)
       case SQLITE_FLOAT: return sqlite3_column_double(stmt, i)
-      case SQLITE_BLOB: return "<blob \(sqlite3_column_bytes(stmt, i)) bytes>"
+      case SQLITE_BLOB:
+        let n = Int(sqlite3_column_bytes(stmt, i))
+        guard n > 0, let bytes = sqlite3_column_blob(stmt, i) else { return Data() }
+        return Data(bytes: bytes, count: n)
       default: return sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? ""
       }
     }

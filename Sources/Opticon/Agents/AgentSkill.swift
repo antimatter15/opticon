@@ -650,27 +650,28 @@ enum AgentSkill {
 
     `captions.embedding` is the line's voice fingerprint, unit-length little-endian float32, so the dot product
     of two is their cosine similarity. Lines with a `speaker` have 128 numbers (pyannote community-1 WeSpeaker
-    embeddings after its PLDA transform): same voice is typically > 0.8, but different voices can reach 0.75 in
-    real audio (videos, calls); subtracting the mean of the stretch's embeddings first separates them much
-    better. Older lines have 256 (raw WeSpeaker ResNet34-LM; NULL under 0.5 s): same voice > 0.5, different < 0.3. Never compare embeddings of
-    different lengths. Use them to check or merge speaker numbers, to group older lines, or to find where a known
-    voice spoke (here, lines of one length):
-    ```python
-    import sqlite3, numpy as np
-    db = sqlite3.connect("file:{{STORAGE}}/opticon.sqlite?mode=ro", uri=True)
-    rows = db.execute("SELECT id, start, source, text, embedding FROM captions "
-                      "WHERE embedding IS NOT NULL AND start BETWEEN ? AND ? ORDER BY start", (t0, t1)).fetchall()
-    E = np.stack([np.frombuffer(r[4], dtype="<f4") for r in rows])
-    # Greedy grouping: a line joins the first speaker whose average voice it matches.
-    speakers, labels = [], []
-    for e in E:
-        sims = [float(e @ (c / np.linalg.norm(c))) for c in speakers]
-        k = int(np.argmax(sims)) if sims and max(sims) > 0.5 else len(speakers)
-        if k == len(speakers): speakers.append(e.copy())
-        else: speakers[k] += e
-        labels.append(k)
-    for r, k in zip(rows, labels): print(f"Speaker {k + 1}: {r[3]}")
+    embeddings after its PLDA transform): compared as they are, lines at 0.75 or more are the same voice (on
+    7,400 lines with names, that grouping put one person's lines together 95% of the time and two people
+    together 3%; subtracting the stretch's mean first did worse). Older lines have 256 (raw WeSpeaker
+    ResNet34-LM; NULL under 0.5 s): same voice > 0.5, different < 0.3. Never compare embeddings of different
+    lengths. Use them to check or merge speaker numbers, to group older lines, or to find where a known voice
+    spoke. In JavaScript (`Opticon --js`, see Scripts in JavaScript) there's help for it:
+    ```js
+    // A stretch's captions, each with its embedding as a Float32Array (null where there's none).
+    const lines = opticon.voices(t0, t1, { source: 'system' });
+    // Group them by voice: sets line.voice (1, 2, …; most lines first) and returns the voices.
+    const voices = opticon.voice.group(lines);          // { threshold } to be stricter or looser
+    for (const v of voices) console.log(`Voice ${v.voice}: ${v.lines.length} lines, numbered`,
+      [...new Set(v.lines.map(l => l.speaker))].join(', '), '·', v.lines[0].text);
+    // Where else a voice spoke: lines like it, most alike first (a line, an embedding or a voice).
+    const later = opticon.voices(t1, t1 + 86400);
+    for (const { line, similarity } of opticon.voice.like(voices[0], later).slice(0, 5))
+      console.log(similarity.toFixed(2), new Date(line.start * 1000).toLocaleString(), line.text);
+    // Two lines (or embeddings, or voices) compared; null if their lengths differ.
+    opticon.voice.similarity(lines[0], lines[1]);
     ```
+    `opticon.voice.mean(lines)` is a voice's average (unit length); `group` and `like` use the most common
+    embedding length among the lines given, and leave `voice` null on lines without one of that length.
     Embeddings only say which lines sound alike, not who someone is; the next section is how to name them.
 
     ### Transcripts: who said what, with names
@@ -826,6 +827,9 @@ enum AgentSkill {
       a task's folder, with Opticon running).
     - `opticon.link(time[, crop])` → an `opticon://playback` link; `opticon.now()`, `opticon.today()` (local
       midnight), `opticon.ago(seconds)`: Unix seconds. `opticon.storage`: the storage folder.
+    - `opticon.voices(start, end, {source})` → captions with their voice embeddings as Float32Arrays, and
+      `opticon.voice.group/like/similarity/mean` to compare them (see "Who spoke"). A blob from `opticon.sql` is a
+      Uint8Array.
     - `state.get(key, fallback)`, `state.set(key, value)`, `state.delete(key)`, `state.all()`: kept in `state.json`
       in the working directory, between runs.
     - `` html`<td>${value}</td>` `` escapes what's put in (arrays are joined, nested html`` isn't escaped again);

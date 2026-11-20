@@ -105,4 +105,47 @@ final class ScriptRuntimeTests: XCTestCase {
     XCTAssertEqual(r.status, 0, r.err)
     XCTAssertEqual(r.out, "number 3.5 x null 7 seven\n0 null\nrefused\n")
   }
+
+  /// Voices: blobs arrive as bytes, captions come with Float32Array embeddings, and grouping tells two voices apart.
+  func testVoices() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    // Two voices in 128 numbers: each line near one of two directions, a little noise on each.
+    var rng = SystemRandomNumberGenerator()
+    func voice(_ base: Int) -> [Float] {
+      var v = (0..<128).map { i in (i % 2 == base ? 1 : 0.2) + Float.random(in: -0.15...0.15, using: &rng) }
+      let n = sqrt(v.reduce(0) { $0 + $1 * $1 }); v = v.map { $0 / n }
+      return v
+    }
+    var captions: [Caption] = []
+    for k in 0..<30 {
+      let who = k % 3 == 0 ? 1 : 0
+      captions.append(Caption(start: 1000 + Double(k) * 5, end: 1004 + Double(k) * 5, text: "line \(k) by \(who)",
+                              embedding: voice(who), speaker: who + 1))
+    }
+    captions.append(Caption(start: 1200, end: 1204, text: "no embedding"))
+    db.addCaptions(captions)
+    let r = run("""
+      const blob = opticon.sql('SELECT embedding FROM captions WHERE embedding IS NOT NULL LIMIT 1')[0].embedding;
+      console.log(blob instanceof Uint8Array, blob.length);
+      const lines = opticon.voices(900, 1300);
+      console.log(lines.length, lines[0].embedding instanceof Float32Array, lines[0].embedding.length, lines[30].embedding);
+      const voices = opticon.voice.group(lines);
+      console.log(voices.length, voices.map(v => v.lines.length).join(','));
+      // Each voice is one speaker number.
+      console.log(voices.every(v => new Set(v.lines.map(l => l.speaker)).size === 1), lines[30].voice);
+      const like = opticon.voice.like(voices[1], lines);
+      console.log(like.length, like.every(x => x.line.speaker === voices[1].lines[0].speaker), like[0].similarity > 0.9);
+      console.log(opticon.voice.similarity(lines[0], lines[0]).toFixed(3), opticon.voice.similarity(lines[0], new Float32Array(3)));
+      """, storage: folder)
+    XCTAssertEqual(r.status, 0, r.err)
+    XCTAssertEqual(r.out, """
+      true 512
+      31 true 128 null
+      2 20,10
+      true null
+      10 true true
+      1.000 null
+
+      """)
+  }
 }

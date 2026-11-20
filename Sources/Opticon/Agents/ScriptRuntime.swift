@@ -267,7 +267,12 @@ enum ScriptRuntime {
             index = i
           }
           let answer = try index!.values(statement, arguments: params.map { $0 is NSNull ? NSNull() : $0 }, maxRows: maxRows)
-          return ["columns": answer.columns, "rows": answer.rows, "more": answer.more]
+          // (A blob goes over as hex, made bytes again on the other side: a Uint8Array.)
+          let rows = answer.rows.map { row in row.map { v -> Any in
+            guard let d = v as? Data else { return v }
+            return ["__blob": Self.hex(d)]
+          } }
+          return ["columns": answer.columns, "rows": rows, "more": answer.more]
         } catch {
           raise("opticon.sql: \(error)")
           return nil
@@ -279,6 +284,19 @@ enum ScriptRuntime {
       set("__request", { [unowned self] (kind: String, lines: [String]) -> Any? in
         request(kind, lines)
       } as @convention(block) (String, [String]) -> Any?)
+    }
+
+    /// Bytes as lowercase hex (quickly: thousands of voice embeddings can come at once).
+    static func hex(_ d: Data) -> String {
+      let digits = Array("0123456789abcdef".utf8)
+      var out = [UInt8](repeating: 0, count: d.count * 2)
+      var i = 0
+      for b in d {
+        out[i] = digits[Int(b >> 4)]
+        out[i + 1] = digits[Int(b & 15)]
+        i += 2
+      }
+      return String(decoding: out, as: UTF8.self)
     }
 
     /// opticon.frame: the same as `opticon-frame`, in this process.
@@ -475,13 +493,80 @@ enum ScriptRuntime {
       all: () => ({ ...loadState() }),
     };
 
+    // A blob from SQL: its bytes.
+    const HEX = new Int8Array(128); for (let i = 0; i < 10; i++) HEX[48 + i] = i;
+    for (let i = 0; i < 6; i++) { HEX[97 + i] = 10 + i; HEX[65 + i] = 10 + i; }
+    const bytes = h => { const u = new Uint8Array(h.length >> 1);
+      for (let i = 0, j = 0; i < u.length; i++, j += 2) u[i] = (HEX[h.charCodeAt(j)] << 4) | HEX[h.charCodeAt(j + 1)];
+      return u; };
+
+    // Voices: captions' embeddings as Float32Arrays, and comparing them.
+    const floats = u => u && u.length >= 4 ? new Float32Array(u.buffer.slice(u.byteOffset, u.byteOffset + (u.length & ~3))) : null;
+    const vec = x => x == null ? null : x instanceof Float32Array ? x : x.embedding ?? null;
+    const dot = (a, b) => { if (!a || !b || a.length !== b.length) return null; let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+    const unit = v => { let n = 0; for (let i = 0; i < v.length; i++) n += v[i] * v[i]; n = Math.sqrt(n) || 1;
+      const u = new Float32Array(v.length); for (let i = 0; i < v.length; i++) u[i] = v[i] / n; return u; };
+    const sum = vs => { const m = new Float32Array(vs[0].length); for (const v of vs) for (let i = 0; i < m.length; i++) m[i] += v[i]; return m; };
+    // (The most common length among them: embeddings of different lengths are never compared.)
+    const commonLength = vs => { const n = {}; for (const v of vs) if (v) n[v.length] = (n[v.length] || 0) + 1;
+      return +(Object.entries(n).sort((a, b) => b[1] - a[1])[0] || [0])[0]; };
+    const voice = {
+      similarity: (a, b) => dot(vec(a), vec(b)),
+      mean: items => { const vs = items.map(vec).filter(Boolean); if (!vs.length) return null;
+        const len = commonLength(vs); return unit(sum(vs.filter(v => v.length === len))); },
+      // Each line's embedding with what the stretch's lines share taken out (the room, the call's audio, the
+      // recording), made unit length again. Copies; one length only. (Not what group does by default: see there.)
+      centered: (lines, o = {}) => { const len = o.length ?? commonLength(lines.map(vec));
+        const same = lines.filter(l => vec(l) && vec(l).length === len); if (same.length < 2) return same.map(l => ({ ...l }));
+        const m = sum(same.map(vec)); for (let i = 0; i < m.length; i++) m[i] /= same.length;
+        return same.map(l => { const e = vec(l), c = new Float32Array(len); for (let i = 0; i < len; i++) c[i] = e[i] - m[i];
+          return { ...l, embedding: unit(c) }; }); },
+      // Groups lines by voice: each line joins the voice whose average it's most like, if that's at least
+      // `threshold`, else starts a new one. Lines of the most common embedding length only (o.length for another).
+      // Sets line.voice (1, 2, …) on the lines given, and returns the voices: [{voice, lines, mean}], most lines first.
+      group: (lines, o = {}) => {
+        const len = o.length ?? commonLength(lines.map(vec));
+        // (Compared as they are, 128-number embeddings matched the names Refine Transcript gave 7,400 lines best at 0.75:
+        // 97% of pairs put together were one person, 95% of one person's pairs were put together. Centring first
+        // did worse at every threshold. 256-number ones: same voice > 0.5, different < 0.3.)
+        const centre = o.center ?? false;
+        const usable = lines.filter(l => vec(l) && vec(l).length === len);
+        const vs = (centre ? voice.centered(usable, { length: len }) : usable).map(vec);
+        const threshold = o.threshold ?? (centre ? (len === 128 ? 0.2 : 0.25) : (len === 128 ? 0.75 : 0.5));
+        // (Each voice kept as the sum of its lines and that sum's length: its average's direction without dividing.)
+        const sums = [], norms = [], members = [];
+        usable.forEach((l, n) => {
+          const v = vs[n];
+          let best = -1, bestSim = -Infinity;
+          for (let k = 0; k < sums.length; k++) {
+            const s = sums[k]; let d = 0;
+            for (let i = 0; i < len; i++) d += v[i] * s[i];
+            const sim = d / norms[k];
+            if (sim > bestSim) { bestSim = sim; best = k; }
+          }
+          if (best < 0 || bestSim < threshold) { sums.push(new Float32Array(v)); norms.push(Math.sqrt(dot(v, v)) || 1); members.push([l]); }
+          else { const s = sums[best]; for (let i = 0; i < len; i++) s[i] += v[i]; norms[best] = Math.sqrt(dot(s, s)) || 1; members[best].push(l); }
+        });
+        const order = members.map((m, k) => k).sort((a, b) => members[b].length - members[a].length);
+        for (const l of lines) l.voice = null;
+        return order.map((k, i) => { for (const l of members[k]) l.voice = i + 1;
+          return { voice: i + 1, lines: members[k], mean: voice.mean(members[k]) }; });
+      },
+      // The lines that sound like `sample` (a line, an embedding, or a voice's mean), most alike first, down to `min`.
+      like: (sample, lines, min) => { const s = vec(sample) ?? sample?.mean; if (!s) return [];
+        const floor = min ?? (s.length === 128 ? 0.75 : 0.5);
+        return lines.map(l => ({ line: l, similarity: dot(s, vec(l)) })).filter(x => x.similarity != null && x.similarity >= floor)
+          .sort((a, b) => b.similarity - a.similarity); },
+    };
+
     const one = s => String(s).replace(/\s*\n\s*/g, ' ').trim();
     const opticon = {
       storage: __storage,
       sql: (statement, params = [], o = {}) => {
         if (!Array.isArray(params)) params = [params];
         const r = __sql(String(statement), params.map(p => p instanceof Date ? p.getTime() / 1000 : p ?? null), o.maxRows ?? 10000);
-        const rows = r.rows.map(row => Object.fromEntries(r.columns.map((c, i) => [c, row[i]])));
+        const value = v => v !== null && typeof v === 'object' && '__blob' in v ? bytes(v.__blob) : v;
+        const rows = r.rows.map(row => Object.fromEntries(r.columns.map((c, i) => [c, value(row[i])])));
         if (r.more) console.warn('opticon.sql: more rows than ' + (o.maxRows ?? 10000) + ' (add LIMIT, or pass { maxRows })');
         return rows;
       },
@@ -502,6 +587,18 @@ enum ScriptRuntime {
       now: () => Date.now() / 1000,
       today: () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; },
       ago: seconds => Date.now() / 1000 - seconds,
+      // Captions from start to end (Unix seconds or Dates), oldest first, each with its voice embedding as a
+      // Float32Array (null where there's none): {id, start, end, source, text, speaker, name, embedding}.
+      // o.source: 'system' or 'microphone' only.
+      voices: (start, end, o = {}) => {
+        const t = x => x instanceof Date ? x.getTime() / 1000 : x;
+        const rows = opticon.sql(`SELECT id, start, "end", source, text, speaker, speaker_name AS name, embedding FROM captions
+          WHERE start < ? AND "end" > ?` + (o.source ? ' AND source = ?' : '') + ' ORDER BY start',
+          [t(end), t(start), ...(o.source ? [o.source] : [])], { maxRows: o.maxRows ?? 50000 });
+        for (const r of rows) r.embedding = floats(r.embedding);
+        return rows;
+      },
+      voice,
     };
     G.opticon = opticon;
     })();
