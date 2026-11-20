@@ -3,6 +3,28 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.10 — 2026-11-20
+
+- **Deleting can be stopped:** a delete goes recording by recording, and Stop (or Escape) halts it between
+  recordings or partway through re-encoding one. What was already deleted stays deleted; the recording it
+  was on is left as it was.
+- **Coarse delete:** a checkbox (off by default) deletes the whole recordings with matching frames instead
+  of cutting the frames out, which is much faster. The card says how many recordings, frames and how much
+  space that is, and their captions, audio, transcripts and app history go with them.
+- **Deleting words takes what search finds:** frames with the words on screen, in a window's title, a
+  page's address or an app's name; caption lines that said them, with the audio then; and transcripts
+  whose title or summary has them.
+- **Import another Opticon library:** Settings › Import › Another Opticon library brings in its recordings
+  (cloned, not copied, where the disk allows), their text and its bookmarks.
+- **Playback opens at once on a large library:** it holds only the recordings around where you are
+  (about 25 ms to open, even at a year's worth), scrolls without getting stuck across days the Mac was
+  asleep, and its timeline shows straight away. The date has its year when it isn't this one.
+- **Deleting no longer fails** with "The file .DS_Store couldn't be opened".
+- **Granting a permission:** the window you started from comes back in front when you press Back in the
+  guide or once access is given.
+- **Agents:** voices in JavaScript (`opticon.voices`, `opticon.voice`) to group and compare lines by
+  voice, with nothing to install.
+
 ## 0.5.9 — 2026-11-19
 
 - **Playback on every screen:** with more than one display connected, and recordings of them from the last
