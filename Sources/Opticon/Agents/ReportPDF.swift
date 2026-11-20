@@ -235,8 +235,8 @@ final class PDFRequests {
       handling.remove(request.path)
     }
     if request.pathExtension == "frame-request" {
-      // (Five lines: TIME, OUT, TRAIL, CROP, MAX.)
-      guard lines.count >= 6 else { return }
+      // (Six lines: TIME, OUT, TRAIL, CROP, MAX, OVERLAY.)
+      guard lines.count >= 7 else { return }
       let req: FrameCommand.Request
       switch FrameCommand.parse(lines) {
       case .ok(let r): req = r
@@ -244,6 +244,9 @@ final class PDFRequests {
       }
       if let out = req.out, Self.taskFolder(of: out, agents: agents) != task {
         return answer("opticon-frame: the image must go in your own folder")
+      }
+      if let overlay = req.overlay, Self.taskFolder(of: overlay, agents: agents) != task {
+        return answer("opticon-frame: the overlay must be in your own folder")
       }
       guard let storage, let db = AgentRunner.shared.database else { return answer("opticon-frame: Opticon isn't ready") }
       handling.insert(request.path)

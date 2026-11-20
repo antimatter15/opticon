@@ -10,13 +10,15 @@ if CommandLine.arguments.contains("--text-store-status") { TextStoreCommand.stat
 if CommandLine.arguments.contains("--sql") { AgentCommand.sql() }
 // `Opticon --frame TIME [OUT.png]`: the recorded screen at a moment as an image, with the mouse's trail drawn on.
 if CommandLine.arguments.contains("--frame") { FrameCommand.commandLine() }
+// `Opticon --js SCRIPT.js`: JavaScript for check scripts and agents (JavaScriptCore; Node-like, with Opticon's own calls).
+if CommandLine.arguments.dropFirst().first == "--js" { ScriptRuntime.commandLine() }
 // Any other `--option` isn't a command: say so and stop, rather than start the app. (Started by
 // mistake from a terminal, a build that isn't the installed one has none of its settings: it
 // would record, and tidy the library by the defaults, 30 days kept.)
 if let unknown = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") }) {
   FileHandle.standardError.write(Data("""
     Opticon: \(unknown) isn't something it does from the command line. It takes --mcp, --import-rewind, \
-    --text-store-status, --sql "<statement>" and --frame <time>; with none of them it starts the app.
+    --text-store-status, --sql "<statement>", --frame <time> and --js <script>; with none of them it starts the app.
 
     """.utf8))
   exit(64)

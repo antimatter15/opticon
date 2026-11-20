@@ -216,9 +216,23 @@ enum MCPServer {
       request.maxSize = min(max((args["max_size"] as? Int) ?? 1568, 256), 4096)
       guard let found = FrameCommand.load(request, storage: storage, db: db) else { throw ToolError("Couldn't read a recorded frame near that time.") }
       // (The server reads its requests on the main thread: the trail is drawn there.)
-      let (img, lines) = MainActor.assumeIsolated {
+      // (An overlay comes as SVG text: written where the picture code reads it from.)
+      var overlayFile: URL?
+      if let svg = args["overlay_svg"] as? String, !svg.isEmpty {
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-overlay-\(UUID().uuidString).svg")
+        try? svg.write(to: f, atomically: true, encoding: .utf8)
+        overlayFile = f
+        request.overlay = f
+      }
+      defer { if let overlayFile { try? FileManager.default.removeItem(at: overlayFile) } }
+      let outcome = MainActor.assumeIsolated {
         _ = NSApplication.shared
         return FrameCommand.picture(found, for: request)
+      }
+      let img: CGImage, lines: [String]
+      switch outcome {
+      case .ok(let p): (img, lines) = p
+      case .failed(let why): throw ToolError(why.replacingOccurrences(of: "opticon-frame: ", with: ""))
       }
       guard let jpeg = Self.jpeg(img) else { throw ToolError("Couldn't encode the image.") }
       return ["content": [
@@ -304,6 +318,8 @@ enum MCPServer {
           "region": ["type": "object", "description": "Crop, normalized 0–1 with a top-left origin (like the boxes of on-screen text, and bookmarks)",
                      "properties": ["x": ["type": "number"], "y": ["type": "number"], "w": ["type": "number"], "h": ["type": "number"]]],
           "max_size": ["type": "integer", "description": "Longest side in pixels (default 1568)"],
+          "overlay_svg": ["type": "string",
+                          "description": "SVG drawn over the frame before cropping (annotations: outlines, arrows, numbers, labels, blurred or dimmed regions), with viewBox \"0 0 W H\" in the full frame's pixels (given with each frame; normalized text boxes × W, H). href=\"opticon:frame\" is the frame itself, for blurring or dimming part of it; no other outside references; arrowheads as paths (markers aren't drawn)"],
           "mouse_trail": ["type": "boolean",
                           "description": "Draw the mouse's path over the 6 s before the frame (moves blue, drags orange, clicks as small rings, scrolls as arrows) and list its clicks and scrolls (default true)"],
         ],

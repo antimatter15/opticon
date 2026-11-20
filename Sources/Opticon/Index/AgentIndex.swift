@@ -132,6 +132,34 @@ final class AgentIndex {
   /// One read-only statement: the names of its columns, and its rows (at most `maxRows`).
   /// `arguments`: what the statement's `?`s stand for, in order (numbers and text; anything else, NULL).
   func run(_ statement: String, arguments: [Any] = [], maxRows: Int = 1000) throws -> Answer {
+    let (columns, rows, more) = try execute(statement, arguments: arguments, maxRows: maxRows) { stmt, i -> String? in
+      switch sqlite3_column_type(stmt, i) {
+      case SQLITE_NULL: return nil
+      case SQLITE_INTEGER: return String(sqlite3_column_int64(stmt, i))
+      case SQLITE_FLOAT: return String(sqlite3_column_double(stmt, i))
+      case SQLITE_BLOB: return "<blob \(sqlite3_column_bytes(stmt, i)) bytes>"
+      default: return sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? ""
+      }
+    }
+    return Answer(columns: columns, rows: rows, more: more)
+  }
+
+  /// The same, with each value as what it is: an Int64, a Double, a String, or NSNull for NULL (a blob: its size, as
+  /// text). For scripts (`Opticon --js`).
+  func values(_ statement: String, arguments: [Any] = [], maxRows: Int = 10_000) throws -> (columns: [String], rows: [[Any]], more: Bool) {
+    try execute(statement, arguments: arguments, maxRows: maxRows) { stmt, i -> Any in
+      switch sqlite3_column_type(stmt, i) {
+      case SQLITE_NULL: return NSNull()
+      case SQLITE_INTEGER: return sqlite3_column_int64(stmt, i)
+      case SQLITE_FLOAT: return sqlite3_column_double(stmt, i)
+      case SQLITE_BLOB: return "<blob \(sqlite3_column_bytes(stmt, i)) bytes>"
+      default: return sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? ""
+      }
+    }
+  }
+
+  private func execute<T>(_ statement: String, arguments: [Any], maxRows: Int,
+                          value: (OpaquePointer, Int32) -> T) throws -> (columns: [String], rows: [[T]], more: Bool) {
     if let unreadable { throw Failure(description: "Can't read this index: \(unreadable).") }
     var stmt: OpaquePointer?
     // What's left after the first statement, read while the statement's C string is still alive.
@@ -154,31 +182,25 @@ final class AgentIndex {
       case let d as Double: sqlite3_bind_double(stmt, n, d)
       case let i as Int: sqlite3_bind_int64(stmt, n, Int64(i))
       case let i as Int64: sqlite3_bind_int64(stmt, n, i)
+      case let b as Bool: sqlite3_bind_int64(stmt, n, b ? 1 : 0)
       case let s as String: sqlite3_bind_text(stmt, n, s, -1, PackStore.transient)
       default: sqlite3_bind_null(stmt, n)
       }
     }
     let count = sqlite3_column_count(stmt)
-    var answer = Answer(columns: (0..<count).map { String(cString: sqlite3_column_name(stmt, $0)) }, rows: [], more: false)
+    let columns = (0..<count).map { String(cString: sqlite3_column_name(stmt, $0)) }
+    var rows: [[T]] = [], more = false
     while true {
       let rc = sqlite3_step(stmt)
       if rc == SQLITE_DONE { break }
       guard rc == SQLITE_ROW else { throw Failure(description: "SQL error: \(String(cString: sqlite3_errmsg(db)))") }
-      if answer.rows.count == maxRows {
-        answer.more = true
+      if rows.count == maxRows {
+        more = true
         break
       }
-      answer.rows.append((0..<count).map { i in
-        switch sqlite3_column_type(stmt, i) {
-        case SQLITE_NULL: return nil
-        case SQLITE_INTEGER: return String(sqlite3_column_int64(stmt, i))
-        case SQLITE_FLOAT: return String(sqlite3_column_double(stmt, i))
-        case SQLITE_BLOB: return "<blob \(sqlite3_column_bytes(stmt, i)) bytes>"
-        default: return sqlite3_column_text(stmt, i).map { String(cString: $0) } ?? ""
-        }
-      })
+      rows.append((0..<count).map { value(stmt, $0) })
     }
-    return answer
+    return (columns, rows, more)
   }
 
   private func prepared(_ sql: String) -> OpaquePointer? {

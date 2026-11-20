@@ -1964,9 +1964,11 @@ enum AgentPrompt {
       - Annotate it: mark what the step acts on, such as the button to click, the field to fill in, the menu item to
         choose or the setting to change, with a clear outline (a rounded rectangle in a bright color, say red or
         orange, a few pixels thick) and, where it helps, an arrow or a step number. Find where it is from the
-        frame's `line_spans` (the label's text and its box) or by looking at the frame, and check the mark lands on
-        it. Draw it into the image (ffmpeg `drawbox`, Python with Pillow, ImageMagick, whatever is available) so
-        it stays wherever the image goes; in an HTML page an SVG overlay on the image also works.
+        frame's `line_spans` (the label's text and its box) or by looking at the frame. Draw it into the image with
+        an SVG overlay, `opticon-frame TIME --no-trail --overlay marks.svg --crop X,Y,W,H step-1.png` (see the
+        skill's "Annotating a frame" for the coordinates and the style to use), so it stays wherever the image goes,
+        and look at the result to check each mark lands on what it marks. Blur or black out anything private the
+        crop still shows (other people's names and messages, emails, keys).
 
       Put each image with its step's text. In a report page, images go in the folder next to it. For a Google Doc,
       a Notion page or the like, add the images the way that destination takes them (upload them through its tool,
@@ -1995,7 +1997,10 @@ enum AgentPrompt {
       If the user asks to be told, reminded, warned or messaged whenever something happens from now on ("tell me
       when…", "whenever I've spent more than…", "keep an eye on…"), set up a daemon instead of answering once ("daemon" is what the user sees these called; say daemon, not daemon, when you talk about one):
 
-      1. Write a check script, `check.sh` (bash) or `check.py` (python3), in your scratch folder. Opticon runs it every
+      1. Write a check script in your scratch folder: `check.js`, in Opticon's own JavaScript (the skill's "Scripts in
+         JavaScript": SQL with real numbers, state between runs, notify and report helpers, frames and PDFs; nothing to
+         install; run it yourself with `"\(AgentSkill.appProgram)" --js check.js`), or `check.sh` for something a line or
+         two of shell does. Not Python: it isn't on every Mac. Opticon runs it every
          `interval` seconds for as long as the daemon exists, with that folder as its working directory. It gets
          \(TextDatabase.textIsInPacks(at: storage)
               ? "`$OPTICON` (Opticon's query tool: `\"$OPTICON\" --sql \"SELECT …\"` runs one read-only statement and prints its rows, tab-separated, the column names first; use it, not `sqlite3`, which doesn't see the newest frames or the text on screen), `$OPTICON_DB` (the database file)"
@@ -2026,7 +2031,7 @@ enum AgentPrompt {
            report wakes you, which costs the user time and money, and there's a hard stop: a daemon that wakes you
            \(AgentRunner.maxWakesPerHour) times within an hour is paused until the user resumes it. A well-behaved
            script reports a handful of times a day at most.
-      2. Write `monitor.json` in the same folder: {"title": "A few words naming it", "script": "check.sh", "interval": 60}
+      2. Write `monitor.json` in the same folder: {"title": "A few words naming it", "script": "check.js", "interval": 60}
          (`interval` in seconds, at least 60).
       3. Run the script once to make sure it works: it should print nothing unless the condition already holds.
          If your test run made it report or notify, undo what that run recorded (delete or reset its state file),
@@ -2672,7 +2677,9 @@ enum MonitorScript {
   static func run(script: URL, folder: URL, storage: URL, path: String, timeout: TimeInterval = 60,
                   sandbox: Settings.AgentSandbox = .full, cancelled: () -> Bool = { false }) -> Result {
     let p = Process()
-    let interpreter = script.pathExtension == "py" ? ["/usr/bin/env", "python3"] : ["/bin/bash"]
+    // (A .js script runs on Opticon's own JavaScript, `Opticon --js`: nothing to install.)
+    let interpreter = script.pathExtension == "py" ? ["/usr/bin/env", "python3"]
+      : script.pathExtension == "js" ? [AgentSkill.appProgram, "--js"] : ["/bin/bash"]
     if sandbox == .none {
       p.executableURL = URL(fileURLWithPath: interpreter[0])
       p.arguments = Array(interpreter.dropFirst()) + [script.path]

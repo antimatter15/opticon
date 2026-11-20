@@ -322,6 +322,39 @@ enum AgentSkill {
     Look at the image when the user's question is visual or OCR text is ambiguous, and to see what the user did,
     not only what was on screen.
 
+    ### Annotating a frame
+
+    `--overlay marks.svg` draws an SVG over the frame before it's cropped and scaled, so marks stay put whatever
+    the crop. Use the full frame's pixels: `viewBox="0 0 W H"` with the size printed as "Full frame: W × H" (run
+    once without the overlay to get it). A text box or `win_x/y/w/h` (normalized) is `x*W, y*H, w*W, h*H` there.
+    Shapes, text, masks, clip paths and filters are drawn; `marker` isn't, so draw an arrowhead as its own
+    triangle. `href="opticon:frame"` is the frame itself (to blur or dim part of it); nothing outside the SVG can be
+    referred to. The house style (scale the sizes with W/1600):
+    ```svg
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3200 2000">
+      <defs>
+        <filter id="blur"><feGaussianBlur stdDeviation="24"/></filter>
+        <clipPath id="private"><rect x="2600" y="230" width="540" height="80"/></clipPath>
+        <mask id="spot"><rect width="3200" height="2000" fill="white"/><rect x="900" y="400" width="1400" height="300" rx="16" fill="black"/></mask>
+      </defs>
+      <!-- what the step acts on: an outline, a little outside it -->
+      <rect x="1180" y="510" width="420" height="96" rx="16" fill="none" stroke="#FF3B30" stroke-width="8"/>
+      <!-- its step number -->
+      <circle cx="1180" cy="510" r="34" fill="#FF3B30"/>
+      <text x="1180" y="524" text-anchor="middle" font-family="-apple-system, Helvetica" font-size="40" font-weight="700" fill="white">1</text>
+      <!-- an arrow (line and head) with a label -->
+      <path d="M1900 900 L1640 640" stroke="#FF3B30" stroke-width="8" stroke-linecap="round"/>
+      <path d="M1612 612 L1676 636 L1636 676 Z" fill="#FF3B30"/>
+      <rect x="1800" y="900" width="420" height="72" rx="36" fill="#FF3B30"/>
+      <text x="2010" y="948" text-anchor="middle" font-family="-apple-system, Helvetica" font-size="36" font-weight="600" fill="white">Click Export</text>
+      <!-- something private, blurred (or a solid rect over it) -->
+      <image href="opticon:frame" width="3200" height="2000" filter="url(#blur)" clip-path="url(#private)"/>
+      <!-- optional: dim all but a region -->
+      <rect width="3200" height="2000" fill="black" opacity="0.4" mask="url(#spot)"/>
+    </svg>
+    ```
+    Usually with `--no-trail` (keep the trail when what the user clicked is the point). Look at the result.
+
     ## Database schema
 
     ```sql
@@ -771,6 +804,50 @@ enum AgentSkill {
     When you cite something you found, include its link (as a Markdown link, e.g.
     `[2:03 PM in Zoom](opticon://playback?t=1762366512.42)`) so the user can click straight to it; add `crop` to
     point at the exact region (an error message, a chart, a name). In a terminal, `open "<link>"` opens it.
+
+    ## Scripts in JavaScript: `Opticon --js`
+
+    For anything more than a query or two (a daemon's check script, a report built from several queries, state
+    kept between runs), write JavaScript and run it with Opticon's own runtime: nothing to install (no Python, Node
+    or jq on a stock Mac), and it can do what Opticon can.
+    ```sh
+    "{{OPTICON_APP}}" --js script.js [args…]        # or: "{{OPTICON_APP}}" --js -e "console.log(opticon.today())"
+    ```
+    The script is the body of an async function (`await` works anywhere); everything is synchronous underneath.
+    Paths are relative to the working directory. What's there:
+
+    - `opticon.sql(statement, [params])` → rows as objects, numbers as numbers (one read-only statement, `?` params;
+      a Date param is Unix seconds). `opticon.value(statement, [params])` → the first column of the first row, or null.
+    - `opticon.frame(time, {out, trail, crop: [x,y,w,h], max, overlay})` → `{path, width, height, frameWidth,
+      frameHeight, time, app, window, url, description}`: as `--frame` (overlay: an SVG file or the SVG text itself).
+    - `opticon.notify(message, {title, url})`, `opticon.report(title, file, {text, url})`, `opticon.wake(message)`:
+      print a daemon's `NOTIFY:`, `REPORT:` or wake line (each on one line).
+    - `opticon.pdf(page.html[, out.pdf])` and `opticon.refine(start[, end])`: as `opticon-pdf` and `opticon-refine` (in
+      a task's folder, with Opticon running).
+    - `opticon.link(time[, crop])` → an `opticon://playback` link; `opticon.now()`, `opticon.today()` (local
+      midnight), `opticon.ago(seconds)`: Unix seconds. `opticon.storage`: the storage folder.
+    - `state.get(key, fallback)`, `state.set(key, value)`, `state.delete(key)`, `state.all()`: kept in `state.json`
+      in the working directory, between runs.
+    - `` html`<td>${value}</td>` `` escapes what's put in (arrays are joined, nested html`` isn't escaped again);
+      `html.raw(s)` isn't escaped. `String(html`…`)` for the text.
+    - Node's basics: `console.log/warn/error` (warn and error to stderr), `process.argv/env/exit/cwd`,
+      `require('fs')` (readFileSync, writeFileSync, appendFileSync, existsSync, readdirSync, mkdirSync, rmSync,
+      renameSync, statSync, and `fs.readJSON(path, fallback)`, `fs.writeJSON(path, value)`), `require('path')`,
+      `require('child_process')` (execSync, spawnSync), `require('os')`, `fetch` (and `fetchSync`), `sleep(ms)`,
+      and `exec(command[, input])` → `{stdout, stderr, status}` without throwing. No packages, no `import`.
+    - An error prints `script.js:LINE: …` and ends it with status 1; `process.exit(n)` ends it with n.
+
+    A daemon's check in JavaScript:
+    ```js
+    // Notify once a day when YouTube passes an hour.
+    const mins = opticon.value(`SELECT count(*) * 2 / 60.0 FROM frames f JOIN contexts c ON c.id = f.context_id
+      WHERE f.time >= ? AND c.url LIKE '%youtube.com%'`, [opticon.today()]);
+    if (mins >= 60 && state.get('told') !== opticon.today()) {
+      state.set('told', opticon.today());
+      opticon.notify(`${Math.round(mins)} minutes on YouTube today`, { title: 'YouTube' });
+    }
+    ```
+    (A real check counts time by frame gaps, as in Recipes, not frames × 2.)
 
     ## Tips
 

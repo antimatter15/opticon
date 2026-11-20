@@ -69,4 +69,42 @@ final class FrameCommandTests: XCTestCase {
       CGImageDestinationFinalize(dest)
     }
   }
+
+  /// An SVG overlay lands in the frame's pixels; `opticon:frame` is the frame; outside references are refused.
+  @MainActor
+  func testDrawsAnSVGOverlay() throws {
+    _ = NSApplication.shared
+    let w = 800, h = 500
+    let ctx = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    // (Left half white, right half black: a blur of the frame shows as grey across the middle.)
+    ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: w / 2, height: h))
+    ctx.setFillColor(gray: 0, alpha: 1); ctx.fill(CGRect(x: w / 2, y: 0, width: w / 2, height: h))
+    let frame = try XCTUnwrap(ctx.makeImage())
+    let svg = """
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">
+        <defs><filter id="b"><feGaussianBlur stdDeviation="30"/></filter><clipPath id="c"><rect x="300" y="300" width="200" height="150"/></clipPath></defs>
+        <rect x="40" y="40" width="200" height="100" fill="#ff0000"/>
+        <image href="opticon:frame" width="800" height="500" filter="url(#b)" clip-path="url(#c)"/>
+      </svg>
+      """
+    guard case .ok(let drawn) = FrameCommand.withOverlay(frame, svg: Data(svg.utf8), frame: frame) else { return XCTFail("not drawn") }
+    func pixel(_ x: Int, _ y: Int) -> [Int] {
+      let c = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      c.draw(drawn, in: CGRect(x: -x, y: -(h - 1 - y), width: w, height: h))
+      let p = c.data!.assumingMemoryBound(to: UInt8.self)
+      return [Int(p[0]), Int(p[1]), Int(p[2])]
+    }
+    XCTAssertEqual(pixel(100, 60), [255, 0, 0], "the rectangle where the SVG put it (from the top left)")
+    XCTAssertEqual(pixel(100, 400), [255, 255, 255], "the frame elsewhere")
+    let mid = pixel(405, 375)
+    XCTAssertTrue((40...215).contains(mid[0]), "the frame blurred inside the clip: \(mid)")
+    XCTAssertEqual(pixel(405, 100), [0, 0, 0], "not blurred outside it")
+    for bad in [#"<svg xmlns="http://www.w3.org/2000/svg"><image href="file:///etc/hosts"/></svg>"#,
+                #"<svg xmlns="http://www.w3.org/2000/svg"><image xlink:href="https://example.com/x.png"/></svg>"#,
+                #"<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(/tmp/x.svg#p)"/></svg>"#, "not svg"] {
+      guard case .failed = FrameCommand.withOverlay(frame, svg: Data(bad.utf8), frame: frame) else { return XCTFail("accepted: \(bad)") }
+    }
+  }
 }
