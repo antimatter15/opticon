@@ -27,6 +27,13 @@ enum AXTextReader {
                                                        range, &result) == .success else { return nil }
       return result as? String
     }
+    /// The windows on screen, front to back (`CGWindowListCopyWindowInfo`): which are, and what's over each.
+    var onScreen: () -> [(id: CGWindowID, rect: CGRect)] = AXTextReader.onScreenWindows
+    /// Whether an overview the Dock draws covers a display (Mission Control, App Exposé, Launchpad): windows are
+    /// shown shrunk and moved then, where their Accessibility text says they are at full size.
+    var overview: (CGRect) -> Bool = AXTextReader.overviewShowing
+    /// A window element's number (as in the window list), nil if it can't be read.
+    var windowID: (AXUIElement) -> CGWindowID? = WebsiteGuard.windowID(of:)
     func elements(_ element: AXUIElement, _ name: String) -> [AXUIElement] {
       (value(element, name) as? [AXUIElement]) ?? []
     }
@@ -45,18 +52,31 @@ enum AXTextReader {
   static func read(pid: pid_t, display: CGRect, skipWindows: Set<CGWindowID> = [], access: Access = Access()) -> [AXTextItem] {
     let budget: TimeInterval = 0.2
     let deadline = Date().addingTimeInterval(budget)
+    // (In an overview nothing is where Accessibility puts it: OCR alone.)
+    if access.overview(display) { return [] }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
     var out: [AXTextItem] = []
     var windows = access.elements(app, kAXWindowsAttribute)
     if !skipWindows.isEmpty {
       // A window whose ID can't be read might be a hidden one: skip it too.
-      windows = windows.filter { w in WebsiteGuard.windowID(of: w).map { !skipWindows.contains($0) } ?? false }
+      windows = windows.filter { w in access.windowID(w).map { !skipWindows.contains($0) } ?? false }
     }
-    var queue: [(AXUIElement, Int, CGRect?)] = windows.map { ($0, 0, nil) }
+    // Only what's on screen: a window an app lists that isn't (on another Space, ordered out) or is under others
+    // (iTerm2's updater, behind its terminal), and the parts of a window that others cover, aren't what was seen.
+    // Each window keeps the windows over it; one whose number can't be read is taken as it is.
+    let shown = access.onScreen()
+    var over: [[CGRect]] = []
+    windows = windows.filter { w in
+      guard let id = access.windowID(w) else { over.append([]); return true }
+      guard let at = shown.firstIndex(where: { $0.id == id }) else { return false }
+      over.append(shown[..<at].map(\.rect))
+      return true
+    }
+    var queue: [(AXUIElement, Int, CGRect?, Int)] = windows.enumerated().map { ($1, 0, nil, $0) }
     var visited = 0
     while !queue.isEmpty, visited < maxElements, Date() < deadline {
-      let (el, depth, clip) = queue.removeFirst()
+      let (el, depth, clip, window) = queue.removeFirst()
       visited += 1
       // Values and children are deliberately absent until the secure-field check has passed.
       let metadata = access.values(el, [kAXRoleAttribute, kAXSubroleAttribute, "AXFrame"])
@@ -64,7 +84,7 @@ enum AXTextReader {
       let subrole = metadata[kAXSubroleAttribute] as? String
       if subrole == "AXSecureTextField" || role == "AXSecureTextField" { continue }  // never read passwords
       guard let frame = frame(of: el, metadata: metadata, access: access) else {
-        if depth < 60 { queue += access.elements(el, kAXChildrenAttribute).map { ($0, depth + 1, clip) } }
+        if depth < 60 { queue += access.elements(el, kAXChildrenAttribute).map { ($0, depth + 1, clip, window) } }
         continue
       }
       // Clip to the enclosing window / scroll area so scrolled-away content isn't taken as visible.
@@ -91,12 +111,40 @@ enum AXTextReader {
       default:
         break
       }
-      if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, t.count <= maxTextLength {
+      // (Under another window: not seen.)
+      let covered = text != nil && over[window].contains { $0.contains(CGPoint(x: visible.midX, y: visible.midY)) }
+      if !covered, let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, t.count <= maxTextLength {
         out.append(AXTextItem(text: t, rect: normalize(visible, in: display), isLabel: isLabel))
       }
-      if descend, depth < 60 { queue += access.elements(el, kAXChildrenAttribute).map { ($0, depth + 1, nextClip) } }
+      if descend, depth < 60 { queue += access.elements(el, kAXChildrenAttribute).map { ($0, depth + 1, nextClip, window) } }
     }
     return out
+  }
+
+  /// A window of the Dock's covering most of `display` (global top-left): Mission Control, App Exposé or Launchpad.
+  static func overviewShowing(_ display: CGRect) -> Bool {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]]
+    else { return false }
+    return list.contains { w in
+      guard (w[kCGWindowOwnerName] as? String) == "Dock", let b = w[kCGWindowBounds] as? [String: Any],
+            let rect = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
+      let shared = rect.intersection(display)
+      return !shared.isNull && shared.width * shared.height >= display.width * display.height * 0.9
+    }
+  }
+
+  /// Windows on screen, front to back, in global top-left coordinates: ordinary ones, floating panels and modal
+  /// sheets (levels 0 to 8). Higher ones are left out: utilities' overlays often cover the whole screen while
+  /// drawing next to nothing there. Transparent ones (alpha near 0) don't hide anything either.
+  static func onScreenWindows() -> [(id: CGWindowID, rect: CGRect)] {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]]
+    else { return [] }
+    return list.compactMap { w in
+      guard let id = w[kCGWindowNumber] as? Int, (0...8).contains(w[kCGWindowLayer] as? Int ?? 0), (w[kCGWindowAlpha] as? Double ?? 1) > 0.05,
+            let b = w[kCGWindowBounds] as? [String: Any], let rect = CGRect(dictionaryRepresentation: b as CFDictionary)
+      else { return nil }
+      return (CGWindowID(id), rect)
+    }
   }
 
   /// The visible part of a text field/area (falls back to nil if the app doesn't expose it).
@@ -243,18 +291,46 @@ enum TextMerger {
         .filter { ax[$0].rect.insetBy(dx: -margin, dy: -margin).contains(center) }
         .sorted { ax[$0].rect.width * ax[$0].rect.height < ax[$1].rect.width * ax[$1].rect.height }
       var replacement: String?
+      var fromLabel = false
+      /// The element taken from: words OCR saw beside it, not in it, are kept (below).
+      var source: AXTextItem?
       for i in candidates {
         let item = ax[i]
+        // A control's label (a button, a tab) only cleans up what OCR saw of it: a tab's label is its whole title
+        // while the tab shows the start of it, and an icon beside a label is read as a stray letter or mark.
+        if item.isLabel {
+          if let fixed = labelCorrection(ocr: line.text, label: item.text) {
+            replacement = fixed
+            fromLabel = true
+            source = item
+            usedAX.insert(i)
+            break
+          }
+          continue
+        }
         let singleLine = item.rect.height < line.rect.height * 1.8
         if singleLine, let full = untruncated(line.text, item.text) {
           // On screen "Quarterly revenue mo…", in Accessibility the whole string.
           replacement = full
           usedAX.insert(i)
         } else if singleLine {
-          // Strict enough that a different string (a summary, a neighbouring label) isn't taken
-          // for this one; typical OCR misreads are 85%+ similar.
-          if similarity(line.text, item.text) >= 0.75 {
+          // Text an element holds is what it draws: where the line is the whole element (about as long, and across
+          // most of its width), it's taken, however differently OCR read it ("AII" for "All", a Cyrillic "Мас" for
+          // "Mac", an ID's l for I). Not something else altogether, nor one that loses digits OCR saw (a counter
+          // beside a button whose element holds a description: "Watch 1", "Watch: Participating").
+          let ratio = Double(line.text.count) / Double(max(1, item.text.count))
+          let across = line.rect.width >= item.rect.width * 0.6
+          // (An element longer than the line that has the line in it closely, a wrapped heading say: just that part.)
+          let part = ratio < 1 ? alignedSubstring(of: line.text, in: item.text) : nil
+          if let part, part.count < item.text.count, similarity(folded(line.text), folded(part)) >= 0.85 {
+            replacement = part
+            usedAX.insert(i)
+          } else if ratio >= 0.6, ratio <= 1.6, across, likely(line.text, isReadAs: item.text) {
             replacement = item.text.replacingOccurrences(of: "\n", with: " ")
+            usedAX.insert(i)
+          } else if ratio < 0.8 || !across, let match = alignedSubstring(of: line.text, in: item.text), likely(line.text, isReadAs: match) {
+            // The element holds more than the line shows (wrapped, scrolled, cut off): only the part OCR saw.
+            replacement = match
             usedAX.insert(i)
           }
         } else {
@@ -266,6 +342,7 @@ enum TextMerger {
             usedAX.insert(i)
           }
         }
+        if replacement != nil { source = item }
         if replacement != nil { break }
       }
       // Accessibility is read a moment apart from the screenshot: a live number (timer, clock,
@@ -273,7 +350,10 @@ enum TextMerger {
       if let r = replacement, onlyDigitsDiffer(line.text, r) { replacement = nil }
       // Keep real words OCR saw around the matched text that the element doesn't include
       // (e.g. an "@sol" mention drawn as a separate element); drop lone glyphs like "•" or "~".
-      if let r = replacement { replacement = keepingSurroundingWords(ocr: line.text, replacement: r) }
+      // (Not after a label's correction, which is already all of what OCR saw of the control; nor where the line is
+      // inside the element, where what OCR read around the match is the element's own text, read wrong.)
+      let beside = source.map { line.rect.minX < $0.rect.minX - 0.01 || line.rect.maxX > $0.rect.maxX + 0.01 } ?? false
+      if let r = replacement, !fromLabel, beside { replacement = keepingSurroundingWords(ocr: line.text, replacement: r) }
       if let r = replacement, r != line.text {
         result.replaced += 1
       }
@@ -301,6 +381,60 @@ enum TextMerger {
       result.added += 1
     }
     return result
+  }
+
+  /// Whether OCR's `seen` is likely a reading of `text`: alike once the characters OCR mixes up are made the same
+  /// (I, l, 1 and |; O and 0; Cyrillic and Greek letters that look Latin) and what isn't a letter or digit is left
+  /// out, and no digit OCR saw is missing from it.
+  static func likely(_ seen: String, isReadAs text: String) -> Bool {
+    let a = folded(seen), b = folded(text)
+    guard !a.isEmpty, !b.isEmpty else { return false }
+    let digits = { (s: String) in Set(s.filter(\.isNumber)) }
+    guard digits(seen).subtracting(digits(text)).isEmpty || a == b else { return false }
+    return similarity(a, b) >= 0.6
+  }
+
+  private static let lookAlikes: [Character: Character] = [
+    "l": "i", "1": "i", "|": "i", "!": "i", "0": "o",
+    // Cyrillic
+    "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "у": "y", "х": "x", "і": "i",
+    // Greek
+    "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
+  ]
+
+  static func folded(_ s: String) -> String {
+    String(s.lowercased().compactMap { c -> Character? in
+      let f = lookAlikes[c] ?? c
+      return f.isLetter || f.isNumber ? f : nil
+    })
+  }
+
+  /// What OCR read of a control (a button, a tab) with its label's help: marks an icon was read as ("•", "-", ":")
+  /// gone, a letter an icon was read as gone where the rest is how the label starts, and the characters seen
+  /// corrected to the label's (as many as OCR saw: a cut-off tab title stays cut off). Nil if it isn't that label.
+  static func labelCorrection(ocr: String, label: String) -> String? {
+    func alnum(_ s: Substring) -> Int { s.filter { $0.isLetter || $0.isNumber }.count }
+    var tokens = ocr.split(separator: " ")
+    while let first = tokens.first, alnum(first) == 0 { tokens.removeFirst() }
+    while let last = tokens.last, alnum(last) == 0 { tokens.removeLast() }
+    guard !tokens.isEmpty else { return nil }
+    var tries = [tokens.joined(separator: " ")]
+    if tokens.count > 1, tokens[0].count == 1 { tries.append(tokens.dropFirst().joined(separator: " ")) }
+    let marks = CharacterSet(charactersIn: "•·*-–—:;…|")
+    var best: (text: String, score: Double)?
+    for t in tries {
+      if normalized(t) == normalized(label) { return label }
+      let seen = t.trimmingCharacters(in: marks.union(.whitespaces))
+      guard seen.count >= 2 else { continue }
+      // (The label's start about as long as what was seen: its spacing can differ from what OCR read.)
+      // (Nearest to OCR's length first, so a tie keeps as many characters as were seen.)
+      for n in [seen.count, seen.count - 1, seen.count + 1, seen.count - 2, seen.count + 2] where n >= 1 && n <= label.count {
+        let start = String(label.prefix(n)).trimmingCharacters(in: .whitespaces)
+        let score = similarity(seen, start)
+        if score >= 0.75, score > (best?.score ?? 0) { best = (start, score) }
+      }
+    }
+    return best?.text
   }
 
   static func keepingSurroundingWords(ocr: String, replacement: String) -> String {

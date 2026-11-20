@@ -95,6 +95,33 @@ final class AXMergeTests: XCTestCase {
     XCTAssertEqual(TextMerger.merge(ocr: ocr, ax: fix).boxes.map(\.text), ["Install and Relaunch"])
   }
 
+  /// What a library's frames showed (OCR against Accessibility, Chrome): a text element's text is taken where it's
+  /// about as long as what OCR read, even when OCR read it quite differently.
+  func testTextElementWinsWhereItIsTheSameLength() {
+    let ocr = [box("AII", 0.72, 0.93, 0.02, 0.02)]
+    let ax = [AXTextItem(text: "All", rect: CGRect(x: 0.715, y: 0.925, width: 0.03, height: 0.03))]
+    XCTAssertEqual(TextMerger.merge(ocr: ocr, ax: ax).boxes.map(\.text), ["All"])
+  }
+
+  /// A tab's label is its whole title while the tab shows its start: the label corrects what was seen and strips
+  /// what an icon beside it was read as, but never adds what wasn't seen.
+  func testLabelsCleanUpButDontExtendWhatWasSeen() {
+    func merged(_ text: String, _ label: String) -> String {
+      let ocr = [box(text, 0.3, 0.01, 0.06, 0.02)]
+      let ax = [AXTextItem(text: label, rect: CGRect(x: 0.29, y: 0.0, width: 0.08, height: 0.04), isLabel: true)]
+      return TextMerger.merge(ocr: ocr, ax: ax).boxes.first?.text ?? ""
+    }
+    XCTAssertEqual(merged("• optico", "opticon/CHANGELOG.md at main · antimatter15/opticon"), "optico")
+    XCTAssertEqual(merged("W Form S", "Form Studio | Formlabs"), "Form S")
+    XCTAssertEqual(merged("Hackel", "Hacker News"), "Hacker")
+    XCTAssertEqual(merged("Your C", "Your Orders"), "Your O")
+    XCTAssertEqual(merged("- Create", "Create"), "Create")
+    XCTAssertEqual(merged("New Chrome available :", "New Chrome available"), "New Chrome available")
+    XCTAssertEqual(merged("•(88)3", "(88) 3D DRAM"), "(88) 3")
+    XCTAssertEqual(merged("1 (11) Sa", "(11) Sessions"), "(11) Se")
+    XCTAssertEqual(merged("Invoice", "Settings"), "Invoice", "not that label")
+  }
+
   func testLiveNumbersKeepWhatWasOnScreen() {
     let ocr = [box("6m 41.6s", 0.5, 0.5, 0.05, 0.02)]
     let ax = [AXTextItem(text: "6m 43.7s", rect: CGRect(x: 0.495, y: 0.495, width: 0.06, height: 0.03))]
