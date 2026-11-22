@@ -17,17 +17,17 @@ extension TextDatabase {
   /// Keeps a frame's Accessibility text for its full read. Nothing to keep: nothing kept.
   func keepAXText(frameID: Int64, _ items: [AXTextItem]) {
     guard !items.isEmpty, let data = Self.encodeAX(items) else { return }
-    queue.sync { _ = run("INSERT OR REPLACE INTO \(axTable)(frame_id, items) VALUES (?,?)", [frameID, data]) }
+    onQueue { _ = run("INSERT OR REPLACE INTO \(axTable)(frame_id, items) VALUES (?,?)", [frameID, data]) }
   }
 
   /// A frame's kept Accessibility text (none if nothing was kept).
   func keptAXText(frameID: Int64) -> [AXTextItem] {
-    queue.sync { keptAXTextLocked(frameID: frameID) }
+    onQueue { keptAXTextLocked(frameID: frameID) }
   }
 
   /// The same, for the frame at a place in a recording (Playback's full read).
   func keptAXText(segmentPath: String, frameIndex: Int) -> [AXTextItem] {
-    queue.sync {
+    onQueue {
       guard let id = queryOne("""
         SELECT f.id FROM frames f JOIN segments s ON s.id = f.segment_id WHERE s.path = ? AND f.frame_index = ?
         """, [segmentPath, frameIndex], { int64($0, 0) }) else { return [] }
@@ -49,7 +49,7 @@ extension TextDatabase {
 
   /// Read in full, the frame at a place in a recording (Playback's full read).
   func dropKeptAXText(segmentPath: String, frameIndex: Int) {
-    queue.sync {
+    onQueue {
       guard let id = queryOne("""
         SELECT f.id FROM frames f JOIN segments s ON s.id = f.segment_id WHERE s.path = ? AND f.frame_index = ?
         """, [segmentPath, frameIndex], { int64($0, 0) }) else { return }
@@ -66,7 +66,7 @@ extension TextDatabase {
 
   /// How many frames have Accessibility text kept (tests, status).
   func keptAXTextCount() -> Int {
-    queue.sync { queryOne("SELECT count(*) FROM \(axTable)", []) { Int(int64($0, 0)) } ?? 0 }
+    onQueue { queryOne("SELECT count(*) FROM \(axTable)", []) { Int(int64($0, 0)) } ?? 0 }
   }
 
   // (JSON, compressed: a screen's worth of Accessibility text is mostly words, and repeats itself.)

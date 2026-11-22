@@ -6,6 +6,20 @@ import SwiftUI
 /// moved as it goes: `PlaybackWindow` below), the one being shown, decoding, text search and range deletion.
 @MainActor
 final class PlaybackModel: ObservableObject {
+  /// How long each part of opening took, in the system log (`log stream --predicate 'subsystem == "com.eponymous.opticon"
+  /// AND category == "open"'`): from the gesture to the frame, the timeline and the calendar's shading.
+  final class OpenTiming: Sendable {
+    static let log = Logger(subsystem: "com.eponymous.opticon", category: "open")
+    let started = Date()
+    private let marked = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+    /// Logs `step` (once) with the milliseconds since opening began.
+    func mark(_ step: String) {
+      guard marked.withLock({ $0.insert(step).inserted }) else { return }
+      let ms = Int(Date().timeIntervalSince(started) * 1000)
+      Self.log.notice("\(step, privacy: .public) \(ms, privacy: .public) ms")
+    }
+  }
+  var openTiming: OpenTiming?
   @Published private(set) var segments: [Segment] = []
   @Published private(set) var frames: [FrameRef] = []
   @Published private(set) var position: Int = 0 {
@@ -25,6 +39,8 @@ final class PlaybackModel: ObservableObject {
   private var windowTask: Task<Void, Never>?
   /// A read-only connection of the window's own (to the same index).
   private var windowReader: TextDatabase?
+  /// And one for the timeline's runs (not the app's shared one, which other reads can hold for seconds).
+  private var timelineReader: TextDatabase?
   /// Counts the windows put in (what was worked out from an earlier one isn't used).
   private(set) var windowGeneration = 0
   /// Recordings outside the window looked for (search results): whether each one's file is there.
@@ -701,6 +717,7 @@ final class PlaybackModel: ObservableObject {
       }.value
       guard let self else { return }
       let first = self.dayActivity.isEmpty
+      self.openTiming?.mark("day activity")
       self.dayActivity = days
       // (The timeline's runs were loaded without knowing which days are recorded: again, reaching across gaps.)
       if first, !days.isEmpty { self.refreshRuns(force: true) }
@@ -794,23 +811,35 @@ final class PlaybackModel: ObservableObject {
       return
     }
     // Only the recordings around where it opens (the newest, or the moment asked for): not every frame there is.
+    openTiming?.mark("load")
+    // The window, and what opening needs before it, are read on a connection of their own: the app's shared one can
+    // be busy with other reads for seconds (after a pause, opening waited 1.6 s behind them for three 2 ms queries),
+    // and moving the window shouldn't wait behind the timeline's reads either.
+    if windowReader == nil || timelineReader == nil {
+      (windowReader, timelineReader) = await Task.detached(priority: .userInitiated) {
+        (TextDatabase.readOnly(folder: folder), TextDatabase.readOnly(folder: folder))
+      }.value
+    }
+    let windowDB = windowReader ?? db, span = timelineSpan
+    let timing = openTiming
     let (first, last, displays) = await Task.detached(priority: .userInitiated) {
-      (db.firstFrameTime(), db.lastFrameTime(), db.segmentDisplays())
+      let first = windowDB.firstFrameTime(), last = windowDB.lastFrameTime()
+      timing?.mark("library's ends")
+      return (first, last, windowDB.segmentDisplays())
     }.value
+    openTiming?.mark("displays")
     libraryFirst = first
     libraryLast = last
     displayOfPath = Dictionary(displays.map { ($0.path, $0.uuid) }, uniquingKeysWith: { a, _ in a })
     for d in displays { if let n = d.name { displayNames[d.uuid] = n } }
     let start = startAt()
-    // (The window is read on a connection of its own: moving it doesn't wait behind the timeline's reads.)
-    if windowReader == nil { windowReader = await Task.detached(priority: .userInitiated) { TextDatabase.readOnly(folder: folder) }.value }
-    let windowDB = windowReader ?? db, span = timelineSpan
     // (Opening on the history before the recordings: the first recording comes next, so the window is there.)
     if let anchor = prologue != nil ? first : start ?? last {
       let (around, list) = await Task.detached(priority: .userInitiated) { () -> (ClosedRange<TimeInterval>, RecordingsList) in
         let around = Self.windowRange(around: anchor, span: span, in: windowDB)
         return (around, RecordingsLibrary.window(in: folder, db: windowDB, from: around.lowerBound, to: around.upperBound))
       }.value
+      openTiming?.mark("window read (\(list.frames.count) frames)")
       applyWindow(list, covering: around)
     } else {
       applyWindow(RecordingsList(), covering: nil)
@@ -835,6 +864,7 @@ final class PlaybackModel: ObservableObject {
     // The timeline's runs, without waiting for the first frame to decode.
     refreshRuns()
     refreshSuggestions()
+    openTiming?.mark("loaded")
     // (Listed again, e.g. after a delete: the other screens' frames are found again.)
     if !otherScreens.isEmpty { indexDisplayFrames() }
   }
@@ -1130,6 +1160,7 @@ final class PlaybackModel: ObservableObject {
           segments.indices.contains(ref.segment), segments[ref.segment].url == seg.url {
           image = img
           if !hasShownFrame {
+            openTiming?.mark("first frame")
             // Faded in by the view (opacity only, scoped there), not withAnimation, which would
             // also animate any layout change in the same update.
             hasShownFrame = true
@@ -2332,7 +2363,7 @@ final class PlaybackModel: ObservableObject {
 
   /// Reloads the app/site runs when the shown day changes (or when forced, as inference fills in).
   func refreshRuns(force: Bool = false) {
-    guard let db = database, let t = currentTime else { return }
+    guard let db = timelineReader ?? database, let t = currentTime else { return }
     let cal = Calendar.current
     let start = cal.startOfDay(for: t)
     let end = cal.date(byAdding: .day, value: 1, to: start)!
@@ -2381,6 +2412,7 @@ final class PlaybackModel: ObservableObject {
       self.dayBookmarks = marks
       self.dayIdle = idle
       self.dayRuns = runs
+      self.openTiming?.mark("timeline runs")
       self.activeTime = TimelineAxis.splitAtMidnights(TimelineAxis.activeTime(runs: runs.map { ($0.start, $0.end) }, idle: idle))
       self.dayColors = Dictionary(keys.map { ($0, AppPalette.preferred($0)) }, uniquingKeysWith: { a, _ in a })
       // What wasn't on the strip before fades in rather than popping in.
@@ -2887,6 +2919,7 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     Self.openOn = screen
 
     let model = PlaybackModel()
+    model.openTiming = PlaybackModel.OpenTiming()
     model.database = database()
     model.performDelete = { [weak self] range, coarse, stop, progress in await self?.deleteRange(range, coarse, stop, progress) }
     model.performExclude = { [weak self] target, coarse, stop, progress in await self?.excludeAndDelete(target, coarse, stop, progress) }
@@ -3041,7 +3074,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     let folder = Settings.shared.storageFolder
     Task {
       // Close the in-progress segment so the last few minutes are viewable too.
+      model.openTiming?.mark("panel up")
       await recorder.finishSegment()
+      model.openTiming?.mark("segment finished")
       await model.load(folder: folder) { [weak self, weak model] in
         // (Only for the Playback it was asked of: not one closed and reopened while this was loading.)
         self?.model === model ? self?.pendingMoment?.time : nil

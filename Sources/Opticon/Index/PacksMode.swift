@@ -645,7 +645,7 @@ extension TextDatabase {
     }
     let started = Date()
     // The readers first: from here they look in the packs and the file of open recordings.
-    for r in [reader, searchReader].compactMap({ $0 }) { r.queue.sync { r.becomePacks() } }
+    for r in [reader, searchReader].compactMap({ $0 }) { r.onQueue { r.becomePacks() } }
     for seg in query("SELECT id FROM segments WHERE sealed <> 1 AND EXISTS (SELECT 1 FROM main.frames f WHERE f.segment_id = segments.id)", [], { int64($0, 0) }) {
       adoptFromTables(seg)
     }

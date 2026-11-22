@@ -156,10 +156,10 @@ final class TextDatabase: @unchecked Sendable {
       return nil
     }
     sqlite3_busy_timeout(db, 3000)
-    let ok = queue.sync { createSchema() }
+    let ok = onQueue { createSchema() }
     if !ok { return nil }
-    supportsJSONB = queue.sync { queryOne("SELECT jsonb('[]') IS NOT NULL", []) { int64($0, 0) == 1 } ?? false }
-    queue.sync {
+    supportsJSONB = onQueue { queryOne("SELECT jsonb('[]') IS NOT NULL", []) { int64($0, 0) == 1 } ?? false }
+    onQueue {
       // Keep the WAL file from staying large after a big write, and refresh planner statistics
       // that are missing or stale (cheap; the recommended call when opening a long-lived connection).
       exec("PRAGMA journal_size_limit = 67108864")
@@ -167,13 +167,38 @@ final class TextDatabase: @unchecked Sendable {
       exec("PRAGMA secure_delete = ON")
       exec("PRAGMA optimize = 0x10002")
     }
-    guard queue.sync(execute: { openTextStore() }) else { return nil }
-    queue.sync { sweepKeptAXTextLocked() }
+    guard onQueue({ openTextStore() }) else { return nil }
+    onQueue { sweepKeptAXTextLocked() }
     reader = TextDatabase(readerFor: url, mode: mode)
     searchReader = TextDatabase(readerFor: url, mode: mode)
+    reader?.role = "shared reader"
+    searchReader?.role = "search reader"
     let record: @Sendable (StoreCheck) -> Void = { [weak self] check in self?.record(check) }
     reader?.shadowSink = record
     searchReader?.shadowSink = record
+  }
+
+  /// Which connection this is, in the log of slow uses (`category == "db"`).
+  var role = "writer"
+
+  static let slowLog = Logger(subsystem: "com.eponymous.opticon", category: "db")
+  /// Over this, a use of the connection (or the wait for it) is logged: what held it up is found from the log.
+  static let slowUse: Double = 0.15
+
+  /// `queue.sync`, logging uses that held the connection, or waited for it, longer than `slowUse`, by function.
+  func onQueue<T>(function: String = #function, _ body: () throws -> T) rethrows -> T {
+    let asked = DispatchTime.now().uptimeNanoseconds
+    return try queue.sync {
+      let began = DispatchTime.now().uptimeNanoseconds
+      defer {
+        let ended = DispatchTime.now().uptimeNanoseconds
+        let wait = Double(began - asked) / 1e9, held = Double(ended - began) / 1e9
+        if wait > Self.slowUse || held > Self.slowUse {
+          Self.slowLog.notice("\(self.role, privacy: .public) \(function, privacy: .public): held \(Int(held * 1000), privacy: .public) ms, waited \(Int(wait * 1000), privacy: .public) ms")
+        }
+      }
+      return try body()
+    }
   }
 
   /// SQLite 3.45+ (macOS 15+) has JSONB, a compact binary JSON; older versions store JSON text.
@@ -198,7 +223,7 @@ final class TextDatabase: @unchecked Sendable {
     }
     sqlite3_busy_timeout(db, 3000)
     // (The file says whether its text is in packs, whatever was asked for.)
-    let problem: String? = queue.sync {
+    let problem: String? = onQueue {
       guard fileIsPacks() else { return nil }
       becomePacks()
       // (Sealed by a newer build than this, or in a version it no longer reads: not misread.)
@@ -217,7 +242,7 @@ final class TextDatabase: @unchecked Sendable {
   /// After deleting recordings: merge the search indexes so deleted words don't linger in them,
   /// and with `vacuum`, rebuild the file (after Delete All) so nothing deleted remains anywhere.
   func purgeDeleted(vacuum: Bool = false) {
-    queue.sync {
+    onQueue {
       if storeMode != .packs { exec("INSERT INTO lines_fts(lines_fts) VALUES('optimize')") }
       exec("INSERT INTO contexts_fts(contexts_fts) VALUES('optimize')")
       if storeMode != .legacy {
@@ -258,7 +283,7 @@ final class TextDatabase: @unchecked Sendable {
   private var lastOptimize = Date()
   func maintainIfDue() {
     let interval: TimeInterval = 6 * 3600
-    queue.sync {
+    onQueue {
       guard Date().timeIntervalSince(lastOptimize) >= interval else { return }
       lastOptimize = Date()
       exec("PRAGMA analysis_limit = 400")
@@ -530,7 +555,7 @@ final class TextDatabase: @unchecked Sendable {
   /// `input`: mouse input since the previous frame (JSON); stored as JSONB where SQLite has it.
   func insertFrame(segmentPath: String, segmentStart: TimeInterval, index: Int, time: TimeInterval,
                    context: AppContext?, input: String? = nil, display: DisplayInfo? = nil) -> Int64? {
-    queue.sync {
+    onQueue {
       guard let segID = segmentID(path: segmentPath, start: segmentStart) else { return nil }
       let ctxID = context.flatMap { $0.isEmpty ? nil : contextID($0) }
       let dispID = display.flatMap { displayRowID($0) }
@@ -594,7 +619,7 @@ final class TextDatabase: @unchecked Sendable {
 
   /// OCR'd frames with no recorded context (e.g. the app info read timed out), for inference.
   func framesNeedingInference(limit: Int) -> [(frameID: Int64, segmentID: Int64, time: TimeInterval)] {
-    queue.sync {
+    onQueue {
       query("""
         SELECT id, segment_id, time FROM frames
         WHERE context_id IS NULL AND ocr_state IN (1, 3)
@@ -605,7 +630,7 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Attaches a context to frames. nil records "couldn't tell" so the frame isn't retried.
   func setContext(frameIDs: [Int64], _ context: AppContext?) {
-    queue.sync {
+    onQueue {
       guard let ctxID = contextID(context ?? AppContext()) else { return }
       if storeMode == .packs {
         packsSetContext(frameIDs: frameIDs, contextID: ctxID)
@@ -629,7 +654,7 @@ final class TextDatabase: @unchecked Sendable {
   /// the only record of when each video frame was captured.
   func segmentFrameTimes() -> [(path: String, times: [TimeInterval])] {
     if let reader { return reader.segmentFrameTimes() }
-    return queue.sync {
+    return onQueue {
       if storeMode == .packs { return segmentFrames(afterID: 0, bothFiles: true).segments.map { ($0.path, $0.times) } }
       var out: [(path: String, times: [TimeInterval])] = []
       var currentID: Int64 = -1
@@ -651,26 +676,53 @@ final class TextDatabase: @unchecked Sendable {
   /// than the original segment start, preserves ordering after a prefix has been deleted.
   func recentSegmentPaths(limit: Int, offset: Int = 0) -> [String] {
     if let reader { return reader.recentSegmentPaths(limit: limit, offset: offset) }
-    return queue.sync {
-      // (In `.packs`, a recording's first frame is in the index's table or, not sealed yet, in the open recordings'.)
-      query(storeMode == .packs && hasRecent ? """
-        SELECT path FROM (
-          SELECT s.id, s.path, s.start,
-            coalesce((SELECT f.time FROM main.frames f WHERE f.segment_id=s.id ORDER BY f.frame_index LIMIT 1),
-                     (SELECT f.time FROM recent.frames f WHERE f.segment_id=s.id ORDER BY f.frame_index LIMIT 1)) AS first_time
-          FROM segments s
-        ) WHERE first_time IS NOT NULL
-        ORDER BY first_time DESC, start DESC, id DESC LIMIT ? OFFSET ?
-        """ : """
-        SELECT path FROM (
-          SELECT s.id, s.path, s.start,
-            (SELECT f.time FROM frames f WHERE f.segment_id=s.id ORDER BY f.frame_index LIMIT 1) AS first_time
-          FROM segments s
-        ) WHERE first_time IS NOT NULL
-        ORDER BY first_time DESC, start DESC, id DESC LIMIT ? OFFSET ?
-        """, [limit, offset]) { string($0, 0) ?? "" }
+    guard limit > 0 else { return [] }
+    return onQueue {
+      // The recordings whose first frame is latest. Working out every recording's first frame and sorting them took
+      // 2.4 s at 20,000 recordings, holding the connection (Playback's first reads waited behind it as it opened,
+      // which closes a recording and so starts this). Instead: back from the newest frame, by the time index, a
+      // chunk at a time, each recording met has its first frame looked up; no recording not met yet can come before
+      // the `want`th best once the frames go back past its first frame (all of such a recording's frames are older).
+      let want = offset + limit
+      var first: [Int64: TimeInterval] = [:]
+      func best() -> [(id: Int64, first: TimeInterval)] {
+        first.map { ($0.key, $0.value) }.sorted { $0.first != $1.first ? $0.first > $1.first : $0.id > $1.id }
+      }
+      // (The `want`th best first frame so far: frames older than it can't bring in a recording that comes before it.)
+      var cutoff = -Double.greatestFiniteMagnitude
+      for table in framesTables {
+        var before = Double.greatestFiniteMagnitude
+        walk: while true {
+          let rows = query("SELECT time, segment_id FROM \(table) WHERE time < ? ORDER BY time DESC LIMIT 2000", [before]) {
+            (double($0, 0), int64($0, 1))
+          }
+          for (t, id) in rows {
+            if t < cutoff { break walk }
+            before = t
+            if first[id] == nil {
+              first[id] = firstFrameTimeLocked(segment: id)
+              let ranked = best()
+              if ranked.count >= want { cutoff = ranked[want - 1].first }
+            }
+          }
+          if rows.count < 2000 { break }
+        }
+      }
+      let ids = best().dropFirst(offset).prefix(limit).map(\.id)
+      let paths = Dictionary(query("SELECT id, path FROM segments WHERE id IN (SELECT value FROM json_each(?))", [Self.jsonList(ids)]) {
+        (int64($0, 0), string($0, 1) ?? "")
+      }, uniquingKeysWith: { a, _ in a })
+      return ids.compactMap { paths[$0] }
     }
   }
+
+  /// A recording's first frame's time (in either of the index's files), on the queue.
+  private func firstFrameTimeLocked(segment id: Int64) -> TimeInterval {
+    framesTables.compactMap { table in
+      queryOne("SELECT time FROM \(table) WHERE segment_id = ? ORDER BY frame_index LIMIT 1", [id]) { double($0, 0) }
+    }.min() ?? -.greatestFiniteMagnitude
+  }
+
 
   /// One segment's frames from `firstIndex` on, in video order.
   struct SegmentFrames {
@@ -684,7 +736,7 @@ final class TextDatabase: @unchecked Sendable {
   /// first, with the highest row id among them (nil if there are none).
   func segmentFrames(afterID: Int64) -> (segments: [SegmentFrames], maxID: Int64?) {
     if let reader { return reader.segmentFrames(afterID: afterID) }
-    return queue.sync { segmentFrames(afterID: afterID, bothFiles: storeMode == .packs && afterID == 0) }
+    return onQueue { segmentFrames(afterID: afterID, bothFiles: storeMode == .packs && afterID == 0) }
   }
 
   /// On the queue. `bothFiles` (every frame, in `.packs`): the index's table and the open
@@ -739,7 +791,7 @@ final class TextDatabase: @unchecked Sendable {
   /// times are complete), in the same form and order as `segmentFrames`.
   func framesAround(from lo: TimeInterval, to hi: TimeInterval) -> [SegmentFrames] {
     if let reader { return reader.framesAround(from: lo, to: hi) }
-    return queue.sync {
+    return onQueue {
       // (In `.packs`, each of the two files the frames are in on its own, put together after: through the view of
       // both, SQLite makes an index of its rows each time.)
       let tables = storeMode == .packs && hasRecent ? ["main.frames", "recent.frames"] : ["frames"]
@@ -762,7 +814,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Every frame's time from `since` on, in order (the per-day activity is worked out from them).
   func frameTimes(since: TimeInterval) -> [TimeInterval] {
     if let reader { return reader.frameTimes(since: since) }
-    return queue.sync {
+    return onQueue {
       // (In `.packs`, each of the two files on its own, in order by its time index, then merged: through the view of
       // both, millions of times are sorted.)
       guard storeMode == .packs, hasRecent else {
@@ -787,20 +839,20 @@ final class TextDatabase: @unchecked Sendable {
   /// How many frames were captured from `lo` to `hi`.
   func frameCount(from lo: TimeInterval, to hi: TimeInterval) -> Int {
     if let reader { return reader.frameCount(from: lo, to: hi) }
-    return queue.sync { queryOne("SELECT count(*) FROM frames WHERE time BETWEEN ? AND ?", [lo, hi]) { Int(int64($0, 0)) } ?? 0 }
+    return onQueue { queryOne("SELECT count(*) FROM frames WHERE time BETWEEN ? AND ?", [lo, hi]) { Int(int64($0, 0)) } ?? 0 }
   }
 
   /// The time of the frame `offset` frames after the oldest (the oldest is 0), if there are that many.
   func frameTime(atOffset offset: Int) -> TimeInterval? {
     if let reader { return reader.frameTime(atOffset: offset) }
-    return queue.sync { queryOne("SELECT time FROM frames ORDER BY time LIMIT 1 OFFSET ?", [max(0, offset)]) { double($0, 0) } }
+    return onQueue { queryOne("SELECT time FROM frames ORDER BY time LIMIT 1 OFFSET ?", [max(0, offset)]) { double($0, 0) } }
   }
 
   /// The recordings with frames from `lo` to `hi`: each one's path, how many of its frames are in the range, and how
   /// many it has (what deleting the range frees is worked out from them and the files' sizes).
   func recordingShares(from lo: TimeInterval, to hi: TimeInterval) -> [(path: String, inRange: Int, total: Int)] {
     if let reader { return reader.recordingShares(from: lo, to: hi) }
-    return queue.sync {
+    return onQueue {
       query("""
         SELECT s.path, sum(f.time BETWEEN ? AND ?), count(*) FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE f.segment_id IN (SELECT DISTINCT segment_id FROM frames WHERE time BETWEEN ? AND ?) GROUP BY s.id
@@ -812,7 +864,7 @@ final class TextDatabase: @unchecked Sendable {
   /// captured), for Playback across several screens when it isn't among the frames Playback holds.
   func latestFrame(ofDisplay uuid: String, atOrBefore time: TimeInterval) -> (path: String, index: Int, time: TimeInterval)? {
     if let reader { return reader.latestFrame(ofDisplay: uuid, atOrBefore: time) }
-    return queue.sync {
+    return onQueue {
       // (Its latest few recordings that started by then, newest first; the frame in the first that has one.)
       let recordings = query("""
         SELECT s.id, s.path FROM segments s JOIN displays d ON d.id = s.display_id
@@ -832,7 +884,7 @@ final class TextDatabase: @unchecked Sendable {
   /// The displays with recordings started since `since` (their UUIDs).
   func displaysRecorded(since: TimeInterval) -> Set<String> {
     if let reader { return reader.displaysRecorded(since: since) }
-    return queue.sync {
+    return onQueue {
       Set(query("""
         SELECT DISTINCT d.uuid FROM segments s JOIN displays d ON d.id = s.display_id WHERE s.start >= ?
         """, [since]) { string($0, 0) ?? "" })
@@ -842,7 +894,7 @@ final class TextDatabase: @unchecked Sendable {
   /// When the oldest frame was captured.
   func firstFrameTime() -> TimeInterval? {
     if let reader { return reader.firstFrameTime() }
-    return queue.sync {
+    return onQueue {
       // (In `.packs`: the oldest of each of the two the frames are in, by its index.)
       queryOne(storeMode == .packs && hasRecent
                  ? "SELECT min(t) FROM (SELECT min(time) AS t FROM main.frames UNION ALL SELECT min(time) FROM recent.frames)"
@@ -854,14 +906,14 @@ final class TextDatabase: @unchecked Sendable {
   func lastFrameTime(before time: TimeInterval) -> TimeInterval? {
     if let reader { return reader.lastFrameTime(before: time) }
     // (In this form the time index is walked back from `time`; max() with the bound can read every frame.)
-    return queue.sync { queryOne("SELECT time FROM frames WHERE time < ? ORDER BY time DESC LIMIT 1", [time]) { double($0, 0) } }
+    return onQueue { queryOne("SELECT time FROM frames WHERE time < ? ORDER BY time DESC LIMIT 1", [time]) { double($0, 0) } }
   }
 
   /// When the `n`th frame before `time` (`n` = 1: the last one before it) was captured, by the time index; nil if
   /// there aren't that many. (In `.packs` the sealed recordings' alone: a view of both would sort them.)
   func frameTime(_ n: Int, before time: TimeInterval) -> TimeInterval? {
     if let reader { return reader.frameTime(n, before: time) }
-    return queue.sync {
+    return onQueue {
       queryOne("SELECT time FROM \(storeMode == .packs ? "main.frames" : "frames") WHERE time < ? ORDER BY time DESC LIMIT 1 OFFSET ?",
                [time, max(0, n - 1)]) { double($0, 0) }
     }
@@ -870,7 +922,7 @@ final class TextDatabase: @unchecked Sendable {
   /// When the `n`th frame after `time` was captured; nil if there aren't that many (or, in `.packs`, that many sealed).
   func frameTime(_ n: Int, after time: TimeInterval) -> TimeInterval? {
     if let reader { return reader.frameTime(n, after: time) }
-    return queue.sync {
+    return onQueue {
       queryOne("SELECT time FROM \(storeMode == .packs ? "main.frames" : "frames") WHERE time > ? ORDER BY time LIMIT 1 OFFSET ?",
                [time, max(0, n - 1)]) { double($0, 0) }
     }
@@ -879,7 +931,7 @@ final class TextDatabase: @unchecked Sendable {
   /// When the newest frame was captured.
   func lastFrameTime() -> TimeInterval? {
     if let reader { return reader.lastFrameTime() }
-    return queue.sync {
+    return onQueue {
       // (In `.packs`: the newest of each of the two the frames are in, by its index.)
       queryOne(storeMode == .packs && hasRecent
                  ? "SELECT max(t) FROM (SELECT max(time) AS t FROM main.frames UNION ALL SELECT max(time) FROM recent.frames)"
@@ -890,21 +942,24 @@ final class TextDatabase: @unchecked Sendable {
   /// When the first frame after `time` was captured (nil if none).
   func firstFrameTime(after time: TimeInterval) -> TimeInterval? {
     if let reader { return reader.firstFrameTime(after: time) }
-    return queue.sync { queryOne("SELECT time FROM frames WHERE time > ? ORDER BY time LIMIT 1", [time]) { double($0, 0) } }
+    return onQueue { queryOne("SELECT time FROM frames WHERE time > ? ORDER BY time LIMIT 1", [time]) { double($0, 0) } }
   }
 
   /// Capture times of one segment's frames, in video order.
   func frameTimes(segmentPath: String) -> [TimeInterval] {
-    queue.sync {
-      query("""
-        SELECT f.time FROM frames f JOIN segments s ON s.id = f.segment_id WHERE s.path = ? ORDER BY f.frame_index
-        """, [segmentPath]) { double($0, 0) }
+    onQueue {
+      // (The recording first, then its frames from each of the index's files: joined through the view of both, this
+      // took up to half a second.)
+      guard let id = queryOne("SELECT id FROM segments WHERE path = ?", [segmentPath], { int64($0, 0) }) else { return [] }
+      return framesTables.flatMap { table in
+        query("SELECT frame_index, time FROM \(table) WHERE segment_id = ?", [id]) { (int64($0, 0), double($0, 1)) }
+      }.sorted { $0.0 < $1.0 }.map(\.1)
     }
   }
 
   /// Each video with frames in a time range: how many of its frames are in it, and how many it has.
   func segmentFrameCounts(from: TimeInterval, to: TimeInterval) -> [(path: String, inRange: Int, total: Int)] {
-    queue.sync {
+    onQueue {
       query("""
         SELECT s.path, COUNT(*), (SELECT COUNT(*) FROM frames f2 WHERE f2.segment_id = s.id)
         FROM frames f JOIN segments s ON s.id = f.segment_id
@@ -916,7 +971,7 @@ final class TextDatabase: @unchecked Sendable {
   /// The frontmost app/URL at every frame in a time range, oldest first.
   func appSamples(from: TimeInterval, to: TimeInterval) -> [AppSample] {
     if let reader { return reader.appSamples(from: from, to: to) }
-    return queue.sync {
+    return onQueue {
       query("""
         SELECT f.time, c.app, c.bundle_id, c.url FROM frames f LEFT JOIN contexts c ON c.id = f.context_id
         WHERE f.time BETWEEN ? AND ? ORDER BY f.time
@@ -927,7 +982,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Registers a finished segment's frames in one go, if it isn't known yet. (Live capture adds
   /// frames one at a time with `insertFrame`; this is for tools and tests.)
   func addSegment(path: String, start: TimeInterval, times: [TimeInterval]) {
-    queue.sync {
+    onQueue {
       if queryOne("SELECT 1 FROM segments WHERE path=?", [path], { _ in true }) == true { return }
       if storeMode == .packs {
         if let segID = segmentID(path: path, start: start) { packsAddSegment(segmentID: segID, times: times) }
@@ -967,7 +1022,7 @@ final class TextDatabase: @unchecked Sendable {
     // added at the end, a list of them or a count kept up as they come, starts over.)
     structureChanged()
     defer { structureChanged() }
-    return queue.sync {
+    return onQueue {
       if queryOne("SELECT 1 FROM segments WHERE path=?", [path], { _ in true }) == true { return false }
       if storeMode == .packs {
         guard let segID = segmentID(path: path, start: first.time) else { return false }
@@ -1037,7 +1092,7 @@ final class TextDatabase: @unchecked Sendable {
   /// no more than `gap` seconds apart as one. In order.
   func recordedStretches(joining gap: TimeInterval) -> [ClosedRange<TimeInterval>] {
     if let reader { return reader.recordedStretches(joining: gap) }
-    let spans = queue.sync {
+    let spans = onQueue {
       query("SELECT min(time), max(time) FROM frames GROUP BY segment_id", []) { (double($0, 0), double($0, 1)) }
     }.sorted { $0.0 < $1.0 }
     var out: [ClosedRange<TimeInterval>] = []
@@ -1053,7 +1108,7 @@ final class TextDatabase: @unchecked Sendable {
 
   /// When the recording at `path` starts, if there is one.
   func segmentStart(path: String) -> TimeInterval? {
-    queue.sync { queryOne("SELECT start FROM segments WHERE path=?", [path]) { double($0, 0) } }
+    onQueue { queryOne("SELECT start FROM segments WHERE path=?", [path]) { double($0, 0) } }
   }
 
   /// Around adding a great many recordings at once (an import). Adding them the way capturing does
@@ -1079,7 +1134,7 @@ final class TextDatabase: @unchecked Sendable {
   /// index entries are committed together), and the trigger and the index are made again the next
   /// time the database is opened (the index takes a minute or two for a library that size).
   func bulkLoading(_ on: Bool) {
-    queue.sync {
+    onQueue {
       if storeMode == .packs {
         // (Each recording is sealed as it's added, in transactions of its own: only more room to work in.)
         exec("PRAGMA cache_size = -\(on ? min(1 << 30, Int(ProcessInfo.processInfo.physicalMemory / 8)) / 1024 : 2000)")
@@ -1109,7 +1164,7 @@ final class TextDatabase: @unchecked Sendable {
 
   /// During a bulk load: makes what's been added so far permanent.
   func bulkCommit() {
-    queue.sync {
+    onQueue {
       if storeMode == .packs { return }
       indexBulkLines()
       exec("COMMIT")
@@ -1130,7 +1185,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Picks the newest finished segment that has fast-read frames, deletes its fast text, and
   /// marks those frames pending so the backlog re-reads them at full quality. False if none.
   func requeueFastSegment(excluding active: [String] = []) -> Bool {
-    queue.sync {
+    onQueue {
       if storeMode == .packs { return packsRequeueFastSegment(excluding: active) }
       guard let segID = queryOne("""
         SELECT f.segment_id FROM frames f JOIN segments s ON s.id = f.segment_id
@@ -1151,11 +1206,11 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func fastCount() -> Int {
-    queue.sync { queryOne("SELECT count(*) FROM frames WHERE ocr_state=3", []) { Int(int64($0, 0)) } ?? 0 }
+    onQueue { queryOne("SELECT count(*) FROM frames WHERE ocr_state=3", []) { Int(int64($0, 0)) } ?? 0 }
   }
 
   func retryFailed() {
-    queue.sync {
+    onQueue {
       if storeMode != .packs { exec("UPDATE frames SET ocr_state=0 WHERE ocr_state=2") }
       recentRetryFailed()
     }
@@ -1163,14 +1218,14 @@ final class TextDatabase: @unchecked Sendable {
 
   /// True if that frame (matched by ID and capture time, since IDs can be reused) still waits for OCR.
   func isPending(frameID: Int64, time: TimeInterval) -> Bool {
-    queue.sync {
+    onQueue {
       queryOne("SELECT 1 FROM frames WHERE id=? AND ocr_state=0 AND abs(time - ?) < 0.002", [frameID, time]) { _ in true } ?? false
     }
   }
 
   /// Where a frame waiting for OCR is now (its number changes when its segment is edited).
   func pendingFrame(id: Int64) -> PendingFrame? {
-    queue.sync { pendingFrameLocked(id: id) }
+    onQueue { pendingFrameLocked(id: id) }
   }
 
   private func pendingFrameLocked(id: Int64) -> PendingFrame? {
@@ -1184,11 +1239,11 @@ final class TextDatabase: @unchecked Sendable {
 
   /// Every segment's relative path.
   func segmentPaths() -> [String] {
-    queue.sync { query("SELECT path FROM segments", []) { string($0, 0) ?? "" } }
+    onQueue { query("SELECT path FROM segments", []) { string($0, 0) ?? "" } }
   }
 
   func markFailed(frameID: Int64, ifPending expected: PendingFrame? = nil) {
-    queue.sync {
+    onQueue {
       if let expected, expected.id != frameID || pendingFrameLocked(id: frameID) != expected { return }
       if storeMode != .packs { run("UPDATE frames SET ocr_state=2 WHERE id=?", [frameID]) }
       recentSetState(frameID: frameID, 2)
@@ -1219,7 +1274,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Stores a frame's OCR output: extends the spans of lines still on screen, starts spans for
   /// new or moved lines, and marks the frame indexed.
   func setText(frameID: Int64, boxes: [TextBox], fast: Bool = false, ifPending expected: PendingFrame? = nil) {
-    queue.sync {
+    onQueue {
       // Backfill can finish after a deletion, renumbering or on-demand read. Validate on the writer
       // queue together with the write so a separate check cannot race another database operation.
       if let expected, expected.id != frameID || pendingFrameLocked(id: frameID) != expected { return }
@@ -1249,7 +1304,7 @@ final class TextDatabase: @unchecked Sendable {
   /// them. False if the frame is gone or was already read in full.
   @discardableResult
   func setFullText(segmentPath: String, frameIndex: Int, boxes: [TextBox]) -> Bool {
-    queue.sync {
+    onQueue {
       if storeMode == .packs { return packsSetFullText(segmentPath: segmentPath, frameIndex: frameIndex, boxes: boxes) }
       guard let (id, segID, t, state) = queryOne("""
         SELECT f.id, f.segment_id, f.time, f.ocr_state FROM frames f JOIN segments s ON s.id = f.segment_id
@@ -1435,7 +1490,7 @@ final class TextDatabase: @unchecked Sendable {
   func deleteFrames(segmentPath: String, from: TimeInterval, to: TimeInterval) {
     structureChanged()
     defer { structureChanged() }
-    queue.sync {
+    onQueue {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
       if storeMode == .packs {
         packsDeleteFrames(segmentID: segID, from: from, to: to)
@@ -1485,13 +1540,13 @@ final class TextDatabase: @unchecked Sendable {
   /// Drops rows for segments under a deleted folder or file (relative path prefix).
   /// One segment per transaction, so indexing and searches can run in between on a big delete.
   func deleteSegments(pathPrefix: String) {
-    let ids = queue.sync {
+    let ids = onQueue {
       query("SELECT id FROM segments WHERE substr(path, 1, length(?)) = ?", [pathPrefix, pathPrefix]) { int64($0, 0) }
     }
     structureChanged()
     defer { structureChanged() }
     for segID in ids {
-      queue.sync {
+      onQueue {
         if storeMode == .packs {
           packsDeleteSegment(segID)
           return
@@ -1538,7 +1593,7 @@ final class TextDatabase: @unchecked Sendable {
   // MARK: Reads
 
   func pendingFrames(limit: Int, excludingSegments active: [String] = []) -> [PendingFrame] {
-    queue.sync {
+    onQueue {
       query("""
         SELECT f.id, s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE f.ocr_state = 0 AND \(Self.notAmong(active)) ORDER BY f.time DESC LIMIT ?
@@ -1774,7 +1829,7 @@ final class TextDatabase: @unchecked Sendable {
     let terms = Self.queryTerms(raw)
     guard let match = Self.ftsQuery(raw) else { return ([], []) }
     let urlPart = Self.urlPart(raw)
-    return queue.sync {
+    return onQueue {
       // (A search waiting behind another may already be out of date: one keystroke later.)
       if cancelled() { return ([], []) }
       if let early, storeMode != .packs, let since = recentSegmentsFloor() {
@@ -1994,7 +2049,7 @@ final class TextDatabase: @unchecked Sendable {
   /// battery (3). Nil if the frame isn't known.
   func awaitsFullRead(segmentPath: String, frameIndex: Int) -> Bool? {
     if let reader { return reader.awaitsFullRead(segmentPath: segmentPath, frameIndex: frameIndex) }
-    return queue.sync {
+    return onQueue {
       queryOne("""
         SELECT f.ocr_state FROM frames f JOIN segments s ON s.id = f.segment_id WHERE s.path = ? AND f.frame_index = ?
         """, [segmentPath, frameIndex]) { int64($0, 0) == 0 || int64($0, 0) == 3 }
@@ -2003,7 +2058,7 @@ final class TextDatabase: @unchecked Sendable {
 
   func boxes(segmentPath: String, frameIndex: Int) -> [TextBox] {
     if let reader { return reader.boxes(segmentPath: segmentPath, frameIndex: frameIndex) }
-    return queue.sync {
+    return onQueue {
       guard let (segID, t) = queryOne("""
         SELECT f.segment_id, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE s.path = ? AND f.frame_index = ?
@@ -2014,7 +2069,7 @@ final class TextDatabase: @unchecked Sendable {
 
   func boxes(segmentID: Int64, time: TimeInterval) -> [TextBox] {
     if let reader { return reader.boxes(segmentID: segmentID, time: time) }
-    return queue.sync { boxesLocked(segmentID: segmentID, time: time) }
+    return onQueue { boxesLocked(segmentID: segmentID, time: time) }
   }
 
   private func boxesLocked(segmentID: Int64, time t: Double) -> [TextBox] {
@@ -2030,7 +2085,7 @@ final class TextDatabase: @unchecked Sendable {
   /// The mouse input stored with a frame, as JSON text (stored as JSONB where SQLite has it), for the debug view.
   func frameInput(segmentPath: String, frameIndex: Int) -> String? {
     if let reader { return reader.frameInput(segmentPath: segmentPath, frameIndex: frameIndex) }
-    return queue.sync {
+    return onQueue {
       queryOne("""
         SELECT json(f.input) FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE s.path = ? AND f.frame_index = ? AND f.input IS NOT NULL
@@ -2042,7 +2097,7 @@ final class TextDatabase: @unchecked Sendable {
   /// display's name: for Playback across several screens.
   func segmentDisplays() -> [(path: String, uuid: String, name: String?)] {
     if let reader { return reader.segmentDisplays() }
-    return queue.sync {
+    return onQueue {
       query("SELECT s.path, d.uuid, d.name FROM segments s JOIN displays d ON d.id = s.display_id", []) {
         (string($0, 0) ?? "", string($0, 1) ?? "", string($0, 2))
       }
@@ -2053,7 +2108,7 @@ final class TextDatabase: @unchecked Sendable {
   /// with how long before the frame it was captured (ms, ≤ 0), oldest first: what a cursor trail is drawn from.
   func inputBefore(segmentPath: String, frameIndex: Int, reach: TimeInterval) -> [(offset: Int, json: String)] {
     if let reader { return reader.inputBefore(segmentPath: segmentPath, frameIndex: frameIndex, reach: reach) }
-    return queue.sync {
+    return onQueue {
       // (The frame first, by its recording and number; then the frames in the seconds before it, by the time index. As
       // one query joined through `frames`, in `.packs` the view of both files, it read far more: 160 ms a frame.)
       guard let c = queryOne("""
@@ -2070,7 +2125,7 @@ final class TextDatabase: @unchecked Sendable {
   /// What's stored about a frame besides its text and context, for Playback's debug view (Option held).
   func frameDebugInfo(segmentPath: String, frameIndex: Int) -> [(key: String, value: String)] {
     if let reader { return reader.frameDebugInfo(segmentPath: segmentPath, frameIndex: frameIndex) }
-    return queue.sync {
+    return onQueue {
       queryOne("""
         SELECT f.id, f.time, f.ocr_state, f.context_id, f.win_x, f.win_y, f.win_w, f.win_h, d.name, f.input IS NOT NULL,
                \(storeMode == .packs ? "0" : "(SELECT count(*) FROM line_spans sp WHERE sp.segment_id = f.segment_id AND f.time BETWEEN sp.start AND sp.end)"),
@@ -2102,7 +2157,7 @@ final class TextDatabase: @unchecked Sendable {
   /// (not a download or find bar): where the browser's window is when a frame's front window is a strip.
   func nearestLargeWindow(segmentPath: String, frameIndex: Int) -> CGRect? {
     if let reader { return reader.nearestLargeWindow(segmentPath: segmentPath, frameIndex: frameIndex) }
-    return queue.sync {
+    return onQueue {
       queryOne("""
         SELECT f.win_x, f.win_y, f.win_w, f.win_h FROM frames f JOIN segments s ON s.id = f.segment_id
         WHERE s.path = ? AND f.win_h > 0.3 ORDER BY abs(f.frame_index - ?) LIMIT 1
@@ -2114,7 +2169,7 @@ final class TextDatabase: @unchecked Sendable {
   /// how the database's size is shared out among days in Settings › Storage.
   func indexWeightByDay(since: TimeInterval) -> [String: Int] {
     if let reader { return reader.indexWeightByDay(since: since) }
-    return queue.sync {
+    return onQueue {
       if storeMode == .packs { return packsIndexWeightByDay(since: since) }
       var out: [String: Int] = [:]
       for (day, n) in query("""
@@ -2132,7 +2187,7 @@ final class TextDatabase: @unchecked Sendable {
   /// for them finds: with them on screen, or in the app's name, the window's title or the page's address.
   func frameTimes(showing target: ExclusionTarget) -> [TimeInterval] {
     if let reader { return reader.frameTimes(showing: target) }
-    return queue.sync {
+    return onQueue {
       // (A list sorted once, repeats dropped: an app can have 1.6 million frames, slow to put in a set.)
       var times: [TimeInterval] = []
       if case .text(let raw) = target {
@@ -2174,7 +2229,7 @@ final class TextDatabase: @unchecked Sendable {
   func saidSpans(matching raw: String) -> [ClosedRange<TimeInterval>] {
     if let reader { return reader.saidSpans(matching: raw) }
     guard let match = Self.ftsQuery(raw) else { return [] }
-    return queue.sync {
+    return onQueue {
       query("""
         SELECT c.start, c.end FROM captions_fts JOIN captions c ON c.id = captions_fts.rowid WHERE captions_fts MATCH ? ORDER BY c.start
         """, [match]) { double($0, 0)...max(double($0, 0), double($0, 1)) }
@@ -2187,7 +2242,7 @@ final class TextDatabase: @unchecked Sendable {
   func deleteMeetings(matching raw: String) -> Int {
     let terms = Self.queryTerms(raw)
     guard !terms.isEmpty else { return 0 }
-    return queue.sync {
+    return onQueue {
       let ids = query("SELECT id, title, summary FROM meetings", []) { st -> Int64? in
         let summary = string(st, 2).map { AgentAnswer.parse($0).plainText } ?? ""
         return Self.hasAll((string(st, 1) ?? "") + "\n" + summary, terms: terms) ? int64(st, 0) : nil
@@ -2209,7 +2264,7 @@ final class TextDatabase: @unchecked Sendable {
   /// frames it has in all, for deleting them whole (Coarse).
   func recordings(showing target: ExclusionTarget) -> [(path: String, frames: Int)] {
     if let reader { return reader.recordings(showing: target) }
-    return queue.sync {
+    return onQueue {
       var ids = Set<Int64>()
       if case .text(let raw) = target {
         let terms = Self.queryTerms(raw)
@@ -2243,7 +2298,7 @@ final class TextDatabase: @unchecked Sendable {
   /// App, window title and URL recorded for a frame.
   func context(segmentPath: String, frameIndex: Int) -> AppContext? {
     if let reader { return reader.context(segmentPath: segmentPath, frameIndex: frameIndex) }
-    return queue.sync {
+    return onQueue {
       queryOne("""
         SELECT c.app, c.bundle_id, c.window, c.url, c.windows_json, c.document, f.win_x, f.win_y, f.win_w, f.win_h, c.time_zone
         FROM frames f JOIN segments s ON s.id = f.segment_id JOIN contexts c ON c.id = f.context_id
@@ -2284,7 +2339,7 @@ final class TextDatabase: @unchecked Sendable {
 
   private func counts(from: TimeInterval?, settled: TimeInterval, includingLines: Bool) -> (frames: Int, pending: Int, fast: Int, lines: Int) {
     if let reader { return reader.counts(from: from, settled: settled, includingLines: includingLines) }
-    return queue.sync {
+    return onQueue {
       if storeMode == .packs {
         // (Each of the two the frames are in, by its own index: through the view they're all walked.)
         let from = from ?? -Double.greatestFiniteMagnitude
@@ -2315,7 +2370,7 @@ final class TextDatabase: @unchecked Sendable {
   /// that can't be told): what was read at one number is still what's there at the same number.
   func dataVersion() -> Int? {
     guard let reader else { return nil }
-    return reader.queue.sync {
+    return reader.onQueue {
       guard let version = reader.queryOne("PRAGMA data_version", [], { Int(reader.int64($0, 0)) }) else { return nil }
       // (Open recordings are in a file of their own, with a number of its own.)
       return version &+ (reader.hasRecent ? reader.queryOne("PRAGMA recent.data_version", [], { Int(reader.int64($0, 0)) }) ?? 0 : 0) &* 1_000_003
@@ -2323,14 +2378,14 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func spanCount() -> Int {
-    queue.sync { storeMode == .packs ? packsSpanCount() : queryOne("SELECT count(*) FROM line_spans", []) { Int(int64($0, 0)) } ?? 0 }
+    onQueue { storeMode == .packs ? packsSpanCount() : queryOne("SELECT count(*) FROM line_spans", []) { Int(int64($0, 0)) } ?? 0 }
   }
 
   // MARK: Inactive stretches
 
   /// A finished, fully indexed segment that hasn't been checked for inactive stretches yet.
   func nextSegmentToCompact(excluding active: [String] = []) -> String? {
-    queue.sync {
+    onQueue {
       queryOne("""
         SELECT s.path FROM segments s
         WHERE s.compacted = 0 AND \(Self.notAmong(active))
@@ -2341,7 +2396,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func markCompacted(segmentPath: String) {
-    queue.sync { run("UPDATE segments SET compacted=1 WHERE path=?", [segmentPath]) }
+    onQueue { run("UPDATE segments SET compacted=1 WHERE path=?", [segmentPath]) }
   }
 
   /// Removes the frames strictly inside each stretch (first, last), keeping text that stayed on
@@ -2350,7 +2405,7 @@ final class TextDatabase: @unchecked Sendable {
   func collapseIdle(segmentPath: String, stretches: [(first: TimeInterval, last: TimeInterval)]) {
     structureChanged()
     defer { structureChanged() }
-    queue.sync {
+    onQueue {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
       if storeMode == .packs {
         packsCollapseIdle(segmentID: segID, stretches: stretches)
@@ -2395,7 +2450,7 @@ final class TextDatabase: @unchecked Sendable {
 
   func idlePeriods(from: TimeInterval, to: TimeInterval) -> [ClosedRange<TimeInterval>] {
     if let reader { return reader.idlePeriods(from: from, to: to) }
-    return queue.sync {
+    return onQueue {
       query("SELECT start, end FROM idle_periods WHERE end >= ? AND start <= ? ORDER BY start", [from, to]) {
         double($0, 0)...double($0, 1)
       }
@@ -2406,7 +2461,7 @@ final class TextDatabase: @unchecked Sendable {
 
   func addCaptions(_ lines: [Caption]) {
     guard !lines.isEmpty else { return }
-    queue.sync {
+    onQueue {
       exec("BEGIN")
       for c in lines {
         run("INSERT INTO captions(start, end, text, source, embedding, engine, speaker) VALUES (?,?,?,?,?,?,?)",
@@ -2419,7 +2474,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Captions overlapping a time range, oldest first.
   func captions(from: TimeInterval, to: TimeInterval) -> [Caption] {
     if let reader { return reader.captions(from: from, to: to) }
-    return queue.sync {
+    return onQueue {
       query("""
         SELECT start, end, text, source, embedding, engine, speaker, id, speaker_name, speaker_name_source, original_text, refine_task
         FROM captions WHERE end >= ? AND start <= ? ORDER BY start
@@ -2438,7 +2493,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Named lines in a time range (with their number and voice), for recognizing named voices on other days.
   func namedCaptions(from: TimeInterval, to: TimeInterval) -> [Caption] {
     if let reader { return reader.namedCaptions(from: from, to: to) }
-    return queue.sync {
+    return onQueue {
       query("""
         SELECT start, end, source, speaker, embedding, speaker_name, speaker_name_source FROM captions
         WHERE speaker_name IS NOT NULL AND start >= ? AND start < ?
@@ -2455,7 +2510,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Names the speaker of these caption rows (nil: no name). An agent's names never replace the user's.
   func setSpeakerName(_ name: String?, source: Caption.NameSource, rows: [Int64]) {
     guard !rows.isEmpty else { return }
-    queue.sync {
+    onQueue {
       exec("BEGIN")
       for id in rows {
         if source == .agent {
@@ -2473,7 +2528,7 @@ final class TextDatabase: @unchecked Sendable {
   /// `original_text`, from the first refining on), noting the task that refined them.
   func refineCaptions(_ updates: [(row: Int64, text: String)], task: String? = nil) {
     guard !updates.isEmpty else { return }
-    queue.sync {
+    onQueue {
       exec("BEGIN")
       for u in updates {
         run("UPDATE captions SET original_text = COALESCE(original_text, text), text = ?, refine_task = ? WHERE id = ?",
@@ -2484,7 +2539,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func deleteCaptions(from: TimeInterval, to: TimeInterval) {
-    queue.sync {
+    onQueue {
       run("DELETE FROM captions WHERE end >= ? AND start <= ?", [from, to])
       run("DELETE FROM sounds WHERE end >= ? AND start <= ?", [from, to])
       // (A meeting's title and summary tell what was said: they go with any of it.)
@@ -2496,7 +2551,7 @@ final class TextDatabase: @unchecked Sendable {
 
   func addSounds(_ spans: [SoundSpan]) {
     guard !spans.isEmpty else { return }
-    queue.sync {
+    onQueue {
       exec("BEGIN")
       for sp in spans {
         run("INSERT INTO sounds(start, end, source, label, confidence) VALUES (?,?,?,?,?)",
@@ -2509,7 +2564,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Stretches of sound overlapping a time range (of one kind, if `label` is given), oldest first.
   func sounds(from: TimeInterval, to: TimeInterval, label: String? = nil) -> [SoundSpan] {
     if let reader { return reader.sounds(from: from, to: to, label: label) }
-    return queue.sync {
+    return onQueue {
       query("SELECT start, end, source, label, confidence FROM sounds WHERE end >= ? AND start <= ? AND (? IS NULL OR label = ?) ORDER BY start",
             [from, to, label, label]) {
         SoundSpan(start: double($0, 0), end: double($0, 1), source: Caption.Source(rawValue: string($0, 2) ?? "") ?? .system,
@@ -2522,7 +2577,7 @@ final class TextDatabase: @unchecked Sendable {
   /// start (where it really ends is worked out from its speech: `Transcripts`).
   func meetings(from: TimeInterval, to: TimeInterval) -> [Meeting] {
     if let reader { return reader.meetings(from: from, to: to) }
-    return queue.sync {
+    return onQueue {
       query("SELECT id, start, end, title, summary, task, kind FROM meetings WHERE start <= ? AND coalesce(end, start + 86400) >= ? ORDER BY start",
             [to, from]) {
         Meeting(id: int64($0, 0), start: double($0, 1), end: optionalDouble($0, 2), title: string($0, 3),
@@ -2534,7 +2589,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Stores the meetings a refinement found: they replace every meeting they overlap and every one that
   /// started within `refined` (how a refinement splits one meeting or merges several).
   func replaceMeetings(refined: ClosedRange<TimeInterval>, with new: [Meeting], task: String?) {
-    queue.sync {
+    onQueue {
       exec("BEGIN")
       run("DELETE FROM meetings WHERE start >= ? AND start <= ?", [refined.lowerBound, refined.upperBound])
       // (One still going on counts from its start: it isn't known yet what it will overlap.)
@@ -2566,7 +2621,7 @@ final class TextDatabase: @unchecked Sendable {
 
   @discardableResult
   func addBookmark(segmentPath: String, time: TimeInterval, region: CGRect, kind: Bookmark.Kind) -> Int64? {
-    queue.sync {
+    onQueue {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return nil }
       run("INSERT INTO bookmarks(segment_id, time, x, y, w, h, kind, created) VALUES (?,?,?,?,?,?,?,?)",
           [segID, time, Double(region.minX), Double(region.minY), Double(region.width), Double(region.height),
@@ -2576,17 +2631,17 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func setBookmarkText(id: Int64, text: String) {
-    queue.sync { run("UPDATE bookmarks SET text=? WHERE id=?", [text, id]) }
+    onQueue { run("UPDATE bookmarks SET text=? WHERE id=?", [text, id]) }
   }
 
   func deleteBookmark(id: Int64) {
-    queue.sync { run("DELETE FROM bookmarks WHERE id=?", [id]) }
+    onQueue { run("DELETE FROM bookmarks WHERE id=?", [id]) }
   }
 
   /// Bookmarks in a time range (or all), newest first.
   func bookmarks(from: TimeInterval = 0, to: TimeInterval = .greatestFiniteMagnitude, limit: Int = 5000) -> [Bookmark] {
     if let reader { return reader.bookmarks(from: from, to: to, limit: limit) }
-    return queue.sync {
+    return onQueue {
       query("""
         WITH b AS (
           -- Each bookmark's frame: matched with a little tolerance, since stored times can
@@ -2618,7 +2673,7 @@ final class TextDatabase: @unchecked Sendable {
   /// with `beforeOnly`, the latest one strictly before `t`.
   func nearestFrame(to t: TimeInterval, beforeOnly: Bool = false) -> (path: String, index: Int, time: TimeInterval)? {
     if let reader { return reader.nearestFrame(to: t, beforeOnly: beforeOnly) }
-    return queue.sync {
+    return onQueue {
       // The first frame at a time that is `comparison` t, going back from it or forward.
       func one(_ comparison: String, _ order: String) -> (path: String, index: Int, time: TimeInterval)? {
         queryOne("""
@@ -2636,7 +2691,7 @@ final class TextDatabase: @unchecked Sendable {
   /// The latest meeting (a meeting app in front or on screen) since `since`, if any.
   func recentMeeting(since: TimeInterval) -> MeetingDetector.Sighting? {
     if let reader { return reader.recentMeeting(since: since) }
-    return queue.sync {
+    return onQueue {
       // Contexts seen since then that show a meeting app (few: contexts are shared by many frames).
       let contexts: [(Int64, String)] = query("""
         SELECT id, bundle_id, url, windows_json FROM contexts
@@ -2660,13 +2715,13 @@ final class TextDatabase: @unchecked Sendable {
 
   /// The frontmost app changed (nil app: not recorded from `time` on).
   func addAppSwitch(time: TimeInterval, app: String?, bundleID: String?) {
-    queue.sync { _ = run("INSERT INTO app_switches(time, app, bundle_id) VALUES (?,?,?)", [time, app, bundleID]) }
+    onQueue { _ = run("INSERT INTO app_switches(time, app, bundle_id) VALUES (?,?,?)", [time, app, bundleID]) }
   }
 
   /// Deletes switches in `from...to`; with recordings left before it, marks `from` as "not recorded"
   /// so the app in front before the gap isn't credited with the deleted time.
   func deleteAppSwitches(from: TimeInterval, to: TimeInterval) {
-    queue.sync {
+    onQueue {
       let hadEarlier = queryOne("SELECT 1 FROM app_switches WHERE time < ? LIMIT 1", [from]) { _ in true } ?? false
       let hadInRange = queryOne("SELECT 1 FROM app_switches WHERE time BETWEEN ? AND ? LIMIT 1", [from, to]) { _ in true } ?? false
       run("DELETE FROM app_switches WHERE time BETWEEN ? AND ?", [from, to])
@@ -2677,7 +2732,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func appSwitches(from: TimeInterval, to: TimeInterval) -> [(time: TimeInterval, app: String?, bundleID: String?)] {
-    queue.sync {
+    onQueue {
       query("SELECT time, app, bundle_id FROM app_switches WHERE time BETWEEN ? AND ? ORDER BY time", [from, to]) {
         (double($0, 0), string($0, 1), string($0, 2))
       }
@@ -2708,7 +2763,7 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func saveAgentTask(_ r: AgentTaskRecord) {
-    queue.sync { saveAgentTaskLocked(r) }
+    onQueue { saveAgentTaskLocked(r) }
   }
 
   /// Enqueued before subsequent task edits, so recovery cannot overwrite a newer user change.
@@ -2729,12 +2784,12 @@ final class TextDatabase: @unchecked Sendable {
   }
 
   func deleteAgentTask(id: String) {
-    queue.sync { _ = run("DELETE FROM agent_tasks WHERE id=?", [id]) }
+    onQueue { _ = run("DELETE FROM agent_tasks WHERE id=?", [id]) }
   }
 
   /// Every saved task, oldest first.
   func agentTasks() -> [AgentTaskRecord] {
-    queue.sync {
+    onQueue {
       query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report FROM agent_tasks ORDER BY asked", []) {
         AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
                         asked: double($0, 3),

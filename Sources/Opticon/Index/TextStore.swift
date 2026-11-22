@@ -149,7 +149,7 @@ extension TextDatabase {
   @discardableResult
   func sealNext(excluding active: [String] = []) -> Bool {
     guard storeMode != .legacy else { return false }
-    return queue.sync {
+    return onQueue {
       if storeMode == .packs { return packsSealNext(excluding: active) }
       guard packs != nil, let segID = queryOne("""
         SELECT s.id FROM segments s
@@ -180,7 +180,7 @@ extension TextDatabase {
   @discardableResult
   func resealNext() -> Bool {
     guard storeMode != .legacy else { return false }
-    return queue.sync {
+    return onQueue {
       guard !resealedAll, let packs else { return false }
       guard let segID = packs.outdated(except: resealTried) else {
         if (try? packs.dropEmptyPart()) == true {
@@ -209,11 +209,11 @@ extension TextDatabase {
 
   /// Moves the index over to `.packs` if that's what's asked for and it's ready (see `moveToPacksIfReady`).
   @discardableResult
-  func enterPacksIfReady() -> Bool { queue.sync { moveToPacksIfReady() } }
+  func enterPacksIfReady() -> Bool { onQueue { moveToPacksIfReady() } }
 
   /// How many recordings are waiting to be sealed (finished or not).
   func unsealedCount() -> Int {
-    queue.sync { queryOne("SELECT count(*) FROM segments WHERE sealed = 0", []) { Int(int64($0, 0)) } ?? 0 }
+    onQueue { queryOne("SELECT count(*) FROM segments WHERE sealed = 0", []) { Int(int64($0, 0)) } ?? 0 }
   }
 
   /// Before an inactive stretch of a recording that isn't sealed is collapsed in the tables: if
@@ -422,7 +422,7 @@ extension TextDatabase {
       var wanted = expected
       if !Self.same(got, wanted) {
         // Once more, both at one moment: a recording sealed or edited in between isn't a difference.
-        let again: (got: [PackStore.Stretch], wanted: [PackStore.Stretch])? = self.queue.sync {
+        let again: (got: [PackStore.Stretch], wanted: [PackStore.Stretch])? = self.onQueue {
           guard let search = self.currentPackSearch() else { return nil }
           return (search.stretches(of: search.bits(terms: terms), gap: Self.rangeGap),
                   self.stretches(of: self.textIntervals(terms), in: search))
@@ -483,7 +483,7 @@ extension TextDatabase {
   /// `sizes`: with how much of the file the packs and the old tables take (every page of it is
   /// looked at: seconds on a large library).
   func storeStatus(sizes: Bool = false) -> StoreStatus {
-    queue.sync {
+    onQueue {
       var status = StoreStatus(mode: storeMode)
       // (Nothing of it in the file yet: an index no version with the store has opened.)
       guard storeMode != .legacy,
@@ -514,7 +514,7 @@ extension TextDatabase {
   /// and `frames` with the frames of recordings still open too.
   /// `arguments`: what the statement's `?`s stand for, in order.
   func agentSQL(_ statement: String, arguments: [Any] = [], maxRows: Int = 1000) throws -> SQLAnswer {
-    try queue.sync {
+    try onQueue {
       // (One opened before the text moved into packs reads tables that are gone: another.)
       if agents == nil || agents?.isStale == true { agents = AgentIndex(folder: url.deletingLastPathComponent()) }
       guard let agents else { throw SQLError(description: "can't open the index") }
