@@ -3,6 +3,16 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.11 — 2026-11-21
+
+- **Playback opens at once after a pause:** opening it a while after you last did could take a couple of
+  seconds to show the timeline, waiting behind a check of the newest recordings that read through all of
+  them. That check now takes about a millisecond, and Playback reads on connections of its own.
+- **Setup points out the menu bar icon:** its last step shows a bubble under the icon saying what a click
+  does (pause recording, or start captioning the microphone) and what a right click does.
+- **A full menu bar:** when there are too many icons and Opticon's ends up hidden behind the camera notch,
+  setup says so and how to make room.
+
 ## 0.5.10 — 2026-11-20
 
 - **Deleting can be stopped:** a delete goes recording by recording, and Stop (or Escape) halts it between
