@@ -208,7 +208,9 @@ final class TextDatabase: @unchecked Sendable {
   /// A read-only connection to the database in `folder` (for other processes, like the MCP server):
   /// never creates, migrates or writes anything.
   static func readOnly(folder: URL, mode: StoreMode = .configured) -> TextDatabase? {
-    TextDatabase(readerFor: folder.appendingPathComponent("opticon.sqlite"), mode: mode)
+    let db = TextDatabase(readerFor: folder.appendingPathComponent("opticon.sqlite"), mode: mode)
+    db?.role = "read-only"
+    return db
   }
 
   /// The read-only companion connection.
@@ -2158,10 +2160,23 @@ final class TextDatabase: @unchecked Sendable {
   func nearestLargeWindow(segmentPath: String, frameIndex: Int) -> CGRect? {
     if let reader { return reader.nearestLargeWindow(segmentPath: segmentPath, frameIndex: frameIndex) }
     return onQueue {
-      queryOne("""
-        SELECT f.win_x, f.win_y, f.win_w, f.win_h FROM frames f JOIN segments s ON s.id = f.segment_id
-        WHERE s.path = ? AND f.win_h > 0.3 ORDER BY abs(f.frame_index - ?) LIMIT 1
-        """, [segmentPath, frameIndex]) { CGRect(x: double($0, 0), y: double($0, 1), width: double($0, 2), height: double($0, 3)) }
+      // (The recording first, then the nearest such frame either side in each of the index's files, by its index of
+      // frame numbers: joined through the view of both, every frame in the library was read, up to 1.3 s.)
+      guard let id = queryOne("SELECT id FROM segments WHERE path = ?", [segmentPath], { int64($0, 0) }) else { return nil }
+      var best: (distance: Int, rect: CGRect)?
+      for table in framesTables {
+        for (side, order) in [("<=", "DESC"), (">", "ASC")] {
+          guard let found = queryOne("""
+            SELECT frame_index, win_x, win_y, win_w, win_h FROM \(table)
+            WHERE segment_id = ? AND frame_index \(side) ? AND win_h > 0.3 ORDER BY frame_index \(order) LIMIT 1
+            """, [id, frameIndex], {
+              (abs(Int(int64($0, 0)) - frameIndex), CGRect(x: double($0, 1), y: double($0, 2), width: double($0, 3), height: double($0, 4)))
+            })
+          else { continue }
+          if best == nil || found.0 < best!.distance { best = found }
+        }
+      }
+      return best?.rect
     }
   }
 
@@ -2403,10 +2418,28 @@ final class TextDatabase: @unchecked Sendable {
   /// screen, moving bookmarks to the stretch's first frame, and recording the stretch as inactive.
   /// Frames are renumbered to match the rewritten video.
   func collapseIdle(segmentPath: String, stretches: [(first: TimeInterval, last: TimeInterval)]) {
+    let before = structureVersion
+    let kept = frameTotal.withLock { $0 }
+    var removed: Int?
     structureChanged()
-    defer { structureChanged() }
+    defer {
+      structureChanged()
+      // The frames counted for stats(), less those removed: not all counted again, a second with the library's index
+      // cold, holding the reader that Playback's first frame waits on. (Unless something else changed meanwhile.)
+      if let kept, kept.version == before, let removed {
+        frameTotal.withLock { t in
+          if t?.version == before, structureVersion == before + 2 { t = (before + 2, kept.upTo, kept.count - removed) }
+        }
+      }
+    }
     onQueue {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
+      if let kept {
+        removed = stretches.reduce(0) { n, s in
+          n + (queryOne("SELECT count(*) FROM frames WHERE segment_id=? AND time > ? AND time < ? AND time < ?",
+                        [segID, s.first + 0.0005, s.last - 0.0005, kept.upTo]) { Int(int64($0, 0)) } ?? 0)
+        }
+      }
       if storeMode == .packs {
         packsCollapseIdle(segmentID: segID, stretches: stretches)
         return

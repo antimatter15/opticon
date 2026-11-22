@@ -569,6 +569,39 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(db.stats().frames, 5)
   }
 
+  /// The frames counted for the progress indicator are kept across a collapse, less those it removed (not all counted
+  /// again, which holds the reader for a second when the index is cold); the same as counting them all again.
+  func testFrameCountKeptAcrossCollapse() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-05/12-00-00.mp4"
+    for i in 0..<10 {
+      let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 100, index: i, time: 100 + Double(i) * 2, context: nil))
+      db.setText(frameID: id, boxes: [])
+    }
+    XCTAssertEqual(db.stats().frames, 10)
+    db.collapseIdle(segmentPath: seg, stretches: [(104, 116)])
+    XCTAssertEqual(db.stats().frames, 5)
+    db.structureChanged()
+    XCTAssertEqual(db.stats().frames, 5)
+  }
+
+  /// Where the browser's window is when a frame's front window is a strip: the nearest full-size one, either side.
+  func testNearestLargeWindow() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-05/12-00-00.mp4"
+    let heights: [Double] = [0.9, 0.1, 0.1, 0.1, 0.1, 0.8, 0.1]
+    for (i, h) in heights.enumerated() {
+      var ctx = AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "w", url: "https://example.com")
+      ctx.windowFrame = CGRect(x: Double(i) / 10, y: 0, width: 0.5, height: h)
+      db.insertFrame(segmentPath: seg, segmentStart: 100, index: i, time: 100 + Double(i) * 2, context: ctx)
+    }
+    XCTAssertEqual(db.nearestLargeWindow(segmentPath: seg, frameIndex: 1)?.minX, 0)
+    XCTAssertEqual(db.nearestLargeWindow(segmentPath: seg, frameIndex: 4)?.minX, 0.5)
+    XCTAssertEqual(db.nearestLargeWindow(segmentPath: seg, frameIndex: 6)?.minX, 0.5)
+    XCTAssertEqual(db.nearestLargeWindow(segmentPath: seg, frameIndex: 5)?.height, 0.8)
+    XCTAssertNil(db.nearestLargeWindow(segmentPath: "2026-11-05/13-00-00.mp4", frameIndex: 0))
+  }
+
   /// A spilled screenshot only fills in the frame it was taken for, even if that frame's ID is reused.
   func testPendingCheckMatchesCaptureTime() throws {
     let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
