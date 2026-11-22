@@ -3,6 +3,15 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.12 — 2026-11-22
+
+- **Playback's first frame shows sooner after a pause:** on a web page, finding where the browser's window
+  was read every frame in the library, over a second when it hadn't been read lately, and the frame's app
+  and link waited on it. It now reads only the recording the frame is in.
+- **Indexing progress no longer recounts everything:** removing idle stretches (about every half hour) made
+  the next progress check count every frame again, which held up Playback opening alongside it. The count
+  is now kept, less the frames removed.
+
 ## 0.5.11 — 2026-11-21
 
 - **Playback opens at once after a pause:** opening it a while after you last did could take a couple of
