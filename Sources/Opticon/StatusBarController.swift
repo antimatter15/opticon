@@ -40,6 +40,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
       DispatchQueue.main.async { if let self { self.updateIcon(self.controller.state) } }
     }.store(in: &bag)
     controller.$state.sink { [weak self] s in self?.updateIcon(s) }.store(in: &bag)
+    // Whether the icon can be seen (a full menu bar hides some behind the notch): once it's in the menu bar.
+    DispatchQueue.main.async { [weak self] in MenuBarIcon.shared.watch(self?.statusItem.button?.window) }
     // A dot on the icon while agents are answering questions.
     AgentRunner.shared.$activeTasks.sink { [weak self] tasks in
       guard let self else { return }

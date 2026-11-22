@@ -36,6 +36,9 @@ struct OnboardingView: View {
   @ObservedObject var settings: Settings
   @ObservedObject var perms: PermissionState
   let finish: (_ launchAtLogin: Bool) -> Void
+  /// The step shown (nil once setup's window is gone): the last one points out the menu bar icon.
+  var onStep: (SetupStep?) -> Void = { _ in }
+  @ObservedObject private var menuBarIcon = MenuBarIcon.shared
 
   @State var step: SetupStep = .welcome
   /// Resume at the step saved in settings (off for previews/renders that pick a step).
@@ -71,7 +74,10 @@ struct OnboardingView: View {
     }
     .onChange(of: step) { _, s in
       if restoresProgress { settings.onboardingStep = s.rawValue }
+      onStep(s)
     }
+    .onAppear { onStep(step) }
+    .onDisappear { onStep(nil) }
   }
 
   // MARK: Sidebar
@@ -437,6 +443,14 @@ struct OnboardingView: View {
       title: "You're all set",
       subtitle: "Opticon lives in your menu bar. The icon shows a record symbol while capturing and a pause symbol when paused."
     ) {
+      if menuBarIcon.hidden {
+        card {
+          Label("Your menu bar is full, so Opticon's icon is hidden behind the camera", systemImage: "exclamationmark.triangle")
+            .font(.headline)
+          Text("Hold ⌘ and drag other icons out of the menu bar, or turn some off in System Settings › Menu Bar, to make room for it. It's how you pause recording and start captioning your microphone.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+      }
       card {
         Toggle("Open Opticon automatically when I log in", isOn: $launchAtLogin)
       }

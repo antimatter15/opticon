@@ -331,7 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
 
   func showOnboarding() {
     if onboardingWindow == nil {
-      let view = OnboardingView(settings: settings, perms: perms) { [weak self] login in
+      var view = OnboardingView(settings: settings, perms: perms) { [weak self] login in
         guard let self else { return }
         LaunchAtLogin.set(login)
         self.settings.userPaused = false
@@ -344,6 +344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
           self?.playback.show(atBeginning: true)
         }
       }
+      // On the last step, a bubble under the menu bar icon says what it's for.
+      view.onStep = { step in step == .finish ? MenuBarCallout.shared.show() : MenuBarCallout.shared.hide() }
       onboardingWindow = makeWindow(title: "Set up Opticon", view: view, resizable: false)
       onboardingWindow?.titlebarAppearsTransparent = true
     }
@@ -379,7 +381,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       bookmarksWindow = nil
       bookmarks = nil
     }
-    if w === onboardingWindow { onboardingWindow = nil }
+    if w === onboardingWindow {
+      onboardingWindow = nil
+      MenuBarCallout.shared.hide()
+    }
     windowsChanged()
   }
 
