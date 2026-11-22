@@ -26,7 +26,7 @@
   const DEFAULT_SPAN = 200;            // PlaybackModel.defaultPrologueSpan
   const BOTTOM_CHROME = 250;           // PlaybackModel.bottomChromeHeight
   const HUD = 74;                      // PrologueTimeline's height (what measuringHeight reports)
-  /// Its height here: on a phone held upright the date has a row of its own, over the chapter's name (P.Stage.hud).
+  /// Its height here, as the desk is told it (P.Stage.hud): the same on every screen.
   const hud = () => (P.Stage ? P.Stage.hud(S.w) : HUD);
   const S = {
     p: 0,                              // PlaybackModel.prologue
@@ -1340,23 +1340,46 @@
 
     // The date (or, in the first billion years, the time since the Big Bang) and how long ago.
     const early = CP.time(p) < 1e9 * CP.yr && CP.locate(p).index < last;
-    const rowTexts = [onLanding ? 'Landing Page' : early ? CP.elapsedText(p) : CP.yearText(p, S.epochDate),
+    // (A phone held upright has the one row too, with the chapter's name in it over the playhead, and less room in
+    // it: the time since the Big Bang is said as the menu bar's clock says it, "t + 380,000 yr".)
+    const phone = w < 560;
+    const rowTexts = [onLanding ? 'Landing Page' : early ? (phone ? CP.clock(p) : CP.elapsedText(p)) : CP.yearText(p, S.epochDate),
       w >= 620 && (onLanding ? 'Before the Big Bang' : early ? CP.agoText(CP.yearsAgo(p)) : CP.elapsedText(p))];
-    // (On a narrow screen the chapter's name, over the playhead, would lie across the date and the link: everything
-    // under the date's row is `drop` lower, and the band that much taller.)
-    const drop = hud() - HUD;
     // (What there's no room for is left out: how long ago, where it would run under the chapter's name over the
     // playhead; the link, on a screen so narrow that the date reaches it.)
     const dateW = 16 + P.textWidth(rowTexts[0], 13, 'semibold', 'default', { digits: true }), linkW = P.textWidth('Download Opticon', 12);
-    if (rowTexts[1] && drop === 0) {
+    if (rowTexts[1]) {
       const name = onLanding ? 'Landing Page' : chapters[CP.locate(Math.min(Math.max(0, p), CP.end - 0.001)).index].title;
       if (dateW + 8 + P.textWidth(rowTexts[1], 13) + 10 > w / 2 - (Math.ceil(P.textWidth(name, 12, 'semibold')) + 33) / 2) rowTexts[1] = false;
     }
-    const link = dateW + 14 <= w - 16 - linkW;
+
+    // The tooltip: the chapter's name, centered over the hovered point (or the playhead), kept on screen, its pointer
+    // touching the bar.
+    const hovered = S.hoverX !== null ? tp - span / 2 + (S.hoverX / Math.max(1, w)) * span : tp;
+    const hi = CP.locate(Math.min(Math.max(0, hovered), CP.end - 0.001)).index;
+    const before = hovered < 0;
+    const hx = S.hoverX !== null ? S.hoverX : w / 2;
+    const beyond = hovered >= CP.end;
+    const tipText = before ? 'Landing Page' : beyond ? 'Nothing recorded yet' : chapters[hi].title;
+    const tipFull = Math.ceil(P.textWidth(tipText, 12, 'semibold')) + 33;
+    let tipW = tipFull, tipX = Math.max(0, Math.min(hx - tipW / 2, w - tipW));
+    let date = true, link = dateW + 14 <= w - 16 - linkW;
+    if (phone) {
+      // On a phone the date, the name and the link are seldom all short enough for the row. The name stays over the
+      // playhead: it begins right of the date, as far over as its pointer still reaches the playhead (a date too long
+      // even for that isn't shown), and it's cut short where the screen ends. The link is there when the name leaves
+      // it room.
+      if (tipX < dateW + 10) {
+        if (dateW + 10 <= hx - 11) tipX = dateW + 10;
+        else date = false;
+      }
+      tipW = Math.min(tipW, w - 6 - tipX);
+      link = link && date && tipX + tipW + 10 <= w - 16 - linkW;
+    }
     const timeRow = abs({ left: 16, right: 16, top: 9.5, height: 24, display: 'flex', alignItems: 'center', pointerEvents: 'none' },
       H({ align: 'firstTextBaseline', spacing: 8, style: { flex: '1 1 0', minWidth: 0 } },
-        T(rowTexts[0], { size: 13, weight: 'semibold', digits: true, nowrap: true }),
-        rowTexts[1] && T(rowTexts[1], { size: 13, nowrap: true, style: m.secondary }),
+        date && T(rowTexts[0], { size: 13, weight: 'semibold', digits: true, nowrap: true }),
+        date && rowTexts[1] && T(rowTexts[1], { size: 13, nowrap: true, style: m.secondary }),
         Spacer(),
         link && el('a', { href: DOWNLOAD, class: 'ld-link', draggable: 'false', style: Object.assign({ fontSize: 12, whiteSpace: 'pre' }, m.secondary) }, 'Download Opticon')));
 
@@ -1375,19 +1398,14 @@
         style: Object.assign({ position: 'absolute', left: x(CP.starts[i]) - P.textWidth(i === last ? dayFormat(S.epochDate) : CP.mark(i), 10, i === last ? 'medium' : 'regular', 'default', { digits: true }) / 2, top: 6 - P.lineHeight(10) / 2 - 0.5 },
           i === last ? { color: m.primary } : m.secondary) })));
     // (.blurredUnderEnds: where the date row's two ends lie over the labels, they're blurred, so they don't read through its text.)
-    const endL = 16 + P.textWidth(rowTexts[0], 13, 'semibold', 'default', { digits: true }) + (rowTexts[1] ? 8 + P.textWidth(rowTexts[1], 13) : 0) + 28;
+    const endL = date ? 16 + P.textWidth(rowTexts[0], 13, 'semibold', 'default', { digits: true }) + (rowTexts[1] ? 8 + P.textWidth(rowTexts[1], 13) : 0) + 28 : 0;
     const endR = link ? 16 + linkW + 28 : 0;
     const eA = Math.min(endL, w / 2), eB = Math.min(endL + 16, w / 2), eC = Math.max(w - endR - 16, w / 2), eD = Math.max(w - endR, w / 2);
     const ends = (on, off) => { const g = `linear-gradient(to right, ${on} ${eA}px, ${off} ${eB}px, ${off} ${eC}px, ${on} ${eD}px)`; return { maskImage: g, WebkitMaskImage: g }; };
-    const labels = abs({ left: 0, top: 18 + drop, width: w, height: 28, pointerEvents: 'none' },
+    const labels = abs({ left: 0, top: 18, width: w, height: 28, pointerEvents: 'none' },
       abs(Object.assign({ inset: 0 }, ends('transparent', '#000')), labelRow()),
       abs(Object.assign({ inset: 0, filter: 'blur(3px)' }, ends('#000', 'transparent')), labelRow()));
 
-    const hovered = S.hoverX !== null ? tp - span / 2 + (S.hoverX / Math.max(1, w)) * span : tp;
-    const hi = CP.locate(Math.min(Math.max(0, hovered), CP.end - 0.001)).index;
-    const before = hovered < 0;
-    const hx = S.hoverX !== null ? S.hoverX : w / 2;
-    const beyond = hovered >= CP.end;
     const canvas = P.Canvas(w, 34, (ctx, cw, ch) => {
       // The landing page's stretch, before the history.
       // A stretch of the bar. Where a run of them begins or ends (the very start, either side of the gap) its
@@ -1440,14 +1458,12 @@
       const x0 = Math.max(0, x(S.clip[0])), x1 = Math.min(w, x(S.clip[1]));
       if (x1 > x0) clip = abs(Object.assign({ left: x0, top: 0, width: Math.max(2, x1 - x0), height: 34, background: accent(0.4) }, border(accent(), 1.5)));
     }
-    // The tooltip: centered over the hovered point (or the playhead), kept on screen, its pointer touching the bar.
-    const tipText = before ? 'Landing Page' : beyond ? 'Nothing recorded yet' : chapters[hi].title;
-    const tipW = Math.ceil(P.textWidth(tipText, 12, 'semibold')) + 33, tipX = Math.max(0, Math.min(hx - tipW / 2, w - tipW));
+    // The tooltip (where it is was worked out with the date's row, above; a name cut short ends in an ellipsis).
     const tooltip = H({ spacing: 6, style: { position: 'absolute', left: tipX, top: -31, width: tipW, boxSizing: 'border-box', padding: '5px 9px', borderRadius: 7, background: P.white(0.12), pointerEvents: 'none' } },
       div({ width: 9, height: 9, borderRadius: 2, flex: 'none', background: before ? LAND_COLOR : beyond ? white(0.6) : P.arr(chapters[hi].color) }),
-      T(tipText, { size: 12, weight: 'semibold', nowrap: true }),
+      T(tipText, tipW < tipFull ? { size: 12, weight: 'semibold', lineLimit: 1 } : { size: 12, weight: 'semibold', nowrap: true }),
       abs({ left: Math.max(5, Math.min(hx - tipX - 6, tipW - 17)), top: 'calc(100% - 0.5px)', width: 12, height: 6.5, background: P.white(0.12), clipPath: 'polygon(0 0, 100% 0, 50% 100%)' }));
-    const bar = act(abs({ left: 0, top: 40 + drop, width: w, height: 34 },
+    const bar = act(abs({ left: 0, top: 40, width: w, height: 34 },
       canvas,
       slot({ pointerEvents: 'none' }, clip),
       abs({ left: w / 2 - 1.5, top: 2, width: 3, height: 30, borderRadius: 1.5, background: '#fff', boxShadow: '0 0 4px rgba(0,0,0,0.33)', pointerEvents: 'none' }),

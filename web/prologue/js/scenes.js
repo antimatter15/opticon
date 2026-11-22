@@ -184,9 +184,9 @@
   });
   Stage.notesWidth = 340; Stage.chartHeight = 128; Stage.trackerHeight = 92; Stage.compactBelow = 1000;
   /// The page's own furniture, which the desk keeps clear of (js/timeline.js draws it, and asks here for its sizes):
-  /// the timeline along the bottom (taller on a phone held upright, where the date has a row to itself), and the
-  /// search bar over it, which a small screen doesn't have.
-  Stage.hud = (w) => (w < 560 ? 96 : 74);
+  /// the timeline along the bottom (as tall on every screen: on a phone held upright too, the date, the chapter's
+  /// name and the link are one row), and the search bar over it, which a small screen doesn't have.
+  Stage.hud = () => 74;
   Stage.searchHidden = (w, h) => w < 600 || h < 560;
   Stage.chrome = (w, h) => (Stage.searchHidden(w, h) ? Stage.hud(w) + 10 : 170);
   /// How much bigger than life the desk is drawn. It's a screen about the size of a laptop's (as the recordings
