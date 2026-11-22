@@ -1072,6 +1072,9 @@
   /// Under 900 points: the picture below the words. A picture is drawn 600 points wide and scaled to the room
   /// (`scale`), so its height is known without measuring anything.
   const SHOW_W = 600, SHOW_H = [191, 286, 400, 262, 284, 452];
+  /// The first section's words under its heading, and its last line.
+  const LEAD = 'Scroll back to any moment, or search for anything you’ve ever seen on your screen, or heard on a call. It all stays private on your Mac.';
+  const HINT = 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang';
   let landCache = null;
   const landSizes = () => {
     const w = S.w, h = S.h;
@@ -1082,7 +1085,24 @@
     const scale = Math.min(1, showW / SHOW_W);
     // (Under the page's foot: the timeline, and the search bar where there is one.)
     const foot = searchHidden() ? hud() + 32 : 150;
-    const hero = Math.max(narrow ? 690 : 520, h), last = Math.max(520, h);
+    // The first section fills the screen, between the menu bar and the foot. On a phone held upright it's the
+    // screen's height exactly wherever its words fit that (they're then in the middle of what's left between the
+    // menu bar and the timeline, as far from the one as from the other), and where they don't, as tall as they
+    // are, to be scrolled: not a fixed height taller than the screen, which put them low, with the last line under
+    // the timeline. How tall the words are is worked out here, near enough, from what the styles give each
+    // (.ld-short, on a screen under 640 points tall, is the tighter of the two).
+    let hero = Math.max(520, h), heroPad = [34, foot];
+    if (narrow) {
+      const short = h < 640, colW = Math.min(760, w - 2 * margin);
+      const heading = short ? P.clamp(Math.min(0.06 * w, 0.09 * h), 34, 72) : P.clamp(0.06 * w, 40, 72);
+      const leadLines = Math.ceil((LEAD.length * 8.2) / Math.min(640, colW)), hintLines = Math.ceil((HINT.length * 6.4) / (colW - 21));
+      const rowWraps = 196 + 16 + 106 > colW;   // (the button, and what's said beside it)
+      const words = (short ? 64 + 28 : 96 + 36) + 8 + 2 * heading * 0.98 + (short ? 12 : 20) + leadLines * 24
+        + (short ? 18 : 30) + 42 + (rowWraps ? 32 : 0) + (short ? 22 : 56) + hintLines * 15.6;
+      heroPad = [34 + 16, hud() + 16];
+      hero = Math.max(h, Math.ceil(heroPad[0] + words + heroPad[1]));
+    }
+    const last = Math.max(520, h);
     const tops = [], heights = [], centres = [];
     let top = hero;
     FEATURES.forEach(([, title, text], i) => {
@@ -1103,7 +1123,7 @@
     const rain = w >= 1060 && h >= 560;
     const heroLeft = rain ? Math.max(margin, (w - col) / 2) : 0, heroW = rain ? Math.min(600, Math.round(w * 0.46)) : 0;
     const rainLeft = heroLeft + heroW + 40;
-    return (landCache = { w, h, stacked, narrow, margin, col, gap, scale, foot, hero, last, tops, heights, centres, lastTop: top, total: top + last,
+    return (landCache = { w, h, stacked, narrow, margin, col, gap, scale, foot, hero, heroPad, last, tops, heights, centres, lastTop: top, total: top + last,
       rain, heroLeft, heroW, rainLeft });
   };
   const landHeight = () => landSizes().total;
@@ -1279,7 +1299,7 @@
     // it runs on down the page, where it can be scrolled to, not up under the menu bar.)
     const short = S.h < 640;
     // (With the rain beside it, the first section's words are on the left.)
-    const section = (height, kids) => kept('hero', 'hero|' + size, { class: 'ld-section', style: Object.assign({ height, paddingTop: 34, paddingBottom: z.foot, alignItems: 'safe center' },
+    const section = (height, kids) => kept('hero', 'hero|' + size, { class: 'ld-section', style: Object.assign({ height, paddingTop: z.heroPad[0], paddingBottom: z.heroPad[1], alignItems: 'safe center' },
       z.rain ? { justifyContent: 'flex-start', paddingLeft: z.heroLeft, boxSizing: 'border-box' } : null) }, () => el('div', { class: 'ld-col' + (short ? ' ld-short' : ''), style: { width: z.rain ? z.heroW : colW } }, kids()));
     // (In from under the menu bar, and gone before the search bar and the timeline at the foot of the screen.)
     const fade = `linear-gradient(to bottom, transparent 20px, #000 ${Math.round(S.h * 0.16)}px, #000 ${S.h - z.foot - 90}px, transparent ${S.h - z.foot}px)`;
@@ -1307,9 +1327,9 @@
         el('img', { src: ICON, width: 96, height: 96, draggable: 'false', class: 'ld-icon' }),
         p('ld-name', 'Opticon'),
         el('div', { class: 'ld-title ld-hero', style: short ? { fontSize: P.clamp(Math.min(0.06 * S.w, 0.09 * S.h), 34, 72) } : null }, 'You Can See', el('br'), el('span', { class: 'ld-grad' }, 'Everything.')),
-        p('ld-lead', 'Scroll back to any moment, or search for anything you’ve ever seen on your screen, or heard on a call. It all stays private on your Mac.'),
+        p('ld-lead', LEAD),
         el('div', { class: 'ld-row' }, downloadButton('Download for Mac', true), p('ld-note', 'macOS 14 or later')),
-        el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang'))]),
+        el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, HINT))]),
       // (A picture's key has how far it has played, in 400ths: off the screen that's 0 or 1, and it's left alone.
       // The words beside it are kept apart from it, so text selected there stays selected as the picture plays.)
       FEATURES.map(([symbol, title, text], i) => el('div', { class: 'ld-section', style: { height: z.heights[i] } },
@@ -1365,16 +1385,24 @@
     let tipW = tipFull, tipX = Math.max(0, Math.min(hx - tipW / 2, w - tipW));
     let date = true, link = dateW + 14 <= w - 16 - linkW;
     if (phone) {
-      // On a phone the date, the name and the link are seldom all short enough for the row. The name stays over the
-      // playhead: it begins right of the date, as far over as its pointer still reaches the playhead (a date too long
-      // even for that isn't shown), and it's cut short where the screen ends. The link is there when the name leaves
-      // it room.
-      if (tipX < dateW + 10) {
-        if (dateW + 10 <= hx - 11) tipX = dateW + 10;
-        else date = false;
+      // On a phone the date, the name and the link are seldom all short enough for the row.
+      const linkLeft = w - 16 - linkW;
+      // Where they are (over the playhead, the name is nearer the longer of the other two, the link mostly): the
+      // name is moved towards the middle of the room between them, by 12 points at most, its pointer staying on the
+      // playhead, and all three are there if that leaves 10 points either side of it.
+      const even = P.clamp(dateW + (linkLeft - dateW - tipW) / 2, Math.max(tipX - 12, hx + 11 - tipW), Math.min(tipX + 12, hx - 11));
+      if (link && S.hoverX === null && even >= dateW + 10 && even + tipW + 10 <= linkLeft) tipX = even;
+      else {
+        // Where they aren't, the name stays over the playhead: it begins right of the date, as far over as its
+        // pointer still reaches the playhead (a date too long even for that isn't shown), and it's cut short where
+        // the screen ends. The link is there when the name leaves it room (under the pointer, say).
+        if (tipX < dateW + 10) {
+          if (dateW + 10 <= hx - 11) tipX = dateW + 10;
+          else date = false;
+        }
+        tipW = Math.min(tipW, w - 6 - tipX);
+        link = link && date && tipX + tipW + 10 <= linkLeft;
       }
-      tipW = Math.min(tipW, w - 6 - tipX);
-      link = link && date && tipX + tipW + 10 <= w - 16 - linkW;
     }
     const timeRow = abs({ left: 16, right: 16, top: 9.5, height: 24, display: 'flex', alignItems: 'center', pointerEvents: 'none' },
       H({ align: 'firstTextBaseline', spacing: 8, style: { flex: '1 1 0', minWidth: 0 } },
