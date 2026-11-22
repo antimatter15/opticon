@@ -1012,8 +1012,9 @@
   const placeReports = (stack, fan = P.smooth(showProgress(5), 0.15, 0.6)) => {
     for (const card of stack.querySelectorAll('.ld-rep-card')) Object.assign(card.style, reportPlace(reportOrder.indexOf(+card.dataset.report), fan));
   };
-  /// The reports go round by themselves, the one in front to the back every few seconds, while the stack is on the
-  /// screen and the pointer isn't over any of them; a click puts it off for a while. Not if motion isn't wanted.
+  /// The reports go round by themselves, the one in front to the back every few seconds, once scrolling has fanned
+  /// them out, while the stack is on the screen and the pointer isn't over any of them; a click puts it off for a
+  /// while. Not if motion isn't wanted.
   const REPORT_EVERY = 4000;
   let reportTimer = null, reportNext = 0, reportHovered = false;
   const reportCycle = () => {
@@ -1023,8 +1024,10 @@
       const stack = document.querySelector('.ld-stack');
       if (!stack) { clearInterval(reportTimer); reportTimer = null; return; }
       const r = stack.getBoundingClientRect(), seen = r.bottom > 0 && r.top < window.innerHeight && !document.hidden;
-      // (Held back while hovered or out of sight, so the one in front has its full time once it's looked at again.)
-      if (!seen || reportHovered) { reportNext = Math.max(reportNext, Date.now() + REPORT_EVERY / 2); return; }
+      const fanned = P.smooth(showProgress(5), 0.15, 0.6) > 0.99;
+      // (Held back while hovered, out of sight or not fanned out yet, so the one in front has its full time once
+      // it's looked at again.)
+      if (!seen || !fanned || reportHovered) { reportNext = Math.max(reportNext, Date.now() + REPORT_EVERY / 2); return; }
       if (Date.now() < reportNext) return;
       reportOrder = reportOrder.slice(1).concat(reportOrder[0]);
       placeReports(stack);
@@ -1032,7 +1035,8 @@
     }, 250);
   };
   const showGuides = () => {
-    const t = showProgress(5), fan = P.smooth(t, 0.15, 0.6), rise = P.smooth(t, 0.02, 0.25);
+    // (The one in front is always there, the others hidden behind it; scrolling fans them out.)
+    const t = showProgress(5), fan = P.smooth(t, 0.15, 0.6);
     const cards = REPORT.map((draw, i) => el('div', { class: 'ld-rep-card', 'data-report': String(i) }, draw()));
     const stack = el('div', { class: 'ld-stack' }, cards);
     placeReports(stack, fan);
@@ -1049,7 +1053,7 @@
     reportCycle();
     const formats = el('div', { class: 'ld-gformats', style: { opacity: P.smooth(t, 0.6, 0.85) } },
       el('span', null, 'Click one to bring it forward · Saved as'), ['Page', 'PDF', 'Google Doc', 'Notion'].map((f) => el('b', null, f)));
-    return el('div', { class: 'ld-guides', style: { opacity: rise, transform: `translateY(${(1 - rise) * 10}px)` } }, stack, formats);
+    return el('div', { class: 'ld-guides' }, stack, formats);
   };
   const LAND_SHOWS = [null, showSelection, showPipeline, showTranscript, showAgents, showGuides];
 
