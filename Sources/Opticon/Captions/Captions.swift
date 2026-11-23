@@ -169,6 +169,11 @@ extension Caption {
   /// order they first speak in `context` (the whole transcript), so a part copied matches the whole.
   static func transcriptText(_ lines: [Caption], numberingFrom context: [Caption]? = nil, names: SpeakerNames? = nil) -> String {
     if lines.count == 1 { return lines[0].text }
+    return transcriptLines(lines, numberingFrom: context, names: names).joined(separator: "\n")
+  }
+
+  /// Each line as `transcriptText` puts it (when, who, what), one string each, even for one line.
+  static func transcriptLines(_ lines: [Caption], numberingFrom context: [Caption]? = nil, names: SpeakerNames? = nil) -> [String] {
     var order: [Int: Int] = [:]
     for c in context ?? lines where c.source == .system {
       if let s = c.speaker, order[s] == nil { order[s] = order.count + 1 }
@@ -179,7 +184,7 @@ extension Caption {
       let who = names?.name(for: c).map { "\($0.name): " }
         ?? (c.source == .microphone ? "Me: " : c.speaker.flatMap { order[$0] }.map { "Speaker \($0): " } ?? "")
       return f.string(from: Date(timeIntervalSince1970: c.start)) + "  " + who + c.text
-    }.joined(separator: "\n")
+    }
   }
 
   /// A color slot (0..<`slots`) for each speaker number in `lines`, from their voice, so a voice tends

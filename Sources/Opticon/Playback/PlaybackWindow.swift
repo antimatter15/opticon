@@ -497,6 +497,138 @@ final class PlaybackModel: ObservableObject {
     return true
   }
 
+  /// While the transcript is copied with its screenshots: how far along (0...1).
+  @Published private(set) var copyingScreenshots: Double?
+  private var screenshotCopy: Task<Void, Never>?
+
+  /// Copies the transcript (`all`, or the picked lines) as rich text with the screen at each line, its mouse trail drawn
+  /// on: pasted into Notes, Pages, Mail or a document on the web, the pictures come too (and as plain text, the lines).
+  /// A screen the same as the one before isn't shown again.
+  func copyTranscriptWithScreenshots(all: Bool = true) {
+    let lines = transcriptLines
+    let picked = all ? lines : lines.filter { transcriptSelection.contains($0.id) }
+    guard !picked.isEmpty else { return }
+    let texts = Caption.transcriptLines(picked, numberingFrom: lines, names: speakerNames)
+    screenshotCopy?.cancel()
+    copyingScreenshots = 0
+    screenshotCopy = Task { [weak self] in
+      var shots: [CGImage?] = []
+      var last: (frameTime: TimeInterval, print: [UInt8])?
+      for (i, c) in picked.enumerated() {
+        guard let self, !Task.isCancelled else { return }
+        var shot: CGImage?
+        if let found = await self.preview(at: c.start + 0.5, maxPixels: 1600) {
+          let print = Self.fingerprint(found.image)
+          let same = last.map { $0.frameTime == found.frameTime || Self.alike($0.print, print) } ?? false
+          if !same {
+            shot = Self.withTrail(found.image, frameSize: found.frameSize, trail: found.trail)
+            last = (found.frameTime, print)
+          }
+        }
+        shots.append(shot)
+        self.copyingScreenshots = Double(i + 1) / Double(picked.count)
+      }
+      guard let self, !Task.isCancelled else { return }
+      let copied = await Task.detached(priority: .userInitiated) { Self.richTranscript(texts: texts, shots: shots) }.value
+      // As rich text, for documents (Notes, Pages, Mail, Google Docs); and as files, for what takes pictures only as
+      // files (a chat with an AI in the browser or its app: the rich text's pictures are left out there): the
+      // transcript, each line followed by the name of the picture taken at it, and the pictures.
+      let item = NSPasteboardItem()
+      if let rtfd = copied.rtfd { item.setData(rtfd, forType: .rtfd) }
+      item.setString(copied.html, forType: .html)
+      item.setString(copied.text, forType: .string)
+      var items = [item]
+      if let files = copied.files, let first = files.first {
+        item.setString(first.absoluteString, forType: .fileURL)
+        for url in files.dropFirst() {
+          let file = NSPasteboardItem()
+          file.setString(url.absoluteString, forType: .fileURL)
+          items.append(file)
+        }
+      }
+      let pb = NSPasteboard.general
+      pb.clearContents()
+      pb.writeObjects(items)
+      self.copyingScreenshots = nil
+    }
+  }
+
+  /// A tiny grey picture of a screenshot, to tell whether the next one shows the same.
+  nonisolated private static func fingerprint(_ image: CGImage) -> [UInt8] {
+    let side = 24
+    var bytes = [UInt8](repeating: 0, count: side * side)
+    bytes.withUnsafeMutableBytes { buf in
+      guard let ctx = CGContext(data: buf.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+      ctx.interpolationQuality = .medium
+      ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+    }
+    return bytes
+  }
+
+  /// Nearly the same screen (a cursor's blink or a clock's tick apart).
+  nonisolated private static func alike(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    guard a.count == b.count, !a.isEmpty else { return false }
+    let changed = zip(a, b).filter { abs(Int($0) - Int($1)) > 12 }.count
+    return Double(changed) / Double(a.count) < 0.01
+  }
+
+  /// The screenshot with the mouse's trail drawn over it, as in the preview beside the transcript.
+  private static func withTrail(_ image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent]) -> CGImage {
+    guard !trail.isEmpty else { return image }
+    let size = CGSize(width: image.width, height: image.height)
+    let view = ZStack {
+      Image(decorative: image, scale: 1).resizable().frame(width: size.width, height: size.height)
+      MouseTrail(events: trail, imageSize: frameSize, frame: CGRect(origin: .zero, size: size))
+    }
+    .frame(width: size.width, height: size.height)
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 1
+    return renderer.cgImage ?? image
+  }
+
+  /// The lines, each followed by its screenshot (if any): as RTFD and HTML, the pictures in JPEG, and as plain text.
+  nonisolated private static func richTranscript(texts: [String], shots: [CGImage?]) -> (rtfd: Data?, html: String, text: String, files: [URL]?) {
+    let rich = NSMutableAttributedString()
+    var html = "<meta charset=\"utf-8\"><div style=\"font-family: -apple-system, Helvetica, sans-serif\">"
+    let font = NSFont.systemFont(ofSize: 13)
+    func escape(_ s: String) -> String {
+      s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+    }
+    // (The files in a folder of their own, the last copy's taken away: what's pasted is read from them then.)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Opticon Transcript", isDirectory: true)
+    try? FileManager.default.removeItem(at: folder)
+    let wrote = (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil
+    var listed: [String] = [], pictures: [URL] = []
+    for (i, text) in texts.enumerated() {
+      rich.append(NSAttributedString(string: text + "\n", attributes: [.font: font]))
+      html += "<p>\(escape(text))</p>"
+      listed.append(text)
+      guard i < shots.count, let shot = shots[i],
+            let jpeg = NSBitmapImageRep(cgImage: shot).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+      else { continue }
+      let name = String(format: "Screen %02d.jpg", pictures.count + 1)
+      let url = folder.appendingPathComponent(name)
+      if wrote, (try? jpeg.write(to: url)) != nil {
+        pictures.append(url)
+        listed.append("[\(name)]")
+      }
+      let file = FileWrapper(regularFileWithContents: jpeg)
+      file.preferredFilename = name
+      let attachment = NSTextAttachment(fileWrapper: file)
+      // (Shown at half its pixels: a Retina screen's points.)
+      attachment.bounds = CGRect(x: 0, y: 0, width: CGFloat(shot.width) / 2, height: CGFloat(shot.height) / 2)
+      rich.append(NSAttributedString(attachment: attachment))
+      rich.append(NSAttributedString(string: "\n\n", attributes: [.font: font]))
+      html += "<p><img src=\"data:image/jpeg;base64,\(jpeg.base64EncodedString())\" width=\"\(shot.width / 2)\" height=\"\(shot.height / 2)\"></p>"
+    }
+    html += "</div>"
+    let transcript = folder.appendingPathComponent("Transcript.txt")
+    let files = wrote && !pictures.isEmpty && (try? (listed.joined(separator: "\n") + "\n").write(to: transcript, atomically: true, encoding: .utf8)) != nil
+      ? [transcript] + pictures : nil
+    return (rich.rtfd(from: NSRange(location: 0, length: rich.length), documentAttributes: [:]), html, texts.joined(separator: "\n"), files)
+  }
+
   /// Names the speaker of these caption rows (the user's name: ground truth; nil removes it). Other
   /// lines of the same voice then suggest it.
   func nameSpeaker(_ name: String?, rows: [Int64]) {
@@ -1506,7 +1638,8 @@ final class PlaybackModel: ObservableObject {
   /// captured. The newest moments are in the video still being written: its reader is opened again in case the file
   /// has grown since, and if the frame still can't be read (not written out yet, the last half-minute or so), the
   /// newest frame before it that can be is shown.
-  func preview(at time: TimeInterval) async
+  /// `maxPixels`: the picture's longest side, at most.
+  func preview(at time: TimeInterval, maxPixels: CGFloat = 720) async
     -> (image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent], frameTime: TimeInterval)?
   {
     guard let db = database else { return nil }
@@ -1554,7 +1687,7 @@ final class PlaybackModel: ObservableObject {
             return e
           }
         }.sorted { $0.ms < $1.ms }
-        return (Self.scaledDown(full, region: nil, maxPixels: 720), CGSize(width: full.width, height: full.height), trail, frame.time)
+        return (Self.scaledDown(full, region: nil, maxPixels: maxPixels), CGSize(width: full.width, height: full.height), trail, frame.time)
       }.value
     }
     return nil
@@ -4606,6 +4739,60 @@ struct TranscriptCard: View {
     return lines.last { $0.start <= t + 0.5 && $0.end >= t - 2.5 }?.id
   }
 
+  /// Copy: the icon copies what's picked (all the lines with none picked; on the Summary tab, the summary); its caret
+  /// offers each of them, and the transcript with a screenshot at each line. While the screenshots are gathered, how
+  /// far along. In its own window ⌘C and ⌘A are here too (in Playback, Playback takes them).
+  @ViewBuilder private var copyMenu: some View {
+    let picked = model.transcriptSelection.count
+    if let progress = model.copyingScreenshots {
+      ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small)
+        .help("Copying the transcript with screenshots…")
+    } else {
+      Menu {
+        if summaryShown != nil { Button("Copy Summary") { copySummary() } }
+        Button(picked > 1 ? "Copy \(picked) Lines" : "Copy Line") { model.copyTranscript() }
+          .disabled(picked == 0)
+        Button("Copy Transcript") { model.copyTranscript(all: true) }
+        Divider()
+        if picked > 0 {
+          Button(picked > 1 ? "Copy \(picked) Lines with Screenshots" : "Copy Line with Screenshot") {
+            model.copyTranscriptWithScreenshots(all: false)
+          }
+        }
+        Button("Copy Transcript with Screenshots") { model.copyTranscriptWithScreenshots() }
+      } label: {
+        Image(systemName: "doc.on.doc").font(.callout)
+      } primaryAction: {
+        if summaryShown != nil { copySummary() } else { model.copyTranscript(all: picked == 0) }
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.visible)
+      .fixedSize()
+      .help(summaryShown != nil ? "Copy the summary"
+            : picked == 0
+            ? "Copy the whole transcript. Click a line to pick it, drag over lines or ⇧-click for a range, ⌘-click to add or remove lines, ⌘A for all."
+            : "Copy the picked lines (⌘C)")
+      .background {
+        // (In its own window there's no Playback to take ⌘C and ⌘A.)
+        if model.isStandalone {
+          Group {
+            Button("") { if summaryShown != nil { copySummary() } else { model.copyTranscript(all: picked == 0) } }
+              .keyboardShortcut("c", modifiers: .command)
+            Button("") { model.selectAllTranscript() }
+              .keyboardShortcut("a", modifiers: .command)
+          }
+          .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
+      }
+    }
+  }
+
+  private func copySummary() {
+    guard let summary = summaryShown else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(summary.plainText, forType: .string)
+  }
+
   private static let time = TimeFormat.seconds
   /// The lines' or summary's height when there are both (the card's most, less its header).
   private static let tabbedHeight: CGFloat = 460
@@ -4626,27 +4813,7 @@ struct TranscriptCard: View {
         }
         Spacer()
         refineControls
-        // On the Summary tab the button copies the summary, whatever lines are picked in the transcript.
-        Button {
-          if let summary = summaryShown {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(summary.plainText, forType: .string)
-          } else {
-            model.copyTranscript(all: model.transcriptSelection.isEmpty)
-          }
-        } label: {
-          Label(summaryShown != nil ? "Copy Summary"
-                : model.transcriptSelection.isEmpty ? "Copy All" : model.transcriptSelection.count == 1 ? "Copy Line" : "Copy \(model.transcriptSelection.count) Lines",
-                systemImage: "doc.on.doc")
-            .font(.callout)
-        }
-        .buttonStyle(.borderless)
-        // (In its own window there's no Playback to take ⌘C.)
-        .keyboardShortcut(model.isStandalone ? KeyboardShortcut("c", modifiers: .command) : nil)
-        .help(summaryShown != nil ? "Copy the summary"
-              : model.transcriptSelection.isEmpty
-              ? "Copy the whole transcript. Click a line to pick it, drag over lines or ⇧-click for a range, ⌘-click to add or remove lines, ⌘A for all."
-              : "Copy the picked lines (⌘C)")
+        copyMenu
         tabPicker
         if !model.isStandalone, let popOut = model.popOutTranscript, let time = model.transcriptTime {
           Button { popOut(time) } label: { Image(systemName: "arrow.up.forward.square").font(.system(size: 14, weight: .medium)) }
