@@ -94,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // Clicking "Claude Code answered" opens Playback, where the answer is.
     AgentRunner.shared.openPlayback = { [weak self] in self?.playback.show() }
     AgentRunner.shared.openMonitor = { [weak self] task in self?.playback.show(monitor: task) }
+    AgentRunner.shared.setUpNotifications()
     playback.deleteRange = { [weak self] range, coarse, stop, progress in
       await self?.deleteRecordings(range, coarse: coarse, stop: stop, progress: progress)
     }

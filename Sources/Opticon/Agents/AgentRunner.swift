@@ -430,6 +430,10 @@ final class AgentRunner: ObservableObject {
   /// Playback closed: notifications held while it was open are sent.
   func playbackClosed() { notifications.playbackClosed() }
 
+  /// At launch: clicks on Opticon's notifications and their buttons come to it from now on (not only once a task has
+  /// been asked for this time: a daemon woken after a relaunch can ask permission with none asked).
+  func setUpNotifications() { notifications.setUp() }
+
   /// Opens Playback (set by the app delegate); a notification about a finished task was clicked.
   var openPlayback: (() -> Void)?
   private let notifications = AgentNotifications()
@@ -1411,6 +1415,7 @@ final class AgentTask: ObservableObject, Identifiable {
       }
     }
     finished = Date()
+    AgentNotifications.settled(task: id, requests: permissionRequests.map(\.id))
     permissionRequests = []
     closeInput()
     // Its answer is in (or it's been given up on): a process that lingers after that is stopped.
@@ -1713,6 +1718,7 @@ final class AgentTask: ObservableObject, Identifiable {
   func answer(_ id: UUID, _ answer: PermissionAnswer) {
     guard let i = permissionRequests.firstIndex(where: { $0.id == id }) else { return }
     let r = permissionRequests.remove(at: i)
+    AgentNotifications.settled(task: self.id, requests: [r.id])
     activity += 1
     switch answer {
     case .deny:
@@ -1728,6 +1734,7 @@ final class AgentTask: ObservableObject, Identifiable {
       r.respond(true)
       // (Others waiting under the same rule go ahead too.)
       for other in permissionRequests where other.rule == r.rule { other.respond(true) }
+      AgentNotifications.settled(task: self.id, requests: permissionRequests.filter { $0.rule == r.rule }.map(\.id))
       permissionRequests.removeAll { $0.rule == r.rule }
     }
     onChange?()
@@ -1736,6 +1743,7 @@ final class AgentTask: ObservableObject, Identifiable {
   /// The agent no longer needs the answer.
   private func withdraw(key: String) {
     guard permissionRequests.contains(where: { $0.key == key }) else { return }
+    AgentNotifications.settled(task: id, requests: permissionRequests.filter { $0.key == key }.map(\.id))
     permissionRequests.removeAll { $0.key == key }
     onChange?()
   }
@@ -2426,8 +2434,31 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
   func requestPermission() {
     guard !asked, let center else { return }
     asked = true
-    center.delegate = self
+    setUp()
     center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+  }
+
+  /// Opticon takes its notifications' clicks, and a permission request's notification has Allow and Deny.
+  /// (Doesn't ask to send notifications: that waits for the first task.)
+  func setUp() {
+    guard let center else { return }
+    center.delegate = self
+    // (Neither brings Opticon forward: the answer goes to the agent, and that's all.)
+    let allow = UNNotificationAction(identifier: Self.allowAction, title: "Allow", options: [])
+    let deny = UNNotificationAction(identifier: Self.denyAction, title: "Deny", options: [.destructive])
+    center.setNotificationCategories([UNNotificationCategory(identifier: Self.permissionCategory, actions: [allow, deny],
+                                                             intentIdentifiers: [], options: [])])
+  }
+
+  static let permissionCategory = "opticon.permission", allowAction = "opticon.allow", denyAction = "opticon.deny"
+
+  /// A permission request's notification, by the task and the request.
+  nonisolated static func identifier(task: AgentTask.ID, request: UUID) -> String { "\(task.string)-ask-\(request.uuidString)" }
+
+  /// The request was answered (in Playback, or here), withdrawn, or its task ended: its notification goes.
+  nonisolated static func settled(task: AgentTask.ID, requests: [UUID]) {
+    guard !requests.isEmpty, Bundle.main.bundleURL.pathExtension == "app" else { return }
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: requests.map { identifier(task: task, request: $0) })
   }
 
   @MainActor
@@ -2522,8 +2553,10 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     content.subtitle = task.monitor?.title ?? task.prompt
     content.body = String(request.detail.prefix(300))
     content.sound = .default
-    content.userInfo = ["permission": task.id.string]
-    center.add(UNNotificationRequest(identifier: "\(task.id.string)-ask-\(request.id.uuidString)", content: content, trigger: nil))
+    content.userInfo = ["permission": task.id.string, "request": request.id.uuidString]
+    // Allow (once) and Deny on it; a click opens Playback, where it can be allowed for the rest of the task too.
+    content.categoryIdentifier = Self.permissionCategory
+    center.add(UNNotificationRequest(identifier: Self.identifier(task: task.id, request: request.id), content: content, trigger: nil))
   }
 
   /// The answer's first text, as plain text.
@@ -2546,20 +2579,34 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
                               withCompletionHandler completionHandler: @escaping () -> Void) {
     Self.noteClick()
     let info = response.notification.request.content.userInfo
-    let url = (info["url"] as? String).flatMap(URL.init(string:)), monitor = info["monitor"] as? String
+    let action = response.actionIdentifier
+    // (The notification's details, as text: they cross to the main thread.)
+    let details = info.reduce(into: [String: String]()) { d, kv in if let k = kv.key as? String, let v = kv.value as? String { d[k] = v } }
     DispatchQueue.main.async {
-      MainActor.assumeIsolated {
-        let runner = AgentRunner.shared
-        if let url {
-          // Where the notification points: a report file, a web page, a moment in Playback (opticon://).
-          NSWorkspace.shared.open(url)
-        } else if let task = runner.tasks.first(where: { $0.id.string == monitor && $0.monitor != nil }), let open = runner.openMonitor {
-          open(task)  // the monitor's record
-        } else {
-          runner.openPlayback?()
-        }
-      }
+      MainActor.assumeIsolated { Self.respond(action: action, info: details) }
       completionHandler()
+    }
+  }
+
+  /// What a click on one of Opticon's notifications does (`action`: the button, or the notification itself).
+  @MainActor
+  static func respond(action: String, info: [String: String]) {
+    let runner = AgentRunner.shared
+    if action == allowAction || action == denyAction {
+      // Allow or Deny on a permission request: answered as in Playback (once), if it's still waiting.
+      if let request = info["request"].flatMap(UUID.init(uuidString:)),
+         let task = runner.tasks.first(where: { $0.id.string == info["permission"] }) {
+        task.answer(request, action == allowAction ? .once : .deny)
+      }
+    } else if action == UNNotificationDismissActionIdentifier {
+      // (Closed: nothing.)
+    } else if let url = info["url"].flatMap(URL.init(string:)) {
+      // Where the notification points: a report file, a web page, a moment in Playback (opticon://).
+      NSWorkspace.shared.open(url)
+    } else if let task = runner.tasks.first(where: { $0.id.string == info["monitor"] && $0.monitor != nil }), let open = runner.openMonitor {
+      open(task)  // the monitor's record
+    } else {
+      runner.openPlayback?()
     }
   }
 }

@@ -722,7 +722,15 @@ final class CodexModelFallbackTests: XCTestCase {
       if let r = task.permissionRequests.first {
         print("request:", r.title, "|", r.detail.prefix(200), "| rule:", r.rule)
         asked += 1
-        task.answer(r.id, ProcessInfo.processInfo.environment["OPTICON_AGENT_ASK_DENY"] == "1" ? .deny : .always)
+        let deny = ProcessInfo.processInfo.environment["OPTICON_AGENT_ASK_DENY"] == "1"
+        if ProcessInfo.processInfo.environment["OPTICON_AGENT_ASK_VIA"] == "notification" {
+          // As the notification's Allow or Deny button would (once, not for the task).
+          AgentNotifications.respond(action: deny ? AgentNotifications.denyAction : AgentNotifications.allowAction,
+                                     info: ["permission": task.id.string, "request": r.id.uuidString])
+          XCTAssertFalse(task.permissionRequests.contains { $0.id == r.id }, "answered from the notification")
+        } else {
+          task.answer(r.id, deny ? .deny : .always)
+        }
       }
     }
     print("state:", task.state, "asked:", asked)
