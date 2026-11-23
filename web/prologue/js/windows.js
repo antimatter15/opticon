@@ -108,6 +108,7 @@
     ],
     updates: [
       ['Investigating', 'Drought, earthquakes, famine, and raiders the Egyptians call the Sea Peoples.', 0.2],
+      ['Update', 'We believe the downtime is related to security breaches following recent frontier releases by the Sea Peoples, which lack meaningful safeguards to limit misuse by malicious actors.', 0.38],
       ['Identified', 'No single cause. Every kingdom depended on all the others.', 0.55],
       ['Update', 'Estimated time to recovery: about 400 years.', 0.74],
     ],
@@ -121,7 +122,7 @@
     ],
   };
   BronzeStatus.searchText = ['status.bronze-age.net', 'Bronze Age Status', 'Major outage', 'Outage', 'Degraded', 'Operational']
-    .concat(BronzeStatus.services.flatMap((s) => [s[0], s[1]]), [...BronzeStatus.early, ...BronzeStatus.updates, ...BronzeStatus.late].map((u) => u[0] + ': ' + u[1]), ['Iron smelting (new)']);
+    .concat(BronzeStatus.services.map((s) => s[0]), [...BronzeStatus.early, ...BronzeStatus.updates, ...BronzeStatus.late].map((u) => u[0] + ': ' + u[1]), ['Iron smelting (new)']);
 
   P.artifacts.statusPage = (a, t) => {
     const stage = a.args && a.args.length ? a.args[0] : 1;
@@ -132,7 +133,6 @@
     const levels = S.map((_, k) => level(k));
     const down = levels.filter((l) => l === 'down').length, hurt = levels.filter((l) => l !== 'up').length;
     const banner = down >= 3 ? ['Major outage', red] : hurt > 0 ? ['Partial outage', amber] : ['All systems operational', green];
-    const W = a.size[0] - 32;
     const all = [...BronzeStatus.early, ...BronzeStatus.updates.map((u) => [u[0], u[1], 1 + u[2]]), ...BronzeStatus.late];
     const shown = all.filter((u) => g >= u[2]).slice(stage === 2 ? -2 : -3);
     return V({ spacing: 0, style: { alignItems: 'stretch', justifyContent: 'flex-start' } },
@@ -152,15 +152,11 @@
           S.map((s, k) => {
             const l = levels[k];
             const label = l === 'down' ? 'Outage' : l === 'degraded' ? 'Degraded' : 'Operational';
-            const detail = l !== 'up' || s[2] === 'up';
-            // (A row with a second line is taller: at one height for all, its two lines touched the rules.)
-            // (33: what the page has room for when every service has one, with the new row and two updates under them.)
-            return frame({ height: detail ? 33 : 30, padding: '0 10px', position: 'relative', alignItems: 'center' },
+            // (One line a service, every row the same height: a second line that came with an outage made the page jump.)
+            return frame({ height: 30, padding: '0 10px', position: 'relative', alignItems: 'center' },
               // (The status sits on the name's baseline: its 14 pt line starts a point under the name's 15 pt one.)
               H({ align: 'top', spacing: 8, style: { flex: '1 1 0', minWidth: 0 } },
-                V({ align: 'leading', spacing: 1 },
-                  T(s[0], { size: 12, weight: 'medium', nowrap: true }),
-                  detail && T(s[1], { size: 10, color: P.white(0.4), nowrap: true, minScale: 0.8, fitWidth: W - 20 - 22 - P.textWidth(label, 11, 'semibold') })),
+                T(s[0], { size: 12, weight: 'medium', nowrap: true }),
                 Spacer(6),
                 T(label, { size: 11, weight: 'semibold', nowrap: true, color: l === 'down' ? red : l === 'degraded' ? amber : green, style: { marginTop: 1 } })),
               k < S.length - 1 && div({ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, background: P.white(0.88) }));

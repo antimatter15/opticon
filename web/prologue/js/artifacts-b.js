@@ -716,7 +716,10 @@
 
   P.artifacts.primateGit = (a, t) => {
     const [from, to] = PrimateGit.range(a.args[0]);
-    return GitGraph(PrimateGit.commits, from + Math.ceil((to - from) * Math.min(1, t / 0.7)), a.size, to, (k) => PrimateGit.details(k, a.size, to));
+    // (Rows as far apart at every stage as at the last, when all the commits are in: laid out for as many as there
+    // are by then, so the lines don't move closer together as commits come in.)
+    const rows = Math.max(...Object.values(PrimateGit.stages), to);
+    return GitGraph(PrimateGit.commits, from + Math.ceil((to - from) * Math.min(1, t / 0.7)), a.size, rows, (k) => PrimateGit.details(k, a.size, to));
   };
 
   // ---- WallAlert
