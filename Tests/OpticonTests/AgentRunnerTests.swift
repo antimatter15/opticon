@@ -256,7 +256,7 @@ final class AgentRunnerTests: XCTestCase {
   @MainActor
   func testEndToEnd() async throws {
     guard let name = ProcessInfo.processInfo.environment["OPTICON_AGENT_E2E"], let agent = AgentSkill.Agent(rawValue: name)
-    else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode, codex, grok or muse") }
+    else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode, codex, grok, muse or opencode") }
     let sandboxBefore = Settings.shared.agentSandbox
     defer { Settings.shared.agentSandbox = sandboxBefore }
     if let level = ProcessInfo.processInfo.environment["OPTICON_AGENT_SANDBOX"].flatMap(Settings.AgentSandbox.init(rawValue:)) {

@@ -6,14 +6,14 @@ import SwiftUI
 enum AgentSkill {
   enum Agent: String, CaseIterable, Identifiable {
     /// `appleLocal`: Apple's on-device model (macOS 26+), run in Opticon itself (LocalAgent), not a command.
-    case claudeCode, codex, grok, muse, appleLocal
+    case claudeCode, codex, grok, muse, opencode, appleLocal
     var id: String { rawValue }
 
     /// The coding agents, run as commands.
-    static let commandLine: [Agent] = [.claudeCode, .codex, .grok, .muse]
+    static let commandLine: [Agent] = [.claudeCode, .codex, .grok, .muse, .opencode]
     var isCommandLine: Bool { self != .appleLocal }
     /// Where the skill is installed, one row each in Settings: Claude Code's folder, and the shared
-    /// `~/.agents/skills` that Codex, Grok Build, Muse and Cursor all read.
+    /// `~/.agents/skills` that Codex, Grok Build, Muse, OpenCode and Cursor all read.
     static let skillTargets: [Agent] = [.claudeCode, .codex]
 
     var name: String {
@@ -22,16 +22,17 @@ enum AgentSkill {
       case .codex: return "Codex"
       case .grok: return "Grok Build"
       case .muse: return "Muse"
+      case .opencode: return "OpenCode"
       case .appleLocal: return "Local Apple LLM"
       }
     }
 
     /// In Settings, where the skill is installed: the `~/.agents` folder is shared by ChatGPT, Codex, Grok
-    /// Build, Muse and Cursor.
+    /// Build, Muse, OpenCode and Cursor.
     var settingsName: String {
       switch self {
       case .claudeCode: return "Claude Code"
-      case .codex, .grok, .muse: return "Codex, ChatGPT, Grok Build, Muse, Cursor"
+      case .codex, .grok, .muse, .opencode: return "Codex, ChatGPT, Grok Build, Muse, OpenCode, Cursor"
       case .appleLocal: return "Local Apple LLM"
       }
     }
@@ -44,16 +45,17 @@ enum AgentSkill {
       case .codex: return h.appendingPathComponent(".codex", isDirectory: true)
       case .grok: return h.appendingPathComponent(".grok", isDirectory: true)
       case .muse: return h.appendingPathComponent(".config/muse", isDirectory: true)
+      case .opencode: return h.appendingPathComponent(".config/opencode", isDirectory: true)
       case .appleLocal: return LocalAgent.marker
       }
     }
 
-    /// Where the skill goes. Codex, Grok Build and Muse read user skills from the shared `~/.agents/skills` folder.
+    /// Where the skill goes. Codex, Grok Build, Muse and OpenCode read user skills from the shared `~/.agents/skills` folder.
     var skillFile: URL {
       let h = FileManager.default.homeDirectoryForCurrentUser
       switch self {
       case .claudeCode: return home.appendingPathComponent("skills/\(AgentSkill.name)/SKILL.md")
-      case .codex, .grok, .muse: return h.appendingPathComponent(".agents/skills/\(AgentSkill.name)/SKILL.md")
+      case .codex, .grok, .muse, .opencode: return h.appendingPathComponent(".agents/skills/\(AgentSkill.name)/SKILL.md")
       case .appleLocal: return LocalAgent.marker  // (no skill: its tools are built in)
       }
     }
@@ -930,7 +932,7 @@ struct AgentSkillsList: View {
   private func subtitle(_ agent: AgentSkill.Agent) -> String {
     let path = agent.skillFile.deletingLastPathComponent().path
       .replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
-    let onMac = agent == .claudeCode ? agent.isInstalledOnMac : ([.codex, .grok, .muse] as [AgentSkill.Agent]).contains { $0.isInstalledOnMac }
+    let onMac = agent == .claudeCode ? agent.isInstalledOnMac : ([.codex, .grok, .muse, .opencode] as [AgentSkill.Agent]).contains { $0.isInstalledOnMac }
     if statuses[agent] == .notInstalled && !onMac { return "Not found on this Mac · \(path)" }
     return path
   }

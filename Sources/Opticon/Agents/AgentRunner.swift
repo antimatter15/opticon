@@ -80,7 +80,7 @@ final class AgentRunner: ObservableObject {
   nonisolated static func loginShellPath() -> String {
     let path = shellPath(interactive: true) ?? shellPath(interactive: false) ?? ""
     let home = FileManager.default.homeDirectoryForCurrentUser.path
-    var extra = ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin",
+    var extra = ["\(home)/.local/bin", "\(home)/.claude/local", "\(home)/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin",
                  "\(home)/.npm-global/bin", "\(home)/.npm/bin", "\(home)/.bun/bin", "\(home)/.volta/bin",
                  "\(home)/.cargo/bin", "\(home)/Library/pnpm", "\(home)/.yarn/bin",
                  "\(home)/.asdf/shims", "\(home)/.local/share/mise/shims"]
@@ -1163,6 +1163,21 @@ final class AgentTask: ObservableObject, Identifiable {
       p.arguments = ["exec", "--json", "--workspace", dir.path, "--prompt-file", writePrompt(wakeMessage.map { task + "\n\n" + $0 } ?? task)]
         + Self.musePermissions(sandbox)
       stdin = ""
+    case .opencode:
+      // Headless (`run`, its events as JSON lines), the instructions and the task as its message, on its input (it can
+      // be more than an argument holds). A woken monitor resumes its session. `--pure`: none of the user's plugins.
+      let resume = wakeMessage != nil ? sessionID : nil
+      p.arguments = ["run", "--format", "json", "--pure"] + (resume.map { ["-s", $0] } ?? [])
+        + (sandbox == .none ? ["--auto"] : [])
+      stdin = resume != nil ? wakeMessage ?? request : wakeMessage.map { task + "\n\n" + $0 } ?? task
+      // Its permissions for the level; and, in a sandbox, a shell that runs its commands in Opticon's (it has none of
+      // its own): OpenCode runs commands in the shell `$SHELL` names, taken by its name, so a `zsh` of Opticon's.
+      env["OPENCODE_CONFIG_CONTENT"] = Self.openCodeConfig(sandbox)
+      if sandbox != .none, let shell = Self.openCodeShell() {
+        env["SHELL"] = shell.path
+        env["OPTICON_SANDBOX"] = Self.openCodeSandbox(folder: dir, storage: storage, network: sandbox == .ask)
+      }
+      p.environment = env
     case .appleLocal:
       return  // (runs in Opticon: runLocal)
     }
@@ -1272,6 +1287,66 @@ final class AgentTask: ObservableObject, Identifiable {
     }
   }
 
+  /// OpenCode's permissions at each level (merged over the user's own configuration). It asks before going outside its
+  /// folder, and with no one to ask that ends the run, so reading anywhere is allowed (the recordings are elsewhere).
+  /// In a sandbox its own file tools (which run in it, not in the shell) are off, writes go through its commands, in
+  /// Opticon's sandbox; in the full one, no web tools and none of the user's MCP servers. With nothing held back,
+  /// `--auto` allows all it would ask about.
+  nonisolated static func openCodeConfig(_ sandbox: Settings.AgentSandbox) -> String {
+    var config: [String: Any] = [:]
+    if sandbox != .none {
+      let web = sandbox == .ask ? "allow" : "deny"
+      config["permission"] = ["edit": "deny", "bash": "allow", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow",
+                              "external_directory": "allow", "webfetch": web, "websearch": web, "task": "allow", "todowrite": "allow",
+                              "skill": "allow"]
+    }
+    if sandbox == .full {
+      config["mcp"] = Dictionary(uniqueKeysWithValues: openCodeMCPServers().map { ($0, ["enabled": false]) })
+    }
+    return String(decoding: try! JSONSerialization.data(withJSONObject: config, options: .sortedKeys), as: UTF8.self)
+  }
+
+  /// The MCP servers in the user's OpenCode configuration (`~/.config/opencode/opencode.json` or `.jsonc`).
+  nonisolated static func openCodeMCPServers() -> [String] {
+    let dir = AgentSkill.Agent.opencode.home
+    for name in ["opencode.json", "opencode.jsonc", "config.json"] {
+      guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)),
+            let json = try? JSONSerialization.jsonObject(with: data, options: .json5Allowed) as? [String: Any]
+      else { continue }
+      return ((json["mcp"] as? [String: Any]) ?? [:]).keys.sorted()
+    }
+    return []
+  }
+
+  /// The shell OpenCode is given in a sandbox: `zsh` (by that name: OpenCode takes a shell it knows by its name),
+  /// running the real one in the sandbox `$OPTICON_SANDBOX` describes. In Opticon's Application Support, where the
+  /// sandbox doesn't let commands write (in the task's folder, one could rewrite it and run the next outside).
+  nonisolated static func openCodeShell() -> URL? {
+    guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+    let dir = support.appendingPathComponent("Opticon/OpenCode", isDirectory: true)
+    let shell = dir.appendingPathComponent("zsh")
+    let script = "#!/bin/sh\nexec /usr/bin/sandbox-exec -p \"$OPTICON_SANDBOX\" /bin/zsh \"$@\"\n"
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      try script.write(to: shell, atomically: true, encoding: .utf8)
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
+      return shell
+    } catch {
+      return nil
+    }
+  }
+
+  /// The sandbox OpenCode's commands run in: a check's (writes in the task's folder only, no network), and the temporary
+  /// folders; under Ask me, with the network.
+  nonisolated static func openCodeSandbox(folder: URL, storage: URL, network: Bool) -> String {
+    var profile = MonitorScript.profile(folder: folder, storage: storage)
+    let temp = [FileManager.default.temporaryDirectory.path, "/private/tmp", "/private/var/folders"]
+      .map { "(subpath \"\($0)\")" }.joined(separator: " ")
+    profile += "\n(allow file-write* \(temp))"
+    if network { profile += "\n(allow network*)" }
+    return profile
+  }
+
   /// Muse at each level: its sandbox (writes in the task's folder) with no network; under Ask me the same with the
   /// network and its approval judge deciding what goes beyond it (there's no one it can ask); or nothing held back.
   nonisolated static func musePermissions(_ sandbox: Settings.AgentSandbox) -> [String] {
@@ -1316,6 +1391,7 @@ final class AgentTask: ObservableObject, Identifiable {
       case .claudeCode: state = .failed(m + "\n\nTo sign in to Claude Code, open Terminal and run `claude` once (or `claude auth login`).")
       case .grok: state = .failed(m + "\n\nTo sign in to Grok Build, open Terminal and run `grok login`.")
       case .muse: state = .failed(m + "\n\nTo sign in to Muse, open Terminal and run `muse login`.")
+      case .opencode: state = .failed(m + "\n\nTo sign in to a model provider in OpenCode, open Terminal and run `opencode auth login`.")
       default: break
       }
     }
@@ -1376,6 +1452,7 @@ final class AgentTask: ObservableObject, Identifiable {
     case .claudeCode, .grok: handleClaude(e)
     case .codex: codexServer != nil ? handleCodexServer(e) : handleCodex(e)
     case .muse: handleMuse(e)
+    case .opencode: handleOpenCode(e)
     case .appleLocal: break
     }
   }
@@ -1487,6 +1564,35 @@ final class AgentTask: ObservableObject, Identifiable {
       }
     }
   }
+  /// OpenCode's events: a tool used (a command, shown as such), what it says, a step's end (the last one, `stop`, is the
+  /// answer), and errors.
+  private func handleOpenCode(_ e: [String: Any]) {
+    if let session = e["sessionID"] as? String, !session.isEmpty { sessionID = session }
+    let part = e["part"] as? [String: Any] ?? [:]
+    switch e["type"] as? String {
+    case "tool_use":
+      let state = part["state"] as? [String: Any] ?? [:]
+      let input = state["input"] as? [String: Any] ?? [:]
+      if let command = input["command"] as? String {
+        add(.tool, "$ " + Self.unwrapShell(command))
+      } else {
+        add(.tool, (state["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (part["tool"] as? String ?? "Tool"))
+      }
+    case "reasoning":
+      add(.thinking, part["text"] as? String ?? "Thinking…")
+    case "text":
+      noteMessage(part["text"] as? String ?? "")
+    case "step_finish":
+      if part["reason"] as? String == "stop" { complete(with: lastMessage) }
+    case "error":
+      let error = e["error"] as? [String: Any] ?? [:]
+      let message = ((error["data"] as? [String: Any])?["message"] as? String) ?? error["message"] as? String
+        ?? e["message"] as? String ?? (error["name"] as? String) ?? "OpenCode failed"
+      finish(.failed(message))
+    default: break
+    }
+  }
+
   /// Muse's answer so far, as it streams in.
   private var museText = ""
 
@@ -2273,6 +2379,7 @@ extension AgentSkill.Agent {
     case .codex: return "codex"
     case .grok: return "grok"
     case .muse: return "muse"
+    case .opencode: return "opencode"
     case .appleLocal: return ""
     }
   }
@@ -2284,6 +2391,7 @@ extension AgentSkill.Agent {
     case .codex: return "Codex"
     case .grok: return "Grok"
     case .muse: return "Muse"
+    case .opencode: return "OpenCode"
     case .appleLocal: return "Local Apple LLM"
     }
   }
