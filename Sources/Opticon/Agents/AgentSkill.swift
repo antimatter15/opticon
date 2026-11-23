@@ -395,7 +395,8 @@ enum AgentSkill {
                fast INTEGER)          -- 1 if from fast OCR (may be replaced by a better read later)
     bookmarks(id, segment_id, time REAL, x, y, w, h,  -- a region the user saved (normalized, top-left)
               kind TEXT,            -- 'bookmark' | 'text' | 'image' (copied as text/image from Playback)
-              text TEXT, created REAL)
+              text TEXT, created REAL,
+              note TEXT)            -- the user's own note on it (NULL if none)
     idle_periods(segment_id, start REAL, end REAL)    -- screen unchanged between these times
     app_switches(time REAL, app TEXT, bundle_id TEXT) -- every change of the frontmost app, at the moment it
                                                       -- happened; app NULL = not recorded from then on (paused,
@@ -729,7 +730,7 @@ enum AgentSkill {
 
     List bookmarks with where they were made (app, window title, URL) and their frame:
     ```sql
-    SELECT b.id, datetime(b.time,'unixepoch','localtime') AS made, b.kind, b.text,
+    SELECT b.id, datetime(b.time,'unixepoch','localtime') AS made, b.kind, b.text, b.note,
            c.app, c.window, c.url, s.path, f.frame_index, b.x, b.y, b.w, b.h
     FROM bookmarks b JOIN segments s ON s.id = b.segment_id
     LEFT JOIN frames f ON f.id = (SELECT f2.id FROM frames f2 WHERE f2.segment_id = b.segment_id
@@ -741,14 +742,14 @@ enum AgentSkill {
     day, or `AND b.kind = 'image'` for one kind.
 
     Search bookmarks (there's no FTS index on them; there are few, so `LIKE` is fine). Every word must appear in the
-    text or in where it was made:
+    text, the user's note or where it was made:
     ```sql
-    SELECT b.id, datetime(b.time,'unixepoch','localtime'), b.text, c.app, c.url
+    SELECT b.id, datetime(b.time,'unixepoch','localtime'), b.text, b.note, c.app, c.url
     FROM bookmarks b
     LEFT JOIN frames f ON f.id = (SELECT f2.id FROM frames f2 WHERE f2.segment_id = b.segment_id
                                   AND f2.time BETWEEN b.time - 0.05 AND b.time + 0.05 LIMIT 1)
     LEFT JOIN contexts c ON c.id = f.context_id
-    WHERE lower(coalesce(b.text,'') || ' ' || coalesce(c.app,'') || ' ' || coalesce(c.window,'') || ' ' || coalesce(c.url,''))
+    WHERE lower(coalesce(b.text,'') || ' ' || coalesce(b.note,'') || ' ' || coalesce(c.app,'') || ' ' || coalesce(c.window,'') || ' ' || coalesce(c.url,''))
           LIKE '%invoice%'            -- one LIKE per word, joined with AND
     ORDER BY b.time DESC;
     ```

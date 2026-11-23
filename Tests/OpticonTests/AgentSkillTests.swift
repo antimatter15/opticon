@@ -27,7 +27,7 @@ final class AgentSkillTests: XCTestCase {
       "agent_tasks": ["id", "prompt", "agent", "asked", "started", "finished", "state", "answer", "steps",
                       "collapsed", "prologue", "transcript", "monitor", "report"],
       "contexts": ["id", "hash", "app", "bundle_id", "window", "url", "windows_json", "document", "time_zone"],
-      "bookmarks": ["id", "segment_id", "time", "x", "y", "w", "h", "kind", "text", "created"],
+      "bookmarks": ["id", "segment_id", "time", "x", "y", "w", "h", "kind", "text", "created", "note"],
       "idle_periods": ["segment_id", "start", "end"],
       "captions": ["id", "start", "end", "text", "source", "embedding", "engine", "speaker", "speaker_name",
                    "speaker_name_source", "original_text", "refine_task"],
