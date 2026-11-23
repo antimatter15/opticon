@@ -28,9 +28,31 @@ final class TextDatabase: @unchecked Sendable {
   /// count hasn't moved (new frames are only ever added at the end).
   /// This open index, told apart from any other (also one opened later at the same place in memory).
   let instance = UUID()
-  var structureVersion: Int { structure.withLock { $0 } }
-  private let structure = OSAllocatedUnfairLock(initialState: 0)
-  func structureChanged() { structure.withLock { $0 += 1 } }
+  var structureVersion: Int { structure.withLock { $0.version } }
+  /// The version, and for the last few changes, the earliest frame time each could have touched.
+  private let structure = OSAllocatedUnfairLock(initialState: (version: 0, from: [Int: TimeInterval]()))
+  /// `from`: the earliest frame time the change can touch (left out: any).
+  func structureChanged(from: TimeInterval = -.greatestFiniteMagnitude) {
+    structure.withLock { s in
+      s.version += 1
+      s.from[s.version] = from
+      s.from[s.version - 64] = nil
+    }
+  }
+
+  /// The earliest frame time changed since `version`: what was worked out from the frames before it is still right (an
+  /// infinity: nothing changed). Every frame (-infinity) when that can't be told.
+  func changedFrom(since version: Int) -> TimeInterval {
+    structure.withLock { s in
+      guard version <= s.version else { return -.greatestFiniteMagnitude }
+      var earliest = TimeInterval.infinity
+      for v in stride(from: version + 1, through: s.version, by: 1) {
+        guard let from = s.from[v] else { return -.greatestFiniteMagnitude }
+        earliest = min(earliest, from)
+      }
+      return earliest
+    }
+  }
 
 
   /// `frames.ocr_state`. `doneFast`: read with fast recognition on battery; redone at full quality on
@@ -796,15 +818,34 @@ final class TextDatabase: @unchecked Sendable {
     return onQueue {
       // (In `.packs`, each of the two files the frames are in on its own, put together after: through the view of
       // both, SQLite makes an index of its rows each time.)
-      let tables = storeMode == .packs && hasRecent ? ["main.frames", "recent.frames"] : ["frames"]
+      // (`main.frames` the table in either way of storing: in `.packs`, `frames` is the view.)
+      let tables = storeMode == .packs && hasRecent ? ["main.frames", "recent.frames"] : ["main.frames"]
       var all: [(start: Double, frames: SegmentFrames)] = []
       for table in tables {
-        let open = table == "recent.frames" ? "AND s.sealed <> 1" : ""
-        for (id, path, t, index, start) in query("""
-          SELECT s.id, s.path, f.time, f.frame_index, s.start FROM \(table) f JOIN main.segments s ON s.id = f.segment_id
-          WHERE f.segment_id IN (SELECT DISTINCT segment_id FROM \(table) WHERE time BETWEEN ? AND ?) \(open)
-          ORDER BY s.start, s.id, f.frame_index
-          """, [lo, hi], { (int64($0, 0), string($0, 1) ?? "", double($0, 2), Int(int64($0, 3)), double($0, 4)) }) {
+        // The index's own frames (not the open recordings', a few thousand without these indexes): the recordings with
+        // frames in the range found by the index of times, and their frames read from the index of each recording's
+        // times, never the table, a recording's frames being numbered in the order they were taken, one after another.
+        // (Left to itself SQLite found the recordings by looking into that second index once for every recording in the
+        // library, 20,000: 17,000 pages read, 70 MB, over a second when they weren't in memory; now 3,700.)
+        let sql = table == "recent.frames"
+          ? """
+            SELECT s.id, s.path, f.time, f.frame_index, s.start FROM recent.frames f JOIN main.segments s ON s.id = f.segment_id
+            WHERE f.segment_id IN (SELECT DISTINCT segment_id FROM recent.frames WHERE time BETWEEN ? AND ?) AND s.sealed <> 1
+            ORDER BY s.start, s.id, f.frame_index
+            """
+          : """
+            WITH segs AS MATERIALIZED (
+              SELECT s.id, s.path, s.start,
+                (SELECT frame_index FROM \(table) x WHERE x.segment_id = s.id ORDER BY frame_index LIMIT 1) AS first
+              FROM main.segments s
+              WHERE s.id IN (SELECT segment_id FROM \(table) INDEXED BY frames_time WHERE time BETWEEN ? AND ?))
+            SELECT segs.id, segs.path, f.time, segs.first, segs.start
+            FROM segs JOIN \(table) f INDEXED BY frames_seg_time ON f.segment_id = segs.id
+            ORDER BY segs.start, segs.id, f.time
+            """
+        for (id, path, t, index, start) in query(sql, [lo, hi], {
+          (int64($0, 0), string($0, 1) ?? "", double($0, 2), Int(int64($0, 3)), double($0, 4))
+        }) {
           if all.last?.frames.id != id { all.append((start, SegmentFrames(id: id, path: path, firstIndex: index, times: []))) }
           all[all.count - 1].frames.times.append(t)
         }
@@ -1022,8 +1063,9 @@ final class TextDatabase: @unchecked Sendable {
     guard let first = frames.first else { return false }
     // (Frames from the past, among the ones there are: what counts on frames only ever being
     // added at the end, a list of them or a count kept up as they come, starts over.)
-    structureChanged()
-    defer { structureChanged() }
+    let from = frames.map(\.time).min() ?? first.time
+    structureChanged(from: from)
+    defer { structureChanged(from: from) }
     return onQueue {
       if queryOne("SELECT 1 FROM segments WHERE path=?", [path], { _ in true }) == true { return false }
       if storeMode == .packs {
@@ -1490,8 +1532,8 @@ final class TextDatabase: @unchecked Sendable {
   /// Deletes frames captured in [from, to] from one segment, trims line spans to the frames that
   /// remain, and renumbers frames to match the rewritten video.
   func deleteFrames(segmentPath: String, from: TimeInterval, to: TimeInterval) {
-    structureChanged()
-    defer { structureChanged() }
+    structureChanged(from: from)
+    defer { structureChanged(from: from) }
     onQueue {
       guard let segID = queryOne("SELECT id FROM segments WHERE path=?", [segmentPath], { int64($0, 0) }) else { return }
       if storeMode == .packs {
@@ -2421,9 +2463,10 @@ final class TextDatabase: @unchecked Sendable {
     let before = structureVersion
     let kept = frameTotal.withLock { $0 }
     var removed: Int?
-    structureChanged()
+    let from = stretches.map(\.first).min() ?? -.greatestFiniteMagnitude
+    structureChanged(from: from)
     defer {
-      structureChanged()
+      structureChanged(from: from)
       // The frames counted for stats(), less those removed: not all counted again, a second with the library's index
       // cold, holding the reader that Playback's first frame waits on. (Unless something else changed meanwhile.)
       if let kept, kept.version == before, let removed {
@@ -2708,11 +2751,20 @@ final class TextDatabase: @unchecked Sendable {
     if let reader { return reader.nearestFrame(to: t, beforeOnly: beforeOnly) }
     return onQueue {
       // The first frame at a time that is `comparison` t, going back from it or forward.
+      // (In each of the index's files by its own index of times, the recording's name after: joined through the view of
+      // both, SQLite went through every recording in the library, 30,000 pages, 120 MB, over a second.)
       func one(_ comparison: String, _ order: String) -> (path: String, index: Int, time: TimeInterval)? {
-        queryOne("""
-          SELECT s.path, f.frame_index, f.time FROM frames f JOIN segments s ON s.id = f.segment_id
-          WHERE f.time \(comparison) ? ORDER BY f.time \(order) LIMIT 1
-          """, [t]) { (string($0, 0) ?? "", Int(int64($0, 1)), double($0, 2)) }
+        let found = framesTables.compactMap { table in
+          queryOne("""
+            SELECT f.segment_id, f.frame_index, f.time FROM \(table) f WHERE f.time \(comparison) ?
+            \(table == "recent.frames" ? "AND NOT EXISTS (SELECT 1 FROM main.segments s WHERE s.id = f.segment_id AND s.sealed = 1)" : "")
+            ORDER BY f.time \(order) LIMIT 1
+            """, [t]) { (int64($0, 0), Int(int64($0, 1)), double($0, 2)) }
+        }
+        guard let best = order == "DESC" ? found.max(by: { $0.2 < $1.2 }) : found.min(by: { $0.2 < $1.2 }),
+              let path = queryOne("SELECT path FROM main.segments WHERE id = ?", [best.0], { string($0, 0) }) ?? nil
+        else { return nil }
+        return (path, best.1, best.2)
       }
       if beforeOnly { return one("<", "DESC") }
       return [one("<=", "DESC"), one(">=", "ASC")].compactMap { $0 }.min { abs($0.time - t) < abs($1.time - t) }

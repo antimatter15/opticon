@@ -585,6 +585,44 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(db.stats().frames, 5)
   }
 
+  /// The frames around a time: every recording with a frame in the range, all its frames, from its first frame's number
+  /// (after a collapse, renumbered from 0).
+  func testFramesAround() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let a = "2026-11-05/12-00-00.mp4", b = "2026-11-05/12-30-00.mp4", c = "2026-11-05/14-00-00.mp4"
+    for i in 0..<10 { db.insertFrame(segmentPath: a, segmentStart: 100, index: i, time: 100 + Double(i) * 2, context: nil) }
+    for i in 0..<5 { db.insertFrame(segmentPath: b, segmentStart: 110, index: i, time: 110 + Double(i) * 2, context: nil) }
+    for i in 0..<5 { db.insertFrame(segmentPath: c, segmentStart: 500, index: i, time: 500 + Double(i) * 2, context: nil) }
+    db.collapseIdle(segmentPath: a, stretches: [(104, 110)])
+    let rows = db.framesAround(from: 116, to: 120)
+    XCTAssertEqual(rows.map(\.path), [a, b])
+    XCTAssertEqual(rows.map(\.firstIndex), [0, 0])
+    XCTAssertEqual(rows[0].times, [100, 102, 104, 110, 112, 114, 116, 118])
+    XCTAssertEqual(rows[1].times, [110, 112, 114, 116, 118])
+    XCTAssertTrue(db.framesAround(from: 200, to: 300).isEmpty)
+  }
+
+  /// The activity per day kept across changes to the index, counted again from the day of the earliest frame changed:
+  /// the same as counting it all again.
+  func testDayActivityKeptAcrossChanges() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let day1 = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_790_000_000)).timeIntervalSince1970 + 3600
+    let day2 = day1 + 86400, day3 = day2 + 86400
+    for (n, start) in [day1, day2, day3].enumerated() {
+      let seg = "2026-11-0\(n + 1)/12-00-00.mp4"
+      for i in 0..<20 { db.insertFrame(segmentPath: seg, segmentStart: start, index: i, time: start + Double(i) * 2, context: nil) }
+    }
+    func fresh() -> [Date: TimeInterval] { PlaybackModel.dailyActivity(times: db.frameTimes(since: -.greatestFiniteMagnitude)) }
+    XCTAssertEqual(PlaybackModel.dayActivity(db: db), fresh(), "step 1")
+    db.collapseIdle(segmentPath: "2026-11-02/12-00-00.mp4", stretches: [(day2 + 4, day2 + 30)])
+    XCTAssertEqual(PlaybackModel.dayActivity(db: db), fresh(), "step 2")
+    db.deleteFrames(segmentPath: "2026-11-03/12-00-00.mp4", from: day3 - 1, to: day3 + 100)
+    XCTAssertEqual(PlaybackModel.dayActivity(db: db), fresh(), "step 3")
+    XCTAssertNil(PlaybackModel.dayActivity(db: db)[Date(timeIntervalSince1970: day3 - 3600)], "a day with nothing left")
+    db.deleteSegments(pathPrefix: "2026-11-01")
+    XCTAssertEqual(PlaybackModel.dayActivity(db: db), fresh(), "step 4")
+  }
+
   /// Where the browser's window is when a frame's front window is a strip: the nearest full-size one, either side.
   func testNearestLargeWindow() throws {
     let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))

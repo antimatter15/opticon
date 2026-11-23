@@ -737,7 +737,25 @@ final class PlaybackModel: ObservableObject {
   /// `reading`: the connection to read on (the same index as `db`, which says whether what's kept is still right).
   nonisolated static func dayActivity(db: TextDatabase, reading: TextDatabase? = nil) -> [Date: TimeInterval] {
     let id = db.instance, version = db.structureVersion
-    let kept = activityKept.withLock { k in k.flatMap { $0.db == id && $0.version == version ? $0 : nil } }
+    // What's kept is right up to the day of the earliest frame changed since (the frames inside inactive stretches are
+    // taken out about every half hour, nearly always today's): only from there is it counted again, not from the
+    // first frame, 2.7 million of them read, most of a second when they weren't in memory.
+    var kept = activityKept.withLock { k in k.flatMap { $0.db == id ? $0 : nil } }
+    if let k = kept, k.version != version {
+      let changed = db.changedFrom(since: k.version)
+      if changed == -.greatestFiniteMagnitude {
+        kept = nil
+      } else {
+        // (A frame counts the time to the next, at most `activityCap`, and the very last 2 s: a change can change what
+        // the frames up to that much before it count, and with the newest taken out, what the one left last counts.)
+        let reach = min(changed - activityCap, (reading ?? db).lastFrameTime() ?? changed)
+        let day = reach.isFinite
+          ? Calendar.current.startOfDay(for: Date(timeIntervalSince1970: reach)).timeIntervalSince1970 : k.lastDay
+        let from = min(k.lastDay, day)
+        kept = ActivityKept(db: id, version: version, lastDay: from,
+                            days: k.days.filter { $0.key.timeIntervalSince1970 < from })
+      }
+    }
     let times = (reading ?? db).frameTimes(since: kept?.lastDay ?? -Double.greatestFiniteMagnitude)
     var days = kept?.days ?? [:]
     for (day, seconds) in dailyActivity(times: times) { days[day] = seconds }
@@ -753,8 +771,10 @@ final class PlaybackModel: ObservableObject {
     dailyActivity(times: frames.map(\.time))
   }
 
+  nonisolated static let activityCap: TimeInterval = 10
+
   nonisolated static func dailyActivity(times frames: [TimeInterval]) -> [Date: TimeInterval] {
-    let cap: TimeInterval = 10
+    let cap = activityCap
     let cal = Calendar.current
     var out: [Date: TimeInterval] = [:]
     // The calendar is asked once per day, not once per frame (there can be millions).
