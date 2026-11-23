@@ -4894,8 +4894,7 @@ struct TranscriptCard: View {
           )
           .padding(.vertical, 6)
         }
-        // (Scrolled to the end, it stays at the end as new lines come in.)
-        .defaultScrollAnchor(.bottom)
+        .modifier(EndAnchor(atEnd: lines.last.map { $0.start <= focus + 0.01 } == true))
         .onAppear {
           if let target = lines.last(where: { $0.start <= focus + 0.01 }) ?? lines.first {
             proxy.scrollTo(target.id, anchor: .center)
@@ -4911,6 +4910,23 @@ struct TranscriptCard: View {
     .onAppear { LiveCaptions.shared.viewerAppeared() }
     .onDisappear { LiveCaptions.shared.viewerGone() }
     .onReceive(LiveCaptions.shared.$lines) { model.liveCaptions = $0 }
+  }
+
+  /// Where the lines start out and what stays put as they grow. Opened on the last line, at the end; otherwise where
+  /// it's scrolled to (to the line opened on): kept at the end then too, the lines being of all heights, the ones not
+  /// drawn yet only guessed at, it came out at the wrong line, often the end, a long way from it. Scrolled to the end,
+  /// it stays at the end as new lines come in (macOS 15 on: before, only when opened there).
+  private struct EndAnchor: ViewModifier {
+    let atEnd: Bool
+    func body(content: Content) -> some View {
+      if #available(macOS 15.0, *) {
+        content
+          .defaultScrollAnchor(atEnd ? .bottom : nil, for: .initialOffset)
+          .defaultScrollAnchor(.bottom, for: .sizeChanges)
+      } else {
+        content.defaultScrollAnchor(atEnd ? .bottom : nil)
+      }
+    }
   }
 
   /// In Playback: a card of a fixed width, as tall as its lines up to a limit. In a window of its own:
