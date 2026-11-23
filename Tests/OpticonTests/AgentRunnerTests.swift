@@ -395,6 +395,27 @@ final class CodexModelFallbackTests: XCTestCase {
 
   /// A monitor's check script runs in its folder, in a sandbox: quiet means nothing to report; output or a
   /// failure is a report; it can write in its own folder but nowhere else, and has no network.
+  /// OpenCode's commands can't put its own configuration in the task's folder (read outside the sandbox when it starts:
+  /// a plugin, tool or MCP server there would run outside it), in any case of letters; other files they can write.
+  func testOpenCodeCommandsCantPlantItsConfiguration() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opencode-plant-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let profile = AgentTask.openCodeSandbox(folder: folder, storage: folder, network: false)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+    p.arguments = ["-p", profile, "/bin/zsh", "-c", """
+      mkdir -p .opencode/plugin; mkdir -p .OpenCode/plugin; echo '{}' > opencode.json; echo '{}' > OpenCode.JSONC
+      mkdir -p sub/.opencode && echo ok > sub/.opencode/fine.txt; echo ok > fine.txt; echo ok > opencode.json.txt
+      """]
+    p.currentDirectoryURL = folder
+    p.standardError = FileHandle.nullDevice
+    try p.run()
+    p.waitUntilExit()
+    let made = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
+    XCTAssertEqual(made, ["fine.txt", "opencode.json.txt", "sub"])
+  }
+
   func testMonitorScriptsRunSandboxed() throws {
     let storage = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-monitor-\(UUID())").resolvingSymlinksInPath()
     let folder = storage.appendingPathComponent("Agents/task")

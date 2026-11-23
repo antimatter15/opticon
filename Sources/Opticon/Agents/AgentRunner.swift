@@ -1176,6 +1176,7 @@ final class AgentTask: ObservableObject, Identifiable {
       if sandbox != .none, let shell = Self.openCodeShell() {
         env["SHELL"] = shell.path
         env["OPTICON_SANDBOX"] = Self.openCodeSandbox(folder: dir, storage: storage, network: sandbox == .ask)
+        env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
       }
       p.environment = env
     case .appleLocal:
@@ -1344,6 +1345,20 @@ final class AgentTask: ObservableObject, Identifiable {
       .map { "(subpath \"\($0)\")" }.joined(separator: " ")
     profile += "\n(allow file-write* \(temp))"
     if network { profile += "\n(allow network*)" }
+    // Not OpenCode's own configuration in the task's folder: what's there is read when it starts, outside this
+    // sandbox, as a woken monitor's is in the same folder, and a plugin, a tool or an MCP server there would run
+    // outside it (`OPENCODE_DISABLE_PROJECT_CONFIG` keeps out the last two, not a plugin). In any case of letters:
+    // the disk doesn't tell them apart.
+    func anyCase(_ s: String) -> String {
+      s.map { c in c.isLetter ? "[\(c.lowercased())\(c.uppercased())]" : NSRegularExpression.escapedPattern(for: String(c)) }.joined()
+    }
+    var roots = [folder.path]
+    if let r = realpath(folder.path, nil) { roots.append(String(cString: r)); free(r) }
+    for root in Set(roots) {
+      let base = "^" + NSRegularExpression.escapedPattern(for: root) + "/"
+      let names = [anyCase(".opencode") + "(/|$)", anyCase("opencode.json") + "[cC]?$"]
+      profile += "\n(deny file-write* " + names.map { "(regex #\"" + base + $0 + "\")" }.joined(separator: " ") + ")"
+    }
     return profile
   }
 
