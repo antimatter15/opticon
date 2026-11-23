@@ -1142,8 +1142,7 @@
   };
   /// Windows from the history that fall down the first screen, beside its words (chapter.event in P.data.artifacts):
   /// the most colourful and the easiest to tell at a glance, from the first cells to the Moon.
-  const RAIN = ['9.0', '10.4', '10.7', '11.0', '13.5', '14.1', '14.2', '15.11', '15.13', '15.14', '16.2', '16.4', '16.11', '17.8',
-    '18.4', '18.11', '19.16', '20.0', '20.5', '21.2', '21.3', '21.10', '22.0', '22.1', '22.3', '23.1'];
+  const RAIN = ['9.0', '10.3', '10.5', '11.0', '13.4', '14.1', '14.2', '15.10', '15.12', '15.13', '16.2', '16.4', '16.9', '17.8', '18.3', '18.10', '19.13', '20.0', '20.5', '21.2', '21.3', '21.10', '22.0', '22.1', '22.3', '23.1'];
   /// The rain: each window drawn once, as it is at the end of its event, small, and falling by CSS (nothing is
   /// drawn again as it falls). Where each falls, how big and how fast is the same on every visit (P.rnd).
   const rainView = (z) => {
