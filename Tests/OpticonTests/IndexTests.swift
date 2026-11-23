@@ -108,6 +108,57 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(engine.stats.full, 2)          // level changed: read again, not reused
   }
 
+  /// A note on a bookmark is kept, read back, cleared by an empty one, and found by search: at the bookmark's frame,
+  /// with the note as the snippet.
+  func testBookmarkNotesAreKeptAndFound() throws {
+    let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
+    let seg = "2026-11-04/13-00-00.mp4"
+    let ctx = AppContext(app: "Safari", bundleID: "com.apple.Safari", window: "Docs", url: "https://example.com/docs")
+    for i in 0..<6 {
+      _ = db.insertFrame(segmentPath: seg, segmentStart: 3000, index: i, time: 3000 + Double(i) * 2, context: ctx)
+    }
+    let id = try XCTUnwrap(db.addBookmark(segmentPath: seg, time: 3004, region: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1), kind: .bookmark))
+    db.setBookmarkNote(id: id, note: "  Ask Priya about the pelican migration figures\n")
+    XCTAssertEqual(db.bookmarks().first?.note, "Ask Priya about the pelican migration figures")
+    let hit = try XCTUnwrap(db.searchAll("pelican figures").hits.first { $0.snippet.hasPrefix("Note:") })
+    XCTAssertEqual(hit.segmentPath, seg)
+    XCTAssertEqual(hit.frameIndex, 2)
+    XCTAssertEqual(hit.bookmarkTime, 3004)
+    XCTAssertTrue(db.searchAll("ostrich").hits.allSatisfy { !$0.snippet.hasPrefix("Note:") })
+    db.setBookmarkNote(id: id, note: "   ")
+    XCTAssertNil(db.bookmarks().first?.note)
+    XCTAssertTrue(db.searchAll("pelican").hits.isEmpty)
+  }
+
+  /// The bookmark list marks the words searched for on a bookmark's picture: where they are in its region, as
+  /// fractions of it (not matches outside the region); and in its note.
+  @MainActor
+  func testBookmarkMatchesAreMarkedInTheRegionAndNote() async throws {
+    let folder = try tempFolder()
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    let seg = "2026-11-04/13-00-00.mp4"
+    let id = try XCTUnwrap(db.insertFrame(segmentPath: seg, segmentStart: 3000, index: 0, time: 3000, context: nil))
+    db.setText(frameID: id, boxes: [
+      TextDatabase.TextBox(text: "Quarterly budget review", rect: CGRect(x: 0.2, y: 0.3, width: 0.46, height: 0.03)),
+      TextDatabase.TextBox(text: "Another budget elsewhere", rect: CGRect(x: 0.75, y: 0.85, width: 0.2, height: 0.03)),
+    ])
+    let region = CGRect(x: 0.1, y: 0.2, width: 0.6, height: 0.3)
+    _ = try XCTUnwrap(db.addBookmark(segmentPath: seg, time: 3000, region: region, kind: .bookmark))
+    let model = BookmarksModel(db: db, folder: folder)
+    let b = try XCTUnwrap(db.bookmarks().first)
+    let none = await model.matchRects(for: b)
+    XCTAssertTrue(none.isEmpty, "nothing searched for")
+    model.filter = "budget"
+    let rects = await model.matchRects(for: b)
+    XCTAssertEqual(rects.count, 1, "only the match inside the region")
+    let r = try XCTUnwrap(rects.first)
+    // "budget" is characters 10…16 of the 23 in its line: about 0.4 of the way across the region, a third of the way down.
+    XCTAssertEqual(r.minX, (0.2 + 0.46 * 10 / 23 - 0.1) / 0.6, accuracy: 0.01)
+    XCTAssertEqual(r.minY, (0.3 - 0.2) / 0.3, accuracy: 0.01)
+    let marked = MatchMarks.text("Check the budget numbers", terms: model.terms)
+    XCTAssertEqual(marked.runs.filter { $0.backgroundColor != nil }.map { String(marked[$0.range].characters) }, ["budget"])
+  }
+
   func testBookmarksFollowFramesAndRangeDeletes() throws {
     let db = try XCTUnwrap(TextDatabase(folder: tempFolder()))
     let seg = "2026-11-04/13-00-00.mp4"

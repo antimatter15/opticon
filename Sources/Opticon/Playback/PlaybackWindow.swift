@@ -765,12 +765,28 @@ final class PlaybackModel: ObservableObject {
     return Caption.mergedBySpeaker(Array(dayCaptions.filter { $0.end >= t - 2.5 && $0.start <= t + 0.5 }.suffix(2)))
   }
 
-  /// Regions bookmarked on the frame shown (outlined on it).
-  var bookmarkRegionsOnFrame: [CGRect] {
+  /// Bookmarks on the frame shown.
+  var bookmarksOnFrame: [TextDatabase.Bookmark] {
     guard frames.indices.contains(position) else { return [] }
     let ref = frames[position]
     let path = relativePaths.indices.contains(ref.segment) ? relativePaths[ref.segment] : ""
-    return dayBookmarks.filter { $0.segmentPath == path && abs($0.time - ref.time) < 0.05 }.map(\.region)
+    return dayBookmarks.filter { $0.segmentPath == path && abs($0.time - ref.time) < 0.05 }
+  }
+
+  /// Regions bookmarked on the frame shown (outlined on it).
+  var bookmarkRegionsOnFrame: [CGRect] { bookmarksOnFrame.map(\.region) }
+
+  /// A bookmark's note is being typed in: Playback's own keys stand aside.
+  var editingBookmarkNote = false
+
+  /// Sets the note on a bookmark (typed beside its region): here at once, in the index in the background.
+  func setBookmarkNote(id: Int64, note: String) {
+    if let i = dayBookmarks.firstIndex(where: { $0.id == id }) {
+      let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+      dayBookmarks[i].note = trimmed.isEmpty ? nil : trimmed
+    }
+    guard let db = database else { return }
+    Task.detached(priority: .utility) { db.setBookmarkNote(id: id, note: note) }
   }
 
   /// Before the first recording: where Playback is in the history of everything (a position on
@@ -2038,6 +2054,24 @@ final class PlaybackModel: ObservableObject {
     TextClipboardPromise.copy { SelectionText.read(img, region: region) }
   }
 
+  /// Deletes the bookmark of `region` on this frame (from its toolbar): gone from the frame and the
+  /// timeline at once, and from the index in the background. Playback stays open.
+  func deleteBookmarkedRegion(_ region: CGRect) {
+    guard frames.indices.contains(position), let db = database else { return }
+    let ref = frames[position]
+    let path = relativePaths.indices.contains(ref.segment) ? relativePaths[ref.segment] : ""
+    let gone = dayBookmarks.filter { $0.segmentPath == path && abs($0.time - ref.time) < 0.05 && $0.region == region }
+    guard !gone.isEmpty else { return }
+    let ids = gone.map(\.id)
+    dayBookmarks.removeAll { ids.contains($0.id) }
+    showFeedback("Bookmark deleted")
+    // (Off the main thread: the index may be busy with a long write. The timeline's marks are read again after.)
+    Task {
+      await Task.detached(priority: .userInitiated) { for id in ids { db.deleteBookmark(id: id) } }.value
+      self.refreshRuns(force: true)
+    }
+  }
+
   /// The one bookmarked region ⌘C / ⇧⌘C act on: only when nothing is selected and the frame has
   /// exactly one bookmark (with several it would be a guess).
   var shortcutBookmarkRegion: CGRect? {
@@ -3138,6 +3172,8 @@ final class PlaybackController: NSObject, NSWindowDelegate {
     panel.onPointerMoved = { [weak model] in model?.wantsFullRead() }
     panel.onKey = { [weak self, weak model] e in
       guard let model else { return false }
+      // Typing a bookmark's note: its keys are the note's (⌘C copies what's picked in it, not the bookmark).
+      if model.editingBookmarkNote { return false }
       // ⌘K: bookmarks (and back), as in the menu bar's menu.
       if e.modifierFlags.contains(.command), !e.modifierFlags.contains(.shift), e.charactersIgnoringModifiers?.lowercased() == "k",
         model.prologue == nil || model.bookmarks != nil
@@ -3735,10 +3771,11 @@ struct FrameWithHighlights: View {
         }
         if model.selection == nil {
           ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, r in
-            BookmarkRegionToolbar(model: model, region: r,
-                                  rect: CGRect(x: ox + r.minX * fw - 4, y: oy + r.minY * fh - 4,
-                                               width: r.width * fw + 8, height: r.height * fh + 8),
-                                  containerSize: geo.size, shortcuts: bookmarks.count == 1)
+            let rect = CGRect(x: ox + r.minX * fw - 4, y: oy + r.minY * fh - 4, width: r.width * fw + 8, height: r.height * fh + 8)
+            BookmarkRegionToolbar(model: model, region: r, rect: rect, containerSize: geo.size, shortcuts: bookmarks.count == 1)
+            if let b = model.bookmarksOnFrame.first(where: { $0.region == r }) {
+              BookmarkNote(model: model, bookmark: b, rect: rect, containerSize: geo.size)
+            }
           }
         }
         SelectionOverlay(model: model, frameRect: CGRect(x: ox, y: oy, width: fw, height: fh),
@@ -5086,7 +5123,7 @@ private struct SpeakerNameEditor: View {
   }
 }
 
-/// Copy Text / Copy Image under a bookmarked region (above it if there's no room below).
+/// Copy Image / Copy Text / Delete Bookmark under a bookmarked region (above it if there's no room below).
 private struct BookmarkRegionToolbar: View {
   @ObservedObject var model: PlaybackModel
   let region: CGRect       // normalized
@@ -5097,14 +5134,7 @@ private struct BookmarkRegionToolbar: View {
   private let gap: CGFloat = 8
 
   var body: some View {
-    HStack(spacing: 6) {
-      ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: shortcuts ? "⌘C" : "") {
-        model.copyBookmarkedRegionAsImage(region)
-      }
-      ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: shortcuts ? "⇧⌘C" : "") {
-        model.copyBookmarkedRegionAsText(region)
-      }
-    }
+    buttons
     .padding(5)
     .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.13)))
     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.orange.opacity(0.5)))
@@ -5112,6 +5142,20 @@ private struct BookmarkRegionToolbar: View {
     .alignmentGuide(.leading) { d in -origin(CGSize(width: d.width, height: d.height)).x }
     .alignmentGuide(.top) { d in -origin(CGSize(width: d.width, height: d.height)).y }
     .environment(\.colorScheme, .dark)
+  }
+
+  private var buttons: some View {
+    HStack(spacing: 6) {
+      ToolbarButton(title: "Copy Image", symbol: "photo", shortcut: shortcuts ? "⌘C" : "") {
+        model.copyBookmarkedRegionAsImage(region)
+      }
+      ToolbarButton(title: "Copy Text", symbol: "text.viewfinder", shortcut: shortcuts ? "⇧⌘C" : "") {
+        model.copyBookmarkedRegionAsText(region)
+      }
+      ToolbarButton(title: "Delete", symbol: "trash", shortcut: "") {
+        model.deleteBookmarkedRegion(region)
+      }
+    }
   }
 
   /// Below the region's bottom-right corner, or above its top-right if that would run into the
@@ -5124,6 +5168,130 @@ private struct BookmarkRegionToolbar: View {
     x = min(max(x, gap), containerSize.width - size.width - gap)
     y = min(max(y, gap), containerSize.height - size.height - gap)
     return CGPoint(x: x, y: y)
+  }
+}
+
+/// A bookmark's note, pinned beside its region like a note in the margin (to its right, or its left where there's no
+/// room): "Add note" until there is one, then the note itself on a sticky note; a click opens it for typing. Saved a
+/// moment after typing stops (and when it closes); found by search. Esc or a click elsewhere closes it.
+private struct BookmarkNote: View {
+  @ObservedObject var model: PlaybackModel
+  let bookmark: TextDatabase.Bookmark
+  let rect: CGRect           // the region's outline, on screen
+  let containerSize: CGSize
+  @State private var text = ""
+  @State private var saved = ""
+  @State private var editing = false
+  @State private var saving: Task<Void, Never>?
+  @FocusState private var focused: Bool
+  private let width: CGFloat = 220, gap: CGFloat = 10
+  private static let paper = Color(red: 1, green: 0.96, blue: 0.75), ink = Color(red: 0.2, green: 0.16, blue: 0.05)
+
+  var body: some View {
+    Group {
+      if editing || !text.isEmpty {
+        note
+      } else {
+        Button { open() } label: {
+          Label("Add note", systemImage: "square.and.pencil")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(Capsule().fill(Color.orange))
+            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
+        .help("Write a note about this bookmark (search finds it)")
+      }
+    }
+    .fixedSize()
+    .alignmentGuide(.leading) { d in -origin(CGSize(width: d.width, height: d.height)).x }
+    .alignmentGuide(.top) { d in -origin(CGSize(width: d.width, height: d.height)).y }
+    .onAppear { load() }
+    .onChange(of: bookmark.id) { _, _ in
+      save()
+      load()
+    }
+    .onDisappear {
+      if focused { model.editingBookmarkNote = false }
+      save()
+    }
+  }
+
+  /// The sticky note: the text as it reads, or open for typing.
+  private var note: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 4) {
+        Image(systemName: "note.text").font(.system(size: 9, weight: .semibold))
+        Text("Note").font(.system(size: 9, weight: .semibold)).textCase(.uppercase)
+        Spacer()
+      }
+      .foregroundStyle(Self.ink.opacity(0.45))
+      if editing {
+        TextField("What's this about?", text: $text, axis: .vertical)
+          .textFieldStyle(.plain)
+          .lineLimit(1...8)
+          .focused($focused)
+          .onExitCommand { close() }
+          .onChange(of: text) { _, _ in
+            saving?.cancel()
+            saving = Task {
+              try? await Task.sleep(nanoseconds: 600_000_000)
+              if !Task.isCancelled { save() }
+            }
+          }
+          .onChange(of: focused) { _, now in
+            model.editingBookmarkNote = now
+            if !now { close() }
+          }
+      } else {
+        // (The words searched for marked in it, as on the frame.)
+        Text(MatchMarks.text(text, terms: TextDatabase.queryTerms(model.query))).lineLimit(8).frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+    .font(.system(size: 12))
+    .foregroundStyle(Self.ink)
+    .padding(.horizontal, 10).padding(.vertical, 8)
+    .frame(width: width, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 7).fill(Self.paper))
+    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.orange.opacity(editing ? 0.9 : 0.35), lineWidth: editing ? 1.5 : 1))
+    .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+    .environment(\.colorScheme, .light)
+    .contentShape(Rectangle())
+    .onTapGesture { if !editing { open() } }
+    .help(editing ? "" : "Click to edit")
+  }
+
+  private func open() {
+    editing = true
+    DispatchQueue.main.async { focused = true }
+  }
+
+  private func close() {
+    focused = false
+    editing = false
+    save()
+  }
+
+  private func load() {
+    text = bookmark.note ?? ""
+    saved = text
+  }
+
+  private func save() {
+    saving?.cancel()
+    guard text != saved else { return }
+    saved = text
+    model.setBookmarkNote(id: bookmark.id, note: text)
+  }
+
+  /// Beside the region's top: to its right, or its left if there's no room, kept on screen.
+  private func origin(_ size: CGSize) -> CGPoint {
+    var x = rect.maxX + gap
+    if x + size.width > containerSize.width - gap { x = rect.minX - gap - size.width }
+    if x < gap { x = min(rect.maxX - size.width, containerSize.width - size.width - gap) }  // no room either side: inside, top right
+    let y = min(max(rect.minY, gap), containerSize.height - size.height - gap)
+    return CGPoint(x: max(x, gap), y: y)
   }
 }
 

@@ -394,7 +394,8 @@ final class RenderTests: XCTestCase {
     }
     XCTAssertFalse(model.chromeCollapsed, "clearing the selection restores the search bar and timeline")
 
-    // The Bookmarks window.
+    // The Bookmarks window (the newest bookmark with a note).
+    if let newest = db.bookmarks().first { db.setBookmarkNote(id: newest.id, note: "Check the budget numbers with Priya before Friday's review") }
     let bm = BookmarksModel(db: db, folder: folder)
     bm.reload()
     for _ in 0..<50 where bm.bookmarks.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
@@ -426,6 +427,12 @@ final class RenderTests: XCTestCase {
       try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
                    to: out.appendingPathComponent("playback-bookmark-outline.png"))
       XCTAssertFalse(model.bookmarkRegionsOnFrame.isEmpty)
+      // With a note: on a sticky note beside the region, not in its toolbar.
+      model.setBookmarkNote(id: b.id, note: "Check these numbers with Priya before Friday's review")
+      try await Task.sleep(nanoseconds: 300_000_000)
+      try snapshot(PlaybackView(model: model, close: {}), size: NSSize(width: 1440, height: 900),
+                   to: out.appendingPathComponent("playback-bookmark-note.png"))
+      model.setBookmarkNote(id: b.id, note: "")
       // One bookmark on the frame and nothing selected: ⌘C / ⇧⌘C act on it; a selection takes over.
       XCTAssertEqual(model.shortcutBookmarkRegion, model.bookmarkRegionsOnFrame.first)
       model.selection = CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)

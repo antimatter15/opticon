@@ -9,30 +9,34 @@ final class BookmarksModel: ObservableObject {
   /// Words to look for (Playback's search bar in bookmarks mode); empty shows everything.
   @Published var filter = ""
 
-  /// The bookmarks shown: those whose text, app, window title or URL contain every word of the filter.
+  /// The bookmarks shown: those whose note, text, app, window title or URL contain every word of the filter.
   var bookmarks: [TextDatabase.Bookmark] {
     let terms = TextDatabase.searchTerms(filter)
     guard !terms.isEmpty else { return allBookmarks }
     return allBookmarks.filter { b in
-      let haystack = [b.text, b.app, b.window, b.url].compactMap { $0 }.joined(separator: " ").lowercased()
+      let haystack = [b.note, b.text, b.app, b.window, b.url].compactMap { $0 }.joined(separator: " ").lowercased()
       return terms.allSatisfy { haystack.contains($0) }
     }
   }
   @Published var selection: Set<Int64> = []
   /// Each bookmark's picture, once made. (Not published: each tile keeps its own, so one arriving
-  /// doesn't lay the whole grid out again.)
-  /// Bounded by size (a bookmark can be most of a 5K screen, and there can be thousands); one let go
-  /// is made again when its tile next asks.
-  private let images: NSCache<NSNumber, CGImage> = {
+  /// doesn't lay the whole grid out again.) Shared by every list opened, so opening it again shows
+  /// what was shown before at once. Bounded by size (a bookmark can be most of a 5K screen, and
+  /// there can be thousands); one let go is read again from the disk when its tile next asks.
+  private static let images: NSCache<NSNumber, CGImage> = {
     let c = NSCache<NSNumber, CGImage>()
     c.totalCostLimit = 256 << 20
     return c
   }()
-  /// Pictures being made right now, and tiles waiting their turn: every tile asks at once when the
-  /// grid appears, and each needs a whole frame decoded.
+  private var images: NSCache<NSNumber, CGImage> { Self.images }
+  /// Frames being decoded right now, and tiles waiting their turn: each picture not made before
+  /// needs a whole frame decoded.
   private var decoding = 0
   private var waiting: [CheckedContinuation<Void, Never>] = []
-  private static let maxDecoding = 2
+  private static let maxDecoding = 3
+  /// Where each bookmark's picture is kept once made (`Bookmarks/<id>.png` in the recordings folder, full size, so a
+  /// copy is as sharp as the screen was): a bookmark's frame is decoded once, not each time the list opens.
+  private var keptFolder: URL { folder.appendingPathComponent("Bookmarks", isDirectory: true) }
   /// Anchor for ⇧-click range selection.
   private var anchor: Int64?
 
@@ -50,18 +54,57 @@ final class BookmarksModel: ObservableObject {
 
   var selected: [TextDatabase.Bookmark] { bookmarks.filter { selection.contains($0.id) } }
 
+  /// The words searched for, as matches are marked (in notes, and on the pictures).
+  var terms: [String] { TextDatabase.queryTerms(filter) }
+
+  /// Where the words searched for are on a bookmark's picture: its frame's text inside the region, the matches in it,
+  /// as fractions of the region (empty when nothing's searched for).
+  func matchRects(for b: TextDatabase.Bookmark) async -> [CGRect] {
+    let terms = self.terms
+    guard !terms.isEmpty else { return [] }
+    let db = db, region = b.region
+    return await Task.detached(priority: .userInitiated) { () -> [CGRect] in
+      let boxes = db.boxes(segmentPath: b.segmentPath, frameIndex: b.frameIndex)
+        .filter { region.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) }
+      return PlaybackModel.matchRects(boxes, terms: terms).compactMap { r in
+        let inside = r.intersection(region)
+        guard !inside.isNull, region.width > 0, region.height > 0 else { return nil }
+        return CGRect(x: (inside.minX - region.minX) / region.width, y: (inside.minY - region.minY) / region.height,
+                      width: inside.width / region.width, height: inside.height / region.height)
+      }
+    }.value
+  }
+
   func reload() {
     Task {
       let list = await onBackgroundThread { [db] in db.bookmarks() }
       allBookmarks = list
       selection = selection.filter { id in list.contains { $0.id == id } }
+      // The kept pictures of bookmarks deleted since (here or in Playback) go.
+      let ids = Set(list.map { "\($0.id).png" }), kept = keptFolder
+      let earlier = folder.appendingPathComponent(".bookmark-images", isDirectory: true)  // (where a build of a day kept them)
+      Task.detached(priority: .utility) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: earlier.path) {
+          if fm.fileExists(atPath: kept.path) { try? fm.removeItem(at: earlier) } else { try? fm.moveItem(at: earlier, to: kept) }
+        }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: kept.path)) ?? [] where name.hasSuffix(".png") && !ids.contains(name) {
+          try? FileManager.default.removeItem(at: kept.appendingPathComponent(name))
+        }
+      }
     }
   }
 
-  /// The bookmarked region, cropped from its frame (cached).
+  /// The bookmarked region, cropped from its frame: from memory, else as it was kept on the disk,
+  /// else made from the frame (and kept).
   func image(for b: TextDatabase.Bookmark) async -> CGImage? {
     if let img = images.object(forKey: NSNumber(value: b.id)) { return img }
-    // A couple at a time, in the order asked (the top of the grid first).
+    let file = keptFolder.appendingPathComponent("\(b.id).png")
+    if let kept = await Task.detached(priority: .userInitiated, operation: { Self.read(file) }).value {
+      images.setObject(kept, forKey: NSNumber(value: b.id), cost: kept.bytesPerRow * kept.height)
+      return kept
+    }
+    // A few at a time, in the order asked (the top of the grid first).
     if decoding >= Self.maxDecoding {
       await withCheckedContinuation { waiting.append($0) }
     } else {
@@ -76,14 +119,34 @@ final class BookmarksModel: ObservableObject {
       let frame = await decoder.image(url: folder.appendingPathComponent(b.segmentPath), index: b.frameIndex)
     else { return nil }
     guard let crop = frame.cropping(toNormalized: b.region) else { return nil }
-    // A copy of just the region: a crop shares the whole frame's pixels, and would keep every
-    // bookmark's full frame in memory.
-    let own = Self.copy(crop) ?? crop
+    // A copy of just the region (a crop shares the whole frame's pixels, and would keep every
+    // bookmark's full frame in memory), and kept on the disk: off the main thread, both.
+    let folder = keptFolder
+    let own = await Task.detached(priority: .userInitiated) { () -> CGImage in
+      let own = Self.copy(crop) ?? crop
+      try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      Self.write(own, to: file)
+      return own
+    }.value
     images.setObject(own, forKey: NSNumber(value: b.id), cost: own.bytesPerRow * own.height)
     return own
   }
 
-  private static func copy(_ image: CGImage) -> CGImage? {
+  nonisolated private static func read(_ url: URL) -> CGImage? {
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    // (Decoded now, here, rather than when it's first drawn on the main thread.)
+    return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+  }
+
+  nonisolated private static func write(_ image: CGImage, to url: URL) {
+    let temp = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).png")
+    guard let dest = CGImageDestinationCreateWithURL(temp as CFURL, "public.png" as CFString, 1, nil) else { return }
+    CGImageDestinationAddImage(dest, image, nil)
+    if CGImageDestinationFinalize(dest) { _ = try? FileManager.default.replaceItemAt(url, withItemAt: temp) }
+    try? FileManager.default.removeItem(at: temp)
+  }
+
+  nonisolated private static func copy(_ image: CGImage) -> CGImage? {
     guard image.width > 0, image.height > 0,
       let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
                           space: image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
@@ -268,6 +331,10 @@ private struct BookmarkTile: View {
   let bookmark: TextDatabase.Bookmark
   let selected: Bool
   @State private var image: CGImage?
+  /// It has come into view (or near it): only then is its picture asked for.
+  @State private var seen = false
+  /// Where the words searched for are on the picture (fractions of it).
+  @State private var matches: [CGRect] = []
 
   /// The region's size as it was on screen, in points: the display's width × the region's width,
   /// with the height from the cropped image itself (the bookmark may come from another display,
@@ -282,6 +349,29 @@ private struct BookmarkTile: View {
   }
 
   var body: some View {
+    // The picture, and under it (not over it) when it was and its note.
+    VStack(alignment: .leading, spacing: 6) {
+      picture
+      caption
+    }
+    .contentShape(Rectangle())
+    .help(help)
+    .modifier(LoadsWhenSeen(seen: $seen))
+    .task(id: seen ? bookmark.id : -1) {
+      guard seen, image == nil else { return }
+      image = await model.image(for: bookmark)
+    }
+    .task(id: seen ? "\(bookmark.id)|\(model.filter)" : "") {
+      guard seen else { return }
+      // (A moment after typing stops: not for every letter.)
+      try? await Task.sleep(nanoseconds: 150_000_000)
+      guard !Task.isCancelled else { return }
+      let found = await model.matchRects(for: bookmark)
+      if !Task.isCancelled { matches = found }
+    }
+  }
+
+  private var picture: some View {
     ZStack {
       Rectangle().fill(Color.primary.opacity(0.05))
       if let image {
@@ -292,6 +382,17 @@ private struct BookmarkTile: View {
     }
     .frame(idealWidth: size.width, idealHeight: size.height)
     .aspectRatio(size.width / size.height, contentMode: .fit)
+    .overlay {
+      // The words searched for, marked where they are on it, as in Playback.
+      GeometryReader { g in
+        ForEach(Array(matches.enumerated()), id: \.offset) { _, r in
+          MatchHighlight(animated: false)
+            .frame(width: r.width * g.size.width + 4, height: r.height * g.size.height + 3)
+            .offset(x: r.minX * g.size.width - 2, y: r.minY * g.size.height - 1.5)
+        }
+      }
+      .allowsHitTesting(false)
+    }
     .clipShape(RoundedRectangle(cornerRadius: 4))
     .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
     .overlay(
@@ -299,25 +400,27 @@ private struct BookmarkTile: View {
         .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 3)
         .padding(-3)
     )
-    .overlay(alignment: .bottomLeading) { dateLabel }
-    .contentShape(Rectangle())
-    .help(help)
-    .task(id: bookmark.id) { image = await model.image(for: bookmark) }
   }
 
-  /// When the bookmarked frame was captured; just the time on small tiles.
-  private var dateLabel: some View {
+  /// When the bookmarked frame was captured (just the time on a narrow tile), and its note (its first lines; the rest
+  /// is in the tile's help), as wide as the picture.
+  private var caption: some View {
     let date = Date(timeIntervalSince1970: bookmark.time)
-    let text = size.width < 150 ? Self.timeOnly.string(from: date) : BookmarksView.timeFormat.string(from: date)
-    return Text(text)
-      .font(.system(size: 10, weight: .medium).monospacedDigit())
-      .foregroundStyle(.white)
-      .lineLimit(1)
-      .fixedSize()
-      .padding(.horizontal, 6).padding(.vertical, 2)
-      .background(Capsule().fill(Color.black.opacity(0.6)))
-      .padding(5)
-      .allowsHitTesting(false)
+    return VStack(alignment: .leading, spacing: 3) {
+      Text(size.width < 150 ? Self.timeOnly.string(from: date) : BookmarksView.timeFormat.string(from: date))
+        .font(.system(size: 11).monospacedDigit())
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+      if let note = bookmark.note, !note.isEmpty {
+        Label { Text(MatchMarks.text(note, terms: model.terms)).lineLimit(3) } icon: { Image(systemName: "note.text").foregroundStyle(.orange) }
+          .font(.system(size: 12))
+          .labelStyle(NoteLabelStyle())
+      }
+    }
+    .frame(idealWidth: size.width, maxWidth: .infinity, alignment: .leading)
+    .fixedSize(horizontal: false, vertical: true)
+    .padding(.horizontal, 2)
+    .allowsHitTesting(false)
   }
 
   private static let timeOnly: DateFormatter = {
@@ -328,7 +431,45 @@ private struct BookmarkTile: View {
 
   private var help: String {
     let when = BookmarksView.timeFormat.string(from: Date(timeIntervalSince1970: bookmark.time))
-    return [when, bookmark.app].compactMap { $0 }.joined(separator: " · ")
+    return [[when, bookmark.app].compactMap { $0 }.joined(separator: " · "), bookmark.note].compactMap { $0 }.joined(separator: "\n")
+  }
+}
+
+/// The words searched for, marked in a piece of text (a bookmark's note): as search matches them, on a yellow ground.
+enum MatchMarks {
+  static func text(_ text: String, terms: [String]) -> AttributedString {
+    var out = AttributedString(text)
+    guard !terms.isEmpty else { return out }
+    for r in MatchWords.ranges(in: text, terms: terms, near: MatchWords.near(for: [text], terms: terms)) {
+      guard let range = Range(r, in: out) else { continue }
+      out[range].backgroundColor = Color.yellow.opacity(0.6)
+      out[range].foregroundColor = Color.black
+    }
+    return out
+  }
+}
+
+/// A note's icon beside its first line (the icon top-aligned, not centered on several lines).
+private struct NoteLabelStyle: LabelStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 5) {
+      configuration.icon.font(.system(size: 10))
+      configuration.title
+    }
+  }
+}
+
+/// Notes when a tile first comes into the list's view, so its picture is made only then (macOS 15
+/// and later; before, every tile asks at once).
+private struct LoadsWhenSeen: ViewModifier {
+  @Binding var seen: Bool
+
+  func body(content: Content) -> some View {
+    if #available(macOS 15, *) {
+      content.onScrollVisibilityChange(threshold: 0.01) { visible in if visible { seen = true } }
+    } else {
+      content.onAppear { seen = true }
+    }
   }
 }
 

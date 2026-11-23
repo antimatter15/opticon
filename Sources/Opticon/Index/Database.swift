@@ -486,6 +486,7 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("agent_tasks", "prologue", "REAL") && addColumnIfMissing("agent_tasks", "transcript", "REAL")
       // A task that keeps watching for something (a monitor): its check script, how often it runs, and its state, as JSON.
       && addColumnIfMissing("agent_tasks", "monitor", "TEXT")
+      && addColumnIfMissing("bookmarks", "note", "TEXT")
       // A report a monitor posted (not a question): the URL it opens (a file, a web page, an opticon:// moment).
       && addColumnIfMissing("agent_tasks", "report", "TEXT")
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
@@ -2002,6 +2003,8 @@ final class TextDatabase: @unchecked Sendable {
 
       // A named transcript: its title or its summary.
       hits += meetingHits(terms: terms, cancelled: cancelled)
+      // A bookmark whose note has the words: its frame, the bookmark outlined (listed with matches in bookmarked regions).
+      hits += bookmarkNoteHits(terms: terms, cancelled: cancelled)
 
       // A search for a site's address favors the times that site itself was open, over pages that
       // merely show its name or have it inside a longer address ("groups.com" for "ups.com").
@@ -2021,6 +2024,25 @@ final class TextDatabase: @unchecked Sendable {
       let ranges = group(textIntervals + ctxFrames + captionIntervals, gap: Self.rangeGap).map { $0.start...$0.end }
       return (deduped, ranges)
     }
+  }
+
+  /// Bookmarks whose note has every word of the query, newest first: each its frame, with the note as the snippet.
+  private func bookmarkNoteHits(terms: [String], cancelled: () -> Bool) -> [SearchHit] {
+    let rows = query("SELECT segment_id, time, note FROM bookmarks WHERE note IS NOT NULL AND note != '' ORDER BY time DESC", []) {
+      (segment: int64($0, 0), time: double($0, 1), note: string($0, 2) ?? "")
+    }
+    var hits: [SearchHit] = []
+    for b in rows {
+      if cancelled() { return [] }
+      guard Self.hasAll(b.note, terms: terms), let f = frameAt(segmentID: b.segment, time: b.time) else { continue }
+      let flat = b.note.split(whereSeparator: \.isNewline).joined(separator: " ")
+      var hit = SearchHit(segmentPath: f.path, frameIndex: f.index, start: b.time, time: b.time, app: f.app, window: f.window, url: f.url,
+                          snippet: "Note: " + Self.mark(Self.window(flat, around: terms), terms: terms), matchedContext: false)
+      hit.bookmarkTime = b.time
+      hit.bundleID = f.bundleID
+      hits.append(hit)
+    }
+    return hits
   }
 
   /// Named transcripts (`meetings`) whose title or summary has every word of the query, newest first.
@@ -2693,6 +2715,8 @@ final class TextDatabase: @unchecked Sendable {
     let app: String?
     let window: String?
     let url: String?
+    /// What the user wrote about it (Playback, beside the region), if anything.
+    var note: String? = nil
   }
 
   @discardableResult
@@ -2708,6 +2732,12 @@ final class TextDatabase: @unchecked Sendable {
 
   func setBookmarkText(id: Int64, text: String) {
     onQueue { run("UPDATE bookmarks SET text=? WHERE id=?", [text, id]) }
+  }
+
+  /// The note on a bookmark; empty takes it away.
+  func setBookmarkNote(id: Int64, note: String) {
+    let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    onQueue { run("UPDATE bookmarks SET note=? WHERE id=?", [trimmed.isEmpty ? nil : trimmed, id]) }
   }
 
   func deleteBookmark(id: Int64) {
@@ -2730,7 +2760,7 @@ final class TextDatabase: @unchecked Sendable {
              AND f.time BETWEEN bookmarks.time - 0.05 AND bookmarks.time + 0.05 LIMIT 1) AS context_id
           FROM bookmarks WHERE time BETWEEN ? AND ?
         )
-        SELECT b.id, s.path, coalesce(b.frame_index, 0), b.time, b.x, b.y, b.w, b.h, b.kind, b.text, c.app, c.window, c.url
+        SELECT b.id, s.path, coalesce(b.frame_index, 0), b.time, b.x, b.y, b.w, b.h, b.kind, b.text, c.app, c.window, c.url, b.note
         FROM b JOIN segments s ON s.id = b.segment_id
         LEFT JOIN contexts c ON c.id = b.context_id
         ORDER BY b.time DESC LIMIT ?
@@ -2738,7 +2768,7 @@ final class TextDatabase: @unchecked Sendable {
         Bookmark(id: int64($0, 0), segmentPath: string($0, 1) ?? "", frameIndex: Int(int64($0, 2)), time: double($0, 3),
                  region: CGRect(x: double($0, 4), y: double($0, 5), width: double($0, 6), height: double($0, 7)),
                  kind: Bookmark.Kind(rawValue: string($0, 8) ?? "") ?? .bookmark, text: string($0, 9),
-                 app: string($0, 10), window: string($0, 11), url: string($0, 12))
+                 app: string($0, 10), window: string($0, 11), url: string($0, 12), note: string($0, 13))
       }
     }
   }
