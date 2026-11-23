@@ -3,6 +3,23 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.13 — 2026-11-23
+
+- **OpenCode:** where it's installed, OpenCode is an agent beside Claude Code, Codex, Grok Build and Muse.
+  It has no sandbox of its own, so its commands run in Opticon's, and they can't plant configuration
+  that would run outside it.
+- **Allow and Deny from the notification:** when a task asks for permission, its notification has Allow
+  and Deny buttons; the notification goes away once the request is answered anywhere.
+- **Bookmark notes:** a bookmarked region in Playback can have a note (on a sticky note beside it), and
+  Delete beside Copy Image and Copy Text. Search finds notes' words, and the bookmarks list opens faster.
+  Agents see the notes too.
+- **Transcript copying:** the copy button is an icon with a menu beside it: Copy Line, Copy Transcript, and
+  Copy Transcript with Screenshots (with the mouse trail; pastes into documents and into Claude and
+  ChatGPT). ⌘A selects every line, the same in Playback and in the transcript's own window.
+- **The transcript opens on the line clicked:** clicking a caption sometimes opened it scrolled past the
+  lines, showing nothing.
+- **Playback opens quickly after a long break:** three lookups read far more of the index than they needed.
+
 ## 0.5.12 — 2026-11-22
 
 - **Playback's first frame shows sooner after a pause:** on a web page, finding where the browser's window
