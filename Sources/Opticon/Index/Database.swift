@@ -2594,7 +2594,8 @@ final class TextDatabase: @unchecked Sendable {
         SELECT start, end, text, source, embedding, engine, speaker, id, speaker_name, speaker_name_source, original_text, refine_task
         FROM captions WHERE end >= ? AND start <= ? ORDER BY start
         """, [from, to]) {
-        Caption(start: double($0, 0), end: double($0, 1), text: string($0, 2) ?? "",
+        // (Lines stored before numbers were tidied read as they would be now.)
+        Caption(start: double($0, 0), end: double($0, 1), text: SpokenNumbers.tidy(string($0, 2) ?? ""),
                 source: Caption.Source(rawValue: string($0, 3) ?? "") ?? .system,
                 engine: string($0, 5).flatMap(Caption.Engine.init),
                 embedding: blob($0, 4).flatMap(SpeakerDiarizer.vector),

@@ -750,7 +750,8 @@ final class CaptionTranscriber: @unchecked Sendable {
     func emit(_ ws: ArraySlice<Word>) {
       let t = text(ws).trimmingCharacters(in: .whitespaces)
       guard !t.isEmpty, let first = ws.first, let last = ws.last else { return }
-      out.append(Caption(start: origin + first.start, end: origin + last.start + last.duration, text: t, speaker: lineSpeaker))
+      out.append(Caption(start: origin + first.start, end: origin + last.start + last.duration, text: SpokenNumbers.tidy(t),
+                         speaker: lineSpeaker))
     }
     func endsSentence(_ w: String) -> Bool { w.hasSuffix(".") || w.hasSuffix("?") || w.hasSuffix("!") }
     func endsClause(_ w: String) -> Bool { w.hasSuffix(",") || w.hasSuffix(";") || w.hasSuffix(":") || w.hasSuffix("—") }
