@@ -79,6 +79,15 @@ struct GuidePanelContentView: View {
     @ObservedObject var arrowRecoil: ArrowRecoilModel
 
     static let contentSize = CGSize(width: 540, height: 130)
+
+    /// Opticon: from macOS 27.3 an app dragged onto a privacy list in System Settings isn't added any more; it's added
+    /// with the list's + button (and picked in the file chooser that opens). The guide says that instead, and sits
+    /// outside Settings' window, clear of the button. (`AskForPermissionAddWithPlus` in the defaults decides it, for
+    /// trying either on any version.)
+    static var addsWithPlusButton: Bool {
+        if let forced = UserDefaults.standard.object(forKey: "AskForPermissionAddWithPlus") as? Bool { return forced }
+        return ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+    }
     static let cardCornerRadius: CGFloat = 22
 
     // Initial state depends on render mode: static snapshot starts at the
@@ -128,8 +137,13 @@ struct GuidePanelContentView: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
             instructionRow
-            draggableRow
-                .frame(height: 44)
+            if Self.addsWithPlusButton {
+                appRow
+                    .frame(height: 44)
+            } else {
+                draggableRow
+                    .frame(height: 44)
+            }
         }
         .padding(.top, 14)
         .padding(.bottom, 14)
@@ -151,6 +165,35 @@ struct GuidePanelContentView: View {
     // `DraggableAppIconView` (box cornerRadius 7, fill white 0.8902,
     // icon 32×32). The live path keeps the real NSView so drag sessions
     // originate from an `NSDraggingSource`.
+    /// Opticon: with the + button, the app to pick in the file chooser and the folder it's in (not dragged).
+    private var appRow: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: appIcon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 32, height: 32)
+            Text(appName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text("in " + FileManager.default.displayName(atPath: bundleURL.deletingLastPathComponent().path))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(nsColor: GuideColors.iconWell))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color(nsColor: GuideColors.hairline), lineWidth: 1)
+        )
+    }
+
     @ViewBuilder
     private var draggableRow: some View {
         if isStaticRender {
@@ -185,7 +228,34 @@ struct GuidePanelContentView: View {
         }
     }
 
+    @ViewBuilder
     private var instructionRow: some View {
+        if Self.addsWithPlusButton {
+            // Opticon: the + button as it looks under the list, then what to do with it.
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 24, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: GuideColors.iconWell)))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color(nsColor: GuideColors.hairline), lineWidth: 1))
+                    .frame(width: 28, height: 28)
+                    .scaleEffect(arrowScale)
+                    .opacity(arrowOpacity)
+                (Text("Click ") + Text("+").fontWeight(.semibold) + Text(" under the list, choose ")
+                    + Text(appName).fontWeight(.semibold) + Text(" and turn it on"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .opacity(arrowOpacity)
+                Spacer(minLength: 0)
+            }
+        } else {
+            dragInstructionRow
+        }
+    }
+
+    private var dragInstructionRow: some View {
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: "arrow.up")
                 .font(.system(size: 20, weight: .bold))

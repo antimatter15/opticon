@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Opticon
 
@@ -87,5 +88,61 @@ final class PermissionGuideTests: XCTestCase {
     XCTAssertGreaterThan(test, front, "Settings' window is in front of it")
     XCTAssertEqual(onScreen()[(front + 1)..<test].filter(\.ordinary).count, 0, "and right behind it: no ordinary window in between")
     XCTAssertTrue(window.isVisible)
+  }
+}
+
+/// The permission guide from macOS 27.3 on, where an app is added to a privacy list with its + button: the card stays
+/// off System Settings' window (it would cover the button), and says to click +.
+@MainActor
+final class PermissionGuidePlusButtonTests: XCTestCase {
+  let size = CGSize(width: 540, height: 130)
+  let screen = NSRect(x: 0, y: 0, width: 1920, height: 1200)
+
+  func testUnderSettingsWhereThereIsRoom() {
+    let settings = NSRect(x: 600, y: 400, width: 715, height: 650)
+    let f = PermissionRequestFlowController.besideFrame(size: size, settings: settings, visible: screen)
+    XCTAssertFalse(f.intersects(settings))
+    XCTAssertLessThan(f.maxY, settings.minY)
+    XCTAssertEqual(f.midX, settings.midX, accuracy: 1)
+  }
+
+  func testBesideSettingsWhenItReachesTheBottom() {
+    let settings = NSRect(x: 100, y: 20, width: 715, height: 1100)
+    let f = PermissionRequestFlowController.besideFrame(size: size, settings: settings, visible: screen)
+    XCTAssertFalse(f.intersects(settings))
+    XCTAssertGreaterThan(f.minX, settings.maxX)
+    // Left of it when it's at the right edge.
+    let atRight = NSRect(x: 1150, y: 20, width: 715, height: 1100)
+    let g = PermissionRequestFlowController.besideFrame(size: size, settings: atRight, visible: screen)
+    XCTAssertFalse(g.intersects(atRight))
+    XCTAssertLessThan(g.maxX, atRight.minX)
+  }
+
+  func testInsideAtTheTopWhenSettingsFillsTheScreen() {
+    let settings = NSRect(x: 0, y: 0, width: 1920, height: 1200)
+    let f = PermissionRequestFlowController.besideFrame(size: size, settings: settings, visible: screen)
+    XCTAssertTrue(screen.contains(f))
+    // Kept to the top part, away from the list's bottom edge (and the + under it).
+    XCTAssertGreaterThan(f.minY, settings.midY)
+  }
+
+  /// Opt-in (OPTICON_GUIDE_OUT=<folder>): the card as drawn, with the + button and without.
+  func testRendersBothWays() throws {
+    guard let out = ProcessInfo.processInfo.environment["OPTICON_GUIDE_OUT"] else { throw XCTSkip("set OPTICON_GUIDE_OUT") }
+    _ = NSApplication.shared
+    defer { UserDefaults.standard.removeObject(forKey: "AskForPermissionAddWithPlus") }
+    for plus in [true, false] {
+      UserDefaults.standard.set(plus, forKey: "AskForPermissionAddWithPlus")
+      let icon = NSWorkspace.shared.icon(forFile: "/Applications/Opticon.app")
+      let view = GuidePanelContentView(kind: .accessibility, appName: "Opticon", bundleURL: URL(fileURLWithPath: "/Applications/Opticon.app"),
+                                       appIcon: icon, arrowRecoil: ArrowRecoilModel(), onDraggableCreated: { _ in }, onBack: {},
+                                       isStaticRender: true)
+        .environment(\.colorScheme, .dark)
+      let host = NSHostingView(rootView: view)
+      host.frame = NSRect(origin: .zero, size: GuidePanelContentView.contentSize)
+      let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+      host.cacheDisplay(in: host.bounds, to: rep)
+      try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/guide-\(plus ? "plus" : "drag").png"))
+    }
   }
 }

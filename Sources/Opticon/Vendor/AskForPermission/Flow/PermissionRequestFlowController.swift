@@ -24,7 +24,10 @@ final class PermissionRequestFlowController {
     private enum DragOutcome {
         case dropped(NSDragOperation)
         case userCancelled
+        /// Opticon: added with the + button (macOS 27.3 on), and allowed.
+        case granted
     }
+    private var grantWatch: Task<Void, Never>?
 
     init(bundleURL: URL, appName: String) {
         self.bundleURL = bundleURL
@@ -135,9 +138,24 @@ final class PermissionRequestFlowController {
             onLoss: { [weak self] in self?.teardown() }
         )
 
-        panel.draggableView?.onDragEnded = { [weak self] operation in
-            self?.dragContinuation?.resume(returning: .dropped(operation))
-            self?.dragContinuation = nil
+        if GuidePanelContentView.addsWithPlusButton {
+            // Opticon: nothing is dropped: it's done when the permission is there (added with +, and on).
+            grantWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    state.refresh()
+                    if state.isGranted(kind) {
+                        self?.dragContinuation?.resume(returning: .granted)
+                        self?.dragContinuation = nil
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(400))
+                }
+            }
+        } else {
+            panel.draggableView?.onDragEnded = { [weak self] operation in
+                self?.dragContinuation?.resume(returning: .dropped(operation))
+                self?.dragContinuation = nil
+            }
         }
 
         let outcome = await awaitDropOnSettingsList()
@@ -152,7 +170,15 @@ final class PermissionRequestFlowController {
             state.activePermissionRequest = nil
             state.inProgressPermission = nil
         }
+        grantWatch?.cancel()
+        grantWatch = nil
         switch outcome {
+        case .granted:
+            panel.orderOut(nil)
+            replicant.orderOut(nil)
+            clearActiveState()
+            returnTo(sourceWindow)
+            return .authorized
         case .userCancelled:
             // Opticon: the card flies home to its row, in the window the flow was started
             // from. That's under Settings' by now: it's put in front again first.
@@ -213,6 +239,9 @@ final class PermissionRequestFlowController {
         let appKitSettings = convertToAppKitCoordinates(settingsFrame)
         let screen = NSScreen.screens.first { $0.frame.intersects(appKitSettings) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? appKitSettings
+        if GuidePanelContentView.addsWithPlusButton {
+            return Self.besideFrame(size: size, settings: appKitSettings, visible: visible)
+        }
 
         // Dock the card INSIDE the Settings window, aligned to its bottom-right
         // corner with a fixed inset. AppKit Y is bottom-up, so `minY` is the
@@ -227,6 +256,33 @@ final class PermissionRequestFlowController {
         let y = min(max(preferredY, visible.minY + 8), visible.maxY - size.height - 8)
 
         return NSRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    /// Opticon: with the + button to click (macOS 27.3 on), the card stays off the Settings window, which it would
+    /// cover the button in: under it where there's room, else beside it (right, then left), else over it; and only
+    /// failing all of those inside it, at its top (below the title bar), well away from the list's bottom edge.
+    static func besideFrame(size: CGSize, settings: NSRect, visible: NSRect) -> NSRect {
+        let gap: CGFloat = 12, margin: CGFloat = 8
+        func clampX(_ x: CGFloat) -> CGFloat { min(max(x, visible.minX + margin), visible.maxX - size.width - margin) }
+        func clampY(_ y: CGFloat) -> CGFloat { min(max(y, visible.minY + margin), visible.maxY - size.height - margin) }
+        let below = settings.minY - gap - size.height
+        if below >= visible.minY + margin {
+            return NSRect(x: clampX(settings.midX - size.width / 2), y: below, width: size.width, height: size.height)
+        }
+        let right = settings.maxX + gap
+        if right + size.width <= visible.maxX - margin {
+            return NSRect(x: right, y: clampY(settings.minY), width: size.width, height: size.height)
+        }
+        let left = settings.minX - gap - size.width
+        if left >= visible.minX + margin {
+            return NSRect(x: left, y: clampY(settings.minY), width: size.width, height: size.height)
+        }
+        let above = settings.maxY + gap
+        if above + size.height <= visible.maxY - margin {
+            return NSRect(x: clampX(settings.midX - size.width / 2), y: above, width: size.width, height: size.height)
+        }
+        return NSRect(x: clampX(settings.maxX - size.width - 16), y: clampY(settings.maxY - size.height - 52),
+                      width: size.width, height: size.height)
     }
 
     /// Opticon: activating Settings alone can fail quietly (macOS 14+ lets an app decline an
@@ -462,6 +518,8 @@ final class PermissionRequestFlowController {
     private func teardown() {
         trackingTask?.cancel()
         trackingTask = nil
+        grantWatch?.cancel()  // Opticon
+        grantWatch = nil
         panel?.orderOut(nil)
         panel = nil
         replicant?.orderOut(nil)
