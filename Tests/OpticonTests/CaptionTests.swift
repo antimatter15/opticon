@@ -100,6 +100,21 @@ final class CaptionTests: XCTestCase {
     XCTAssertEqual(db.captions(from: 0, to: 1000).map(\.text), ["first line"])
   }
 
+  /// The apps a line came from are kept with it, unknown stays unknown, and merged lines take in both lines' apps.
+  func testCaptionAppsAreStoredAndMerged() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-caption-apps-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let db = try XCTUnwrap(TextDatabase(folder: folder))
+    db.addCaptions([Caption(start: 100, end: 103, text: "played", apps: ["com.spotify.client", "com.google.Chrome"]),
+                    Caption(start: 200, end: 204, text: "said", source: .microphone, apps: ["us.zoom.xos"]),
+                    Caption(start: 300, end: 304, text: "unknown"),
+                    Caption(start: 400, end: 404, text: "nothing noted", apps: [])])
+    XCTAssertEqual(db.captions(from: 0, to: 1000).map(\.apps), [["com.spotify.client", "com.google.Chrome"], ["us.zoom.xos"], nil, nil])
+    let merged = Caption.mergedBySpeaker([Caption(start: 0, end: 1, text: "a", speaker: 1, apps: ["x", "y"]),
+                                          Caption(start: 1.5, end: 2, text: "b", speaker: 1, apps: ["y", "z"])])
+    XCTAssertEqual(merged.map(\.apps), [["x", "y", "z"]])
+  }
+
   /// A transcript in its own window loads the day's lines without any recordings, and takes in lines
   /// stored after it opened.
   @MainActor

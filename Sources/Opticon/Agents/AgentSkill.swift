@@ -414,7 +414,11 @@ enum AgentSkill {
                                    -- it); 'agent': guessed by an agent (Refine Transcript)
              original_text TEXT,   -- what speech recognition heard, when an agent has since cleaned up `text`
                                    -- (Refine Transcript); NULL otherwise. `text` is always the version to use
-             refine_task TEXT)     -- the agent task that refined it (agent_tasks.id; its answer summarizes it)
+             refine_task TEXT,     -- the agent task that refined it (agent_tasks.id; its answer summarizes it)
+             apps TEXT)            -- the apps it came from, comma-separated bundle IDs: for 'system', the apps
+                                   -- playing audio then (output open: not necessarily audible, so possibly several);
+                                   -- for 'microphone', the apps recording it (com.eponymous.opticon alone: Opticon
+                                   -- recording by itself, from Start Microphone). NULL = unknown (and older lines)
     captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
     meetings(id INTEGER PRIMARY KEY,  -- named transcripts, set by Refine Transcript (a call, a video, an interview)
              start REAL,           -- Unix seconds; its captions are those whose middle is between start and end

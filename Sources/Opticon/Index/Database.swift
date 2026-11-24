@@ -407,7 +407,8 @@ final class TextDatabase: @unchecked Sendable {
         speaker_name TEXT,     -- who's speaking, by name (NULL = not named)
         speaker_name_source TEXT,  -- 'user' (named in the transcript: ground truth) or 'agent' (Refine Transcript)
         original_text TEXT,    -- what speech recognition heard, kept when an agent refined `text` (else NULL)
-        refine_task TEXT       -- the agent task (agent_tasks.id) that refined it
+        refine_task TEXT,      -- the agent task (agent_tasks.id) that refined it
+        apps TEXT              -- the apps it came from, bundle IDs, comma-separated (NULL = unknown)
       );
       CREATE INDEX IF NOT EXISTS captions_start ON captions(start);
       CREATE VIRTUAL TABLE IF NOT EXISTS captions_fts USING fts5(
@@ -492,6 +493,8 @@ final class TextDatabase: @unchecked Sendable {
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
+      // The apps a line of speech came from (playing it, or recording the microphone); NULL for older lines.
+      && addColumnIfMissing("captions", "apps", "TEXT")
       && addSegmentDisplay()
       // (A summary of the timeline, by five minutes, briefly kept: its triggers and tables go.)
       && exec("""
@@ -2579,8 +2582,9 @@ final class TextDatabase: @unchecked Sendable {
     onQueue {
       exec("BEGIN")
       for c in lines {
-        run("INSERT INTO captions(start, end, text, source, embedding, engine, speaker) VALUES (?,?,?,?,?,?,?)",
-            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerDiarizer.data), c.engine?.rawValue, c.speaker])
+        run("INSERT INTO captions(start, end, text, source, embedding, engine, speaker, apps) VALUES (?,?,?,?,?,?,?,?)",
+            [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerDiarizer.data), c.engine?.rawValue, c.speaker,
+             c.apps.flatMap { $0.isEmpty ? nil : $0.joined(separator: ",") }])
       }
       exec("COMMIT")
     }
@@ -2591,7 +2595,7 @@ final class TextDatabase: @unchecked Sendable {
     if let reader { return reader.captions(from: from, to: to) }
     return onQueue {
       query("""
-        SELECT start, end, text, source, embedding, engine, speaker, id, speaker_name, speaker_name_source, original_text, refine_task
+        SELECT start, end, text, source, embedding, engine, speaker, id, speaker_name, speaker_name_source, original_text, refine_task, apps
         FROM captions WHERE end >= ? AND start <= ? ORDER BY start
         """, [from, to]) {
         // (Lines stored before numbers were tidied read as they would be now.)
@@ -2601,7 +2605,8 @@ final class TextDatabase: @unchecked Sendable {
                 embedding: blob($0, 4).flatMap(SpeakerDiarizer.vector),
                 speaker: optionalInt($0, 6),
                 speakerName: string($0, 8), speakerNameSource: string($0, 9).flatMap(Caption.NameSource.init),
-                originalText: string($0, 10), refineTask: string($0, 11), rowIDs: [sqlite3_column_int64($0, 7)])
+                originalText: string($0, 10), refineTask: string($0, 11),
+                apps: string($0, 12).map { $0.split(separator: ",").map(String.init) }, rowIDs: [sqlite3_column_int64($0, 7)])
       }
     }
   }

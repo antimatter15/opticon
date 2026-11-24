@@ -453,6 +453,9 @@ final class PlaybackModel: ObservableObject {
     /// When the line ends (its speaker's turn): the preview shows halfway, with the mouse over all of it.
     var end: TimeInterval
     var y: CGFloat
+    /// Where the line came from: the microphone or what the Mac played, and the apps (bundle IDs; nil: unknown).
+    var source: Caption.Source = .system
+    var apps: [String]? = nil
   }
   @Published var linePreview: LinePreview?
   @Published var transcriptSelection: Set<String> = [] {
@@ -4933,8 +4936,8 @@ struct TranscriptCard: View {
                     GeometryReader { g in
                       let y = g.frame(in: .global).midY
                       Color.clear
-                        .onAppear { model.linePreview = .init(time: c.start, end: c.end, y: y) }
-                        .onChange(of: y) { _, y in model.linePreview = .init(time: c.start, end: c.end, y: y) }
+                        .onAppear { model.linePreview = .init(time: c.start, end: c.end, y: y, source: c.source, apps: c.apps) }
+                        .onChange(of: y) { _, y in model.linePreview = .init(time: c.start, end: c.end, y: y, source: c.source, apps: c.apps) }
                         .onDisappear { if model.linePreview?.time == c.start { model.linePreview = nil } }
                     }
                   }

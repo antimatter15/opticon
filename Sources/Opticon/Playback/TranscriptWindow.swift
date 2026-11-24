@@ -86,9 +86,12 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
     // (One view, given the new moment: shown at once, its picture filled in when it's read.)
     if let host = panel.contentView as? NSHostingView<LinePreviewView> {
       // (Not for the same line growing as it's said: the preview stays as it was while it's looked at.)
-      if host.rootView.time != line.time { host.rootView = LinePreviewView(model: model, time: line.time, end: line.end) }
+      if host.rootView.time != line.time || host.rootView.apps != line.apps {
+        host.rootView = LinePreviewView(model: model, time: line.time, end: line.end, source: line.source, apps: line.apps)
+      }
     } else {
-      panel.contentView = NSHostingView(rootView: LinePreviewView(model: model, time: line.time, end: line.end))
+      panel.contentView = NSHostingView(rootView: LinePreviewView(model: model, time: line.time, end: line.end,
+                                                                  source: line.source, apps: line.apps))
     }
     let size = LinePreviewView.size
     // The line's middle, on the screen. SwiftUI's y is from the top of the window's content; the content view
@@ -142,6 +145,9 @@ struct LinePreviewView: View {
   let time: TimeInterval
   /// The line's end, as it was when the preview opened (a line being said goes on growing; this doesn't follow it).
   let end: TimeInterval
+  /// Where the line came from (shown over the picture): the microphone or what the Mac played, and the apps.
+  var source: Caption.Source = .system
+  var apps: [String]? = nil
   static let size = CGSize(width: 340, height: 236)
   /// The screen shown: halfway through the line.
   private var shown: TimeInterval { PlaybackModel.previewTime(Caption(start: time, end: end, text: "")) }
@@ -155,6 +161,22 @@ struct LinePreviewView: View {
   /// The moment `image` is of: while another one's is read, the last one stays, dimmed, rather than a blank.
   @State private var imageTime: TimeInterval?
   @State private var looked = false
+
+  /// When the line was said, and where from (its apps); with the hint, "Click to open in Playback".
+  private func footer(hint: Bool) -> some View {
+    HStack(spacing: 6) {
+      Text(Date(timeIntervalSince1970: time), format: .dateTime.hour().minute().second())
+        .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+      if imageTime == time, let frameTime, shown - frameTime > 8 {
+        Text("· screen \(Int((shown - frameTime).rounded())) s before")
+          .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+      }
+      if let apps, !apps.isEmpty { LineAppsBadge(source: source, apps: apps) }
+      Spacer(minLength: 0)
+      if hint { Text("Click to open in Playback").font(.system(size: 11)).foregroundStyle(.secondary) }
+    }
+    .lineLimit(1)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -178,15 +200,10 @@ struct LinePreviewView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      HStack {
-        Text(Date(timeIntervalSince1970: time), format: .dateTime.hour().minute().second())
-          .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-        if imageTime == time, let frameTime, shown - frameTime > 8 {
-          Text("· screen \(Int((shown - frameTime).rounded())) s before")
-            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-        }
-        Spacer()
-        Text("Click to open in Playback").font(.system(size: 11)).foregroundStyle(.secondary)
+      // (Below the picture, not over it; the hint goes when there isn't room for both.)
+      ViewThatFits(in: .horizontal) {
+        footer(hint: true)
+        footer(hint: false)
       }
     }
     .padding(8)
@@ -210,5 +227,39 @@ struct LinePreviewView: View {
       }
       looked = true
     }
+  }
+}
+
+
+/// The apps a line of speech came from, by icon and name, with a microphone for the microphone's lines.
+struct LineAppsBadge: View {
+  let source: Caption.Source
+  let apps: [String]
+
+  var body: some View {
+    HStack(spacing: 4) {
+      if source == .microphone { Image(systemName: "mic.fill").font(.system(size: 9)) }
+      ForEach(apps.prefix(3), id: \.self) { id in
+        HStack(spacing: 3) {
+          if let icon = Self.icon(id) { Image(nsImage: icon).resizable().frame(width: 14, height: 14) }
+          Text(Self.name(id)).lineLimit(1)
+        }
+      }
+      if apps.count > 3 { Text("+\(apps.count - 3)") }
+    }
+    .font(.system(size: 11))
+    .foregroundStyle(.primary)
+    .padding(.horizontal, 6).padding(.vertical, 2)
+    .background(Capsule().fill(Color.white.opacity(0.1)))
+  }
+
+  /// The app's name (as the Finder shows it), or its bundle ID for a process that isn't an app.
+  static func name(_ bundleID: String) -> String {
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
+    return FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+  }
+
+  static func icon(_ bundleID: String) -> NSImage? {
+    NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID).map { NSWorkspace.shared.icon(forFile: $0.path) }
   }
 }

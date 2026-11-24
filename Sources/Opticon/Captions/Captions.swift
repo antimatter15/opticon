@@ -32,6 +32,10 @@ struct Caption: Sendable, Equatable, Identifiable {
   var originalText: String? = nil
   /// The agent task that refined it (`agent_tasks.id`): its answer is the transcript's summary.
   var refineTask: String? = nil
+  /// The apps the sound came from (bundle IDs): for what the Mac played, the apps playing then; for the
+  /// microphone, the apps recording from it then (other than Opticon; Opticon alone when it was recording by itself,
+  /// from Start Microphone). Nil when unknown (lines from before this was kept).
+  var apps: [String]? = nil
   /// The database rows this line is (several when lines are shown merged); empty before it's stored.
   var rowIDs: [Int64] = []
   /// Still being said: what's been heard of it so far, shown in an open transcript and never stored
@@ -146,6 +150,7 @@ extension Caption {
         }
         last.text += " " + c.text
         last.rowIDs += c.rowIDs
+        if let more = c.apps { last.apps = (last.apps ?? []) + more.filter { !(last.apps ?? []).contains($0) } }
         last.refineTask = last.refineTask ?? c.refineTask
         if last.speakerName == nil || (last.speakerNameSource == .agent && c.speakerNameSource == .user) {
           last.speakerName = c.speakerName ?? last.speakerName
@@ -932,7 +937,48 @@ final class AudioCaptions {
   private func hold(_ lines: [Caption]) {
     guard acceptingCaptions else { return }
     let current = lines.filter { $0.start >= acceptAfter }
-    if timer == nil { store?(current) } else { held += current }
+    if timer == nil { store?(withApps(current)) } else { held += current }
+  }
+
+  /// The apps playing, and the apps recording from the microphone, at each check (bundle IDs), the last ten minutes:
+  /// what each line is noted as coming from when it's stored.
+  private var appHistory: [(time: TimeInterval, playing: [String], recording: [String])] = []
+
+  private func noteApps(_ a: AudioActivity.Snapshot) {
+    let now = Date().timeIntervalSince1970
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    let own = Bundle.main.bundleIdentifier ?? "com.eponymous.opticon"
+    func unique(_ ids: [String]) -> [String] { Array(Set(ids)).sorted() }
+    // (Excluded apps aren't captured, nor is Opticon: what it plays is left out.)
+    let excluded = excludedPIDs()
+    let playing = unique(a.playing.subtracting(excluded).subtracting([ownPID]).compactMap { a.playingApps[$0] }).filter { $0 != own }
+    // The microphone: the other apps recording it; Opticon only when it's the one recording (Start Microphone).
+    // (Its voice processing helper counts as Opticon.)
+    let all = unique(a.recording.map { a.recordingApps[$0.pid] ?? ($0.pid == ownPID ? own : nil) }.compactMap { $0 })
+    let others = all.filter { $0 != own }
+    appHistory.append((now, playing, others.isEmpty && all.contains(own) ? [own] : others))
+    appHistory.removeAll { now - $0.time > 600 }
+  }
+
+  /// `lines` with the apps they came from: those noted at the checks during each (or, for a short one between
+  /// checks, at the nearest one), playing for what the Mac played, recording for the microphone.
+  private func withApps(_ lines: [Caption]) -> [Caption] {
+    lines.map { line in
+      guard line.apps == nil else { return line }
+      var c = line
+      let mid = (c.start + c.end) / 2
+      var during = appHistory.filter { $0.time >= c.start - 1 && $0.time <= c.end + 1 }
+      if during.isEmpty, let nearest = appHistory.min(by: { abs($0.time - mid) < abs($1.time - mid) }),
+        abs(nearest.time - mid) <= 4
+      { during = [nearest] }
+      guard !during.isEmpty else { return c }
+      var apps: [String] = []
+      for sample in during {
+        for id in c.source == .system ? sample.playing : sample.recording where !apps.contains(id) { apps.append(id) }
+      }
+      c.apps = apps
+      return c
+    }
   }
 
   /// Stretches of sound, held and checked the same way as captions.
@@ -964,7 +1010,7 @@ final class AudioCaptions {
     timer?.invalidate()
     timer = nil
     // (Allowed as of the last check.)
-    if keep, !held.isEmpty { store?(held) }
+    if keep, !held.isEmpty { store?(withApps(held)) }
     held.removeAll()
     if keep, !heldSounds.isEmpty { storeSounds?(heldSounds) }
     heldSounds.removeAll()
@@ -1019,6 +1065,7 @@ final class AudioCaptions {
         stopMic(keep: false)
         return
       }
+      noteApps(activity)
       tick(activity: activity, privacyAllowed: privacyAllowed)
     }
   }
@@ -1046,7 +1093,7 @@ final class AudioCaptions {
     acceptingCaptions = permitted
     if !permitted { acceptAfter = Date().timeIntervalSince1970 }
     if !held.isEmpty {
-      if permitted { store?(held) }
+      if permitted { store?(withApps(held)) }
       held.removeAll()
     }
     if !heldSounds.isEmpty {

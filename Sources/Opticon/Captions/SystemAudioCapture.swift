@@ -204,15 +204,44 @@ enum AudioActivity {
     /// The microphone to record when no other app's is followed: the built-in one while the default input is a
     /// Bluetooth headset's (recording from that would drop it into its low-quality call mode); nil, the default.
     var preferredMicrophone: String?
+    /// The app each playing process belongs to (its bundle ID): a helper's (Chrome's, Safari's WebKit audio process) is
+    /// the app it works for.
+    var playingApps: [pid_t: String] = [:]
+    /// The same for each recording process.
+    var recordingApps: [pid_t: String] = [:]
   }
 
   static func snapshot(system: Bool, meeting: Bool) -> Snapshot {
     let recording = meeting ? recordingProcesses() : []
-    return Snapshot(playing: system ? playingPIDs() : [], recording: recording,
+    let playing = system ? processes(where: kAudioProcessPropertyIsRunningOutput) : []
+    return Snapshot(playing: Set(playing.map(\.pid)), recording: recording,
                     voiceProcessed: Set(recording.filter(usesVoiceProcessing).map(\.pid)),
                     input: meeting ? defaultInput() : nil,
                     microphones: Dictionary(recording.map { ($0.pid, microphones(of: $0)) }, uniquingKeysWith: { a, _ in a }),
-                    preferredMicrophone: meeting ? preferredMicrophone() : nil)
+                    preferredMicrophone: meeting ? preferredMicrophone() : nil,
+                    playingApps: Dictionary(playing.compactMap { p in app(of: p).map { (p.pid, $0) } }, uniquingKeysWith: { a, _ in a }),
+                    recordingApps: Dictionary(recording.compactMap { p in app(of: p).map { (p.pid, $0) } }, uniquingKeysWith: { a, _ in a }))
+  }
+
+  private typealias ResponsibleFn = @convention(c) (pid_t) -> pid_t
+  /// The process responsible for another (the app that launched a helper or XPC service): what Activity Monitor
+  /// and the privacy prompts go by. A private call, looked up once; nil if it's gone.
+  private static let responsible: ResponsibleFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")
+    .map { unsafeBitCast($0, to: ResponsibleFn.self) }
+
+  /// The bundle ID of the app a process plays for: the responsible app's, if it's a running app; else the process's
+  /// own, as Core Audio has it (a daemon's, say). Nil if neither is known.
+  static func app(of process: AudioProcess) -> String? {
+    if let owner = responsible?(process.pid), owner > 0,
+      let id = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier
+    { return id }
+    var id: CFString = "" as CFString
+    var size = UInt32(MemoryLayout<CFString>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    guard AudioObjectGetPropertyData(process.object, &addr, 0, nil, &size, &id) == noErr else { return nil }
+    let s = id as String
+    return s.isEmpty ? nil : s
   }
 
   /// The built-in microphone while the default input is a Bluetooth one (AirPods), else nil (the default itself).
