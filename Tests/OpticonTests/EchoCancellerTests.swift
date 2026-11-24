@@ -97,8 +97,11 @@ final class KeptAudioEchoTests: XCTestCase {
       }
       return out
     }
-    let mic = try timeline(.microphone), far = try timeline(.system)
-    let ec = try XCTUnwrap(EchoCanceller())
+    // (OPTICON_AEC_NOREF=1: as if nothing played, to see what the filter does to the voice alone; OPTICON_AEC_NS=0: without
+    // the noise suppressor.)
+    let mic = try timeline(.microphone)
+    let far = env["OPTICON_AEC_NOREF"] == "1" ? [Float](repeating: 0, count: mic.count) : try timeline(.system)
+    let ec = try XCTUnwrap(EchoCanceller(noiseSuppression: env["OPTICON_AEC_NS"] != "0", gated: env["OPTICON_AEC_GATE"] != "0"))
     var out: [Float] = []
     var i = 0
     while i < mic.count {
@@ -119,7 +122,7 @@ final class KeptAudioEchoTests: XCTestCase {
       after += out[f..<f + 320].reduce(0) { $0 + $1 * $1 }
     }
     print(String(format: "mic energy while the speakers play: %.1f dB lower", 10 * log10(before / max(after, 1e-12))))
-    let url = URL(fileURLWithPath: dir).appendingPathComponent("cleaned-\(Int(from)).wav")
+    let url = URL(fileURLWithPath: dir).appendingPathComponent(env["OPTICON_AEC_OUT"] ?? "cleaned-\(Int(from)).wav")
     let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr, channels: 1, interleaved: false)!
     let file = try AVAudioFile(forWriting: url, settings: fmt.settings)
     let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(out.count))!
@@ -127,5 +130,101 @@ final class KeptAudioEchoTests: XCTestCase {
     out.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: out.count) }
     try file.write(from: buf)
     print("wrote \(url.path)")
+  }
+}
+
+/// Opt-in: what the echo gate decides over kept audio, and why (OPTICON_AEC_DIR, _FROM, _TO as above).
+final class EchoGateProbe: XCTestCase {
+  func testDecisions() throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let dir = env["OPTICON_AEC_DIR"] else { throw XCTSkip("set OPTICON_AEC_DIR") }
+    let from = Double(env["OPTICON_AEC_FROM"] ?? "") ?? 0, to = Double(env["OPTICON_AEC_TO"] ?? "") ?? 0
+    let sr = 16000.0
+    func timeline(_ source: Caption.Source) throws -> [Float] {
+      var out = [Float](repeating: 0, count: Int((to - from) * sr))
+      for name in try FileManager.default.contentsOfDirectory(atPath: dir).sorted() {
+        guard let (start, src) = AudioArchive.parse(name), src == source,
+          let file = try? AVAudioFile(forReading: URL(fileURLWithPath: dir).appendingPathComponent(name)), file.length > 0,
+          let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { continue }
+        try file.read(into: buf)
+        let s = SpeakerDiarizer.mono16k([buf])
+        let offset = Int(((start - from) * sr).rounded())
+        for (i, v) in s.enumerated() where offset + i >= 0 && offset + i < out.count { out[offset + i] = v }
+      }
+      return out
+    }
+    let mic = try timeline(.microphone), far = try timeline(.system)
+    var gate = EchoGate()
+    var line = ""
+    var leaked: [(Double, Double, Double)] = []
+    for f in 0..<(mic.count / 160) {
+      let fr = Array(far[f * 160..<(f + 1) * 160]), mr = Array(mic[f * 160..<(f + 1) * 160])
+      gate.push(far: fr, mic: mr)
+      guard f >= EchoGate.lookahead, let on = gate.decideNext() else { continue }
+      let g = f - EchoGate.lookahead
+      let fl = EchoGate.level(Array(far[g * 160..<(g + 1) * 160])), ml = EchoGate.level(Array(mic[g * 160..<(g + 1) * 160]))
+      if !on, fl > -40 { leaked.append((Double(g) / 100, fl, ml)) }
+      line += on ? "#" : (fl > -60 ? "." : " ")
+      if line.count == 100 { print(String(format: "%5.0fs ", Double(g) / 100 - 0.99) + line); line = "" }
+    }
+    print("coupling learned: \(gate.coupling) dB; loud speaker frames left unfiltered: \(leaked.count)")
+    for l in leaked.prefix(8) { print(String(format: "  %.2fs far %.1f mic %.1f", l.0, l.1, l.2)) }
+  }
+}
+
+/// The echo gate's rules, on made-up sound: 10 ms frames of a tone at a given level (dBFS), or silence.
+final class EchoGateTests: XCTestCase {
+  private func tone(_ db: Double?) -> [Float] {
+    guard let db else { return [Float](repeating: 0, count: 160) }
+    let a = Float(pow(10, db / 20) * sqrt(2))
+    return (0..<160).map { a * sin(Float($0) * 0.3) }
+  }
+
+  /// Runs frames of (speakers, microphone) levels through a gate: its decision for each.
+  private func decide(_ frames: [(Double?, Double?)], gate: inout EchoGate) -> [Bool] {
+    var out: [Bool] = []
+    for (far, mic) in frames {
+      gate.push(far: tone(far), mic: tone(mic))
+      while let d = gate.decideNext() { out.append(d) }
+    }
+    while let d = gate.decideNext(all: true) { out.append(d) }
+    return out
+  }
+
+  /// A click from the speakers while the user talks over it is left alone ("This is a test." came out "This is a
+  /// list." when it wasn't).
+  func testAShortSoundUnderTheUsersVoiceIsLeftAlone() {
+    var gate = EchoGate()
+    let frames: [(Double?, Double?)] = Array(repeating: (nil, -35), count: 100)
+      + Array(repeating: (-30, -35), count: 30) + Array(repeating: (nil, -35), count: 100)
+    XCTAssertFalse(decide(frames, gate: &gate).contains(true))
+  }
+
+  /// Sound that lasts (speech, a video) is cleaned from its very first frame, not once it's gone on a while.
+  func testASoundThatLastsIsCleanedFromItsStart() {
+    var gate = EchoGate()
+    let frames: [(Double?, Double?)] = Array(repeating: (nil, -60), count: 100) + Array(repeating: (-20, -38), count: 200)
+    let d = decide(frames, gate: &gate)
+    XCTAssertFalse(d[..<95].contains(true), "silence before it")
+    XCTAssertTrue(d[100..<300].allSatisfy { $0 }, "all of it, from its start")
+  }
+
+  /// A short sound that's most of what the microphone hears (a word from the other side: "Yeah") is cleaned too, or
+  /// it would be taken for the user's.
+  func testAShortSoundTheMicrophoneHearsAloneIsCleaned() {
+    var gate = EchoGate()
+    let frames: [(Double?, Double?)] = Array(repeating: (nil, -70), count: 100)
+      + Array(repeating: (-20, -36), count: 30) + Array(repeating: (nil, -70), count: 100)
+    let d = decide(frames, gate: &gate)
+    XCTAssertTrue(d[100..<130].allSatisfy { $0 })
+  }
+
+  /// With headphones nothing of the speakers reaches the microphone: once that's learned, nothing's taken out.
+  func testWithHeadphonesNothingIsTakenOutOnceLearned() {
+    var gate = EchoGate()
+    let frames: [(Double?, Double?)] = Array(repeating: (-20, -75), count: 300) + Array(repeating: (-20, -35), count: 300)
+    let d = decide(frames, gate: &gate)
+    XCTAssertGreaterThan(gate.coupling, 40)
+    XCTAssertFalse(d[400...].contains(true), "the user talking, the speakers playing into headphones")
   }
 }
