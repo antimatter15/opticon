@@ -5297,7 +5297,7 @@ private struct BookmarkNote: View {
 
 /// Search field above the timeline; results open upward. Focused as soon as Playback opens,
 /// so it also handles the frame-stepping keys while empty.
-private struct SearchPanel: View {
+struct SearchPanel: View {
   @GestureState private var dragging: CGSize = .zero
 
   /// Moves the whole search panel; kept on screen.
@@ -5375,6 +5375,9 @@ private struct SearchPanel: View {
           // Grows as a long question wraps, up to six lines (then scrolls), rather than sliding what's
           // typed out of sight to the left. Return still searches or asks (Option-Return is a new line).
           .lineLimit(1...6)
+          // (Without it the field stayed one line tall however many the text wrapped to, scrolled to its last:
+          // the first line half out of sight.)
+          .fixedSize(horizontal: false, vertical: true)
           .disabled(model.deleting)
           .textFieldStyle(.plain)
           // Said to hold something AutoFill has nothing for; left unsaid, macOS offers to fill in a
