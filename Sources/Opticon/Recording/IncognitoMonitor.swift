@@ -45,10 +45,13 @@ final class IncognitoMonitor: ObservableObject {
 
   /// A private window can be seen right now: on screen and not entirely covered by other windows.
   /// Recording pauses only then (a covered, minimized or other-Space one is left out of the frame).
-  var privateWindowVisible: Bool {
+  var privateWindowVisible: Bool { privateWindowVisible(in: nil) }
+
+  /// The same, judged from `windows` (`ScreenWindows.list()`, read for a frame's other checks too) if given.
+  func privateWindowVisible(in windows: [ScreenWindows.Window]?) -> Bool {
     guard status == .incognitoOpen else { return false }
     guard let ids = privateWindowIDs else { return true }
-    return !ScreenWindows.uncovered(ScreenWindows.list()) { ids.contains($0.id) }.isEmpty
+    return !ScreenWindows.uncovered(windows ?? ScreenWindows.list()) { ids.contains($0.id) }.isEmpty
   }
 
   nonisolated static let chromeBundleIDs = Browsers.chrome
@@ -747,9 +750,10 @@ enum TrashGuard {
   }()
 
   /// IDs of on-screen Finder windows titled like the Trash. Cheap: one window-list read, no Accessibility.
-  static func windows() -> Set<CGWindowID> {
+  /// `windows`: `ScreenWindows.list()`, if already read (for a frame's other checks).
+  static func windows(in windows: [ScreenWindows.Window]? = nil) -> Set<CGWindowID> {
     guard let pid = RunningApps.pid(of: finderBundleID) else { return [] }
-    return Set(ScreenWindows.list().filter { $0.pid == pid && $0.layer == 0 && isTrash(title: $0.title) }.map(\.id))
+    return Set((windows ?? ScreenWindows.list()).filter { $0.pid == pid && $0.layer == 0 && isTrash(title: $0.title) }.map(\.id))
   }
 
   static func isTrash(title: String) -> Bool { titles.contains(title) }

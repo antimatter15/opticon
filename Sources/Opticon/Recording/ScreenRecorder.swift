@@ -11,6 +11,7 @@ enum ExclusionReason: Equatable {
   case website         // a browser window showing an excluded site
   case privatePhotos   // Photos showing its Hidden or Recently Deleted album
   case trash           // a Finder window showing the Trash
+  case overview        // Mission Control or App Exposé, with any of the above (or a private window) among its thumbnails
 
   var title: String {
     switch self {
@@ -19,6 +20,7 @@ enum ExclusionReason: Equatable {
     case .website: return "Paused — Excluded website on screen"
     case .privatePhotos: return "Paused — Private Photos album on screen"
     case .trash: return "Paused — Trash open in Finder"
+    case .overview: return "Paused — Mission Control showing a private window"
     }
   }
 }
@@ -52,9 +54,10 @@ struct DisplayInfo: Sendable, Hashable {
 /// and appends it to that display's current HEVC segment.
 @MainActor
 final class ScreenRecorder {
-  /// Called right before each capture and again before the frame is written.
-  /// Returning false drops the frame (used for the incognito check).
-  var gate: () -> Bool = { true }
+  /// Called right before each capture and again before the frame is written (then with the window list read for the
+  /// other checks made at that moment, to judge from the same one). Returning false drops the frame (used for the
+  /// incognito check).
+  var gate: (_ windows: [ScreenWindows.Window]?) -> Bool = { _ in true }
   var onError: (String?) -> Void = { _ in }
   /// Called on every tick that gets to check: what excluded thing is on screen (no frame was taken),
   /// or nil (recording). The timer keeps running while something is, so recording resumes on its own.
@@ -162,7 +165,7 @@ final class ScreenRecorder {
       onError("Screen Recording permission is missing")
       return
     }
-    guard gate() else {
+    guard gate(nil) else {
       // Paused (private window, locked screen…): what the mouse does now belongs to no frame.
       input.discard()
       inputTakenUpTo = Date().timeIntervalSince1970
@@ -233,16 +236,26 @@ final class ScreenRecorder {
       let sites = settings.excludedSites
       guard let siteWindows = await websiteGuard.blockedWindows(sites: sites) else { return }  // couldn't check: skip frame
       guard isRunning, generation == captureGeneration else { return }
-      let trashWindows = privateOn ? TrashGuard.windows() : []
+      // (One read of the windows on screen for the checks below: they judge the same moment.)
+      let windows = ScreenWindows.list()
+      let trashWindows = privateOn ? TrashGuard.windows(in: windows) : []
       let blockedWindows = siteWindows.union(trashWindows).union(excludedWindows())
 
       // Anything excluded that's visible (not entirely covered by other windows, on any display) pauses
       // recording: no frame until it's gone.
-      let visible = ScreenWindows.uncovered(ScreenWindows.list()) {
+      let visible = ScreenWindows.uncovered(windows) {
         ($0.pid != ownPID && hiddenPIDs.contains($0.pid)) || siteWindows.contains($0.id) || trashWindows.contains($0.id)
       }
+      // Mission Control and App Exposé draw every window small, covered or not, and their thumbnails aren't the windows
+      // left out of the frame: while one is showing, no frame if anything left out has a window (minimized too, which
+      // App Exposé shows).
+      let overview = ScreenWindows.overviewShowing(windows)
+        && (!blockedWindows.isEmpty
+          || ScreenWindows.list(onScreenOnly: false).contains { $0.pid != ownPID && hiddenPIDs.contains($0.pid) && ScreenWindows.isReal($0) })
       let reason: ExclusionReason?
-      if let w = visible.first(where: { hiddenPIDs.contains($0.pid) }) {
+      if overview {
+        reason = .overview
+      } else if let w = visible.first(where: { hiddenPIDs.contains($0.pid) }) {
         let app = NSRunningApplication(processIdentifier: w.pid)
         if hidePhotos && app?.bundleIdentifier == PhotosSensitiveDetector.bundleID {
           reason = .privatePhotos
@@ -333,15 +346,19 @@ final class ScreenRecorder {
       }
       let context = snapshot?.context
 
-      // State may have changed while we were capturing (paused, incognito window opened).
-      guard isRunning, generation == captureGeneration, gate() else {
+      // State may have changed while we were capturing (paused, incognito window opened, Mission Control opened over
+      // something left out).
+      // (One read of the windows on screen for these checks and the mouse's, as before the screenshot.)
+      let after = ScreenWindows.list()
+      let leftOut = !blockedWindows.isEmpty || !hiddenPIDs.subtracting([ownPID]).isEmpty
+      guard isRunning, generation == captureGeneration, gate(after), !(leftOut && ScreenWindows.overviewShowing(after)) else {
         input.discard()
         return
       }
       captureIsStuck = false
       let inputJSON = takeInput(upTo: capturedAt.timeIntervalSince1970, display: display.displayID,
                                 frameSize: CGSize(width: size.width, height: size.height),
-                                hiddenPIDs: hiddenPIDs, hiddenWindows: blockedWindows)
+                                hiddenPIDs: hiddenPIDs, hiddenWindows: blockedWindows, windows: after)
       let folder = settings.storageFolder
       sink.append(image, capturedAt: capturedAt, folder: folder, context: context, axText: snapshot?.text ?? [],
                   input: inputJSON, display: DisplayInfo(display.displayID))
@@ -358,11 +375,11 @@ final class ScreenRecorder {
   /// left out of the image (excluded apps, password managers, excluded sites, the Trash, Opticon)
   /// are dropped, so nothing is recorded about what happens in them.
   private func takeInput(upTo time: TimeInterval, display: CGDirectDisplayID, frameSize: CGSize,
-                         hiddenPIDs: Set<pid_t>, hiddenWindows: Set<CGWindowID>) -> String? {
+                         hiddenPIDs: Set<pid_t>, hiddenWindows: Set<CGWindowID>, windows: [ScreenWindows.Window]) -> String? {
     guard input.isRunning else { return nil }
     let since = max(inputTakenUpTo, time - settings.captureInterval * 2 - 1)
     inputTakenUpTo = time
-    let hiddenRects = Self.windowRects(pids: hiddenPIDs, ids: hiddenWindows)
+    let hiddenRects = Self.windowRects(pids: hiddenPIDs, ids: hiddenWindows, in: windows)
     // Only what happened on the captured display: the rest (the pointer was on another display for
     // part of the interval) has no place in this frame.
     let bounds = CGDisplayBounds(display)
@@ -375,9 +392,9 @@ final class ScreenRecorder {
   }
 
   /// On-screen bounds (global, top-left origin) of windows owned by `pids` or listed in `ids`.
-  private static func windowRects(pids: Set<pid_t>, ids: Set<CGWindowID>) -> [CGRect] {
+  static func windowRects(pids: Set<pid_t>, ids: Set<CGWindowID>, in windows: [ScreenWindows.Window]) -> [CGRect] {
     guard !pids.isEmpty || !ids.isEmpty else { return [] }
-    return ScreenWindows.list().filter { pids.contains($0.pid) || ids.contains($0.id) }.map(\.frame)
+    return windows.filter { pids.contains($0.pid) || ids.contains($0.id) }.map(\.frame)
   }
 
   /// One of Opticon's own windows is on screen (not its menu bar item).

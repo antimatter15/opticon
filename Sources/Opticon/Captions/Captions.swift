@@ -1132,6 +1132,16 @@ final class AudioCaptions {
   private var lastStatus = ""
   private static let statusTime = ISO8601DateFormatter()
 
+  /// Which microphone to record, from those each other recording app records from: the default one if any of them
+  /// uses it, else the one most of them use (the first seen, between equals). nil: none known.
+  static func followedMicrophone(_ perApp: [[String]], default defaultUID: String?) -> String? {
+    let all = perApp.flatMap { $0 }
+    if let d = defaultUID, all.contains(d) { return d }
+    var counts: [String: Int] = [:]
+    for uid in all { counts[uid, default: 0] += 1 }
+    return all.max { counts[$0]! < counts[$1]! || (counts[$0]! == counts[$1]! && all.firstIndex(of: $0)! > all.firstIndex(of: $1)!) }
+  }
+
   /// System services that hold the microphone without there being a call (Siri listening for its name).
   static let ignoredRecorders: Set<String> = ["corespeechd"]
 
@@ -1201,17 +1211,24 @@ final class AudioCaptions {
     let names = others.map(\.pid).sorted().map(Self.processName)
       + ["voice processing: \(signature ? "yes" : "no")",
          "channels: \(input?.channels ?? 0), usually \(input.flatMap { usualInputChannels[$0.uid] }.map(String.init) ?? "?")"]
+    // The microphone the other app records from: not always the default one (a dictation app set to the built-in
+    // microphone while headphones are the default). Recording the default instead would miss what it hears, and
+    // switch Bluetooth headphones into their call mode. (Voice processing goes with the default, as the call does.)
+    let followed = Self.followedMicrophone(others.map { activity.microphones[$0.pid] ?? [] }, default: input?.uid)
+    let device = mode == .plain && followed != input?.uid ? followed : nil
     if mic != nil, mode != micMode {
       // The calling app turned voice processing on or off (or the helper failed): follow it.
       stopMic(keep: true, reason: "switching to \(mode.rawValue)")
+    } else if let m = mic as? MicrophoneCapture, m.deviceUID != device {
+      stopMic(keep: true, reason: "the app recording moved to another microphone")
     } else if restart {
       stopMic(keep: true, reason: "no audio arriving, starting again")
     }
-    if mic == nil { startMic(mode, recorders: names) }
+    if mic == nil { startMic(mode, recorders: names, device: device) }
   }
 
-  private func startMic(_ mode: MicrophoneMode, recorders: [String]) {
-    let m: MicrophoneSource = mode == .voiceProcessed ? VoiceProcessedMicrophone() : MicrophoneCapture()
+  private func startMic(_ mode: MicrophoneMode, recorders: [String], device: String? = nil) {
+    let m: MicrophoneSource = mode == .voiceProcessed ? VoiceProcessedMicrophone() : MicrophoneCapture(deviceUID: device)
     let t = micTranscriber, archive = micArchive, echo = echo, sounds = micSounds
     let cancel = echo != nil  // always on when the library loaded
     echo?.reset()
@@ -1235,7 +1252,7 @@ final class AudioCaptions {
       mic = m
       micMode = mode
       micStartFailureNoted = false
-      note("mic started (\(mode == .voiceProcessed ? "voice processing" : "plain"); recording: \(recorders))")
+      note("mic started (\(mode == .voiceProcessed ? "voice processing" : "plain")\(device.map { ", \($0)" } ?? ""); recording: \(recorders))")
     } catch {
       echoOn.withLock { $0 = false }
       lastError = "Couldn't capture the microphone (\(error.localizedDescription))"
@@ -1288,6 +1305,10 @@ final class AudioCaptions {
 final class MicrophoneCapture: @unchecked Sendable {
   var onBuffer: ((AVAudioPCMBuffer, Date) -> Void)?
   private let engine = AVAudioEngine()
+  /// The microphone recorded (its unique ID): the one the app being followed records from. nil: the default one.
+  let deviceUID: String?
+
+  init(deviceUID: String? = nil) { self.deviceUID = deviceUID }
   /// (Started and stopped on the main thread.)
   private var running = false
   private var observer: NSObjectProtocol?
@@ -1318,6 +1339,14 @@ final class MicrophoneCapture: @unchecked Sendable {
 
   private func startEngine() throws {
     let input = engine.inputNode
+    // The followed app's microphone, if it isn't the default one (set again on every start: a change of
+    // configuration can put the engine back on the default).
+    if let uid = deviceUID, let device = AudioActivity.device(uid: uid), let unit = input.audioUnit {
+      var id = device
+      let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id,
+                                        UInt32(MemoryLayout<AudioObjectID>.size))
+      if status != noErr { NSLog("Opticon: couldn't record from microphone \(uid) (\(status)); the default one instead") }
+    }
     let format = input.outputFormat(forBus: 0)
     // (A device that's mid-change reports no format; a tap with one raises an exception.)
     guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.noInput }

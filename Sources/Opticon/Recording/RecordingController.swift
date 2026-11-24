@@ -83,12 +83,12 @@ final class RecordingController: ObservableObject {
       if self.settings.pauseForIncognito, id == "com.apple.finder", TrashGuard.windows().contains(window.id) { return false }
       return true
     }
-    recorder.gate = { [weak self] in
+    recorder.gate = { [weak self] windows in
       guard let self else { return false }
       // Fresh incognito check right before every frame, so nothing slips in between polls.
       if self.settings.pauseForIncognito { self.incognito.refresh() }
       self.folders.refresh()
-      self.update()
+      self.update(windows: windows)
       // A browser's windows just changed and haven't been checked for private ones: skip this frame.
       if self.settings.pauseForIncognito, self.incognito.status == .checking || self.incognito.hasUncheckedWindows {
         return false
@@ -228,16 +228,48 @@ final class RecordingController: ObservableObject {
   }
 
   /// Whether audio captions may run now: the same rules as recording (set up, not paused by the
-  /// user, screen not locked or asleep, no private window, excluded folder or unchecked windows), except that
-  /// Playback being open doesn't stop them; Playback only pauses screenshots.
+  /// user, screen not locked or asleep, no private window in sight, excluded folder or unchecked windows), except
+  /// that Playback being open doesn't stop them; Playback only pauses screenshots. A private window that's open but
+  /// covered, minimized or on another Space doesn't pause them, as it doesn't pause the screen (the user's choice:
+  /// one rule for both, though its sound, unlike its picture, can't be left out of what's captured).
   func audioAllowed() -> Bool {
     guard settings.onboardingComplete, !isUserPaused, !systemPaused, !diskFull, !maintenanceActive else { return false }
     if settings.pauseForIncognito {
       incognito.refresh()
-      guard incognito.status == .clear, !incognito.hasUncheckedWindows else { return false }
+      // (As for the screen: not while windows are being checked, or a browser can't be asked.)
+      guard incognito.status == .clear || incognito.status == .incognitoOpen, !incognito.hasUncheckedWindows,
+        !incognito.privateWindowVisible
+      else { return false }
     }
     folders.refresh()
     return folders.status == .clear
+  }
+
+  /// Why audio captions can't run now, in a few words for the menu (Start Microphone greyed out, with this under it);
+  /// nil when nothing lasting stops them. (A check under way, a browser's or Finder's windows just changed, isn't
+  /// one: it's over in a moment. Excluded apps and sites on screen are checked as captions run, not here.)
+  func audioPausedReason() -> String? {
+    guard settings.onboardingComplete else { return "Opticon isn't set up yet" }
+    if isUserPaused { return "Recording is paused" }
+    if systemPaused { return "The screen is locked or asleep" }
+    if diskFull { return "The disk is full" }
+    if maintenanceActive { return "Opticon is busy with the recordings" }
+    if settings.pauseForIncognito {
+      incognito.refresh()
+      if incognito.privateWindowVisible { return "A private window is on screen" }
+      switch incognito.status {
+      case .needsPermission: return "Opticon can't check \(incognito.privateBrowser ?? "a browser") for private windows"
+      case .unresponsive: return "\(incognito.unresponsive?.browser ?? "A browser") isn't answering"
+      default: break
+      }
+    }
+    folders.refresh()
+    switch folders.status {
+    case .folderOpen: return "An excluded folder is open in Finder"
+    case .needsPermission: return "Opticon can't check Finder for excluded folders"
+    case .unresponsive: return "Finder isn't answering"
+    default: return nil
+    }
   }
 
   /// `audioAllowed()` for the mouse: the same answer reused for half a second (it doesn't depend on the
@@ -315,7 +347,8 @@ final class RecordingController: ObservableObject {
     DispatchQueue.main.async { [weak self] in self?.update() }
   }
 
-  func update() {
+  /// `windows`: `ScreenWindows.list()` if already read for a frame (its other checks judge from the same list).
+  func update(windows: [ScreenWindows.Window]? = nil) {
     // (The mouse's per-window answers are reused for a moment; whatever changed may change them.)
     recorder.input.forgetAnswers()
     inputAllowedAnswer = nil
@@ -332,7 +365,7 @@ final class RecordingController: ObservableObject {
       newState = .pausedSystem
     } else if diskFull {
       newState = .pausedDiskFull
-    } else if settings.pauseForIncognito && incognito.privateWindowVisible {
+    } else if settings.pauseForIncognito && incognito.privateWindowVisible(in: windows) {
       // Only while one can be seen: covered, minimized or on another Space, it's left out of the frame.
       newState = .pausedIncognito
     } else if settings.pauseForIncognito && incognito.status == .needsPermission {

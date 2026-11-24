@@ -121,16 +121,10 @@ enum AXTextReader {
     return out
   }
 
-  /// A window of the Dock's covering most of `display` (global top-left): Mission Control, App Exposé or Launchpad.
+  /// Mission Control or App Exposé on `display` (global top-left). (It was a window of the Dock's covering the display,
+  /// but the Dock has one whenever it's in sight: with it shown, frames went without Accessibility's text.)
   static func overviewShowing(_ display: CGRect) -> Bool {
-    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]]
-    else { return false }
-    return list.contains { w in
-      guard (w[kCGWindowOwnerName] as? String) == "Dock", let b = w[kCGWindowBounds] as? [String: Any],
-            let rect = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
-      let shared = rect.intersection(display)
-      return !shared.isNull && shared.width * shared.height >= display.width * display.height * 0.9
-    }
+    ScreenWindows.overviewShowing(ScreenWindows.list(), on: display)
   }
 
   /// Windows on screen, front to back, in global top-left coordinates: ordinary ones, floating panels and modal

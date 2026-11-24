@@ -198,13 +198,50 @@ enum AudioActivity {
     var recording: [AudioProcess] = []
     var voiceProcessed: Set<pid_t> = []
     var input: (uid: String, channels: Int, isBuiltIn: Bool)?
+    /// The microphones each recording process records from (their unique IDs; output devices, which a voice
+    /// processing app lists too, left out).
+    var microphones: [pid_t: [String]] = [:]
   }
 
   static func snapshot(system: Bool, meeting: Bool) -> Snapshot {
     let recording = meeting ? recordingProcesses() : []
     return Snapshot(playing: system ? playingPIDs() : [], recording: recording,
                     voiceProcessed: Set(recording.filter(usesVoiceProcessing).map(\.pid)),
-                    input: meeting ? defaultInput() : nil)
+                    input: meeting ? defaultInput() : nil,
+                    microphones: Dictionary(recording.map { ($0.pid, microphones(of: $0)) }, uniquingKeysWith: { a, _ in a }))
+  }
+
+  /// The microphones a process records from (unique IDs), not the default one necessarily: a dictation app can be
+  /// set to the built-in microphone with headphones as the default.
+  static func microphones(of process: AudioProcess) -> [String] {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyDevices, mScope: kAudioObjectPropertyScopeInput,
+                                          mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(process.object, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(process.object, &addr, 0, nil, &size, &devices) == noErr else { return [] }
+    return devices.filter { inputChannels(of: $0) > 0 }.compactMap(uid(of:))
+  }
+
+  static func uid(of device: AudioObjectID) -> String? {
+    var uid: CFString = "" as CFString
+    var size = UInt32(MemoryLayout<CFString>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &uid) == noErr ? uid as String : nil
+  }
+
+  /// The device with this unique ID, if it's connected.
+  static func device(uid: String) -> AudioObjectID? {
+    var id = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    var cfUID = uid as CFString
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+                                          mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    let status = withUnsafeMutablePointer(to: &cfUID) { p in
+      AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, UInt32(MemoryLayout<CFString>.size), p, &size, &id)
+    }
+    return status == noErr && id != kAudioObjectUnknown ? id : nil
   }
 
   /// PIDs of processes currently sending audio to an output device.

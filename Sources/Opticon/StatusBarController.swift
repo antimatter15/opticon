@@ -18,7 +18,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   /// other click, or a right click while it doesn't (recording paused), opens the menu.
   @objc private func clicked() {
     let right = NSApp.currentEvent?.type == .rightMouseUp
-    if right, controller.state != .notSetUp, !controller.isUserPaused {
+    // (Not when it couldn't start: the menu says why.)
+    if right, controller.state != .notSetUp, !controller.isUserPaused, actions.microphoneOn || controller.audioPausedReason() == nil {
       actions.setMicrophone(!actions.microphoneOn)
       return
     }
@@ -203,6 +204,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
       let toggle = item(mic ? "Stop Microphone" : "Start Microphone", #selector(toggleMicrophone), icon: mic ? "mic.slash" : "mic")
       toggle.toolTip = mic ? "Stop listening to the microphone"
         : "Caption what the microphone hears, not only while another app is recording from it"
+      // It couldn't listen now (a private window on screen…): greyed out, with why. (Stop stays: it's always possible.)
+      if !mic, let why = controller.audioPausedReason() {
+        toggle.action = nil
+        toggle.toolTip = "Can't listen now: \(why.prefix(1).lowercased() + why.dropFirst())"
+        if #available(macOS 14.4, *) { toggle.subtitle = why }
+      }
       menu.addItem(toggle)
     }
     menu.addItem(item("Open Recordings Folder", #selector(openFolder), icon: "folder"))

@@ -42,6 +42,19 @@ enum ScreenWindows {
     }
   }
 
+  /// Mission Control or App Exposé is showing: every window on the Space drawn small, side by side, and those left out
+  /// of a frame with them (their thumbnails aren't the windows themselves). Seen in `list()` as the system's window
+  /// manager putting up its full-screen shield behind the thumbnails, and Mission Control's bar of Spaces (both well
+  /// above the desktop's own windows, which the list leaves out).
+  /// (Not the Dock's full-screen window: it's there whenever the Dock is in sight, an auto-hidden one shown too.)
+  /// `display`: only one showing on it (global, top-left).
+  static func overviewShowing(_ windows: [Window], on display: CGRect? = nil) -> Bool {
+    windows.contains {
+      $0.owner == "WindowManager" && ($0.title == "ExposeShieldWindow" || $0.title == "Spaces Bar")
+        && display.map($0.frame.intersects) != false
+    }
+  }
+
   /// Real windows: normal windows and floating panels, not menu bar icons (status items), the menu
   /// bar itself, invisible windows or ones under 50 pt.
   static func isReal(_ w: Window) -> Bool {
