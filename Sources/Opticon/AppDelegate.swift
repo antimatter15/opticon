@@ -287,7 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
   /// The transcript window, at what's being said now (it reads in lines as they're said); its thumbnails open
   /// Playback at their moment.
   func showLiveTranscript() {
-    TranscriptWindowController.shared.show(around: Date().timeIntervalSince1970, database: indexBox.indexer?.db) { [weak self] time, region in
+    TranscriptWindowController.shared.show(around: Date().timeIntervalSince1970, database: indexBox.indexer?.db, live: true) { [weak self] time, region in
       self?.playback.show(moment: time, region: region)
     }
   }

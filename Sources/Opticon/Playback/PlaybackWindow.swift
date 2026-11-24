@@ -478,6 +478,7 @@ final class PlaybackModel: ObservableObject {
     guard let time = transcriptTime else { return nil }
     if let known = mergedTranscript { return known }
     var t = transcriptAround(time) ?? Transcripts.Transcript(lines: [])
+    if followsLive, let first = t.lines.first?.start { t.lines = captionsWithLive.filter { $0.start >= first } }
     t.lines = Caption.mergedBySpeaker(t.lines)
     mergedTranscript = t
     return t
@@ -687,6 +688,11 @@ final class PlaybackModel: ObservableObject {
   /// A transcript in a window of its own (outside Playback): no recordings are loaded, just the day's
   /// captions around `time`, which keep coming in as more is said.
   private(set) var isStandalone = false
+  /// Opened as the live transcript (Open Live Transcript): it goes on taking what's said, from its transcript's first
+  /// line on, however long the pauses (which would otherwise start another transcript, the window stuck on this one).
+  var followsLive = false {
+    didSet { mergedTranscript = nil }
+  }
   /// Opens the transcript shown in a window of its own (set by Playback; nil in that window).
   var popOutTranscript: ((TimeInterval) -> Void)?
 

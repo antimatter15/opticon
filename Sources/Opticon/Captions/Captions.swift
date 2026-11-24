@@ -862,13 +862,15 @@ final class AudioCaptions {
   /// Open Live Transcript for a minute after.
   private(set) var lastCaptioning: Date?
   /// The microphone was started from the menu (Start Microphone): it's captioned whether or not another app is
-  /// recording from it, and whether or not captions are on in Settings, until Stop Microphone (or a quit). Still
-  /// stopped while recording isn't allowed (a private window, a pause). Not kept across launches.
-  private(set) var micByUser = false
+  /// recording from it, and whether or not captions are on in Settings, until Stop Microphone. Kept across launches
+  /// (left on, it's on again when Opticon starts). Still stopped while recording isn't allowed (a private window, a pause).
+  private(set) var micByUser = UserDefaults.standard.bool(forKey: AudioCaptions.micByUserKey)
+  static let micByUserKey = "microphoneOnFromMenu"
 
   func setMicByUser(_ on: Bool) {
     guard on != micByUser else { return }
     micByUser = on
+    UserDefaults.standard.set(on, forKey: Self.micByUserKey)
     note(on ? "mic: started from the menu" : "mic: stopped from the menu")
     NotificationCenter.default.post(name: .opticonMicrophoneChanged, object: nil)
     // (Turned off: stopped at the next tick if no other app is recording, not 3 seconds later.)
