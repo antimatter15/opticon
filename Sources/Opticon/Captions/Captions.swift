@@ -842,6 +842,8 @@ final class AudioCaptions {
   private var micRestarts = 0
   /// When the system capture was last started again for having gone quiet.
   private var stallRestartedAt = Date.distantPast
+  /// When the microphone started from the menu was last started again for want of audio.
+  private var menuMicRestartedAt = Date.distantPast
   /// Each microphone's usual number of channels (by device ID), noted while nothing is recording.
   private var usualInputChannels: [String: Int] = [:]
   private let micTranscriber = CaptionTranscriber(source: .microphone)
@@ -1178,7 +1180,20 @@ final class AudioCaptions {
     if others.isEmpty, micByUser {
       meetingEndedSince = nil
       if mic != nil, micMode == .voiceProcessed { stopMic(keep: true, reason: "the call ended; on from the menu") }
-      if mic == nil { startMic(.plain, recorders: ["started from the menu"]) }
+      // No audio arriving (the microphone changed: AirPods connected, and starting it again on the new one failed):
+      // started again, at most every few seconds. It was left as it was: on in the menu, deaf until something else
+      // restarted it (19:17 to 19:35, once).
+      if let m = mic, !m.isHealthy, Date().timeIntervalSince(menuMicRestartedAt) > 5 {
+        menuMicRestartedAt = Date()
+        stopMic(keep: true, reason: "no audio arriving, starting again")
+      }
+      // The built-in microphone, not AirPods' (that would drop them into their call mode), unless they're not
+      // connected (then the default): followed as they come and go.
+      let preferred = activity.preferredMicrophone
+      if let m = mic as? MicrophoneCapture, m.deviceUID != preferred {
+        stopMic(keep: true, reason: "switching to \(preferred == nil ? "the default microphone" : "the built-in microphone")")
+      }
+      if mic == nil { startMic(.plain, recorders: ["started from the menu"], device: preferred) }
       return
     }
     guard !others.isEmpty else {
@@ -1218,7 +1233,9 @@ final class AudioCaptions {
     // The microphone the other app records from: not always the default one (a dictation app set to the built-in
     // microphone while headphones are the default). Recording the default instead would miss what it hears, and
     // switch Bluetooth headphones into their call mode. (Voice processing goes with the default, as the call does.)
+    // (Not known: as with nothing to follow, the built-in microphone rather than AirPods'.)
     let followed = Self.followedMicrophone(others.map { activity.microphones[$0.pid] ?? [] }, default: input?.uid)
+      ?? activity.preferredMicrophone
     let device = mode == .plain && followed != input?.uid ? followed : nil
     if mic != nil, mode != micMode {
       // The calling app turned voice processing on or off (or the helper failed): follow it.

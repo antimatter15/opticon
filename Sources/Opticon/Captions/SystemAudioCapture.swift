@@ -201,6 +201,9 @@ enum AudioActivity {
     /// The microphones each recording process records from (their unique IDs; output devices, which a voice
     /// processing app lists too, left out).
     var microphones: [pid_t: [String]] = [:]
+    /// The microphone to record when no other app's is followed: the built-in one while the default input is a
+    /// Bluetooth headset's (recording from that would drop it into its low-quality call mode); nil, the default.
+    var preferredMicrophone: String?
   }
 
   static func snapshot(system: Bool, meeting: Bool) -> Snapshot {
@@ -208,7 +211,33 @@ enum AudioActivity {
     return Snapshot(playing: system ? playingPIDs() : [], recording: recording,
                     voiceProcessed: Set(recording.filter(usesVoiceProcessing).map(\.pid)),
                     input: meeting ? defaultInput() : nil,
-                    microphones: Dictionary(recording.map { ($0.pid, microphones(of: $0)) }, uniquingKeysWith: { a, _ in a }))
+                    microphones: Dictionary(recording.map { ($0.pid, microphones(of: $0)) }, uniquingKeysWith: { a, _ in a }),
+                    preferredMicrophone: meeting ? preferredMicrophone() : nil)
+  }
+
+  /// The built-in microphone while the default input is a Bluetooth one (AirPods), else nil (the default itself).
+  static func preferredMicrophone() -> String? {
+    var dev = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                          mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr,
+      dev != kAudioObjectUnknown, [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(transport(of: dev))
+    else { return nil }
+    addr.mSelector = kAudioHardwarePropertyDevices
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return nil }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devices) == noErr else { return nil }
+    return devices.first { transport(of: $0) == kAudioDeviceTransportTypeBuiltIn && inputChannels(of: $0) > 0 }.flatMap(uid(of:))
+  }
+
+  private static func transport(of device: AudioObjectID) -> UInt32 {
+    var transport: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    _ = AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &transport)
+    return transport
   }
 
   /// The microphones a process records from (unique IDs), not the default one necessarily: a dictation app can be
