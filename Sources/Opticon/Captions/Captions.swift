@@ -818,6 +818,13 @@ final class AudioCaptions {
   private let settings = Settings.shared
   /// Whether captions may run right now (recording rules, minus Playback being open). Set by the app.
   var isAllowed: () -> Bool = { false }
+  /// Not allowed only while a check is under way (`RecordingController.audioCheckPending`).
+  var checkPending: () -> Bool = { false }
+  /// Since when audio has been waiting on a check: nothing is decided meanwhile, up to `pendingLimit`.
+  private var pendingSince: Date?
+  /// Longer than this, a check still under way counts as not allowed: one tick's grace (they're 2 s apart), so what's
+  /// heard meanwhile is decided before the raw audio's hold-back (4 s) would write it.
+  static let pendingLimit: TimeInterval = 2
   /// Fresh app, website and Photos check, independent of the screenshot timer.
   var checkPrivacy: () async -> Bool = { false }
   private var timer: Timer?
@@ -1023,6 +1030,19 @@ final class AudioCaptions {
     guard settings.captureAudio || settings.captureMeetingAudio || micByUser || capture != nil || mic != nil || !held.isEmpty || !heldSounds.isEmpty else { return }
     // (Asked once for both kinds: it looks at every browser and Finder window.)
     let permitted = privacyAllowed && isAllowed()
+    // Not allowed only because a check is under way (a browser window opened and hasn't been checked for a private one):
+    // nothing is decided, both captures go on and what they've heard waits for the answer (kept if it's yes, dropped
+    // if no; one still under way at the next tick is a no). Each check stopped the microphone and started it again, the
+    // last seconds thrown away, as often as every few seconds while browsing.
+    if permitted {
+      pendingSince = nil
+    } else if checkPending() {
+      let since = pendingSince ?? Date()
+      pendingSince = since
+      if Date().timeIntervalSince(since) < Self.pendingLimit { return }
+    } else {
+      pendingSince = nil
+    }
     acceptingCaptions = permitted
     if !permitted { acceptAfter = Date().timeIntervalSince1970 }
     if !held.isEmpty {

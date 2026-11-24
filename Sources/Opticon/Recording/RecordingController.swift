@@ -272,6 +272,14 @@ final class RecordingController: ObservableObject {
     }
   }
 
+  /// Audio isn't allowed only because a check is under way (a browser's windows just changed and haven't been checked for
+  /// private ones, or Finder's for excluded folders): nothing lasting stops it. Over in a moment either way.
+  func audioCheckPending() -> Bool {
+    guard audioPausedReason() == nil else { return false }
+    return settings.pauseForIncognito && (incognito.status == .checking || incognito.hasUncheckedWindows)
+      || folders.status == .checking
+  }
+
   /// `audioAllowed()` for the mouse: the same answer reused for half a second (it doesn't depend on the
   /// window under the pointer, and asked ten times a second while the mouse moved it was most of the
   /// cost of watching it). A press, or anything that makes recording's state be worked out again,

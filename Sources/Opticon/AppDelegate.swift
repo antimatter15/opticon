@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     playback = PlaybackController(recorder: controller.recorder)
     audioCaptions = AudioCaptions()
     audioCaptions.isAllowed = { [weak self] in self?.controller.audioAllowed() ?? false }
+    audioCaptions.checkPending = { [weak self] in self?.controller.audioCheckPending() ?? false }
     audioCaptions.checkPrivacy = { [weak self] in await self?.controller.checkAudioPrivacy() ?? false }
     audioCaptions.store = { [indexBox, captionWrites] lines in
       let db = indexBox.indexer?.db
