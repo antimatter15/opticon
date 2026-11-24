@@ -875,7 +875,9 @@ final class AudioCaptions {
     if !on { meetingEndedSince = .distantPast }
     tick()
   }
-  var captionedRecently: Bool { lastCaptioning.map { Date().timeIntervalSince($0) < 60 } ?? false }
+  var captionedRecently: Bool { captioned(within: 60) }
+  /// Something was being captioned in the last `seconds` (since Opticon started).
+  func captioned(within seconds: TimeInterval) -> Bool { lastCaptioning.map { Date().timeIntervalSince($0) < seconds } ?? false }
   /// Raw audio kept for testing (Settings › Keep raw audio); the folder is nil while that's off.
   private let archiveFolder = OSAllocatedUnfairLock<URL?>(initialState: nil)
   private lazy var systemArchive = AudioArchive(source: .system) { [archiveFolder] in archiveFolder.withLock { $0 } }

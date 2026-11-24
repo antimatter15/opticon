@@ -193,6 +193,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     if actions.liveTranscriptAvailable {
       menu.addItem(item("Open Live Transcript", #selector(openLiveTranscript), icon: "captions.bubble"))
     }
+    // The same transcript (going on, or the last one), copied with the screen at each line. Offered for a while after
+    // it ends (a call that just finished), and while it's being copied, with how far along.
+    if let progress = actions.copyingRecentTranscript {
+      let copying = NSMenuItem(title: "Copying Recent Transcript… \(Int(progress * 100))%", action: nil, keyEquivalent: "")
+      copying.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+      menu.addItem(copying)
+    } else if actions.recentTranscriptAvailable {
+      let copy = item("Copy Recent Transcript", #selector(copyRecentTranscript), icon: "doc.on.doc")
+      copy.toolTip = "Copy what's being said (or was last), with a screenshot of the screen at each line and the mouse's trail"
+      menu.addItem(copy)
+    }
     let playback = item("Playback", #selector(openPlayback), key: "r", icon: "clock.arrow.circlepath")
     playback.toolTip = "Or hold ⌘⇧ and swipe sideways on the trackpad"
     menu.addItem(playback)
@@ -368,6 +379,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   @objc private func openPlaybackToDeleteOldest() { actions.showPlaybackToDelete(oldest: true) }
   @objc private func openBookmarks() { actions.showBookmarks() }
   @objc private func openLiveTranscript() { actions.showLiveTranscript() }
+  @objc private func copyRecentTranscript() { actions.copyRecentTranscript() }
   @objc private func toggleMicrophone() { actions.setMicrophone(!actions.microphoneOn) }
   @objc private func openSettings() { actions.showSettings() }
   @objc private func showOnboarding() { actions.showOnboarding() }
@@ -470,6 +482,12 @@ protocol AppActions: AnyObject {
   var liveTranscriptAvailable: Bool { get }
   /// The transcript window, at what's being said now.
   func showLiveTranscript()
+  /// Something was captioned in the last half hour: there's a recent transcript to copy.
+  var recentTranscriptAvailable: Bool { get }
+  /// Copies the recent transcript (what Open Live Transcript shows) with its screenshots.
+  func copyRecentTranscript()
+  /// While it's being copied: how far along (0...1).
+  var copyingRecentTranscript: Double? { get }
   /// The microphone was started from the menu.
   var microphoneOn: Bool { get }
   func setMicrophone(_ on: Bool)

@@ -292,6 +292,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     }
   }
 
+  var recentTranscriptAvailable: Bool { audioCaptions?.captioned(within: 30 * 60) ?? false }
+
+  /// Copy Recent Transcript: the transcript Open Live Transcript shows (what's being said, or the day's last), every
+  /// line with the screen at it, as Copy Transcript with Screenshots does in the transcript. It takes a few seconds
+  /// (a screenshot read and drawn for each line): the menu shows how far along; a sound when it's on the clipboard.
+  private var recentTranscriptCopy: PlaybackModel?
+  var copyingRecentTranscript: Double? { recentTranscriptCopy.map { $0.copyingScreenshots ?? 0 } }
+
+  func copyRecentTranscript() {
+    guard recentTranscriptCopy == nil, let db = indexBox.indexer?.db else { return }
+    let model = PlaybackModel()
+    model.database = db
+    model.loadStandaloneTranscript(around: Date().timeIntervalSince1970)
+    recentTranscriptCopy = model
+    Task { @MainActor [weak self] in
+      defer { self?.recentTranscriptCopy = nil }
+      for _ in 0..<200 where model.transcriptLines.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
+      guard !model.transcriptLines.isEmpty else { NSSound.beep(); return }
+      model.copyTranscriptWithScreenshots(all: true)
+      while model.copyingScreenshots != nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+      NSSound(named: "Pop")?.play()
+    }
+  }
+
   func showBookmarks() {
     guard let db = indexBox.indexer?.db else {
       let a = NSAlert()
