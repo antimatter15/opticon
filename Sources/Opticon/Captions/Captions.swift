@@ -944,6 +944,20 @@ final class AudioCaptions {
   /// what each line is noted as coming from when it's stored.
   private var appHistory: [(time: TimeInterval, playing: [String], recording: [String])] = []
 
+  /// Who had a Bluetooth microphone running at the last check (nil: none running), noted when it changes: it puts
+  /// AirPods in their call mode, and each switch in or out breaks their sound for a moment.
+  private var bluetoothMicUsers: [String]?
+
+  private func noteBluetoothMic(_ a: AudioActivity.Snapshot) {
+    guard a.bluetoothMicUsers != bluetoothMicUsers else { return }
+    bluetoothMicUsers = a.bluetoothMicUsers
+    if let users = a.bluetoothMicUsers {
+      note("Bluetooth microphone running (call mode); recording from it: \(users.isEmpty ? "unknown" : users.joined(separator: ", "))")
+    } else {
+      note("Bluetooth microphone stopped")
+    }
+  }
+
   private func noteApps(_ a: AudioActivity.Snapshot) {
     let now = Date().timeIntervalSince1970
     let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -1066,6 +1080,7 @@ final class AudioCaptions {
         return
       }
       noteApps(activity)
+      noteBluetoothMic(activity)
       tick(activity: activity, privacyAllowed: privacyAllowed)
     }
   }
@@ -1304,7 +1319,8 @@ final class AudioCaptions {
     // (Not known: as with nothing to follow, the built-in microphone rather than AirPods'.)
     let followed = Self.followedMicrophone(others.map { activity.microphones[$0.pid] ?? [] }, default: input?.uid)
       ?? activity.preferredMicrophone
-    let device = mode == .plain && followed != input?.uid ? followed : nil
+    // (Given even when it's the default: with none given, a Bluetooth default isn't recorded.)
+    let device = mode == .plain ? followed : nil
     if mic != nil, mode != micMode {
       // The calling app turned voice processing on or off (or the helper failed): follow it.
       stopMic(keep: true, reason: "switching to \(mode.rawValue)")
@@ -1391,73 +1407,203 @@ final class AudioCaptions {
 }
 
 /// The microphone, as audio buffers (for meeting captions). Needs Microphone access.
+///
+/// Recorded straight from one device (an IO proc on it), never through the default one: an AVAudioEngine opens the
+/// default input as soon as its input node is touched, before it can be pointed at another, and with AirPods the
+/// default that drops them into their call mode (low-quality sound, and a break in it each time they go in or out),
+/// for as long as the engine had it, even after it was pointed elsewhere.
 final class MicrophoneCapture: @unchecked Sendable {
   var onBuffer: ((AVAudioPCMBuffer, Date) -> Void)?
-  private let engine = AVAudioEngine()
-  /// The microphone recorded (its unique ID): the one the app being followed records from. nil: the default one.
+  /// The microphone recorded (its unique ID): the one the app being followed records from, or the built-in one in
+  /// place of a Bluetooth default. nil: the default one (as it is at start, and followed when it changes), unless
+  /// that's a Bluetooth one: then the built-in one.
   let deviceUID: String?
 
   init(deviceUID: String? = nil) { self.deviceUID = deviceUID }
-  /// (Started and stopped on the main thread.)
+
+  /// Guards the formats and `lastBuffer`, and is held while a buffer is handed over: once `stop()` has returned, no more
+  /// arrive. (Never held while the device is started or stopped: stopping waits for the IO proc, which takes it.)
+  private let lock = NSLock()
+  /// The device's format (as its IO proc delivers it) and the format handed on (the same rate and channels, as
+  /// separate float channels, as AVAudioEngine gave). nil: stopped.
+  private var deviceFormat: AudioStreamBasicDescription?
+  private var format: AVAudioFormat?
+  private var lastBuffer = Date()
+  /// Guards the device and its IO proc, started and stopped from the main thread and on a change.
+  private let control = NSLock()
+  private var device = AudioObjectID(kAudioObjectUnknown)
+  private var procID: AudioDeviceIOProcID?
   private var running = false
-  private var observer: NSObjectProtocol?
-  /// When the last buffer arrived (or, before the first, when capture started).
-  private let lastBuffer = OSAllocatedUnfairLock(initialState: Date())
+  private let queue = DispatchQueue(label: "opticon.microphone", qos: .userInitiated)
+  private let changes = DispatchQueue(label: "opticon.microphone.changes")
+  /// Listeners on the device's format and (with no device given) on which device is the default.
+  private var listeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
 
   enum CaptureError: LocalizedError {
-    case noInput
-    var errorDescription: String? { "the microphone isn't ready" }
+    case noInput, format, start(OSStatus)
+    var errorDescription: String? {
+      switch self {
+      case .noInput: "the microphone isn't ready"
+      case .format: "the microphone's audio format isn't one Opticon can read"
+      case .start(let status): "the microphone couldn't be started (\(status))"
+      }
+    }
   }
 
   /// Whether audio is arriving: false once nothing has for a few seconds.
-  var isHealthy: Bool { Date().timeIntervalSince(lastBuffer.withLock { $0 }) < 5 }
+  var isHealthy: Bool { Date().timeIntervalSince(lock.withLock { lastBuffer }) < 5 }
 
   func start() throws {
-    try startEngine()
-    running = true
-    // The microphone changed (headphones connected or gone, another sample rate): the engine stops
-    // itself, and has to be set up again for the new one.
-    observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-      guard let self, self.running else { return }
-      self.engine.inputNode.removeTap(onBus: 0)
-      self.engine.stop()
-      // (If it can't be yet, `isHealthy` goes false and it's started again from outside.)
-      try? self.startEngine()
-    }
-  }
-
-  private func startEngine() throws {
-    let input = engine.inputNode
-    // The followed app's microphone, if it isn't the default one (set again on every start: a change of
-    // configuration can put the engine back on the default).
-    if let uid = deviceUID, let device = AudioActivity.device(uid: uid), let unit = input.audioUnit {
-      var id = device
-      let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id,
-                                        UInt32(MemoryLayout<AudioObjectID>.size))
-      if status != noErr { NSLog("Opticon: couldn't record from microphone \(uid) (\(status)); the default one instead") }
-    }
-    let format = input.outputFormat(forBus: 0)
-    // (A device that's mid-change reports no format; a tap with one raises an exception.)
-    guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.noInput }
-    lastBuffer.withLock { $0 = Date() }
-    input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, when in
-      let age = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: mach_absolute_time()) - AVAudioTime.seconds(forHostTime: when.hostTime) : 0
-      self?.lastBuffer.withLock { $0 = Date() }
-      self?.onBuffer?(buffer, Date().addingTimeInterval(-max(0, age)))
-    }
-    engine.prepare()
-    do { try engine.start() } catch {
-      input.removeTap(onBus: 0)
-      throw error
+    try control.withLock {
+      try startDevice()
+      running = true
+      listen()
     }
   }
 
   func stop() {
-    running = false
-    if let observer { NotificationCenter.default.removeObserver(observer) }
-    observer = nil
-    engine.inputNode.removeTap(onBus: 0)
-    engine.stop()
+    control.withLock {
+      for (object, address, block) in listeners {
+        var a = address
+        AudioObjectRemovePropertyListenerBlock(object, &a, changes, block)
+      }
+      listeners.removeAll()
+      running = false
+      stopDevice()
+    }
+  }
+
+  deinit { stop() }
+
+  /// The device's format changed (another sample rate), or the default microphone changed (with none given): start
+  /// again on it. (If it can't be yet, `isHealthy` goes false and it's started again from outside.)
+  private func restart() {
+    control.withLock {
+      guard running else { return }
+      stopDevice()
+      try? startDevice()
+    }
+  }
+
+  private func startDevice() throws {
+    // (With none given, the default, except a Bluetooth one: then the built-in microphone. AirPods connecting become
+    // the default, and would be followed into their call mode.)
+    let given = deviceUID ?? AudioActivity.preferredMicrophone()
+    guard let dev = given.flatMap(AudioActivity.device(uid:)) ?? Self.defaultInputDevice() else { throw CaptureError.noInput }
+    guard let asbd = Self.inputFormat(of: dev), asbd.mFormatID == kAudioFormatLinearPCM,
+      asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0, asbd.mBitsPerChannel == 32, asbd.mChannelsPerFrame > 0,
+      let out = AVAudioFormat(standardFormatWithSampleRate: asbd.mSampleRate, channels: asbd.mChannelsPerFrame)
+    else { throw CaptureError.format }
+    lock.withLock {
+      deviceFormat = asbd
+      format = out
+      lastBuffer = Date()
+    }
+    var proc: AudioDeviceIOProcID?
+    var err = AudioDeviceCreateIOProcIDWithBlock(&proc, dev, queue) { [weak self] _, input, inputTime, _, _ in
+      guard let self else { return }
+      self.lock.withLock {
+        guard let asbd = self.deviceFormat, let format = self.format,  // (nil: stopped)
+          let buffer = Self.deinterleaved(input, from: asbd, to: format)
+        else { return }
+        self.lastBuffer = Date()
+        let host = inputTime.pointee.mHostTime
+        let age = host > 0 ? AVAudioTime.seconds(forHostTime: mach_absolute_time()) - AVAudioTime.seconds(forHostTime: host) : 0
+        self.onBuffer?(buffer, Date().addingTimeInterval(-max(0, age)))
+      }
+    }
+    guard err == noErr, let proc else {
+      lock.withLock { deviceFormat = nil; format = nil }
+      throw CaptureError.start(err)
+    }
+    device = dev
+    procID = proc
+    err = AudioDeviceStart(dev, proc)
+    guard err == noErr else {
+      stopDevice()
+      throw CaptureError.start(err)
+    }
+  }
+
+  private func stopDevice() {
+    if let procID, device != kAudioObjectUnknown {
+      AudioDeviceStop(device, procID)
+      AudioDeviceDestroyIOProcID(device, procID)
+    }
+    procID = nil
+    device = AudioObjectID(kAudioObjectUnknown)
+    lock.withLock { deviceFormat = nil; format = nil }
+  }
+
+  private func listen() {
+    var watch: [(AudioObjectID, AudioObjectPropertySelector, AudioObjectPropertyScope)] = [
+      (device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
+      (device, kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput),
+    ]
+    if deviceUID == nil {
+      watch.append((AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal))
+    }
+    for (object, selector, scope) in watch {
+      var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+      let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.restart() }
+      if AudioObjectAddPropertyListenerBlock(object, &address, changes, block) == noErr { listeners.append((object, address, block)) }
+    }
+  }
+
+  /// The default input device, if there is one.
+  static func defaultInputDevice() -> AudioObjectID? {
+    var dev = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                          mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr,
+      dev != kAudioObjectUnknown
+    else { return nil }
+    return dev
+  }
+
+  /// The format a device's IO proc delivers its (first) input stream in.
+  static func inputFormat(of device: AudioObjectID) -> AudioStreamBasicDescription? {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput,
+                                          mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr, size > 0 else { return nil }
+    var streams = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
+    guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &streams) == noErr, let stream = streams.first else { return nil }
+    var asbd = AudioStreamBasicDescription()
+    size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+    addr = AudioObjectPropertyAddress(mSelector: kAudioStreamPropertyVirtualFormat, mScope: kAudioObjectPropertyScopeGlobal,
+                                      mElement: kAudioObjectPropertyElementMain)
+    guard AudioObjectGetPropertyData(stream, &addr, 0, nil, &size, &asbd) == noErr, asbd.mSampleRate > 0 else { return nil }
+    return asbd
+  }
+
+  /// The first input stream's audio (32-bit float, interleaved or not) as separate float channels.
+  static func deinterleaved(_ input: UnsafePointer<AudioBufferList>, from asbd: AudioStreamBasicDescription,
+                            to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+    let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+    let channels = Int(asbd.mChannelsPerFrame)
+    let interleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
+    guard let first = list.first, let data = first.mData, first.mDataByteSize > 0 else { return nil }
+    let frames = Int(first.mDataByteSize) / (MemoryLayout<Float>.size * (interleaved ? channels : 1))
+    guard frames > 0, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+      let dst = out.floatChannelData
+    else { return nil }
+    out.frameLength = AVAudioFrameCount(frames)
+    if interleaved {
+      let src = data.assumingMemoryBound(to: Float.self)
+      for c in 0..<channels {
+        let d = dst[c]
+        for f in 0..<frames { d[f] = src[f * channels + c] }
+      }
+    } else {
+      guard list.count >= channels else { return nil }
+      for c in 0..<channels {
+        guard let from = list[c].mData else { return nil }
+        memcpy(dst[c], from, frames * MemoryLayout<Float>.size)
+      }
+    }
+    return out
   }
 
   /// Asks for Microphone access if it hasn't been decided.

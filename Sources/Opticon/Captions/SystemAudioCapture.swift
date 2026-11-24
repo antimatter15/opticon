@@ -209,6 +209,9 @@ enum AudioActivity {
     var playingApps: [pid_t: String] = [:]
     /// The same for each recording process.
     var recordingApps: [pid_t: String] = [:]
+    /// A Bluetooth microphone (AirPods') is running, which puts the headset in its call mode: the apps recording from
+    /// it (bundle IDs; empty if none is known to). nil: none is running.
+    var bluetoothMicUsers: [String]?
   }
 
   static func snapshot(system: Bool, meeting: Bool) -> Snapshot {
@@ -220,7 +223,30 @@ enum AudioActivity {
                     microphones: Dictionary(recording.map { ($0.pid, microphones(of: $0)) }, uniquingKeysWith: { a, _ in a }),
                     preferredMicrophone: meeting ? preferredMicrophone() : nil,
                     playingApps: Dictionary(playing.compactMap { p in app(of: p).map { (p.pid, $0) } }, uniquingKeysWith: { a, _ in a }),
-                    recordingApps: Dictionary(recording.compactMap { p in app(of: p).map { (p.pid, $0) } }, uniquingKeysWith: { a, _ in a }))
+                    recordingApps: Dictionary(recording.compactMap { p in app(of: p).map { (p.pid, $0) } }, uniquingKeysWith: { a, _ in a }),
+                    bluetoothMicUsers: meeting ? bluetoothMicUsers(recording) : nil)
+  }
+
+  /// The apps recording from a running Bluetooth microphone (empty if none is known to), or nil if none is running.
+  static func bluetoothMicUsers(_ recording: [AudioProcess]) -> [String]? {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return nil }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devices) == noErr else { return nil }
+    let running = devices.filter { d in
+      guard [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(transport(of: d)),
+        inputChannels(of: d) > 0
+      else { return false }
+      var on: UInt32 = 0
+      var s = UInt32(MemoryLayout<UInt32>.size)
+      var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere, mScope: kAudioObjectPropertyScopeGlobal,
+                                         mElement: kAudioObjectPropertyElementMain)
+      return AudioObjectGetPropertyData(d, &a, 0, nil, &s, &on) == noErr && on != 0
+    }.compactMap(uid(of:))
+    guard !running.isEmpty else { return nil }
+    return Array(Set(recording.filter { !Set(microphones(of: $0)).isDisjoint(with: running) }.map { app(of: $0) ?? "pid \($0.pid)" })).sorted()
   }
 
   private typealias ResponsibleFn = @convention(c) (pid_t) -> pid_t
@@ -254,6 +280,17 @@ enum AudioActivity {
       dev != kAudioObjectUnknown, [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(transport(of: dev))
     else { return nil }
     addr.mSelector = kAudioHardwarePropertyDevices
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return nil }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devices) == noErr else { return nil }
+    return devices.first { transport(of: $0) == kAudioDeviceTransportTypeBuiltIn && inputChannels(of: $0) > 0 }.flatMap(uid(of:))
+  }
+
+  /// The built-in microphone's unique ID, whatever the default (for tests).
+  static func builtInMicrophoneForTesting() -> String? {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
     guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return nil }
     var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
     guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devices) == noErr else { return nil }
