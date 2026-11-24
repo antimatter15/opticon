@@ -3,6 +3,27 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.14 — 2026-11-23
+
+- **Copy Recent Transcript:** in the menu, under Open Live Transcript: what's being said (or was last), every
+  line with the screen at it and the mouse's trail, ready to paste into a document or a chat.
+- **Transcript screenshots from the middle of each line:** beside the transcript and in what's copied, the screen
+  halfway through the speaker's turn, with the mouse's trail over all of it (fading in only just before it).
+- **Open Live Transcript stays live** through long pauses, and **Start Microphone stays on** across restarts.
+- **The microphone the other app uses:** when another app records (a call, a dictation app), Opticon records
+  from the same microphone, not always the default one (which could put AirPods in their call mode).
+- **Private windows:** audio now pauses only while a private window can be seen, as the screen does. Start
+  Microphone is greyed out, with why, when it couldn't listen.
+- **Mission Control and App Exposé:** no frames are taken while they show a private window or an excluded app's.
+- **Mouse trails:** kept while Opticon's own windows are in front (the transcript open), and over a window with an
+  excluded app's (1Password's) behind it, where they were cut off.
+- **Echo:** the microphone's echo is taken out only while the speakers play something that lasts, so a click no
+  longer takes words out with it.
+- **Asking Claude:** under Ask me, Claude Code's safety check no longer refuses the history lookups a question needs.
+- **Granting permissions on macOS 27.3:** the guide says to click + under the list (dragging no longer works there),
+  and stays clear of the button.
+- **The search field** shows every line of a long question.
+
 ## 0.5.13 — 2026-11-23
 
 - **OpenCode:** where it's installed, OpenCode is an agent beside Claude Code, Codex, Grok Build and Muse.
