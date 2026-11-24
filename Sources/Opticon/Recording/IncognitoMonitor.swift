@@ -323,7 +323,17 @@ final class IncognitoMonitor: ObservableObject {
   private let windowOwners = WindowOwners()
 
   /// Sorted IDs of every browser window, including minimized and off-screen ones.
-  private func windowFingerprint(pids: Set<pid_t>) -> [CGWindowID] { windowOwners.normalWindows(of: pids) }
+  /// The browsers' windows that could be browsing windows: tooltips, hover cards, a tab's preview and other popups (some
+  /// 600×22, several a second as the pointer moves) are left out, or each would start a check, and audio and screen
+  /// recording would wait on it. By their size now, every time (not as first seen): a window that opens small and
+  /// grows is checked once it's big enough to show a page.
+  private func windowFingerprint(pids: Set<pid_t>) -> [CGWindowID] {
+    ScreenWindows.describe(windowOwners.normalWindows(of: pids))
+      .filter { Self.couldBeBrowsingWindow($0.frame.size) }.map(\.id).sorted()
+  }
+
+  /// Big enough to show a page: Chrome's and Safari's windows can't be made smaller than a few hundred points.
+  nonisolated static func couldBeBrowsingWindow(_ size: CGSize) -> Bool { size.width >= 100 && size.height >= 100 }
 
   static var isChromeInstalled: Bool {
     chromeBundleIDs.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
