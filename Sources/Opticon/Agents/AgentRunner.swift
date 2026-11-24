@@ -1132,7 +1132,10 @@ final class AgentTask: ObservableObject, Identifiable {
         + (asks || sandbox == .none ? [] : ["--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#])
         + ["--append-system-prompt", instructions] + Self.claudePermissions(sandbox)
       // (Asking: the question goes in as a message on a stream that stays open, for the answers to its requests.)
-      stdin = asks ? Self.jsonLine(["type": "user", "message": ["role": "user", "content": wakeMessage ?? request]]) : wakeMessage ?? request
+      // (Asking, its auto mode's classifier judges each command by what the user said, and doesn't see the instructions:
+      // the question says where it was asked, so that looking through their screen history is plainly what they want.)
+      let said = asks && purpose == nil && wakeMessage == nil ? Self.askedInPlayback + request : wakeMessage ?? request
+      stdin = asks ? Self.jsonLine(["type": "user", "message": ["role": "user", "content": said]]) : wakeMessage ?? request
     case .codex where asks:
       // Codex's app server (JSON-RPC on stdin and stdout), which asks Opticon to approve what goes beyond its sandbox.
       p.arguments = ["app-server", "-c", "notify=[]"]
@@ -1257,6 +1260,13 @@ final class AgentTask: ObservableObject, Identifiable {
   /// File mutation tools are omitted: they run outside that sandbox. Reads stay available.
   nonisolated static func claudeSettings(_ sandbox: Settings.AgentSandbox) -> String {
     var settings: [String: Any] = ["disableAllHooks": true]
+    if sandbox == .ask {
+      // Its queries of the index go ahead without auto mode's classifier, which can't see from a bare question that
+      // reading the user's screen history is what they asked for (it once refused both of a task's queries as
+      // "Unauthorized Access"). OpticonQuery only reads: it opens the index read-only and refuses any statement that
+      // would write. (Not opticon-frame or opticon-pdf: those write files wherever they're told.)
+      settings["permissions"] = ["allow": ["Bash(\(AgentSkill.queryTool) *)"]]
+    }
     if sandbox == .full {
       settings["sandbox"] = [
         "enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": true,
@@ -1267,6 +1277,14 @@ final class AgentTask: ObservableObject, Identifiable {
     }
     return String(decoding: try! JSONSerialization.data(withJSONObject: settings, options: .sortedKeys), as: UTF8.self)
   }
+
+  /// Put before a question asked in Playback, to Claude Code under Ask me (see where it's used).
+  nonisolated static let askedInPlayback = """
+    (Asked in Opticon Playback. Answer from my Opticon screen history, the recordings and index Opticon keeps of my \
+    screen, using its tools as the instructions describe.)
+
+
+    """
 
   /// Claude Code's permission mode when asking the user (tests use `manual`, which asks about anything out of its folder).
   nonisolated(unsafe) static var askMode = "auto"
@@ -2050,7 +2068,9 @@ enum AgentPrompt {
 
         The user lets you reach beyond this (other files, commands, the internet, their MCP servers' tools) with their \
         OK: anything out of the ordinary is shown to them in Playback to allow or deny, and you wait for the answer. Ask \
-        only for what the task needs; if they deny something, carry on without it and say what you couldn't do.
+        only for what the task needs; if they deny something, carry on without it and say what you couldn't do. \
+        Run `\(AgentSkill.queryTool)` by that path, as a command of its own (not through a variable, or chained with \
+        others): so it's recognized as the read-only query it is.
         """ : "")
 
       ## Reports: an answer as a page
