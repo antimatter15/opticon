@@ -3,6 +3,20 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.15 — 2026-11-24
+
+- **AirPods stay out of call mode:** Opticon's microphone records straight from the MacBook's microphone, so it no
+  longer puts AirPods in their call mode (lower-quality sound, with a break each time they switch). It no longer
+  moves onto AirPods when they connect, though it still follows a call that uses them.
+- **The microphone no longer stops and starts while browsing:** a quick check for private windows no longer
+  cuts the microphone, and tooltips, hover cards and other popups no longer set off that check (screen
+  recording stopped skipping frames for them too).
+- **Which app the sound came from:** each transcript line notes the app playing it, or for the microphone the
+  app recording it, and the screen preview beside a transcript shows it.
+- **Numbers in transcripts** read as they'd be written: "thousands of people" and "3 million", not "1000s of
+  people" and "3000000".
+- **The microphone starts again** if it stops hearing anything, such as after AirPods connect.
+
 ## 0.5.14 — 2026-11-23
 
 - **Copy Recent Transcript:** in the menu, under Open Live Transcript: what's being said (or was last), every
