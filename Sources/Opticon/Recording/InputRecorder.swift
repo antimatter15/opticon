@@ -28,6 +28,7 @@ final class InputRecorder: @unchecked Sendable {
   private let lock = NSLock()
   private var events: [InputEvent] = []
   private var monitor: Any?
+  private var localMonitor: Any?
   private let targetQueue = DispatchQueue(label: "opticon.input.targets", qos: .utility)
   /// Whether what happens over a window may be kept; `fresh` (a press) asks for nothing reused.
   var shouldRecord: @MainActor (ScreenWindows.Window, _ fresh: Bool) -> Bool = { _, _ in false }
@@ -48,11 +49,20 @@ final class InputRecorder: @unchecked Sendable {
     monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] e in
       MainActor.assumeIsolated { self?.record(e) }
     }
+    // A global monitor is given only what's sent to other apps. While Opticon is the active app (its transcript window
+    // open, Settings), the mouse's events are sent to it, over other apps' windows too: none were kept, a frame's trail
+    // empty however much the mouse moved. They're seen here (what's over Opticon's own windows is still left out).
+    localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] e in
+      MainActor.assumeIsolated { self?.record(e) }
+      return e
+    }
   }
 
   func stop() {
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
+    if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+    localMonitor = nil
     lock.withLock { events.removeAll() }
   }
 
@@ -62,7 +72,8 @@ final class InputRecorder: @unchecked Sendable {
   @MainActor private func record(_ e: NSEvent) {
     // Global events carry screen coordinates (bottom-left origin); flip to the window server's
     // top-left origin, which is what window bounds and display bounds use.
-    let p = e.window == nil ? e.locationInWindow : NSEvent.mouseLocation
+    // (One of Opticon's own, from the local monitor: its point in that window, on the screen.)
+    let p = e.window.map { $0.convertPoint(toScreen: e.locationInWindow) } ?? e.locationInWindow
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
     let x = p.x, y = primaryHeight - p.y
     guard let owner = cachedOwner(at: CGPoint(x: x, y: y), fresh: e.type == .leftMouseDown || e.type == .rightMouseDown || e.type == .otherMouseDown)

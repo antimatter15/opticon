@@ -68,15 +68,29 @@ final class ScreenWindowsTests: XCTestCase {
     XCTAssertFalse(ScreenWindows.overviewShowing(desktop + [w("Dock", "Dock", layer: 20)], on: CGRect(x: 0, y: 0, width: 1920, height: 1243)))
   }
 
-  /// Where the mouse isn't recorded (over windows left out of the frame), from the list read for the frame's checks.
-  @MainActor func testLeftOutWindowRectsFromASharedList() {
-    let a = CGRect(x: 0, y: 0, width: 400, height: 300), b = CGRect(x: 500, y: 0, width: 400, height: 300)
-    let list = [ScreenWindows.Window(id: 1, pid: 10, layer: 0, frame: a, title: "", alpha: 1),
-                ScreenWindows.Window(id: 2, pid: 20, layer: 0, frame: b, title: "", alpha: 1),
-                ScreenWindows.Window(id: 3, pid: 30, layer: 0, frame: b, title: "", alpha: 1)]
-    XCTAssertEqual(ScreenRecorder.windowRects(pids: [10], ids: [], in: list), [a])
-    XCTAssertEqual(ScreenRecorder.windowRects(pids: [], ids: [2], in: list), [b])
-    XCTAssertEqual(ScreenRecorder.windowRects(pids: [10], ids: [3], in: list), [a, b])
-    XCTAssertEqual(ScreenRecorder.windowRects(pids: [], ids: [], in: list), [])
+  /// The mouse over a window left out of the frame isn't kept; over a window in front of one, it is (1Password behind
+  /// the browser cut every trail off at its edge).
+  @MainActor func testMouseKeptUnlessALeftOutWindowIsInFront() {
+    let browser = ScreenWindows.Window(id: 1, pid: 10, layer: 0, frame: CGRect(x: 0, y: 0, width: 1400, height: 1200), title: "", alpha: 1)
+    let onePassword = ScreenWindows.Window(id: 2, pid: 20, layer: 0, frame: CGRect(x: 448, y: 241, width: 1024, height: 800), title: "", alpha: 1)
+    func move(_ x: CGFloat, _ y: CGFloat, over w: ScreenWindows.Window?) -> InputEvent {
+      var e = InputEvent(kind: .move, time: 0, x: x, y: y)
+      e.ownerPID = w?.pid
+      e.windowID = w?.id
+      return e
+    }
+    let inside = move(600, 500, over: browser), outside = move(300, 500, over: browser)
+    // 1Password behind the browser: all of it kept.
+    XCTAssertEqual(ScreenRecorder.keptInput([inside, outside], hiddenPIDs: [20], hiddenWindows: [], windows: [browser, onePassword]).count, 2)
+    // 1Password in front: what's within it goes.
+    XCTAssertEqual(ScreenRecorder.keptInput([inside, outside], hiddenPIDs: [20], hiddenWindows: [], windows: [onePassword, browser]), [outside])
+    // Over 1Password itself, or a window left out by its ID: gone.
+    XCTAssertEqual(ScreenRecorder.keptInput([move(600, 500, over: onePassword)], hiddenPIDs: [20], hiddenWindows: [], windows: [onePassword, browser]), [])
+    XCTAssertEqual(ScreenRecorder.keptInput([inside], hiddenPIDs: [], hiddenWindows: [1], windows: [browser, onePassword]), [])
+    // Over a window that's gone since: dropped where a left-out window is.
+    let gone = move(600, 500, over: ScreenWindows.Window(id: 9, pid: 30, layer: 0, frame: .zero, title: "", alpha: 1))
+    XCTAssertEqual(ScreenRecorder.keptInput([gone], hiddenPIDs: [20], hiddenWindows: [], windows: [browser, onePassword]), [])
+    // Nothing left out: everything kept.
+    XCTAssertEqual(ScreenRecorder.keptInput([inside, outside], hiddenPIDs: [], hiddenWindows: [], windows: [browser, onePassword]).count, 2)
   }
 }

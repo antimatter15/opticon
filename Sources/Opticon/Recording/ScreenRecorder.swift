@@ -379,22 +379,33 @@ final class ScreenRecorder {
     guard input.isRunning else { return nil }
     let since = max(inputTakenUpTo, time - settings.captureInterval * 2 - 1)
     inputTakenUpTo = time
-    let hiddenRects = Self.windowRects(pids: hiddenPIDs, ids: hiddenWindows, in: windows)
     // Only what happened on the captured display: the rest (the pointer was on another display for
     // part of the interval) has no place in this frame.
     let bounds = CGDisplayBounds(display)
-    let events = input.take(upTo: time, since: since).filter { e in
-      let point = CGPoint(x: e.x, y: e.y)
-      return bounds.contains(point) && !hiddenRects.contains { $0.contains(point) }
-    }
+    let events = Self.keptInput(input.take(upTo: time, since: since), hiddenPIDs: hiddenPIDs, hiddenWindows: hiddenWindows,
+                                windows: windows).filter { bounds.contains(CGPoint(x: $0.x, y: $0.y)) }
     return InputRecorder.json(InputRecorder.simplify(events), frameTime: time, display: bounds,
                               frameSize: frameSize)
   }
 
-  /// On-screen bounds (global, top-left origin) of windows owned by `pids` or listed in `ids`.
-  static func windowRects(pids: Set<pid_t>, ids: Set<CGWindowID>, in windows: [ScreenWindows.Window]) -> [CGRect] {
-    guard !pids.isEmpty || !ids.isEmpty else { return [] }
-    return windows.filter { pids.contains($0.pid) || ids.contains($0.id) }.map(\.frame)
+  /// What the mouse did that's kept with a frame: not over a window left out of it (an excluded app's, a private one…),
+  /// nor where one of those is now in front of the window it was over. Each event knows the window it was over when
+  /// it happened; a left-out window only behind that one (1Password's, under the browser) doesn't take it away: all
+  /// that was in its rectangle, covered or not, was dropped, the trail cut off at its edge. (Over a window that's
+  /// gone since: dropped wherever a left-out window is.) `windows`: front to back, as `ScreenWindows.list()`.
+  static func keptInput(_ events: [InputEvent], hiddenPIDs: Set<pid_t>, hiddenWindows: Set<CGWindowID>,
+                        windows: [ScreenWindows.Window]) -> [InputEvent] {
+    let hidden = windows.enumerated().filter { hiddenPIDs.contains($0.element.pid) || hiddenWindows.contains($0.element.id) }
+    guard !hidden.isEmpty || !hiddenPIDs.isEmpty || !hiddenWindows.isEmpty else { return events }
+    var order: [CGWindowID: Int] = [:]
+    for (i, w) in windows.enumerated() where order[w.id] == nil { order[w.id] = i }
+    return events.filter { e in
+      if let pid = e.ownerPID, hiddenPIDs.contains(pid) { return false }
+      if let id = e.windowID, hiddenWindows.contains(id) { return false }
+      let point = CGPoint(x: e.x, y: e.y)
+      let over = e.windowID.flatMap { order[$0] } ?? .max
+      return !hidden.contains { $0.offset < over && $0.element.frame.contains(point) }
+    }
   }
 
   /// One of Opticon's own windows is on screen (not its menu bar item).
