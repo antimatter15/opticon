@@ -2188,6 +2188,23 @@ final class TextDatabase: @unchecked Sendable {
     }
   }
 
+  /// The mouse's input over a stretch (`from`…`to`, Unix times) as `inputBefore` gives it: each frame's, with its
+  /// offset in milliseconds from the frame at `segmentPath`/`frameIndex` (on its display). Frames to a little past `to`,
+  /// as a frame holds what came before it: the caller keeps the events within the stretch.
+  func inputSpan(segmentPath: String, frameIndex: Int, from: TimeInterval, to: TimeInterval) -> [(offset: Int, json: String)] {
+    if let reader { return reader.inputSpan(segmentPath: segmentPath, frameIndex: frameIndex, from: from, to: to) }
+    return onQueue {
+      guard let c = queryOne("""
+        SELECT f.time, f.display_id FROM frames f WHERE f.segment_id = (SELECT id FROM segments WHERE path = ?) AND f.frame_index = ?
+        """, [segmentPath, frameIndex], { (double($0, 0), optionalInt($0, 1).map(Int64.init)) })
+      else { return [] }
+      return query("""
+        SELECT CAST(round((time - ?) * 1000) AS INTEGER), json(input) FROM frames
+        WHERE time BETWEEN ? AND ? AND display_id IS ? AND input IS NOT NULL ORDER BY time
+        """, [c.0, from, to + 10, c.1]) { (Int(int64($0, 0)), string($0, 1) ?? "") }
+    }
+  }
+
   /// What's stored about a frame besides its text and context, for Playback's debug view (Option held).
   func frameDebugInfo(segmentPath: String, frameIndex: Int) -> [(key: String, value: String)] {
     if let reader { return reader.frameDebugInfo(segmentPath: segmentPath, frameIndex: frameIndex) }

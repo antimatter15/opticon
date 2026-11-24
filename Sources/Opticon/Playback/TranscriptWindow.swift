@@ -83,9 +83,10 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
     }()
     // (One view, given the new moment: shown at once, its picture filled in when it's read.)
     if let host = panel.contentView as? NSHostingView<LinePreviewView> {
-      if host.rootView.time != line.time { host.rootView = LinePreviewView(model: model, time: line.time) }
+      // (Not for the same line growing as it's said: the preview stays as it was while it's looked at.)
+      if host.rootView.time != line.time { host.rootView = LinePreviewView(model: model, time: line.time, end: line.end) }
     } else {
-      panel.contentView = NSHostingView(rootView: LinePreviewView(model: model, time: line.time))
+      panel.contentView = NSHostingView(rootView: LinePreviewView(model: model, time: line.time, end: line.end))
     }
     let size = LinePreviewView.size
     // The line's middle, on the screen. SwiftUI's y is from the top of the window's content; the content view
@@ -137,11 +138,16 @@ private struct StandaloneTranscript: View {
 struct LinePreviewView: View {
   @ObservedObject var model: PlaybackModel
   let time: TimeInterval
+  /// The line's end, as it was when the preview opened (a line being said goes on growing; this doesn't follow it).
+  let end: TimeInterval
   static let size = CGSize(width: 340, height: 236)
+  /// The screen shown: halfway through the line.
+  private var shown: TimeInterval { PlaybackModel.previewTime(Caption(start: time, end: end, text: "")) }
   @State private var image: CGImage?
   /// The full frame's size and the mouse's trail before it (drawn over the picture, in the frame's pixels).
   @State private var frameSize: CGSize = .zero
   @State private var trail: [InputRecorder.StoredEvent] = []
+  @State private var solidFrom: Int?
   /// When the frame shown was captured: earlier than the line for the newest moments, not written out yet.
   @State private var frameTime: TimeInterval?
   /// The moment `image` is of: while another one's is read, the last one stays, dimmed, rather than a blank.
@@ -156,7 +162,7 @@ struct LinePreviewView: View {
           Image(decorative: image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
             .overlay {
               GeometryReader { geo in
-                MouseTrail(events: trail, imageSize: frameSize, frame: CGRect(origin: .zero, size: geo.size))
+                MouseTrail(events: trail, imageSize: frameSize, frame: CGRect(origin: .zero, size: geo.size), solidFrom: solidFrom)
               }
               .allowsHitTesting(false)
             }
@@ -173,8 +179,8 @@ struct LinePreviewView: View {
       HStack {
         Text(Date(timeIntervalSince1970: time), format: .dateTime.hour().minute().second())
           .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-        if imageTime == time, let frameTime, time + 0.5 - frameTime > 8 {
-          Text("· screen \(Int((time + 0.5 - frameTime).rounded())) s before")
+        if imageTime == time, let frameTime, shown - frameTime > 8 {
+          Text("· screen \(Int((shown - frameTime).rounded())) s before")
             .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
         }
         Spacer()
@@ -187,14 +193,14 @@ struct LinePreviewView: View {
     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.12)))
     .environment(\.colorScheme, .dark)
     .contentShape(Rectangle())
-    .onTapGesture { model.show(moment: time + 0.5, region: nil) }
+    .onTapGesture { model.show(moment: shown, region: nil) }
     .task(id: time) {
       looked = false
-      let found = await model.preview(at: time + 0.5)
+      let found = await model.preview(at: shown, span: time...max(time, end))
       // (A newer line picked meanwhile: its own reading shows instead.)
       guard !Task.isCancelled else { return }
       if let found {
-        (image, frameSize, trail, frameTime) = (found.image, found.frameSize, found.trail, found.frameTime)
+        (image, frameSize, trail, frameTime, solidFrom) = (found.image, found.frameSize, found.trail, found.frameTime, found.solidFrom)
         imageTime = time
       } else if imageTime != time {
         image = nil

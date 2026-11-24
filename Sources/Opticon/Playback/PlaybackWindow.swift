@@ -450,6 +450,8 @@ final class PlaybackModel: ObservableObject {
   /// the top of the window's content), for the preview of the screen beside the window (TranscriptWindowController).
   struct LinePreview: Equatable {
     var time: TimeInterval
+    /// When the line ends (its speaker's turn): the preview shows halfway, with the mouse over all of it.
+    var end: TimeInterval
     var y: CGFloat
   }
   @Published var linePreview: LinePreview?
@@ -517,11 +519,12 @@ final class PlaybackModel: ObservableObject {
       for (i, c) in picked.enumerated() {
         guard let self, !Task.isCancelled else { return }
         var shot: CGImage?
-        if let found = await self.preview(at: c.start + 0.5, maxPixels: 1600) {
+        // (As beside the transcript: the screen halfway through the line, the mouse over all of it.)
+        if let found = await self.preview(at: Self.previewTime(c), maxPixels: 1600, span: c.start...max(c.start, c.end)) {
           let print = Self.fingerprint(found.image)
           let same = last.map { $0.frameTime == found.frameTime || Self.alike($0.print, print) } ?? false
           if !same {
-            shot = Self.withTrail(found.image, frameSize: found.frameSize, trail: found.trail)
+            shot = Self.withTrail(found.image, frameSize: found.frameSize, trail: found.trail, solidFrom: found.solidFrom)
             last = (found.frameTime, print)
           }
         }
@@ -574,12 +577,15 @@ final class PlaybackModel: ObservableObject {
   }
 
   /// The screenshot with the mouse's trail drawn over it, as in the preview beside the transcript.
-  private static func withTrail(_ image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent]) -> CGImage {
+  /// A transcript line's screen: about halfway through it (someone talking), not as they began.
+  nonisolated static func previewTime(_ line: Caption) -> TimeInterval { line.start + max(0.5, (line.end - line.start) / 2) }
+
+  private static func withTrail(_ image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent], solidFrom: Int? = nil) -> CGImage {
     guard !trail.isEmpty else { return image }
     let size = CGSize(width: image.width, height: image.height)
     let view = ZStack {
       Image(decorative: image, scale: 1).resizable().frame(width: size.width, height: size.height)
-      MouseTrail(events: trail, imageSize: frameSize, frame: CGRect(origin: .zero, size: size))
+      MouseTrail(events: trail, imageSize: frameSize, frame: CGRect(origin: .zero, size: size), solidFrom: solidFrom)
     }
     .frame(width: size.width, height: size.height)
     let renderer = ImageRenderer(content: view)
@@ -1655,8 +1661,11 @@ final class PlaybackModel: ObservableObject {
   /// has grown since, and if the frame still can't be read (not written out yet, the last half-minute or so), the
   /// newest frame before it that can be is shown.
   /// `maxPixels`: the picture's longest side, at most.
-  func preview(at time: TimeInterval, maxPixels: CGFloat = 720) async
-    -> (image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent], frameTime: TimeInterval)?
+  /// `span`: a transcript line's (someone talking): the trail is the mouse over all of it, and the seconds before it
+  /// (`MouseTrail.reach`, fading in); `solidFrom` is where the line starts, in the trail's milliseconds from the frame.
+  /// Without one, the seconds before the frame.
+  func preview(at time: TimeInterval, maxPixels: CGFloat = 720, span: ClosedRange<TimeInterval>? = nil) async
+    -> (image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent], frameTime: TimeInterval, solidFrom: Int?)?
   {
     guard let db = database else { return nil }
     // The frames to try, newest first: the one nearest the time, then the ones before it.
@@ -1696,14 +1705,26 @@ final class PlaybackModel: ObservableObject {
       }
       guard let full = decoded else { continue }
       return await Task.detached(priority: .userInitiated) {
-        let trail = db.inputBefore(segmentPath: frame.path, frameIndex: frame.index, reach: MouseTrail.reach).flatMap { part in
+        let parts = span.map { s in
+          db.inputSpan(segmentPath: frame.path, frameIndex: frame.index, from: s.lowerBound - MouseTrail.reach, to: s.upperBound)
+        } ?? db.inputBefore(segmentPath: frame.path, frameIndex: frame.index, reach: MouseTrail.reach)
+        var trail = parts.flatMap { part in
           InputRecorder.stored(part.json).map { e in
             var e = e
             e.ms += part.offset
             return e
           }
         }.sorted { $0.ms < $1.ms }
-        return (Self.scaledDown(full, region: nil, maxPixels: maxPixels), CGSize(width: full.width, height: full.height), trail, frame.time)
+        var solidFrom: Int?
+        if let span {
+          // (Milliseconds from the frame; the frames read reach a little past the line's end.)
+          let lo = Int(((span.lowerBound - MouseTrail.reach - frame.time) * 1000).rounded(.down))
+          let hi = Int(((span.upperBound - frame.time) * 1000).rounded(.up))
+          trail = trail.filter { $0.ms >= lo && $0.ms <= hi }
+          solidFrom = Int(((span.lowerBound - frame.time) * 1000).rounded())
+        }
+        return (Self.scaledDown(full, region: nil, maxPixels: maxPixels), CGSize(width: full.width, height: full.height), trail,
+                frame.time, solidFrom)
       }.value
     }
     return nil
@@ -3809,7 +3830,8 @@ struct FrameWithHighlights: View {
 
 /// Playback's drawing of the pointer up to the frame (always, not only in the debug view): the events of it and
 /// of the frames in the few seconds before it, their times relative to its capture. Its path (moves blue, drags
-/// orange), fainter the longer before the capture. Neither end is marked (it
+/// orange: moved with a button held), fainter the longer before the capture; beside a transcript line, the mouse over
+/// all of the line, whole from its start and fading only before it (`solidFrom`). Neither end is marked (it
 /// ends where the pointer was at the capture). Clicks are small rings (a double click's second faint; right clicks purple; in the debug view
 /// labelled with what was clicked and when), scrolls arrows. Off the frame (on another display): left out.
 struct MouseTrail: View {
@@ -3821,6 +3843,9 @@ struct MouseTrail: View {
   let frame: CGRect
   /// Clicks labelled with what was clicked (its Accessibility role and title) and when: the debug view only.
   var labels = false
+  /// A transcript line's start (ms from the frame): the trail is whole from there on (all the time someone is talking)
+  /// and fades only before it. nil: whole at the capture, fading back from it.
+  var solidFrom: Int? = nil
 
   var body: some View {
     Canvas { ctx, _ in
@@ -3831,7 +3856,7 @@ struct MouseTrail: View {
       }
       // How opaque, by how long before the capture: whole at it, fading to faint at the reach.
       func opacity(_ ms: Int) -> Double {
-        let d = min(1, abs(Double(ms)) / (Self.reach * 1000))
+        let d = min(1, (solidFrom.map { Double(max(0, $0 - ms)) } ?? abs(Double(ms))) / (Self.reach * 1000))
         return 0.1 + 0.9 * pow(1 - d, 1.5)
       }
       // The path: smoothed through the points (Catmull-Rom, as cubic curves), in pieces of one colour and fade,
@@ -4902,8 +4927,8 @@ struct TranscriptCard: View {
                     GeometryReader { g in
                       let y = g.frame(in: .global).midY
                       Color.clear
-                        .onAppear { model.linePreview = .init(time: c.start, y: y) }
-                        .onChange(of: y) { _, y in model.linePreview = .init(time: c.start, y: y) }
+                        .onAppear { model.linePreview = .init(time: c.start, end: c.end, y: y) }
+                        .onChange(of: y) { _, y in model.linePreview = .init(time: c.start, end: c.end, y: y) }
                         .onDisappear { if model.linePreview?.time == c.start { model.linePreview = nil } }
                     }
                   }
