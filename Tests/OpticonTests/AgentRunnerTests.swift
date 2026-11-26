@@ -182,6 +182,20 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertTrue(s.contains("Unix 1762366000.000–1762367000.000"))
   }
 
+  func testInstructionsMentionUnreadFrames() {
+    let w = URL(fileURLWithPath: "/tmp/w"), x = URL(fileURLWithPath: "/x")
+    let none = AgentPrompt.instructions(storage: x, workDir: w, viewing: nil, unread: .init())
+    XCTAssertFalse(none.contains("OCR hasn't caught up"))
+    let s = AgentPrompt.instructions(storage: x, workDir: w, viewing: nil,
+                                     unread: .init(pending: .init(count: 120, from: 1_762_366_000, to: 1_762_366_400.5),
+                                                   fast: .init(count: 1, from: 1_762_360_000, to: 1_762_360_000)))
+    XCTAssertTrue(s.contains("120 frames captured between"))
+    XCTAssertTrue(s.contains("(Unix 1762366000–1762366401)"))
+    XCTAssertTrue(s.contains("`ocr_state = 0`"))
+    XCTAssertTrue(s.contains("1 frame captured between"))
+    XCTAssertTrue(s.contains("`ocr_state = 3`"))
+  }
+
   /// Renders Playback over the real recordings with sample agent tasks to build/shots/playback-agent-real.png.
   /// Opt in: OPTICON_RENDER_REAL=1 (the image shows the user's own screen; it stays on this Mac).
   @MainActor

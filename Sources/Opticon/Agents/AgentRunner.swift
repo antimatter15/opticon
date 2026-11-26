@@ -513,7 +513,7 @@ final class AgentRunner: ObservableObject {
 
   private func startNext() {
     defer { activeTasks = tasks.filter { $0.state == .running || $0.state == .queued } }
-    guard !quitting, !tasks.contains(where: { $0.state == .running }),
+    guard !quitting, starting == nil, !tasks.contains(where: { $0.state == .running }),
       let next = tasks.first(where: { $0.state == .queued })
     else { return }
     // Earlier answers fold away so the new one has room (not for a monitor waking in the background).
@@ -522,8 +522,25 @@ final class AgentRunner: ObservableObject {
         for t in tasks where t !== next && t.state.isFinished { t.collapsed = true }
       }
     }
-    next.start()
+    // What OCR hasn't read yet, for the agent to know (off the main thread: the database's queue can be busy).
+    let db = database
+    starting = next
+    Task { [weak self] in
+      let unread = await Task.detached(priority: .userInitiated) { db?.unreadText() }.value
+      guard let self else { return }
+      self.starting = nil
+      guard !self.quitting, next.state == .queued, self.tasks.contains(where: { $0 === next }) else {
+        self.startNext()
+        return
+      }
+      next.unread = unread
+      next.start()
+      self.activeTasks = self.tasks.filter { $0.state == .running || $0.state == .queued }
+    }
   }
+
+  /// The task about to start, while what OCR hasn't read yet is looked up for it.
+  private var starting: AgentTask?
 
   /// A refinement divided its transcript into several meetings: `task` becomes the first (its title, opening it)
   /// and each of the others gets a card of its own beside it, in order, rather than one card named for them all.
@@ -571,6 +588,8 @@ final class AgentTask: ObservableObject, Identifiable {
   private let purpose: String?
   /// A file the agent writes in its scratch folder, read when it ends and handed to `onResult`.
   var resultFile: String?
+  /// Frames whose text isn't read yet as it starts (told to the agent: a search can come up short there).
+  var unread: AgentPrompt.Unread?
   var onResult: ((Data?) -> Void)?
   let agent: AgentSkill.Agent
   /// When it was asked; collapsed, it only shows in Playback on that day.
@@ -1028,10 +1047,11 @@ final class AgentTask: ObservableObject, Identifiable {
     #if canImport(FoundationModels)
     add(.info, "Started \(agent.name)")
     onChange?()
-    let question = request, storage = storage, viewing = viewing, selected = selected, history = historyContext
+    let question = request, storage = storage, viewing = viewing, selected = selected, history = historyContext, unread = unread
     localRun = Task { [weak self] in
       do {
-        let json = try await LocalAgent.answer(question, storage: storage, viewing: viewing, selected: selected, history: history) { kind, text in
+        let json = try await LocalAgent.answer(question, storage: storage, viewing: viewing, selected: selected, history: history,
+                                                unread: unread) { kind, text in
           guard let self, self.state == .running else { return }
           self.add(kind, text)
           self.activity += 1
@@ -1091,7 +1111,7 @@ final class AgentTask: ObservableObject, Identifiable {
     let sandbox = Settings.shared.agentSandbox
     // (Grok Build and Muse run without anyone to ask: under Ask me, their own judgment decides what goes beyond the routine.)
     let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, selected: selected, history: historyContext, purpose: purpose,
-                                                sandbox: sandbox, asksUser: agent == .claudeCode || agent == .codex)
+                                                sandbox: sandbox, asksUser: agent == .claudeCode || agent == .codex, unread: unread)
     let p = Process()
     p.executableURL = executable
     p.currentDirectoryURL = dir
@@ -2018,8 +2038,42 @@ enum AgentPrompt {
     var range: ClosedRange<TimeInterval>?
   }
 
+  /// Frames whose text isn't searchable yet, as the question is asked (`TextDatabase.unreadText`).
+  struct Unread: Equatable, Sendable {
+    struct Span: Equatable, Sendable {
+      var count: Int
+      var from: TimeInterval
+      var to: TimeInterval
+    }
+    /// Not read at all yet (`ocr_state = 0`): no text in `lines` or the text tables.
+    var pending: Span?
+    /// Read only with fast (low-power) OCR (`ocr_state = 3`): text there, less accurate, to be read again.
+    var fast: Span?
+  }
+
+  /// What the agent is told about frames not read yet: so it knows a search can come up short there, and why.
+  static func unreadNote(_ unread: Unread?, format local: DateFormatter) -> String? {
+    guard let unread, unread.pending != nil || unread.fast != nil else { return nil }
+    func span(_ s: Unread.Span) -> String {
+      "\(s.count) frame\(s.count == 1 ? "" : "s") captured between \(local.string(from: Date(timeIntervalSince1970: s.from))) and "
+        + "\(local.string(from: Date(timeIntervalSince1970: s.to))) (Unix \(Int(s.from))–\(Int(s.to.rounded(.up))))"
+    }
+    var note = "\nOCR hasn't caught up with everything recorded:"
+    if let p = unread.pending {
+      note += " \(span(p)) haven't had their text read yet (`ocr_state = 0`). Searches of screen text won't find what was on "
+        + "screen in them (their app, window title and URL are recorded, and the frames themselves can be looked at), so "
+        + "results there may be missing or incomplete: when the question touches that time, look at the frames' images "
+        + "instead, or say in your answer that text from then wasn't searchable yet."
+    }
+    if let f = unread.fast {
+      note += " \(span(f)) were read only with fast, low-power OCR (`ocr_state = 3`), less accurately, to be read again "
+        + "later: words there can be misread, so search loosely and check the image when it matters."
+    }
+    return note
+  }
+
   static func instructions(storage: URL, workDir: URL, viewing: Date?, selected: Selected = .init(), history: String? = nil, purpose: String? = nil,
-                           sandbox: Settings.AgentSandbox = .full, asksUser: Bool = true) -> String {
+                           sandbox: Settings.AgentSandbox = .full, asksUser: Bool = true, unread: Unread? = nil) -> String {
     let now = Date()
     let local = DateFormatter()
     local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
@@ -2043,6 +2097,7 @@ enum AgentPrompt {
           + "frame to it to look at it (`opticon-frame <time> --crop x,y,w,h --max 0 box.png`)."
       }
     }
+    if let note = unreadNote(unread, format: local) { context += note }
     if history == nil, let r = selected.range {
       context += "\nThey have picked a stretch of time on the timeline: \(local.string(from: Date(timeIntervalSince1970: r.lowerBound))) "
         + "to \(local.string(from: Date(timeIntervalSince1970: r.upperBound))) (Unix \(String(format: "%.3f", r.lowerBound))–"

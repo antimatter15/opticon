@@ -28,7 +28,7 @@ enum LocalAgent {
   /// The answer, as the JSON blocks the coding agents give (text, then moments to look at).
   @available(macOS 26, *)
   static func answer(_ question: String, storage: URL, viewing: Date?, selected: AgentPrompt.Selected,
-                     history: String?, report: @escaping Report) async throws -> String {
+                     history: String?, unread: AgentPrompt.Unread? = nil, report: @escaping Report) async throws -> String {
     let db = try Reader(storage)
     // macOS 27: the model can see images. Pictures a tool returns aren't shown to it, though (only ones in a
     // prompt are), so the screenshot is looked at in a session of its own, and what it saw is told.
@@ -48,6 +48,11 @@ enum LocalAgent {
       TranscriptTool(db: db, report: report), ScreenTool(db: db, look: look, report: report),
     ]
     var told = instructions(viewing: viewing, selected: selected, history: history, sees: look != nil)
+    if let p = unread?.pending {
+      // (Briefly: a small model, a short note. The coding agents get the long one, `AgentPrompt.unreadNote`.)
+      told += "\nThe text on screen from \(stamp(p.from)) to \(stamp(p.to)) hasn't been read yet (\(p.count) screenshots waiting), "
+        + "so searches won't find it: if the question is about then, say results may be incomplete for that reason."
+    }
     if let boxed { told += "\nInside the box the user drew, the screenshot shows: \(boxed)" }
     let session = LanguageModelSession(tools: tools, instructions: told)
     let response = try await session.respond(to: question, generating: Answer.self)

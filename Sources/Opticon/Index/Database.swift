@@ -2434,6 +2434,30 @@ final class TextDatabase: @unchecked Sendable {
     return s
   }
 
+  /// Frames whose text isn't read yet (`ocr_state` 0) and those read only with fast OCR (3): how many, and from when to
+  /// when. For an agent answering a question: what's on screen then isn't (fully) searchable yet.
+  func unreadText() -> AgentPrompt.Unread {
+    if let reader { return reader.unreadText() }
+    return onQueue {
+      // (By the indexes of each kind's times. In packs, only open recordings' frames wait: sealed ones were read first.)
+      let from: String
+      if storeMode == .packs {
+        guard hasRecent else { return .init() }
+        from = "recent.frames r WHERE NOT EXISTS (SELECT 1 FROM main.segments s WHERE s.id = r.segment_id AND s.sealed = 1) AND"
+      } else {
+        from = "frames WHERE"
+      }
+      func one(_ state: Int) -> AgentPrompt.Unread.Span? {
+        queryOne("SELECT count(*), min(time), max(time) FROM \(from) ocr_state = ?", [state]) { row -> AgentPrompt.Unread.Span? in
+          let n = Int(int64(row, 0))
+          guard n > 0, let lo = optionalDouble(row, 1), let hi = optionalDouble(row, 2) else { return nil }
+          return .init(count: n, from: lo, to: hi)
+        } ?? nil
+      }
+      return .init(pending: one(0), fast: one(3))
+    }
+  }
+
   private let frameTotal = OSAllocatedUnfairLock<(version: Int, upTo: TimeInterval, count: Int)?>(initialState: nil)
 
   private func counts(from: TimeInterval?, settled: TimeInterval, includingLines: Bool) -> (frames: Int, pending: Int, fast: Int, lines: Int) {
