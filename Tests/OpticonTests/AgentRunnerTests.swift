@@ -194,6 +194,12 @@ final class AgentRunnerTests: XCTestCase {
     XCTAssertTrue(s.contains("`ocr_state = 0`"))
     XCTAssertTrue(s.contains("1 frame captured between"))
     XCTAssertTrue(s.contains("`ocr_state = 3`"))
+    XCTAssertTrue(s.contains("puts off reading text to save battery"))
+    XCTAssertTrue(s.contains("so the backlog is going down"))
+    var waiting = AgentPrompt.Unread(pending: .init(count: 5, from: 1_762_366_000, to: 1_762_366_010))
+    waiting.reading = .waitingForPower(lowPowerMode: false)
+    let w2 = AgentPrompt.instructions(storage: x, workDir: w, viewing: nil, unread: waiting)
+    XCTAssertTrue(w2.contains("the Mac is on battery and set to wait for power: nothing is being read"))
   }
 
   /// Renders Playback over the real recordings with sample agent tasks to build/shots/playback-agent-real.png.

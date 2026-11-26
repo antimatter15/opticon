@@ -533,7 +533,7 @@ final class AgentRunner: ObservableObject {
         self.startNext()
         return
       }
-      next.unread = unread
+      next.unread = unread.map { var u = $0; u.reading = .current; return u }
       next.start()
       self.activeTasks = self.tasks.filter { $0.state == .running || $0.state == .queued }
     }
@@ -2049,6 +2049,32 @@ enum AgentPrompt {
     var pending: Span?
     /// Read only with fast (low-power) OCR (`ocr_state = 3`): text there, less accurate, to be read again.
     var fast: Span?
+    /// How OCR runs as the question is asked (set by the runner, from Settings and the power source).
+    var reading: Reading = .normal
+
+    enum Reading: Equatable, Sendable {
+      /// On power, or set to read at full quality on battery too.
+      case normal
+      /// Text reading is turned off in Settings.
+      case off
+      /// On battery (or in Low Power Mode), set to Battery optimized: nothing is read until there's power.
+      case waitingForPower(lowPowerMode: Bool)
+      /// On battery (or in Low Power Mode), set to Balanced: new frames get the fast read, the backlog waits.
+      case quickOnBattery(lowPowerMode: Bool)
+
+      /// Now, from Settings and the power source.
+      @MainActor static var current: Reading {
+        let settings = Settings.shared
+        guard settings.ocrEnabled else { return .off }
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        guard lowPower || PowerSource.isOnBattery() else { return .normal }
+        switch settings.batteryReading {
+        case .full: return .normal
+        case .quick: return .quickOnBattery(lowPowerMode: lowPower)
+        case .wait: return .waitingForPower(lowPowerMode: lowPower)
+        }
+      }
+    }
   }
 
   /// What the agent is told about frames not read yet: so it knows a search can come up short there, and why.
@@ -2068,6 +2094,23 @@ enum AgentPrompt {
     if let f = unread.fast {
       note += " \(span(f)) were read only with fast, low-power OCR (`ocr_state = 3`), less accurately, to be read again "
         + "later: words there can be misread, so search loosely and check the image when it matters."
+    }
+    // (Why there's a backlog, and whether it's going down: reading text is the heavy part, put off to save the battery.)
+    note += " Opticon puts off reading text to save battery: on battery power or in Low Power Mode, depending on a setting, "
+      + "it reads at full quality as usual, gives new frames only a quick read (redone at full quality once on power), or "
+      + "reads nothing until the Mac is plugged in, so frames recorded on battery can wait unread for hours. The newest are "
+      + "read first, so the oldest unread stretch is the last to fill in."
+    switch unread.reading {
+    case .normal:
+      note += " Right now it's reading (newest first), so the backlog is going down."
+    case .off:
+      note += " Right now text reading is turned off in Opticon's settings, so these frames won't be read until it's turned back on."
+    case .waitingForPower(let lowPower):
+      note += " Right now the Mac is \(lowPower ? "in Low Power Mode" : "on battery") and set to wait for power: nothing is "
+        + "being read, so the backlog won't go down while you work, and frames recorded meanwhile are added to it."
+    case .quickOnBattery(let lowPower):
+      note += " Right now the Mac is \(lowPower ? "in Low Power Mode" : "on battery") and set to Balanced: new frames get the "
+        + "quick read as they're recorded; the unread backlog waits for power."
     }
     return note
   }

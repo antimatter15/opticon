@@ -52,6 +52,9 @@ enum LocalAgent {
       // (Briefly: a small model, a short note. The coding agents get the long one, `AgentPrompt.unreadNote`.)
       told += "\nThe text on screen from \(stamp(p.from)) to \(stamp(p.to)) hasn't been read yet (\(p.count) screenshots waiting), "
         + "so searches won't find it: if the question is about then, say results may be incomplete for that reason."
+      if case .waitingForPower = unread?.reading {
+        told += " (Opticon puts off reading text while the Mac is on battery, to save power; it reads it once plugged in.)"
+      }
     }
     if let boxed { told += "\nInside the box the user drew, the screenshot shows: \(boxed)" }
     let session = LanguageModelSession(tools: tools, instructions: told)
