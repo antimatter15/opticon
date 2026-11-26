@@ -3,6 +3,16 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.16 — 2026-11-26
+
+- **The right screen beside a transcript line:** a line picked just after it was said no longer shows the screen
+  from a couple of seconds before. The earlier screen shows only until the video of that moment has been saved,
+  then the preview switches to the right one.
+- **Answers know what hasn't been read yet:** when you ask a question in Playback, the agent is told which
+  stretches of recording haven't had their text read yet, why (on battery, Opticon can put off reading text to
+  save power), and whether that's catching up, so it can say when results may be missing and look at the
+  screenshots instead.
+
 ## 0.5.15 — 2026-11-24
 
 - **AirPods stay out of call mode:** Opticon's microphone records straight from the MacBook's microphone, so it no
