@@ -1673,8 +1673,11 @@ final class PlaybackModel: ObservableObject {
   /// `span`: a transcript line's (someone talking): the trail is the mouse over all of it, and the seconds before it
   /// (`MouseTrail.reach`, fading in); `solidFrom` is where the line starts, in the trail's milliseconds from the frame.
   /// Without one, the seconds before the frame.
+  /// `early`: the frame nearest the time couldn't be read yet (not written out), so an earlier one is shown: worth
+  /// asking again in a moment.
   func preview(at time: TimeInterval, maxPixels: CGFloat = 720, span: ClosedRange<TimeInterval>? = nil) async
-    -> (image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent], frameTime: TimeInterval, solidFrom: Int?)?
+    -> (image: CGImage, frameSize: CGSize, trail: [InputRecorder.StoredEvent], frameTime: TimeInterval, solidFrom: Int?,
+        early: Bool)?
   {
     guard let db = database else { return nil }
     // The frames to try, newest first: the one nearest the time, then the ones before it.
@@ -1713,6 +1716,7 @@ final class PlaybackModel: ObservableObject {
         decoded = await thumbnailDecoder.image(url: url, index: frame.index)
       }
       guard let full = decoded else { continue }
+      let early = frame.time < candidates[0].time
       return await Task.detached(priority: .userInitiated) {
         let parts = span.map { s in
           db.inputSpan(segmentPath: frame.path, frameIndex: frame.index, from: s.lowerBound - MouseTrail.reach, to: s.upperBound)
@@ -1733,7 +1737,7 @@ final class PlaybackModel: ObservableObject {
           solidFrom = Int(((span.lowerBound - frame.time) * 1000).rounded())
         }
         return (Self.scaledDown(full, region: nil, maxPixels: maxPixels), CGSize(width: full.width, height: full.height), trail,
-                frame.time, solidFrom)
+                frame.time, solidFrom, early)
       }.value
     }
     return nil

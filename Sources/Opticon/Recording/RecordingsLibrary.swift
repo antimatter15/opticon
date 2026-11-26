@@ -216,7 +216,12 @@ final class FrameDecoder {
     gen.requestedTimeToleranceAfter = slack
     let time = CMTime(value: CMTimeValue(index), timescale: SegmentFormat.playbackFPS)
     let generation = forgotten
-    guard let image = try? await gen.image(at: time).image else { return nil }
+    guard let found = try? await gen.image(at: time) else { return nil }
+    // (Asked exactly, a file still being written can answer with its last frame written so far, another moment's:
+    // that's no answer.)
+    if exact, found.actualTime.isNumeric,
+       abs(found.actualTime.seconds - time.seconds) > 0.5 / Double(SegmentFormat.playbackFPS) { return nil }
+    let image = found.image
     // (Not one read from a file that was replaced meanwhile.)
     if exact, keepsFrames, generation == forgotten {
       let cost = image.bytesPerRow * image.height

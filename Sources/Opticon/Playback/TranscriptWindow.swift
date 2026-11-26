@@ -215,17 +215,25 @@ struct LinePreviewView: View {
     .onTapGesture { model.show(moment: shown, region: nil) }
     .task(id: time) {
       looked = false
-      let found = await model.preview(at: shown, span: time...max(time, end))
-      // (A newer line picked meanwhile: its own reading shows instead.)
-      guard !Task.isCancelled else { return }
-      if let found {
-        (image, frameSize, trail, frameTime, solidFrom) = (found.image, found.frameSize, found.trail, found.frameTime, found.solidFrom)
-        imageTime = time
-      } else if imageTime != time {
-        image = nil
-        trail = []
+      // A line just said is often picked before the video of its moment is written out (up to half a minute or
+      // so): the newest frame that can be read shows meanwhile, and it's read again until the right one can be.
+      let giveUp = Date().addingTimeInterval(90)
+      while true {
+        let found = await model.preview(at: shown, span: time...max(time, end))
+        // (A newer line picked meanwhile: its own reading shows instead.)
+        guard !Task.isCancelled else { return }
+        if let found {
+          (image, frameSize, trail, frameTime, solidFrom) = (found.image, found.frameSize, found.trail, found.frameTime, found.solidFrom)
+          imageTime = time
+        } else if imageTime != time {
+          image = nil
+          trail = []
+        }
+        looked = true
+        guard found?.early == true, Date() < giveUp else { return }
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled else { return }
       }
-      looked = true
     }
   }
 }
