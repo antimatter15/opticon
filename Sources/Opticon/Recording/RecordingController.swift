@@ -202,6 +202,16 @@ final class RecordingController: ObservableObject {
     }
   }
 
+  /// Pauses longer, from the menu while paused (its "+30m", "+1h"): a timed pause ends that much later; one that has no
+  /// time of its own (until resumed, until plugged in, until sleep) becomes one ending that long from now.
+  func extendPause(minutes: Int) {
+    if let until = settings.pauseUntil, until > Date(), !settings.userPaused, !settings.pauseUntilCharging, !settings.pauseUntilSleep {
+      settings.pauseUntil = until.addingTimeInterval(TimeInterval(minutes * 60))
+    } else {
+      pause(minutes: minutes)
+    }
+  }
+
   /// Pause until the Mac is connected to power (only offered while on battery).
   func pauseUntilCharging() {
     settings.userPaused = false

@@ -469,6 +469,8 @@ final class RenderTests: XCTestCase {
     let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../build/shots")
     try snapshot(PauseStrip(minutes: Settings.pausePresetMinutes, onBattery: false, onSelect: { _ in }).background(Color(white: 0.92)),
                  size: NSSize(width: 250, height: 36), to: out.appendingPathComponent("pause-strip.png"))
+    try snapshot(PauseStrip(minutes: Settings.pausePresetMinutes, onBattery: false, extending: true, onSelect: { _ in }).background(Color(white: 0.92)),
+                 size: NSSize(width: 250, height: 36), to: out.appendingPathComponent("pause-strip-extending.png"))
   }
 
   func testWizardResumesAtSavedStep() throws {

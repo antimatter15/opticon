@@ -32,6 +32,30 @@ final class PauseTests: XCTestCase {
     XCTAssertFalse(c.isUserPaused)
   }
 
+  /// Paused, the menu's "+30m" pauses that much longer: a timed pause ends later; one with no time of its own (until
+  /// resumed, until sleep) becomes one ending that long from now.
+  func testExtendingAPause() {
+    let s = Settings.shared
+    let saved = (s.userPaused, s.pauseUntil, s.pauseUntilSleep, s.pauseUntilCharging)
+    defer { s.userPaused = saved.0; s.pauseUntil = saved.1; s.pauseUntilSleep = saved.2; s.pauseUntilCharging = saved.3 }
+    let c = RecordingController()
+    c.pause(minutes: 30)
+    c.extendPause(minutes: 60)
+    XCTAssertEqual(s.pauseUntil!.timeIntervalSinceNow, 90 * 60, accuracy: 2)
+    c.extendPause(minutes: 30)
+    XCTAssertEqual(s.pauseUntil!.timeIntervalSinceNow, 120 * 60, accuracy: 2)
+    XCTAssertTrue(c.isUserPaused)
+    c.pause(minutes: nil)
+    c.extendPause(minutes: 30)
+    XCTAssertFalse(s.userPaused)
+    XCTAssertEqual(s.pauseUntil!.timeIntervalSinceNow, 30 * 60, accuracy: 2)
+    c.pauseUntilSleep()
+    c.extendPause(minutes: 60)
+    XCTAssertFalse(s.pauseUntilSleep)
+    XCTAssertEqual(s.pauseUntil!.timeIntervalSinceNow, 60 * 60, accuracy: 2)
+    c.resume()
+  }
+
   func testPlaybackDeltaDirections() {
     XCTAssertGreaterThan(playbackDelta(dy: -5, dx: 0, precise: true), 0)   // scroll down → back
     XCTAssertLessThan(playbackDelta(dy: 5, dx: 0, precise: true), 0)       // scroll up → forward

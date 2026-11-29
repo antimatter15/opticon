@@ -7,6 +7,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let controller: RecordingController
   private let actions: AppActions
+  /// Pausing (from recording, not making a pause longer) also deletes this many seconds before it: what was on
+  /// screen while the menu was being opened, which is likely what the pause was for.
+  static let pauseTakesBack: TimeInterval = 6
   private var bag = Set<AnyCancellable>()
   private var headerItem: NSMenuItem?
   private var countdownTimer: Timer?
@@ -160,26 +163,31 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     if state != .notSetUp {
-      if controller.isUserPaused {
-        menu.addItem(item("Resume Recording", #selector(resume), key: "p", icon: "play.fill"))
-      } else {
+      // Paused: Resume, and the same row to pause longer (its times added on: +30m, +1h).
+      let paused = controller.isUserPaused
+      if paused { menu.addItem(item("Resume Recording", #selector(resume), key: "p", icon: "play.fill")) }
+      do {
         // A row of pause lengths: 30m · 1h · ∞ (· until plugged in, on battery)
-        menu.addItem(.sectionHeader(title: "Pause for"))
+        menu.addItem(.sectionHeader(title: paused ? "Pause longer" : "Pause for"))
         let strip = NSMenuItem()
         let view = NSHostingView(rootView: PauseStrip(
           minutes: Settings.pausePresetMinutes,
           onBattery: PowerSource.isOnBattery(),
+          extending: paused,
           onSelect: { [weak self, weak menu] minutes in
             menu?.cancelTracking()
-            self?.controller.pause(minutes: minutes)
+            if paused, let minutes { self?.controller.extendPause(minutes: minutes) } else { self?.controller.pause(minutes: minutes) }
+            if !paused { self?.actions.deleteRecent(seconds: Self.pauseTakesBack) }
           },
           onCharging: { [weak self, weak menu] in
             menu?.cancelTracking()
             self?.controller.pauseUntilCharging()
+            if !paused { self?.actions.deleteRecent(seconds: Self.pauseTakesBack) }
           },
           onSleep: { [weak self, weak menu] in
             menu?.cancelTracking()
             self?.controller.pauseUntilSleep()
+            if !paused { self?.actions.deleteRecent(seconds: Self.pauseTakesBack) }
           }))
         view.frame.size = NSSize(width: 220, height: view.fittingSize.height)
         view.autoresizingMask = [.width]  // stretch to the menu's width
@@ -415,10 +423,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 }
 
 /// Row of equal-width pause buttons: [30m] [1h] [∞] and, on battery, [plug] (until plugged in) or,
-/// on power, [moon] (until the Mac sleeps).
+/// on power, [moon] (until the Mac sleeps). While paused: [+30m] [+1h] (longer by that) and the others as they are.
 struct PauseStrip: View {
   let minutes: [Int]
   var onBattery = false
+  /// Already paused: the times are added on ("+30m"), the rest as they are.
+  var extending = false
   let onSelect: (Int?) -> Void
   var onCharging: () -> Void = {}
   var onSleep: () -> Void = {}
@@ -426,8 +436,8 @@ struct PauseStrip: View {
   var body: some View {
     HStack(spacing: 6) {
       ForEach(minutes, id: \.self) { m in
-        Segment(label: m >= 60 && m % 60 == 0 ? "\(m / 60)h" : "\(m)m",
-                help: "Pause for \(m) minutes") { onSelect(m) }
+        Segment(label: (extending ? "+" : "") + (m >= 60 && m % 60 == 0 ? "\(m / 60)h" : "\(m)m"),
+                help: extending ? "Pause \(m) minutes longer" : "Pause for \(m) minutes") { onSelect(m) }
       }
       Segment(label: "∞", help: "Pause until you resume") { onSelect(nil) }
       if onBattery {
@@ -495,6 +505,9 @@ protocol AppActions: AnyObject {
   func showOnboarding()
   /// nil = since midnight.
   func confirmDelete(last seconds: TimeInterval?, label: String)
+  /// Deletes what was recorded in the last `seconds`, without asking (a pause just begun: what was on screen as
+  /// the menu was reached for).
+  func deleteRecent(seconds: TimeInterval)
 }
 
 enum Permissions {

@@ -647,6 +647,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     }
   }
 
+  func deleteRecent(seconds: TimeInterval) {
+    let end = Date()
+    Task {
+      if let err = await deleteRecordings(end.addingTimeInterval(-seconds)...end) {
+        NSLog("Opticon: couldn't delete the \(Int(seconds)) s before pausing: \(err)")
+      }
+    }
+  }
+
   /// Tray "Delete Recordings" items. Confirms first, saying how much goes.
   func confirmDelete(last seconds: TimeInterval?, label: String) {
     let end = Date()
