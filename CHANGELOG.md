@@ -3,6 +3,13 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.17 — 2026-11-28
+
+- **Pausing takes back the moment before it:** pausing from the menu also deletes the last 6 seconds of recording,
+  which is what was on screen while you reached for the menu.
+- **Pause longer:** while paused, the menu's pause row adds time on (+30m, +1h). A timed pause ends that much
+  later, and an open-ended one becomes one that ends that long from now.
+
 ## 0.5.16 — 2026-11-26
 
 - **The right screen beside a transcript line:** a line picked just after it was said no longer shows the screen
