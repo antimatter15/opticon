@@ -744,8 +744,12 @@ struct MarkdownText: View {
 
 /// Styled text in a text view that isn't edited or scrolled: all of it can be selected at once, links can be
 /// clicked, and it's as tall as its text at the width it's given.
-private struct SelectableText: NSViewRepresentable {
+struct SelectableText: NSViewRepresentable {
   let text: NSAttributedString
+  /// Given: text can have links of the scheme `rowScheme` (a row that's clicked, not somewhere to go), which keep
+  /// their own colour, and this is called with what follows the scheme.
+  var onRow: ((String) -> Void)? = nil
+  static let rowScheme = "opticon-row"
 
   func makeNSView(context: Context) -> NSTextView {
     let view = NSTextView(usingTextLayoutManager: false)
@@ -757,16 +761,22 @@ private struct SelectableText: NSViewRepresentable {
     view.textContainer?.widthTracksTextView = true
     view.isVerticallyResizable = false
     view.isHorizontallyResizable = false
-    view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+    view.linkTextAttributes = onRow == nil ? [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand] : [.cursor: NSCursor.pointingHand]
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.textStorage?.setAttributedString(text)
     view.delegate = context.coordinator
     context.coordinator.openURL = context.environment.openURL
+    context.coordinator.onRow = onRow
     return view
   }
 
   func updateNSView(_ view: NSTextView, context: Context) {
-    if !view.attributedString().isEqual(to: text) { view.textStorage?.setAttributedString(text) }
+    // (The very text it was given last: nothing to do, and nothing to compare, which for a long record is slow.)
+    if context.coordinator.shown !== text {
+      if !view.attributedString().isEqual(to: text) { view.textStorage?.setAttributedString(text) }
+      context.coordinator.shown = text
+    }
+    context.coordinator.onRow = onRow
     context.coordinator.openURL = context.environment.openURL
   }
 
@@ -776,8 +786,19 @@ private struct SelectableText: NSViewRepresentable {
   /// out of the way), not straight to the system.
   final class Coordinator: NSObject, NSTextViewDelegate {
     var openURL: OpenURLAction?
+    /// The text last given to the view.
+    var shown: NSAttributedString?
+    var onRow: ((String) -> Void)?
+    /// The text last measured, at what width, and how tall it was.
+    var sized: (text: NSAttributedString, width: CGFloat, height: CGFloat)?
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-      guard let openURL, let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+      guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+      if url.scheme == SelectableText.rowScheme, let onRow {
+        let row = String(url.absoluteString.dropFirst(SelectableText.rowScheme.count + 1))
+        MainActor.assumeIsolated { onRow(row) }
+        return true
+      }
+      guard let openURL else { return false }
       MainActor.assumeIsolated { openURL(url) }
       return true
     }
@@ -785,8 +806,24 @@ private struct SelectableText: NSViewRepresentable {
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
     guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-    let box = text.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
-    return CGSize(width: width, height: ceil(box.height))
+    // Asked several times for each layout: the same text at the same width is as tall as it was.
+    let c = context.coordinator
+    if let sized = c.sized, sized.text === text, sized.width == width { return CGSize(width: width, height: sized.height) }
+    let height = Self.height(of: text, width: width)
+    c.sized = (text, width, height)
+    return CGSize(width: width, height: height)
+  }
+
+  /// How tall the text is at a width, as the view lays it out. (Laid out by a layout manager of its own:
+  /// `boundingRect(with:)` took half a second for a daemon's record of 65,000 characters, this 60 ms.)
+  static func height(of text: NSAttributedString, width: CGFloat) -> CGFloat {
+    let storage = NSTextStorage(attributedString: text), layout = NSLayoutManager()
+    let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+    container.lineFragmentPadding = 0
+    layout.addTextContainer(container)
+    storage.addLayoutManager(layout)
+    layout.ensureLayout(for: container)
+    return ceil(layout.usedRect(for: container).height)
   }
 }
 
@@ -1195,6 +1232,16 @@ struct ReportRow: View {
         Text("\(Self.time.string(from: task.asked)) · \(Self.place(url))").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
       }
       Spacer(minLength: 4)
+      // A daemon's report: to the daemon that made it (its script, what it's reported, pausing it).
+      if let daemon = AgentRunner.shared.daemon(of: task) {
+        Button {
+          withAnimation(.easeOut(duration: 0.2)) { model.monitorShown = daemon }
+        } label: {
+          Image(systemName: "gearshape.fill").font(.system(size: 10, weight: .bold)).frame(width: 20, height: 20)
+            .background(Circle().fill(Color.white.opacity(0.1))).contentShape(Circle())
+        }
+        .buttonStyle(.plain).foregroundStyle(.secondary).help("Open the daemon that made this report: \(daemon.monitor?.title ?? daemon.prompt)")
+      }
       Button(action: remove) {
         Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).frame(width: 20, height: 20)
           .background(Circle().fill(Color.white.opacity(0.1))).contentShape(Circle())
@@ -1240,6 +1287,12 @@ struct MonitorRecordCard: View {
   @FocusState private var typing: Bool
   /// Every check that has run, oldest first.
   @State private var checks: [MonitorLog.Entry] = []
+  /// The record as it's shown: made when the daemon's steps or checks change, and which daemon it's of.
+  @State private var shownRecord = NSAttributedString()
+  @State private var shownFor = ""
+  @State private var shownEntries: [Entry] = []
+  /// The commands shown in full (their steps' IDs): the ones clicked.
+  @State private var expanded: Set<String> = []
 
   private static let checkTime: DateFormatter = {
     let f = DateFormatter()
@@ -1264,6 +1317,15 @@ struct MonitorRecordCard: View {
             .foregroundStyle(m?.problem == nil ? Color.secondary : Color.orange)
         }
         Spacer()
+        // Its folder (the check script, what it keeps between runs, the reports it wrote), in the Finder: Playback,
+        // which covers the screen, out of the way.
+        if FileManager.default.fileExists(atPath: folder.path) {
+          MonitorRow.button("folder", "Open this daemon's folder in the Finder") {
+            let folder = folder
+            model.dismiss?()
+            NSWorkspace.shared.open(folder)
+          }
+        }
         if m != nil {
           MonitorRow.button(paused ? "play.fill" : "pause.fill", paused ? "Resume watching" : "Pause (the check stops running)") {
             runner.setPaused(!paused, monitor: task)
@@ -1291,7 +1353,12 @@ struct MonitorRecordCard: View {
       ScrollView {
         // One record, in order, each line with its time: the request, what the agent did, and every run of the check.
         // (As one piece of text, so a selection can run over as many of its lines as wanted.)
-        SelectableText(text: record)
+        // (Made once for each change to it, not each time this is drawn: `shownRecord`.)
+        // A command is its summary until it's clicked, which shows the command (and again, hides it).
+        SelectableText(text: shownRecord, onRow: { row in
+          if expanded.contains(row) { expanded.remove(row) } else { expanded.insert(row) }
+          shownRecord = Self.record(shownEntries, prompt: task.prompt, asked: task.asked, expanded: expanded)
+        })
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 16).padding(.vertical, 12)
       }
@@ -1309,8 +1376,22 @@ struct MonitorRecordCard: View {
     .shadow(color: .black.opacity(0.4), radius: 20, y: 8)
     // Read again after each check.
     .task(id: "\(task.id)-\(task.monitor?.lastCheck ?? 0)-\(task.steps.count)") {
-      let folder = folder
-      checks = await Task.detached(priority: .userInitiated) { MonitorLog.read(folder: folder) }.value
+      // What's known already, at once (the steps); then with the checks, read and put in order off the main thread.
+      if shownFor != task.id.string {
+        expanded = []
+        shownEntries = Self.entries(steps: Array(task.steps.suffix(60)), checks: [])
+        shownRecord = Self.record(shownEntries, prompt: task.prompt, asked: task.asked, expanded: expanded)
+        shownFor = task.id.string
+      }
+      let folder = folder, steps = task.steps
+      let (read, entries) = await Task.detached(priority: .userInitiated) { () -> ([MonitorLog.Entry], [Entry]) in
+        let read = MonitorLog.read(folder: folder)
+        return (read, Self.entries(steps: steps, checks: read))
+      }.value
+      guard !Task.isCancelled else { return }
+      checks = read
+      shownEntries = entries
+      shownRecord = Self.record(entries, prompt: task.prompt, asked: task.asked, expanded: expanded)
     }
   }
 
@@ -1364,12 +1445,19 @@ struct MonitorRecordCard: View {
     }
   }
 
-  private var entries: [Entry] {
-    let steps = task.steps.filter { s in
+  /// At most this many of the record's lines are shown, the latest (a daemon months old has thousands, which a text
+  /// view takes seconds to lay out).
+  private static let mostShown = 500
+
+  nonisolated private static func entries(steps all: [AgentTask.Step], checks: [MonitorLog.Entry]) -> [Entry] {
+    // (Asked of the checks once, not for every step.)
+    let reported = checks.contains { $0.report != nil }, notified = checks.contains { $0.notified != nil }
+    let posted = checks.contains { $0.reports != nil }
+    let steps = all.filter { s in
       guard s.time != nil else { return true }
-      if AgentTask.isReportStep(s.text), checks.contains(where: { $0.report != nil }) { return false }
-      if s.text.hasPrefix("Check notified"), checks.contains(where: { $0.notified != nil }) { return false }
-      if s.text.hasPrefix("Check posted a report"), checks.contains(where: { $0.reports != nil }) { return false }
+      if reported, AgentTask.isReportStep(s.text) { return false }
+      if notified, s.text.hasPrefix("Check notified") { return false }
+      if posted, s.text.hasPrefix("Check posted a report") { return false }
       return true
     }
     let untimed = steps.filter { $0.time == nil }.map(Entry.step)
@@ -1400,46 +1488,82 @@ struct MonitorRecordCard: View {
 
   /// The record as text: a line an entry, each with its time, a symbol for what kind of thing it was, and what it
   /// says (which wraps under itself, clear of the time and the symbol).
-  private var record: NSAttributedString {
+  /// The whole record of a daemon's steps and checks, as it's shown (for tests: what the view makes in two parts).
+  @MainActor static func recordText(steps: [AgentTask.Step], checks: [MonitorLog.Entry], prompt: String, asked: Date,
+                                    expanded: Set<String> = []) -> NSAttributedString {
+    record(entries(steps: steps, checks: checks), prompt: prompt, asked: asked, expanded: expanded)
+  }
+
+  /// Each symbol's picture in each colour, made once: the same ones in every record, so a record made again is
+  /// equal to the one before where nothing changed (and nothing is laid out again), and a long one is quick to make.
+  @MainActor private static var marks: [String: NSTextAttachment] = [:]
+
+  /// A command's step as it's first shown: what it's for, in the agent's words (the line before the command), or
+  /// for one with nothing said, the command's first line. Nil: the step is that short already.
+  nonisolated static func summary(ofCommand text: String) -> String? {
+    guard let first = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) else { return nil }
+    let short = first.count > 110 ? String(first.prefix(110)) + "…" : first
+    return short == text ? nil : short
+  }
+
+  @MainActor private static func record(_ all: [Entry], prompt: String, asked: Date, expanded: Set<String>) -> NSAttributedString {
+    let earlier = max(0, all.count - mostShown), entries = all.suffix(mostShown)
     let out = NSMutableAttributedString()
     let style = NSMutableParagraphStyle()
     style.tabStops = [NSTextTab(textAlignment: .left, location: 125), NSTextTab(textAlignment: .left, location: 146)]
     style.headIndent = 146
     style.paragraphSpacing = 4
-    func line(_ time: Date?, _ symbol: String, _ tint: NSColor, _ text: String, font: NSFont = .systemFont(ofSize: 12), color: NSColor) {
+    func line(_ time: Date?, _ symbol: String, _ tint: NSColor, _ text: String, font: NSFont = .systemFont(ofSize: 12), color: NSColor, row: String? = nil) {
+      let clicked = row.flatMap { URL(string: SelectableText.rowScheme + ":" + $0) }
       if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
       let row = NSMutableAttributedString(string: (time.map(Self.checkTime.string(from:)) ?? "") + "\t",
                                           attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: NSColor.white.withAlphaComponent(0.4)])
-      if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+      let key = "\(symbol)|\(tint)"
+      if marks[key] == nil, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular).applying(.init(paletteColors: [tint]))) {
         let mark = NSTextAttachment()
         mark.image = image
-        row.append(NSAttributedString(attachment: mark))
+        marks[key] = mark
       }
+      if let mark = marks[key] { row.append(NSAttributedString(attachment: mark)) }
       // (A line break inside an entry stays inside its paragraph, which is what's indented.)
       row.append(NSAttributedString(string: "\t" + text.replacingOccurrences(of: "\n", with: "\u{2028}"), attributes: [.font: font, .foregroundColor: color]))
       row.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: row.length))
+      if let clicked { row.addAttribute(.link, value: clicked, range: NSRange(location: 0, length: row.length)) }
       out.append(row)
     }
     let white = { (a: CGFloat) in NSColor.white.withAlphaComponent(a) }
+    if earlier > 0 {
+      // (The request first all the same, then how much was left out.)
+      line(asked, "person.fill", white(0.6), prompt, font: .systemFont(ofSize: 12, weight: .medium), color: white(0.95))
+      line(nil, "ellipsis", white(0.3), "\(earlier.formatted()) earlier events not shown", color: white(0.45))
+    }
     for entry in entries {
       switch entry {
       case .prompt:
         // The request that set the task going, and when it was made.
-        line(task.asked, "person.fill", white(0.6), task.prompt, font: .systemFont(ofSize: 12, weight: .medium), color: white(0.95))
+        line(asked, "person.fill", white(0.6), prompt, font: .systemFont(ofSize: 12, weight: .medium), color: white(0.95))
       case .step(let step):
-        // One thing the agent did. (A command is shown by its first eight lines.)
+        // One thing the agent did. A command is the summary of it; clicked, the command itself (its first forty
+        // lines), under the summary.
         let report = AgentTask.isReportStep(step.text)
-        var text = step.text
-        if step.kind == .tool {
-          let lines = text.components(separatedBy: "\n")
-          if lines.count > 8 { text = lines.prefix(8).joined(separator: "\n") + "…" }
-          if text.count > 900 { text = String(text.prefix(900)) + "…" }
+        var text = step.text, row: String?, mono = false
+        if step.kind == .tool, let summary = summary(ofCommand: text) {
+          row = step.id.uuidString
+          if expanded.contains(step.id.uuidString) {
+            let lines = text.components(separatedBy: "\n")
+            if lines.count > 40 { text = lines.prefix(40).joined(separator: "\n") + "\n…" }
+            if text.count > 4_000 { text = String(text.prefix(4_000)) + "…" }
+            mono = true
+          } else {
+            text = summary
+          }
         }
-        line(step.time, report ? "bell.fill" : step.kind == .tool ? "terminal" : step.kind == .thinking ? "brain" : step.kind == .text ? "text.bubble" : "info.circle",
+        line(step.time, report ? "bell.fill" : step.kind == .tool ? (row == nil ? "terminal" : mono ? "chevron.down" : "chevron.right")
+             : step.kind == .thinking ? "brain" : step.kind == .text ? "text.bubble" : "info.circle",
              report ? .systemYellow : white(0.4), text,
-             font: step.kind == .tool ? .monospacedSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12),
-             color: report ? NSColor.systemYellow.withAlphaComponent(0.95) : step.kind == .thinking ? white(0.5) : white(0.8))
+             font: mono ? .monospacedSystemFont(ofSize: 11, weight: .regular) : .systemFont(ofSize: 12),
+             color: report ? NSColor.systemYellow.withAlphaComponent(0.95) : step.kind == .thinking ? white(0.5) : white(0.8), row: row)
       case .check(let check):
         // One run of the check script: quiet, or what it reported (which woke the agent), or how it failed.
         let notified = (check.notified ?? []).map { "Check notified you: " + $0 } + (check.reports ?? []).map { "Check posted a report: " + $0 }

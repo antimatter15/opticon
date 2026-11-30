@@ -488,6 +488,8 @@ final class TextDatabase: @unchecked Sendable {
       // A task that keeps watching for something (a monitor): its check script, how often it runs, and its state, as JSON.
       && addColumnIfMissing("agent_tasks", "monitor", "TEXT")
       && addColumnIfMissing("bookmarks", "note", "TEXT")
+      // A report a daemon posted: that daemon's task (agent_tasks.id), to go from the report to what made it.
+      && addColumnIfMissing("agent_tasks", "source", "TEXT")
       // A report a monitor posted (not a question): the URL it opens (a file, a web page, an opticon:// moment).
       && addColumnIfMissing("agent_tasks", "report", "TEXT")
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
@@ -2922,6 +2924,8 @@ final class TextDatabase: @unchecked Sendable {
     var monitor: String? = nil
     /// A report a monitor posted: the URL it opens.
     var report: String? = nil
+    /// A report a monitor posted: that monitor's task ID.
+    var source: String? = nil
   }
 
   func saveAgentTask(_ r: AgentTaskRecord) {
@@ -2940,9 +2944,9 @@ final class TextDatabase: @unchecked Sendable {
 
   private func saveAgentTaskLocked(_ r: AgentTaskRecord) {
     run("""
-      INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor, r.report])
+      INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report, source)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor, r.report, r.source])
   }
 
   func deleteAgentTask(id: String) {
@@ -2952,7 +2956,7 @@ final class TextDatabase: @unchecked Sendable {
   /// Every saved task, oldest first.
   func agentTasks() -> [AgentTaskRecord] {
     onQueue {
-      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report FROM agent_tasks ORDER BY asked", []) {
+      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report, source FROM agent_tasks ORDER BY asked", []) {
         AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
                         asked: double($0, 3),
                         started: optionalDouble($0, 4),
@@ -2962,7 +2966,8 @@ final class TextDatabase: @unchecked Sendable {
                         prologue: optionalDouble($0, 10),
                         transcript: optionalDouble($0, 11),
                         monitor: string($0, 12),
-                        report: string($0, 13))
+                        report: string($0, 13),
+                        source: string($0, 14))
       }
     }
   }

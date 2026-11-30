@@ -344,6 +344,60 @@ final class ChartColorTests: XCTestCase {
 }
 
 @MainActor
+final class DaemonRecordTests: XCTestCase {
+  /// A daemon with a long history opens quickly: its record is the latest 500 events (how many came before said
+  /// first), made in well under a second, and made again it's equal to itself, so the view has nothing to lay out anew.
+  func testALongRecordIsShortAndQuickToMake() {
+    let t0: TimeInterval = 1_795_000_000
+    // A check a minute for four days, one in seven with something to say (the rest fold into runs of quiet ones).
+    let checks = (0..<5_760).map { i in
+      MonitorLog.Entry(time: t0 + Double(i) * 60, status: 0, report: i % 7 == 0 ? "x.com: \(i % 50) minutes this hour" : nil)
+    }
+    let steps = (0..<300).map { i in
+      AgentTask.Step(kind: i % 3 == 0 ? .tool : .text, text: String(repeating: "sqlite3 opticon.sqlite \"select app, count(*) from frames\" ", count: 6),
+                     time: Date(timeIntervalSince1970: t0 + Double(i) * 1_100 + 5))
+    }
+    let started = Date()
+    let record = MonitorRecordCard.recordText(steps: steps, checks: checks, prompt: "Yell at me when I doomscroll", asked: Date(timeIntervalSince1970: t0 - 60))
+    let took = Date().timeIntervalSince(started)
+    let lines = record.string.components(separatedBy: "\n")
+    XCTAssertLessThanOrEqual(lines.count, 502)
+    XCTAssertTrue(lines[0].contains("Yell at me when I doomscroll"), "the request, first")
+    XCTAssertTrue(lines[1].contains("earlier events not shown"), lines[1])
+    XCTAssertTrue(lines.last?.contains("nothing to report") == true || lines.last?.contains("x.com") == true || lines.last?.contains("sqlite3") == true)
+    XCTAssertLessThan(took, 1, "made in \(took) s")
+    let again = MonitorRecordCard.recordText(steps: steps, checks: checks, prompt: "Yell at me when I doomscroll", asked: Date(timeIntervalSince1970: t0 - 60))
+    XCTAssertTrue(record.isEqual(to: again), "the same record made twice is equal: its symbols are the same pictures")
+    print(String(format: "record of %d checks and %d steps: %d lines in %.3f s", checks.count, steps.count, lines.count, took))
+  }
+}
+
+@MainActor
+final class DaemonRecordCommandTests: XCTestCase {
+  /// A command in a daemon's record is the summary of it until it's clicked: then the command too.
+  func testACommandIsItsSummaryUntilClicked() {
+    let command = AgentTask.Step(kind: .tool, text: "Recent lines per conversation\n$ cd day-2026-11-29; grep -E \"Me:\" captions.txt | head -5", time: Date(timeIntervalSince1970: 1_795_000_100))
+    let read = AgentTask.Step(kind: .tool, text: "Read zDNA.png", time: Date(timeIntervalSince1970: 1_795_000_200))
+    let asked = Date(timeIntervalSince1970: 1_795_000_000)
+    let shut = MonitorRecordCard.recordText(steps: [command, read], checks: [], prompt: "Follow-ups", asked: asked)
+    XCTAssertTrue(shut.string.contains("Recent lines per conversation"))
+    XCTAssertFalse(shut.string.contains("grep"), shut.string)
+    XCTAssertTrue(shut.string.contains("Read zDNA.png"))
+    // The command's row is what's clicked (its step's ID); a step with nothing more to show isn't.
+    var rows: [String] = []
+    shut.enumerateAttribute(.link, in: NSRange(location: 0, length: shut.length)) { value, _, _ in
+      if let url = value as? URL { rows.append(url.absoluteString) }
+    }
+    XCTAssertEqual(rows, [SelectableText.rowScheme + ":" + command.id.uuidString])
+    let open = MonitorRecordCard.recordText(steps: [command, read], checks: [], prompt: "Follow-ups", asked: asked, expanded: [command.id.uuidString])
+    XCTAssertTrue(open.string.contains("Recent lines per conversation") && open.string.contains("grep -E"), open.string)
+    // With nothing said about it, a command is its first line.
+    XCTAssertEqual(MonitorRecordCard.summary(ofCommand: "$ python3 - <<'EOF'\nimport re\nEOF"), "$ python3 - <<'EOF'")
+    XCTAssertNil(MonitorRecordCard.summary(ofCommand: "Read zDNA.png"))
+  }
+}
+
+@MainActor
 final class RefinedTranscriptPlaceTests: XCTestCase {
   /// A refined transcript's card belongs with its transcript, whenever it was refined: transcripts of the 28th
   /// refined on the 30th were listed under the 30th. Deleting the transcript's time takes the card too.
@@ -516,6 +570,10 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(restored.prompt, "Daily report")
     XCTAssertEqual(restored.answer?.blocks, [.text("3 h in Xcode")])
     XCTAssertTrue(restored.collapsed && restored.state == .done)
+    // A report says which daemon posted it (its gear in Playback opens that daemon), kept across a restart.
+    let named = AgentTask(report: "Daily report", text: "", url: URL(string: "https://example.com/x")!, agent: .claudeCode, time: Date(), source: "2026-11-10-abcd")
+    XCTAssertEqual(AgentTask(restoring: named.record)?.source, "2026-11-10-abcd")
+    XCTAssertNil(restored.source, "one from before they were named")
     // Every check is kept for the monitor's record, quiet ones too.
     MonitorLog.append(.init(time: 100, status: 0, report: nil), folder: folder)
     MonitorLog.append(.init(time: 160, status: 0, report: "x.com: 6 minutes"), folder: folder)
@@ -779,5 +837,41 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(task.state, .done)
     XCTAssertGreaterThan(asked, 0, "it didn't ask")
     runner.tasks.forEach(runner.remove)
+  }
+}
+
+/// Opt-in: how long a real daemon's record takes to make and to measure (OPTICON_DAEMON_ID, in the app's own library,
+/// only read).
+@MainActor
+final class DaemonRecordProbe: XCTestCase {
+  func testRealRecord() throws {
+    guard let id = ProcessInfo.processInfo.environment["OPTICON_DAEMON_ID"] else { throw XCTSkip("set OPTICON_DAEMON_ID") }
+    let storage = MCPServer.storageFolder()
+    let db = try XCTUnwrap(TextDatabase.readOnly(folder: storage))
+    let record = try XCTUnwrap(db.agentTasks().first { $0.id == id })
+    var t = Date()
+    let task = try XCTUnwrap(AgentTask(restoring: record))
+    print(String(format: "restored in %.3f s: %d steps", Date().timeIntervalSince(t), task.steps.count))
+    t = Date()
+    let checks = MonitorLog.read(folder: AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(id))
+    print(String(format: "%d checks read in %.3f s", checks.count, Date().timeIntervalSince(t)))
+    t = Date()
+    let text = MonitorRecordCard.recordText(steps: task.steps, checks: checks, prompt: task.prompt, asked: task.asked)
+    print(String(format: "record of %d characters made in %.3f s", text.length, Date().timeIntervalSince(t)))
+    for round in 1...3 {
+      t = Date()
+      let box = text.boundingRect(with: CGSize(width: 608, height: CGFloat.greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
+      print(String(format: "measured (%d): %.0f points tall in %.3f s", round, box.height, Date().timeIntervalSince(t)))
+    }
+    t = Date()
+    let tall = SelectableText.height(of: text, width: 608)
+    print(String(format: "measured as the view now does: %.0f points tall in %.3f s", tall, Date().timeIntervalSince(t)))
+    t = Date()
+    let view = NSTextView(usingTextLayoutManager: false)
+    view.frame = NSRect(x: 0, y: 0, width: 608, height: 100)
+    view.textStorage?.setAttributedString(text)
+    view.layoutManager?.ensureLayout(for: view.textContainer!)
+    print(String(format: "laid out in a text view in %.3f s", Date().timeIntervalSince(t)))
+    if let answer = task.answer { print("answer blocks: \(answer.blocks.count)") }
   }
 }

@@ -412,11 +412,22 @@ final class AgentRunner: ObservableObject {
   func post(report message: MonitorScript.Message, from monitor: AgentTask, at time: Date) {
     guard let url = message.url else { return }
     let title = message.title?.isEmpty == false ? message.title! : (monitor.monitor?.title ?? "Report")
-    let task = AgentTask(report: title, text: message.text, url: url, agent: monitor.agent, time: time)
+    let task = AgentTask(report: title, text: message.text, url: url, agent: monitor.agent, time: time, source: monitor.id.string)
     wire(task)
     tasks.append(task)
     save(task)
     notifications.report(task, from: monitor)
+  }
+
+  /// The daemon that posted a report, if it's still there: the one it names, or (a report from before they were
+  /// named) the one whose folder its page is in.
+  func daemon(of report: AgentTask) -> AgentTask? {
+    guard report.report != nil else { return nil }
+    let daemons = tasks.filter { $0.monitor != nil }
+    if let source = report.source { return daemons.first { $0.id.string == source } }
+    guard let url = report.report, url.isFileURL else { return nil }
+    let parts = Set(url.standardizedFileURL.pathComponents)
+    return daemons.first { parts.contains($0.id.string) }
   }
 
   /// Opens a monitor's record in Playback (set by the app delegate): one of its notifications was clicked.
@@ -640,6 +651,8 @@ final class AgentTask: ObservableObject, Identifiable {
   /// folder and named it in a report block: the folder then stays until the task is dismissed). Listed
   /// among the tasks on its day.
   private(set) var report: URL?
+  /// A report a daemon posted: that daemon's task ID (`AgentRunner.daemon(of:)`).
+  private(set) var source: String?
 
   /// The answer named a report: the task becomes one. (A monitor's reports are tasks of their own.)
   private func adoptReport() {
@@ -658,13 +671,14 @@ final class AgentTask: ObservableObject, Identifiable {
     return report.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
   }
 
-  init(report title: String, text: String, url: URL, agent: AgentSkill.Agent, time: Date) {
+  init(report title: String, text: String, url: URL, agent: AgentSkill.Agent, time: Date, source: String? = nil) {
     id = AgentTaskID()
     prompt = title
     request = title
     purpose = nil
     transcript = nil
     report = url
+    self.source = source
     self.agent = agent
     asked = time
     prologue = nil
@@ -809,7 +823,7 @@ final class AgentTask: ObservableObject, Identifiable {
 
   /// Whether a step's text is a check's report (shown with a bell). ("Monitor reported" is what steps
   /// saved before these were called daemons say.)
-  static func isReportStep(_ text: String) -> Bool { text.hasPrefix("Daemon reported") || text.hasPrefix("Monitor reported") }
+  nonisolated static func isReportStep(_ text: String) -> Bool { text.hasPrefix("Daemon reported") || text.hasPrefix("Monitor reported") }
 
   /// Its check reported something: the task goes back in the queue, to be resumed with it.
   func wake(with report: String, at time: Date) {
@@ -941,7 +955,7 @@ final class AgentTask: ObservableObject, Identifiable {
                  started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
                  state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue, transcript: transcript,
                  monitor: monitor.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) },
-                 report: report?.absoluteString)
+                 report: report?.absoluteString, source: source)
   }
 
   /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
@@ -964,6 +978,7 @@ final class AgentTask: ObservableObject, Identifiable {
     collapsed = r.collapsed
     equipped = false
     report = r.report.flatMap(URL.init(string:))
+    source = r.source
     monitor = r.monitor.flatMap { try? JSONDecoder().decode(Monitor.self, from: Data($0.utf8)) }
     sessionID = monitor?.session
     let list = r.steps.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Any]] } ?? []

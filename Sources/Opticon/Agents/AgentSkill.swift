@@ -450,7 +450,8 @@ enum AgentSkill {
                                    -- transcript's title and answer its summary
                 monitor TEXT,      -- a monitor (a task that keeps watching for something): JSON with its check
                                    -- script, interval and state; NULL for ordinary tasks
-                report TEXT)       -- a report a monitor posted (prompt is its title): the URL it opens; else NULL
+                report TEXT,       -- a report a monitor posted (prompt is its title): the URL it opens; else NULL
+                source TEXT)       -- a report a monitor posted: that monitor's id; else NULL
     ```
 
     Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering
