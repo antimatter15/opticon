@@ -714,6 +714,13 @@
     .ld-paste i { flex: none; font-style: normal; padding: 2px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.12); color: rgba(255, 255, 255, 0.85); white-space: nowrap; }
     .ld-agents { width: min(100%, 640px); display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 10fr); gap: 12px; align-items: start; }
     .ld-agents-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    /* The two halves of what agents do, each its own picture: a task answered; the daemons, and what they send. */
+    .ld-ask { width: 400px; box-sizing: border-box; }
+    .ld-watch { width: 440px; display: flex; flex-direction: column; gap: 12px; }
+    /* (A notification, as the Mac shows one: narrower, to the right, and a little over the list it came from.) */
+    .ld-notice { align-self: flex-end; width: 310px; box-sizing: border-box; margin: -16px -22px 0 0; position: relative; z-index: 1; padding: 10px 12px; display: flex; align-items: center; gap: 10px; border-radius: 16px; background: rgb(58, 58, 62); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.55); }
+    .ld-notice img { flex: none; display: block; }
+    .ld-notice-when { flex: none; align-self: flex-start; font-size: 11px; color: rgba(235, 235, 245, 0.5); }
     .ld-task { padding: 12px; display: flex; flex-direction: column; gap: 10px; background: rgba(28, 28, 30, 0.95); }
     .ld-task-head, .ld-daemon, .ld-report { display: flex; align-items: flex-start; gap: 8px; }
     .ld-task-title { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -866,7 +873,8 @@
     ['rectangle.dashed', 'Take it with you', 'Drag across a past screen to select a region, then copy its text or the image, or bookmark it. Pick a stretch of the timeline and save it as a video.'],
     ['eye.slash', 'Private by design', 'Recording, reading and transcribing all happen on your Mac, with Apple’s frameworks and open models. Recording pauses by itself for private browsing windows, password managers and any apps, websites or folders you choose. It’s optimized to keep its impact on battery life to a minimum.'],
     ['captions.bubble', 'Captions for what you hear', 'Speech your Mac plays, and your side of a call, is transcribed on device, with each speaker told apart. It shows as subtitles in Playback and as a transcript you can copy, and a meeting can be turned into a summary and a cleaned-up transcript, informed by what was on your screen at the time, so names and terms come out right.'],
-    ['terminal', 'Ask, and you shall receive', 'Ask Claude Code or Codex a question from the search bar and it answers from your own history, with charts and a full report when there is a lot to say. Ask it to tell you when something happens and it leaves a daemon watching.'],
+    ['terminal', 'Ask, and you shall receive', 'Ask Claude Code or Codex a question from the search bar and it answers from your own history, with charts and a full report when there is a lot to say. The agents run on your Mac, directly with your own Claude or ChatGPT subscription, or with a local model: nothing goes through us.'],
+    ['eye', 'Watch or schedule', 'Ask to be told when something happens, or for something every evening, and the agent leaves a daemon behind: a small script that checks your history every minute, or on a schedule. It notifies you or posts a report by itself, and wakes the agent only when something needs its judgment. Pause, change or delete each one in Playback.'],
     ['list.number', 'Document it after the fact', 'Did something once and now need to explain it? A coworker asks how you set something up, or you need to write up a bug with exactly what happened: ask for a guide to something you’ve already been through, and it’s written from your recordings. Every step in order, screenshots cropped to what matters with the button to click outlined, the settings you actually used, and a link back to each moment. As a page, a PDF, a Google Doc or Notion.'],
     ['mic', 'Speak to the point', 'Pick Start Microphone in the menu bar and talk while you point: say what should change, and circle it with the mouse. What you say is transcribed on your Mac, with the screen at each line and the pointer’s trail drawn on it. Then Copy Recent Transcript puts it all on the clipboard, your words with the screenshots between them, to paste into Claude or Codex.'],
     // (A feature's fourth: what follows its words, here a link.)
@@ -968,38 +976,45 @@
         el('div', { style: { flex: '1 1 0' } }), button('sparkles', 'Refine'), button('doc.on.doc', 'Copy All')),
       el('div', { class: 'ld-lines' }, lines));
   };
-  /// An agent task, a report and the daemons (AgentTasksView): each runs (a spinner, its counts going up), then
-  /// settles with what it found.
+  // (What the two pictures below share: a round button, and an icon in a box of one size whichever it is: a spinner
+  // and the symbol it turns into are different widths.)
+  const round = (symbol) => el('div', { class: 'ld-round' }, Sym(symbol, { size: 9, weight: 'semibold' }));
+  const iconBox = (w, h, node) => el('div', { class: 'ld-slot', style: { width: w, height: h } }, node);
+  /// An agent's task (AgentTasksView): it runs (a spinner, its counts going up), then settles with what it found.
   const showAgents = () => {
     const t = showProgress(4);
-    const run = part(t, 0.05, 0.55), done = run >= 1, settle = P.smooth(t, 0.55, 0.75);
+    const run = part(t, 0.05, 0.6), done = run >= 1, settle = P.smooth(t, 0.6, 0.8);
     const bars = [['Xcode', 0.92, '#5C8CFA'], ['Safari', 0.58, '#FA9E45'], ['Figma', 0.41, '#59C78C'], ['Mail', 0.2, '#E8617A']];
     const steps = Math.max(1, Math.ceil(run * 5)), seconds = Math.round(run * 42);
     const stepText = ['Reading the Opticon skill…', 'sqlite3 opticon.sqlite "select app, count(*) …"', 'sqlite3 opticon.sqlite "select text from captions …"', 'Looking at 4:02 PM on screen…', 'Writing report.html…'][steps - 1];
-    const round = (symbol) => el('div', { class: 'ld-round' }, Sym(symbol, { size: 9, weight: 'semibold' }));
-    // (An icon in a box of one size, whichever it is: a spinner and the symbol it turns into are different widths.)
-    const slot = (w, h, node) => el('div', { class: 'ld-slot', style: { width: w, height: h } }, node);
-    const task = el('div', { class: 'ld-card ld-task' + (done ? '' : ' ld-running') },
-      el('div', { class: 'ld-task-head' }, slot(18, 18, done ? Sym('sparkles', { size: 15, color: 'var(--tl-accent)' }) : spinner(14)),
+    return el('div', { class: 'ld-card ld-task ld-ask' + (done ? '' : ' ld-running') },
+      el('div', { class: 'ld-task-head' }, iconBox(18, 18, done ? Sym('sparkles', { size: 15, color: 'var(--tl-accent)' }) : spinner(14)),
         el('div', { class: 'ld-task-title' }, el('b', null, 'How did I spend my time today?'), el('span', null, `4:02 PM · Claude Code · ${steps} step${steps === 1 ? '' : 's'} · 0:${String(seconds).padStart(2, '0')}`)),
         round('doc.on.doc'), round('chevron.down'), round('xmark')),
-      el('div', { class: 'ld-step' }, slot(14, 12, Sym(steps === 1 || steps > 3 ? 'brain' : 'terminal', { size: 11 })), el('span', null, done ? 'sqlite3 opticon.sqlite "select app, count(*) …"' : stepText)),
+      el('div', { class: 'ld-step' }, iconBox(14, 12, Sym(steps === 1 || steps > 3 ? 'brain' : 'terminal', { size: 11 })), el('span', null, done ? 'sqlite3 opticon.sqlite "select app, count(*) …"' : stepText)),
       done && el('div', { class: 'ld-answer', style: { opacity: settle } }, 'Mostly the export bug: 3 h 40 m in Xcode, with a call at 4:02 PM.'),
       done && el('div', { class: 'ld-bars' }, bars.map(([name, share, color]) => el('div', { class: 'ld-bar' }, el('span', null, name), el('div', null, el('i', { style: { width: share * settle * 100 + '%', background: color } }))))),
-      done && el('div', { class: 'ld-report-link', style: { opacity: P.smooth(t, 0.7, 0.82) } }, Sym('doc.text.fill', { size: 12, color: 'var(--tl-accent)' }), el('span', null, 'Weekly time report')));
-    const daemon = (busy, title, status) => el('div', { class: 'ld-daemon' }, slot(20, 16, busy ? spinner(13) : Sym('eye.fill', { size: 14, color: '#30d158' })),
+      done && el('div', { class: 'ld-report-link', style: { opacity: P.smooth(t, 0.78, 0.9) } }, Sym('doc.text.fill', { size: 12, color: 'var(--tl-accent)' }), el('span', null, 'Weekly time report')));
+  };
+  /// The daemons (AgentTasksView's list): each checks now and then (a spinner), one notifies (the notification comes
+  /// up), another posts its report (its line says so).
+  const showDaemons = () => {
+    const t = showProgress(5);
+    const daemon = (busy, title, status) => el('div', { class: 'ld-daemon' }, iconBox(20, 16, busy ? spinner(13) : Sym('eye.fill', { size: 14, color: '#30d158' })),
       el('div', { class: 'ld-task-title' }, el('b', null, title), el('span', null, status)), round('pause.fill'), round('trash'));
     const checking = (a, b) => t > a && t < b;
-    const notified = t < 0.45 ? 0 : t < 0.8 ? 1 : 2;
+    const scrolling = checking(0.12, 0.3), evening = checking(0.5, 0.68);
     const daemons = el('div', { class: 'ld-card ld-daemons' },
       el('div', { class: 'ld-daemons-head' }, Sym('eye.fill', { size: 12 }), el('b', null, 'Daemons')),
-      daemon(checking(0.3, 0.45) || checking(0.65, 0.8), 'Yell at me when I doomscroll',
-        checking(0.3, 0.45) || checking(0.65, 0.8) ? 'Checks every minute · checking…' : notified ? `Checks every minute · notified you ${notified} time${notified === 1 ? '' : 's'}` : 'Checks every minute · nothing to report yet'),
-      daemon(checking(0.5, 0.62), 'Evening follow-ups report', checking(0.5, 0.62) ? 'Checks every day at 6 PM · checking…' : 'Checks every day at 6 PM · nothing to report yet'));
-    const ready = P.smooth(t, 0.8, 0.92);
-    const report = el('div', { class: 'ld-card ld-report', style: { opacity: ready, transform: `translateY(${(1 - ready) * 8}px)` } }, Sym('doc.text.fill', { size: 16, color: 'var(--tl-accent)' }),
-      el('div', { class: 'ld-task-title' }, el('b', null, 'Report ready: Deploying to TestFlight External Beta Testers'), el('span', null, '4:03 PM · report.html')), round('xmark'));
-    return el('div', { class: 'ld-agents' }, task, el('div', { class: 'ld-agents-side' }, daemons, report));
+      daemon(scrolling, 'Yell at me when I doomscroll',
+        scrolling ? 'Checks every minute · checking…' : t >= 0.3 ? 'Checks every minute · notified you 1 time' : 'Checks every minute · nothing to report yet'),
+      daemon(evening, 'Evening follow-ups report',
+        evening ? 'Checks every day at 6 PM · checking…' : t >= 0.68 ? 'Checks every day at 6 PM · posted a report' : 'Checks every day at 6 PM · nothing to report yet'));
+    const come = (a) => { const o = P.smooth(t, a, a + 0.12); return { opacity: o, transform: `translateY(${(1 - o) * 8}px)` }; };
+    // What one did: a notification (sent by the script itself).
+    const notice = el('div', { class: 'ld-card ld-notice', style: come(0.3) }, el('img', { src: ICON, width: 30, height: 30, draggable: 'false' }),
+      el('div', { class: 'ld-task-title' }, el('b', null, 'That’s 40 minutes of scrolling'), el('span', null, 'You opened it “for a second” at 3:20 PM.')), el('span', { class: 'ld-notice-when' }, 'now'));
+    return el('div', { class: 'ld-watch' }, daemons, notice);
   };
   /// Reports agents wrote from what was recorded, as they came out (their report.html, each in its own dark style;
   /// their words, cut short where marked, and their pictures), stacked: two guides to something done (TestFlight,
@@ -1064,7 +1079,7 @@
   });
   /// Moves the reports to where reportOrder puts them, in whichever stack is on the page. `fan`: how far they're
   /// fanned out (worked out now: the page may have scrolled since they were drawn).
-  const placeReports = (stack, fan = P.smooth(showProgress(5), 0.15, 0.6)) => {
+  const placeReports = (stack, fan = P.smooth(showProgress(6), 0.15, 0.6)) => {
     for (const card of stack.querySelectorAll('.ld-rep-card')) Object.assign(card.style, reportPlace(reportOrder.indexOf(+card.dataset.report), fan));
   };
   /// The reports go round by themselves, the one in front to the back every few seconds, once scrolling has fanned
@@ -1079,7 +1094,7 @@
       const stack = document.querySelector('.ld-stack');
       if (!stack) { clearInterval(reportTimer); reportTimer = null; return; }
       const r = stack.getBoundingClientRect(), seen = r.bottom > 0 && r.top < window.innerHeight && !document.hidden;
-      const fanned = P.smooth(showProgress(5), 0.15, 0.6) > 0.99;
+      const fanned = P.smooth(showProgress(6), 0.15, 0.6) > 0.99;
       // (Held back while hovered, out of sight or not fanned out yet, so the one in front has its full time once
       // it's looked at again.)
       if (!seen || !fanned || reportHovered) { reportNext = Math.max(reportNext, Date.now() + REPORT_EVERY / 2); return; }
@@ -1091,7 +1106,7 @@
   };
   const showGuides = () => {
     // (The one in front is always there, the others hidden behind it; scrolling fans them out.)
-    const t = showProgress(5), fan = P.smooth(t, 0.15, 0.6);
+    const t = showProgress(6), fan = P.smooth(t, 0.15, 0.6);
     const cards = REPORT.map((draw, i) => el('div', { class: 'ld-rep-card', 'data-report': String(i) }, draw()));
     const stack = el('div', { class: 'ld-stack' }, cards);
     placeReports(stack, fan);
@@ -1146,7 +1161,7 @@
     ['4:12:09 PM', 'Make it a proper button up here, right next to Share.'],
   ].map((l) => l.concat([l[1].split(' ')]));
   const showSpeak = () => {
-    const t = showProgress(6);
+    const t = showProgress(7);
     const said = (i, a, b) => {
       const words = SPEAK[i][2], n = Math.round(part(t, a, b) * words.length);
       return n >= words.length ? SPEAK[i][1] : words.slice(0, n).join(' ');
@@ -1183,7 +1198,7 @@
   };
   /// "Open source": the repository, as a card that opens it.
   const showRepo = () => {
-    const t = showProgress(7), o = P.smooth(t, 0.1, 0.4);
+    const t = showProgress(8), o = P.smooth(t, 0.1, 0.4);
     return el('a', { href: REPO, target: '_blank', rel: 'noopener', draggable: 'false', class: 'ld-card ld-repo', style: { opacity: 0.25 + 0.75 * o, transform: `translateY(${(1 - o) * 8}px)` } },
       el('div', { class: 'ld-repo-name' }, Sym('chevron.left.forwardslash.chevron.right', { size: 14, weight: 'medium' }),
         el('span', null, 'antimatter15 / ', el('b', null, 'opticon')), el('i', null, 'Public')),
@@ -1191,7 +1206,7 @@
       el('div', { class: 'ld-repo-foot' }, el('span', null, el('u'), 'Swift'), el('span', null, 'macOS 14 or later'),
         el('span', null, 'View on GitHub', Sym('arrow.up.right', { size: 10, weight: 'bold' }))));
   };
-  const LAND_SHOWS = [null, showSelection, showPipeline, showTranscript, showAgents, showGuides, showSpeak, showRepo];
+  const LAND_SHOWS = [null, showSelection, showPipeline, showTranscript, showAgents, showDaemons, showGuides, showSpeak, showRepo];
 
   /// Beside "Search everything you have seen": the search bar as a picture. A query types itself in as the
   /// section scrolls into view (its results coming up as they would), and stays once it has.
@@ -1211,7 +1226,7 @@
   /// The landing page's measurements for this window. Wide: each feature's words with its picture beside them.
   /// Under 900 points: the picture below the words. A picture is drawn 600 points wide and scaled to the room
   /// (`scale`), so its height is known without measuring anything.
-  const SHOW_W = 600, SHOW_H = [191, 286, 400, 262, 284, 452, 280, 150];
+  const SHOW_W = 600, SHOW_H = [191, 286, 400, 262, 230, 192, 452, 280, 150];
   /// The first section's words under its heading, and its last line.
   const LEAD = 'Scroll back to any moment, or search for anything you’ve ever seen on your screen, or heard on a call. It all stays private on your Mac.';
   const HINT = 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang';

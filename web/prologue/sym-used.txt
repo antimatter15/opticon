@@ -121,6 +121,7 @@ eraser@regular.svg
 exclamationmark.triangle.fill@regular.svg
 eye.fill@regular.svg
 eye.slash@medium.svg
+eye@medium.svg
 eye@regular.svg
 eyedropper@regular.svg
 face.smiling@regular.svg
