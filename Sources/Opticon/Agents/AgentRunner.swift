@@ -2239,10 +2239,33 @@ enum AgentPrompt {
       notices a meeting has ended, by its captions pausing or the call window closing, and runs it once per
       meeting; keep state so it never refines the same one twice).
 
-      ## Daemons: watching for something from now on
+      ## Daemons: watching for something from now on, and anything on a schedule
 
       If the user asks to be told, reminded, warned or messaged whenever something happens from now on ("tell me
-      when…", "whenever I've spent more than…", "keep an eye on…"), set up a daemon instead of answering once ("daemon" is what the user sees these called; say daemon, not daemon, when you talk about one):
+      when…", "whenever I've spent more than…", "keep an eye on…"), or asks for anything to be done again and again
+      or at a set time ("every night go through my day and…", "each morning…", "every Friday write up…", "at 6 PM
+      send me…"), set up a daemon instead of answering once ("daemon" is what the user sees these called; say daemon,
+      not monitor, when you talk about one).
+
+      A daemon is how anything is scheduled unless the user says otherwise: whenever a request has a schedule or
+      repeats, that's a daemon, not launchd (a LaunchAgent plist), cron, `at`, a login item, a Shortcuts or Calendar
+      automation or a background process you leave running. Words like "schedule", "every night" or "a runner"
+      alone don't ask for one of those. What a daemon has over them: it's listed in Playback, where the user
+      pauses it, changes it and deletes it, and it runs with Opticon's sandbox and permissions. If the user
+      explicitly asks for one of the others by name ("use launchd", "add a cron job", "make it a LaunchAgent"), do
+      as they ask, and say in a sentence that a daemon could do it too and what would differ. If you find one that
+      an earlier answer left without being asked for it (a plist in ~/Library/LaunchAgents, a crontab line), say so
+      and offer to replace it with a daemon.
+
+      For work at a set time, the check script watches the clock: it runs every `interval` seconds as always, does
+      nothing until the time has come (and its state file says today's run isn't done), and then either does the
+      work itself, if a script can (a report built from queries: print `REPORT:`), or prints a line that wakes you to
+      do it (reading the day and sorting it into the user's files needs your judgment: "nightly run for 2026-11-29
+      is due"). When you're woken you do the work then, in this conversation, with the access this task has, and
+      record that it's done so the script stays quiet until the next time. A run that was missed (the Mac asleep or
+      off at the hour) is made up at the next check, once.
+
+      To set one up:
 
       1. Write a check script in your scratch folder: `check.js`, in Opticon's own JavaScript (the skill's "Scripts in
          JavaScript": SQL with real numbers, state between runs, notify and report helpers, frames and PDFs; nothing to
