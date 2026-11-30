@@ -344,6 +344,27 @@ final class ChartColorTests: XCTestCase {
 }
 
 @MainActor
+final class RefinedTranscriptPlaceTests: XCTestCase {
+  /// A refined transcript's card belongs with its transcript, whenever it was refined: transcripts of the 28th
+  /// refined on the 30th were listed under the 30th. Deleting the transcript's time takes the card too.
+  func testARefinedTranscriptsCardIsOnItsTranscriptsDay() throws {
+    let day: TimeInterval = 86_400, said: TimeInterval = 1_795_000_000, refined = said + 2 * day + 9_000
+    let record = TextDatabase.AgentTaskRecord(id: UUID().uuidString, prompt: "Call with Anna", agent: AgentSkill.Agent.claudeCode.rawValue,
+                                              asked: refined, state: "done", collapsed: true, transcript: said)
+    let card = try XCTUnwrap(AgentTask(restoring: record))
+    XCTAssertEqual(card.placed.timeIntervalSince1970, said)
+    XCTAssertFalse(Calendar.current.isDate(card.placed, inSameDayAs: card.asked))
+    XCTAssertTrue(card.touches(from: said - 60, to: said + 60), "deleting the transcript's time")
+    XCTAssertTrue(card.touches(from: refined - 60, to: refined + 60))
+    XCTAssertFalse(card.touches(from: said + 3_600, to: said + 7_200))
+    // An ordinary question stays where it was asked.
+    var question = record
+    question.transcript = nil
+    XCTAssertEqual(try XCTUnwrap(AgentTask(restoring: question)).placed.timeIntervalSince1970, refined)
+  }
+}
+
+@MainActor
 final class CodexModelFallbackTests: XCTestCase {
   func testRecognizesUnavailableModelErrors() {
     let friend = #"{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found"}}"#

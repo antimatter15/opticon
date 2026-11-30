@@ -582,6 +582,9 @@ final class AgentTask: ObservableObject, Identifiable {
   @Published private(set) var prompt: String
   /// A Refine Transcript task: when its transcript starts. Clicking the task opens that transcript.
   private(set) var transcript: TimeInterval?
+  /// When it belongs to, on the timeline: a refined transcript's card is with its transcript (which may be days
+  /// before it was refined); anything else, when it was asked.
+  var placed: Date { transcript.map { Date(timeIntervalSince1970: $0) } ?? asked }
   /// What's sent to the agent: the prompt, or for a task Opticon asked for, its full instructions.
   private let request: String
   /// Instead of "the user typed this question into Playback's search bar": what this task is.
@@ -1005,7 +1008,8 @@ final class AgentTask: ObservableObject, Identifiable {
   /// Asked during `lo...hi`, or its answer shows a moment from then.
   func touches(from lo: TimeInterval, to hi: TimeInterval) -> Bool {
     let range = lo...hi
-    if range.contains(asked.timeIntervalSince1970) { return true }
+    // (A refined transcript's card goes with its transcript, whenever it was refined.)
+    if range.contains(asked.timeIntervalSince1970) || transcript.map(range.contains) ?? false { return true }
     return answer?.blocks.contains {
       if case let .moment(t, _, _) = $0 { return range.contains(t) }
       return false

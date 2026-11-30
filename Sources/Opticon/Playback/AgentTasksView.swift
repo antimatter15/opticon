@@ -217,7 +217,8 @@ private struct AgentTaskSlot: View {
     // Asked in the history before the recordings: it stays there (and others stay out of it).
     if task.prologue != nil || model.prologue != nil { return task.prologue != nil && model.prologue != nil }
     guard let day = model.currentTime else { return true }
-    return Calendar.current.isDate(task.asked, inSameDayAs: day)
+    // (Its own day: when it was asked, or for a refined transcript the transcript's, not the day it was refined.)
+    return Calendar.current.isDate(task.placed, inSameDayAs: day)
   }
 
   /// Whether a task has a card in the column now: a daemon only while it waits for the user's OK, anything else on
@@ -428,8 +429,8 @@ struct AgentTaskCard: View {
   }
 
   private var subtitle: String {
-    // When it was asked, then who answered and how.
-    var parts = [TimeFormat.minutes.string(from: task.asked), task.agent.name]
+    // When it was asked (a refined transcript: when the transcript starts), then who answered and how.
+    var parts = [TimeFormat.minutes.string(from: task.placed), task.agent.name]
     let toolSteps = task.steps.filter { $0.kind == .tool }.count
     if toolSteps > 0 { parts.append(toolSteps == 1 ? "1 step" : "\(toolSteps) steps") }
     if task.started != nil { parts.append(Self.clock(task.elapsed)) }
