@@ -312,6 +312,12 @@
   const savePlace = () => {
     try { sessionStorage.setItem(PLACE_KEY, JSON.stringify({ land: Math.round(S.land), p: S.p, span: S.span })); } catch (e) {}
   };
+  /// Where on the landing page a link's #name is (how far down, in points), or null if it names nothing there:
+  /// #history, its last part ("Before your first recording, there was everything else."), and #top.
+  const landAt = (hash) => {
+    const name = String(hash || '').replace(/^#/, '').toLowerCase();
+    return name === 'history' ? landSizes().lastTop : name === 'top' ? 0 : null;
+  };
   const setLand = (y) => {
     const next = Math.min(landHeight(), Math.max(0, y));
     if (next === S.land) return;
@@ -675,6 +681,37 @@
     .ld-time { flex: none; width: 70px; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; color: rgba(235, 235, 245, 0.6); }
     .ld-who { flex: none; width: 58px; display: flex; align-items: baseline; justify-content: space-between; font-size: 14px; color: #fff; }
     .ld-said { flex: 1 1 0; min-width: 0; font-size: 14px; line-height: 1.3; }
+    /* "Speak to the point": the microphone on, what's said and the screen at each line in turn (the pointer's trail
+       circling what's meant), then all of it copied and pasted to an agent. */
+    .ld-speak { width: 600px; display: flex; flex-direction: column; gap: 10px; }
+    .ld-speak-top { display: flex; align-items: center; gap: 8px; font-size: 12px; color: rgba(255, 255, 255, 0.6); }
+    .ld-pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; background: rgba(255, 255, 255, 0.1); font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap; }
+    .ld-pill.ld-live { background: rgba(255, 69, 58, 0.22); box-shadow: inset 0 0 0 1px rgba(255, 69, 58, 0.5); }
+    .ld-pill.ld-lit { background: var(--tl-accent); }
+    /* The transcript on the left, a line a row; beside each (as the app shows it beside the transcript's window) the
+       screen at that line. */
+    .ld-speak-rows { display: flex; align-items: flex-start; gap: 12px; }
+    .ld-stream { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .ld-sline { flex: none; padding: 12px 14px; display: flex; flex-direction: column; gap: 5px; }
+    .ld-sline.ld-now { background: rgba(255, 255, 255, 0.1); }
+    .ld-sline + .ld-sline { border-top: 1px solid rgba(255, 255, 255, 0.08); }
+    .ld-sline-head { display: flex; align-items: baseline; gap: 8px; font-size: 14px; color: #fff; }
+    .ld-sline-head span { font-size: 11px; font-variant-numeric: tabular-nums; color: rgba(235, 235, 245, 0.6); }
+    .ld-sline .ld-said { flex: none; font-size: 13.5px; line-height: 1.35; color: #fff; }
+    .ld-previews { flex: none; width: 262px; display: flex; flex-direction: column; gap: 10px; }
+    .ld-preview-slot { flex: none; }
+    /* The screen at a line, as the transcript shows it beside the line (LinePreviewView): a card of its own, the
+       picture with the pointer's trail on it, and under it when it was and where. */
+    .ld-preview { position: relative; padding: 8px; border-radius: 10px; background: rgb(36, 36, 36); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.45); }
+    .ld-preview::before { content: ''; position: absolute; left: -5px; top: var(--at, 22px); transition: top 0.25s ease; width: 10px; height: 10px; background: rgb(36, 36, 36); transform: rotate(45deg); box-shadow: inset 1px -1px 0 rgba(255, 255, 255, 0.12); }
+    .ld-preview svg { display: block; width: 100%; height: auto; border-radius: 6px; }
+    .ld-preview-foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; color: rgba(235, 235, 245, 0.6); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .ld-preview-foot i { font-style: normal; display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.1); color: rgba(255, 255, 255, 0.8); }
+    .ld-speak-foot { display: flex; align-items: center; gap: 10px; }
+    .ld-paste { flex: 1 1 0; min-width: 0; padding: 9px 12px; display: flex; align-items: center; gap: 8px; border-radius: 10px; font-size: 12px; }
+    .ld-paste b { font-weight: 600; color: #fff; white-space: nowrap; }
+    .ld-paste span { color: rgba(255, 255, 255, 0.6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ld-paste i { flex: none; font-style: normal; padding: 2px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.12); color: rgba(255, 255, 255, 0.85); white-space: nowrap; }
     .ld-agents { width: min(100%, 640px); display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 10fr); gap: 12px; align-items: start; }
     .ld-agents-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
     .ld-task { padding: 12px; display: flex; flex-direction: column; gap: 10px; background: rgba(28, 28, 30, 0.95); }
@@ -763,6 +800,19 @@
     .ld-count { font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: rgba(255, 255, 255, 0.35); letter-spacing: 0.08em; }
     .ld-head { font-size: clamp(22px, 2.4vw, 30px); line-height: 1.15; font-weight: 700; letter-spacing: -0.01em; margin-top: 6px; }
     .ld-body { font-size: 16px; line-height: 1.55; color: rgba(255, 255, 255, 0.65); margin-top: 10px; max-width: 600px; text-wrap: pretty; }
+    .ld-inline { color: var(--tl-accent); text-decoration: none; pointer-events: auto; cursor: pointer; font-weight: 600; }
+    .ld-inline:hover { text-decoration: underline; }
+    .ld-more { margin-top: 12px; font-size: 15px; }
+    /* "Open source": the repository as a card (all of it a link to it). */
+    .ld-repo { display: flex; flex-direction: column; gap: 10px; width: 440px; padding: 18px 20px; box-sizing: border-box; text-decoration: none; pointer-events: auto; cursor: pointer; }
+    .ld-repo:hover { filter: brightness(1.12); }
+    .ld-repo-name { display: flex; align-items: center; gap: 8px; font-size: 16px; color: var(--tl-accent); }
+    .ld-repo-name b { font-weight: 700; }
+    .ld-repo-name i { margin-left: auto; font-style: normal; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); color: rgba(255, 255, 255, 0.6); }
+    .ld-repo p { margin: 0; font-size: 13px; line-height: 1.45; color: rgba(255, 255, 255, 0.7); }
+    .ld-repo-foot { display: flex; align-items: center; gap: 14px; font-size: 12px; color: rgba(255, 255, 255, 0.6); }
+    .ld-repo-foot u { display: inline-block; width: 10px; height: 10px; border-radius: 5px; background: #f05138; margin-right: 5px; }
+    .ld-repo-foot span:last-child { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: #fff; font-weight: 600; }
     .ld-link { color: inherit; text-decoration: none; pointer-events: auto; cursor: pointer; }
     .ld-link:hover { color: #fff; text-decoration: underline; }
     @media (max-width: 560px) { .ld-feature { flex-direction: column; gap: 16px; } }
@@ -817,8 +867,13 @@
     ['eye.slash', 'Private by design', 'Recording, reading and transcribing all happen on your Mac, with Apple’s frameworks and open models. Recording pauses by itself for private browsing windows, password managers and any apps, websites or folders you choose. It’s optimized to keep its impact on battery life to a minimum.'],
     ['captions.bubble', 'Captions for what you hear', 'Speech your Mac plays, and your side of a call, is transcribed on device, with each speaker told apart. It shows as subtitles in Playback and as a transcript you can copy, and a meeting can be turned into a summary and a cleaned-up transcript, informed by what was on your screen at the time, so names and terms come out right.'],
     ['terminal', 'Ask, and you shall receive', 'Ask Claude Code or Codex a question from the search bar and it answers from your own history, with charts and a full report when there is a lot to say. Ask it to tell you when something happens and it leaves a daemon watching.'],
-    ['list.number', 'Document it after the fact', 'Did something once and now need to explain it? Ask for a guide to a workflow you’ve already been through, and it’s written from your recordings: every step in order, screenshots cropped to what matters with the button to click outlined, the settings you actually used, and a link back to each moment. As a page, a PDF, a Google Doc or Notion.'],
+    ['list.number', 'Document it after the fact', 'Did something once and now need to explain it? A coworker asks how you set something up, or you need to write up a bug with exactly what happened: ask for a guide to something you’ve already been through, and it’s written from your recordings. Every step in order, screenshots cropped to what matters with the button to click outlined, the settings you actually used, and a link back to each moment. As a page, a PDF, a Google Doc or Notion.'],
+    ['mic', 'Speak to the point', 'Pick Start Microphone in the menu bar and talk while you point: say what should change, and circle it with the mouse. What you say is transcribed on your Mac, with the screen at each line and the pointer’s trail drawn on it. Then Copy Recent Transcript puts it all on the clipboard, your words with the screenshots between them, to paste into Claude or Codex.'],
+    // (A feature's fourth: what follows its words, here a link.)
+    ['chevron.left.forwardslash.chevron.right', 'Open source', 'You wouldn’t be seeing everything if you couldn’t see the code. So all of Opticon is on GitHub, for you and your agents to read: exactly how it records, what it keeps and what it leaves out. Build it yourself, or have an agent change it.',
+      () => el('a', { href: REPO, class: 'ld-inline', target: '_blank', rel: 'noopener', draggable: 'false' }, 'github.com/antimatter15/opticon')],
   ];
+  const REPO = 'https://github.com/antimatter15/opticon';
   // What's beside each feature's words: a picture of the thing (none of it does anything).
 
   /// A piece of a past screen with a region dragged out on it, and the toolbar that comes with one.
@@ -1055,7 +1110,88 @@
       el('span', null, 'Click one to bring it forward · Saved as'), ['Page', 'PDF', 'Google Doc', 'Notion'].map((f) => el('b', null, f)));
     return el('div', { class: 'ld-guides' }, stack, formats);
   };
-  const LAND_SHOWS = [null, showSelection, showPipeline, showTranscript, showAgents, showGuides];
+  /// "Speak to the point": the microphone started from the menu bar, then what's said and the screen at each line in
+  /// turn, the pointer's trail circling what's meant on it (as a transcript copied with screenshots has it), and the
+  /// lot copied and pasted to an agent. It plays as its section scrolls up.
+  /// The screen at a line, in the card the transcript shows it in: a piece of an app's window (dark, a document's
+  /// toolbar) with the pointer's trail on it as Playback draws it (MouseTrail: cyan, two points wide as it's shown here, fainter the
+  /// longer before the capture), and under it when it was and the app.
+  const speakShot = (trail, length, drawn, cursor, time) => {
+    const W = 470, H = 300, cyan = 'rgb(100, 210, 255)';   // (a card about as square as the app's: 340 by 236)
+    const button = (x, w, label, fill, ink) => `<rect x="${x}" y="42" width="${w}" height="24" rx="6" fill="${fill}"/><text x="${x + w / 2}" y="58" font-size="11" font-weight="600" text-anchor="middle" fill="${ink}">${label}</text>`;
+    const bar = (x, y, w, o) => `<rect x="${x}" y="${y}" width="${w}" height="6" rx="3" fill="#fff" opacity="${o}"/>`;
+    const shown = length * drawn, old = length * 0.38;   // (the first loop: older, so fainter)
+    const svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, system-ui, sans-serif">
+      <rect width="${W}" height="${H}" fill="#1c1c1e"/><rect width="${W}" height="24" fill="#2c2c2e"/>
+      <circle cx="12" cy="12" r="4" fill="#ff5f57"/><circle cx="25" cy="12" r="4" fill="#febc2e"/><circle cx="38" cy="12" r="4" fill="#28c840"/>
+      <text x="${W / 2}" y="16" font-size="10" font-weight="600" text-anchor="middle" fill="#98989d">Q3 report</text>
+      <text x="16" y="59" font-size="15" font-weight="700" fill="#f2f2f7">Q3 report</text>
+      ${button(226, 74, 'Comment', '#3a3a3c', '#e5e5ea')}${button(382, 72, 'Share', '#0a84ff', '#fff')}
+      <text x="438" y="84" font-size="9" fill="#8e8e93" text-anchor="middle">Export…</text>
+      ${bar(16, 100, 250, 0.16)}${bar(274, 100, 80, 0.1)}${bar(16, 116, 190, 0.1)}${bar(214, 116, 120, 0.16)}${bar(16, 132, 300, 0.1)}
+      <rect x="16" y="154" width="438" height="130" rx="8" fill="#fff" opacity="0.05"/>
+      ${[52, 78, 64, 96, 84, 108, 72].map((h, n) => `<rect x="${40 + n * 58}" y="${270 - h}" width="34" height="${h}" rx="4" fill="${n === 5 ? '#0a84ff' : '#fff'}" opacity="${n === 5 ? 0.9 : 0.16}"/>`).join('')}
+      <path d="${trail}" fill="none" stroke="${cyan}" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"
+        stroke-dasharray="${length}" stroke-dashoffset="${(length - shown).toFixed(1)}"/>
+      <path d="${trail}" fill="none" stroke="${cyan}" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"
+        stroke-dasharray="0 ${old.toFixed(1)} ${Math.max(0, shown - old).toFixed(1)} ${length * 2}"/>
+      ${drawn > 0.02 ? `<path transform="translate(${cursor[0]} ${cursor[1]}) scale(0.9)" d="M0 0 L0 14 L4 10.5 L6.6 16.5 L9 15.4 L6.5 9.6 L11.5 9.6 Z" fill="#000" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/>` : ''}
+      </svg>`;
+    return el('div', { class: 'ld-preview' }, el('div', { html: svg }),
+      // (No room in a card this narrow for "Click to open in Playback": the app leaves it out too.)
+      el('div', { class: 'ld-preview-foot' }, el('span', null, time), el('i', null, Sym('mic.fill', { size: 9 }), el('span', null, 'Pages'))));
+  };
+  const SPEAK = [
+    ['4:12:03 PM', 'This Export link is way too easy to miss down here.'],
+    ['4:12:09 PM', 'Make it a proper button up here, right next to Share.'],
+  ].map((l) => l.concat([l[1].split(' ')]));
+  const showSpeak = () => {
+    const t = showProgress(6);
+    const said = (i, a, b) => {
+      const words = SPEAK[i][2], n = Math.round(part(t, a, b) * words.length);
+      return n >= words.length ? SPEAK[i][1] : words.slice(0, n).join(' ');
+    };
+    // (A line's row is there from the start, empty, so nothing moves as it's said.)
+    // The line the screen beside is of: the one being said, then the last (as the app shows the picked line's).
+    const picked = t < 0.4 ? 0 : 1;
+    const line = (i, a, b) => el('div', { class: 'ld-sline' + (t > a && picked === i ? ' ld-now' : ''), style: { opacity: t > a ? 1 : 0 } },
+      el('div', { class: 'ld-sline-head' }, el('b', null, 'Me'), Sym('mic.fill', { size: 11, color: 'rgba(255,255,255,0.7)' }), el('span', null, SPEAK[i][0])),
+      el('div', { class: 'ld-said', style: { opacity: t < b ? 0.6 : 1 } }, said(i, a, b)));
+    // The pointer's trail, all of it on the one screen: round the link it's about (as the first line is said), then
+    // from there up to where it should go, and round that (the second).
+    // (Drawn by hand: neither loop closes on itself or keeps one radius; each overshoots where it began.)
+    const trail = 'M 416 77 C 423 67 447 65 459 71 C 471 78 467 90 452 93 C 435 96 413 94 410 85 C 408 76 421 69 439 68 C 450 68 459 71 463 76'
+      + ' C 468 84 410 88 384 72 C 372 62 368 40 349 34 C 330 29 319 45 323 59 C 328 75 353 81 367 70 C 379 60 373 41 357 35 C 348 32 339 35 334 40';
+    const length = 489, first = 187 / length;   // (measured: all of it, and the share of it that's the first loop)
+    // (The screen comes up beside the second line as it's said: the first loop is drawn by then, the second follows.)
+    const drawn = first * P.smooth(t, 0.42, 0.52) + (1 - first) * P.smooth(t, 0.54, 0.74);
+    const shot = speakShot(trail, length, drawn, drawn > first + 0.01 ? [334, 40] : [463, 76], SPEAK[1][0]);
+    shot.style.setProperty('--at', '103px');
+    const copied = t > 0.8;
+    return el('div', { class: 'ld-speak' },
+      el('div', { class: 'ld-speak-top' },
+        el('div', { class: 'ld-pill' + (t > 0.03 ? ' ld-live' : '') }, Sym(t > 0.03 ? 'mic.fill' : 'mic', { size: 11 }), el('span', null, t > 0.03 ? 'Microphone on' : 'Start Microphone'))),
+      el('div', { class: 'ld-speak-rows' },
+        el('div', { class: 'ld-card ld-stream' }, line(0, 0.05, 0.25), line(1, 0.4, 0.58)),
+        el('div', { class: 'ld-previews', style: { opacity: P.smooth(t, 0.4, 0.5) } }, shot)),
+      el('div', { class: 'ld-speak-foot', style: { opacity: P.smooth(t, 0.74, 0.8) } },
+        el('div', { class: 'ld-pill' + (copied ? ' ld-lit' : '') }, Sym('doc.on.doc', { size: 11 }), el('span', null, 'Copy Recent Transcript')),
+        Sym('arrow.right', { size: 12, weight: 'semibold', color: 'rgba(255,255,255,0.5)' }),
+        el('div', { class: 'ld-card ld-paste', style: { opacity: P.smooth(t, 0.84, 0.94) } },
+          Sym('sparkles', { size: 12, color: 'var(--tl-accent)' }), el('b', null, 'Claude'),
+          el('span', null, '“This Export link is way too easy to miss…”'), el('i', null, '2 lines'), el('i', null, '2 screenshots'))));
+  };
+  /// "Open source": the repository, as a card that opens it.
+  const showRepo = () => {
+    const t = showProgress(7), o = P.smooth(t, 0.1, 0.4);
+    return el('a', { href: REPO, target: '_blank', rel: 'noopener', draggable: 'false', class: 'ld-card ld-repo', style: { opacity: 0.25 + 0.75 * o, transform: `translateY(${(1 - o) * 8}px)` } },
+      el('div', { class: 'ld-repo-name' }, Sym('chevron.left.forwardslash.chevron.right', { size: 14, weight: 'medium' }),
+        el('span', null, 'antimatter15 / ', el('b', null, 'opticon')), el('i', null, 'Public')),
+      el('p', null, 'A menu-bar app for macOS that records your screen every few seconds and lets you scroll back through time or search anything you have seen. It all stays on your Mac.'),
+      el('div', { class: 'ld-repo-foot' }, el('span', null, el('u'), 'Swift'), el('span', null, 'macOS 14 or later'),
+        el('span', null, 'View on GitHub', Sym('arrow.up.right', { size: 10, weight: 'bold' }))));
+  };
+  const LAND_SHOWS = [null, showSelection, showPipeline, showTranscript, showAgents, showGuides, showSpeak, showRepo];
 
   /// Beside "Search everything you have seen": the search bar as a picture. A query types itself in as the
   /// section scrolls into view (its results coming up as they would), and stays once it has.
@@ -1075,7 +1211,7 @@
   /// The landing page's measurements for this window. Wide: each feature's words with its picture beside them.
   /// Under 900 points: the picture below the words. A picture is drawn 600 points wide and scaled to the room
   /// (`scale`), so its height is known without measuring anything.
-  const SHOW_W = 600, SHOW_H = [191, 286, 400, 262, 284, 452];
+  const SHOW_W = 600, SHOW_H = [191, 286, 400, 262, 284, 452, 280, 150];
   /// The first section's words under its heading, and its last line.
   const LEAD = 'Scroll back to any moment, or search for anything you’ve ever seen on your screen, or heard on a call. It all stays private on your Mac.';
   const HINT = 'Scroll to see what it does, then keep going: the timeline starts at the Big Bang';
@@ -1109,14 +1245,14 @@
     const last = Math.max(520, h);
     const tops = [], heights = [], centres = [];
     let top = hero;
-    FEATURES.forEach(([, title, text], i) => {
+    FEATURES.forEach(([, title, text, more], i) => {
       let height = Math.max(380, Math.round(h * 0.58)), centre = height / 2;
       if (stacked) {
         // (How tall the words are, near enough: they and the picture are centred in the section together.)
         const headSize = P.clamp(0.024 * w, 22, 30), bodyW = textW - (narrow ? 0 : 84);
         const words = (narrow ? 76 : 0) + 22 + Math.ceil((title.length * headSize * 0.56) / bodyW) * headSize * 1.15 + 10 + Math.ceil((text.length * 7.7) / bodyW) * 24.8;
-        const picture = SHOW_H[i] * scale;
-        height = Math.round(36 + words + gap + picture + 36);
+        const picture = SHOW_H[i] * scale, extra = more ? 34 : 0;   // (a link under the words)
+        height = Math.round(36 + words + extra + gap + picture + 36);
         centre = height - 36 - picture / 2;
       }
       tops.push(top); heights.push(height); centres.push(centre);
@@ -1335,11 +1471,11 @@
         el('div', { class: 'ld-scroll' }, Sym('chevron.down', { size: 13, weight: 'semibold' }), el('span', null, HINT))]),
       // (A picture's key has how far it has played, in 400ths: off the screen that's 0 or 1, and it's left alone.
       // The words beside it are kept apart from it, so text selected there stays selected as the picture plays.)
-      FEATURES.map(([symbol, title, text], i) => el('div', { class: 'ld-section', style: { height: z.heights[i] } },
+      FEATURES.map(([symbol, title, text, more], i) => el('div', { class: 'ld-section', style: { height: z.heights[i] } },
         el('div', { class: 'ld-wide', style: { width: z.col, gap: z.gap, gridTemplateColumns: z.stacked ? 'minmax(0, 1fr)' : 'minmax(0, 5fr) minmax(0, 6fr)' } },
           kept('t' + i, `t${i}|${size}`, { class: 'ld-feature' }, () => [
             el('div', { class: 'ld-badge' }, Sym(symbol, { size: 24, weight: 'medium' })),
-            el('div', { class: 'ld-text' }, p('ld-count', String(i + 1).padStart(2, '0')), p('ld-head', title), p('ld-body', text))]),
+            el('div', { class: 'ld-text' }, p('ld-count', String(i + 1).padStart(2, '0')), p('ld-head', title), p('ld-body', text), more && el('div', { class: 'ld-more' }, more()))]),
           kept('f' + i, `f${i}|${size}|${Math.round(showProgress(i) * 400)}`, { class: 'ld-show', style: { justifyContent: z.stacked ? 'flex-start' : 'center' } }, () => show(i))))),
       kept('last', 'last|' + size, { class: 'ld-section', style: { height: z.last, paddingBottom: z.foot } }, () => el('div', { class: 'ld-col ld-panel', style: z.narrow ? { width: colW - 28, padding: '26px 22px', margin: '0 -8px' } : { width: colW } },
         p('ld-title ld-small', 'Before your first recording, there was everything else.'),
@@ -1784,7 +1920,8 @@
       abs({ inset: -22, border: '44px solid #000', filter: 'blur(20px)', opacity: 0.55, pointerEvents: 'none' }),
       div(Object.assign({ pointerEvents: 'none' }, full), clickHint(S, now)),
       // The landing page, over the desktop (and under the search bar and the timeline) until it's scrolled away.
-      div(Object.assign({ pointerEvents: 'none', overflow: 'hidden' }, full), landing(S)),
+      // (A stacking order of its own: what's given a z-index in it, the fanned reports, stays under them too.)
+      div(Object.assign({ pointerEvents: 'none', overflow: 'hidden', isolation: 'isolate' }, full), landing(S)),
       div(Object.assign({ pointerEvents: 'none' }, full), !S.chromeCollapsed && !searchHidden() && searchPanel(S, false, S.land < landSizes().lastTop)),
       div(Object.assign({ pointerEvents: 'none' }, full), S.chromeCollapsed ? chromeNub(S) : timeline(S)),
       div(Object.assign({ pointerEvents: 'none' }, full), tasksColumn(S, wall)));
@@ -2112,6 +2249,8 @@
     S.noLanding = given || S.embedded;
     S.land = S.noLanding ? landHeight() : 0;
     if (!S.noLanding && q && q.get('land')) setLand(+q.get('land'));
+    // A link to a part of the page (#history: "Before your first recording, there was everything else.").
+    else if (!S.noLanding && landAt(location.hash) !== null) setLand(landAt(location.hash));
     // Reloaded part way down the landing page, or in the history after it: back where it was, at the same zoom.
     // (The landing page's scroller is a box of its own, not the page, so the browser doesn't put it back
     // itself.) Kept for this tab only, as a page's scroll is.
@@ -2155,6 +2294,8 @@
     root.addEventListener('focusin', focusChange);
     root.addEventListener('focusout', focusChange);
     window.addEventListener('resize', resize);
+    // (A link to a part of the page followed while it's open.)
+    window.addEventListener('hashchange', () => { const y = landAt(location.hash); if (y !== null && !S.noLanding) setLand(y); });
     }
 
     flush();

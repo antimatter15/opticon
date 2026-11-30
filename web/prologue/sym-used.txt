@@ -13,6 +13,7 @@ arrow.down.to.line@light.svg
 arrow.left.and.right@regular.svg
 arrow.left.arrow.right@regular.svg
 arrow.right.to.line@regular.svg
+arrow.right@semibold.svg
 arrow.triangle.2.circlepath@light.svg
 arrow.triangle.2.circlepath@regular.svg
 arrow.triangle.2.circlepath@semibold.svg
@@ -72,6 +73,7 @@ checkmark@semibold.svg
 chevron.down@bold.svg
 chevron.down@regular.svg
 chevron.down@semibold.svg
+chevron.left.forwardslash.chevron.right@medium.svg
 chevron.left@medium.svg
 chevron.left@regular.svg
 chevron.left@semibold.svg
@@ -183,6 +185,8 @@ mappin@regular.svg
 message.fill@regular.svg
 mic.fill@regular.svg
 mic.slash.fill@regular.svg
+mic@medium.svg
+mic@regular.svg
 minus.magnifyingglass@regular.svg
 moon.stars.fill@regular.svg
 moon.stars@regular.svg
