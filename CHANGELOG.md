@@ -3,6 +3,12 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.18 — 2026-11-29
+
+- **Scheduled work runs as a daemon:** ask for something on a schedule ("every night go through my day", "each
+  Friday write up…") and the agent sets up a daemon, listed in Playback where you can pause, change or delete it,
+  rather than a cron job or LaunchAgent. A run missed while the Mac was asleep is made up once.
+
 ## 0.5.17 — 2026-11-28
 
 - **Pausing takes back the moment before it:** pausing from the menu also deletes the last 6 seconds of recording,
