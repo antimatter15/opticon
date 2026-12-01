@@ -875,3 +875,45 @@ final class DaemonRecordProbe: XCTestCase {
     if let answer = task.answer { print("answer blocks: \(answer.blocks.count)") }
   }
 }
+
+@MainActor
+final class DaemonCommandTests: XCTestCase {
+  /// An agent's `--daemon pause <id>` reaches the app as "pause:<id>": the daemon is paused (and that's saved, which
+  /// is what the command waits to see), with a line in its record; "resume:<id>" sets it watching again.
+  func testADaemonIsPausedAndResumedByCommand() throws {
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-daemon-command-\(UUID())")
+    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let db = try XCTUnwrap(TextDatabase(folder: scratch))
+    db.saveAgentTask(.init(id: "2026-11-17-abcdef", prompt: "Yell at me when I doomscroll", agent: "claudeCode", asked: 1_795_000_000,
+                           started: 1_795_000_000, finished: 1_795_000_060, state: "done", answer: nil, steps: nil, collapsed: true,
+                           prologue: nil, transcript: nil,
+                           monitor: #"{"title":"Doomscrolling","script":"check.py","interval":60,"paused":false,"wakeTimes":[],"wakes":0,"failures":0}"#))
+    let runner = AgentRunner.shared
+    runner.attachForTesting(db)
+    defer { runner.attachForTesting(nil) }
+    let task = try XCTUnwrap(runner.tasks.first)
+    XCTAssertEqual(task.monitor?.paused, false)
+    func saved() throws -> AgentCommand.Daemon {
+      let index = try XCTUnwrap(AgentIndex(folder: scratch.path))
+      return try XCTUnwrap(AgentCommand.daemons(index).first)
+    }
+    XCTAssertEqual(try saved(), .init(id: "2026-11-17-abcdef", title: "Doomscrolling", paused: false, interval: 60, problem: nil))
+
+    XCTAssertTrue(runner.daemonCommand("pause:2026-11-17-abcdef"))
+    XCTAssertEqual(task.monitor?.paused, true)
+    XCTAssertTrue(try saved().paused, "saved: what the command line sees")
+    XCTAssertEqual(task.steps.last?.text, "Paused by an agent's command")
+    // Again changes nothing, and says nothing more.
+    XCTAssertTrue(runner.daemonCommand("pause:2026-11-17-abcdef"))
+    XCTAssertEqual(task.steps.filter { $0.text.hasPrefix("Paused") }.count, 1)
+
+    XCTAssertTrue(runner.daemonCommand("resume:2026-11-17-abcdef"))
+    XCTAssertEqual(task.monitor?.paused, false)
+    XCTAssertFalse(try saved().paused)
+    // Not a daemon there is, and not a command.
+    XCTAssertFalse(runner.daemonCommand("pause:2026-11-17-000000"))
+    XCTAssertFalse(runner.daemonCommand("delete:2026-11-17-abcdef"))
+    XCTAssertEqual(task.monitor?.paused, false)
+  }
+}

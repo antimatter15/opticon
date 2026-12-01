@@ -463,6 +463,7 @@ enum AgentCommand {
       if timed { FileHandle.standardError.write(Data(String(format: "%7.2f ms  %@\n", sinceLaunch() * 1000, what).utf8)) }
     }
     mark("started")
+    if args.contains("--daemons") || args.contains("--daemon") { daemon() }
     if timed { AgentIndex.mark = mark }
     let folder = value("--storage") ?? storageFolder().path
     guard let statement = value("--sql"), let index = AgentIndex(folder: folder) else {
@@ -483,6 +484,68 @@ enum AgentCommand {
       FileHandle.standardError.write(Data("\(error)\n".utf8))
       exit(1)
     }
+  }
+
+  /// What a daemon command is sent to the running app as: a notification by this name whose object is
+  /// "pause:<id>" or "resume:<id>". (The database is only read from here, and the app keeps each daemon's state in
+  /// memory; the object is text because a sandboxed sender's dictionary isn't delivered.)
+  static let daemonNotification = "com.eponymous.opticon.daemon"
+
+  struct Daemon: Equatable {
+    var id: String, title: String, paused: Bool, interval: Double, problem: String?
+  }
+
+  /// The daemons there are, oldest first, as the index has them.
+  static func daemons(_ index: AgentIndex) -> [Daemon] {
+    let rows = (try? index.run("SELECT id, prompt, monitor FROM agent_tasks WHERE monitor IS NOT NULL ORDER BY asked", maxRows: 1_000))?.rows ?? []
+    return rows.compactMap { row in
+      guard row.count == 3, let id = row[0], let json = row[2],
+        let m = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+      else { return nil }
+      return Daemon(id: id, title: m["title"] as? String ?? row[1] ?? "", paused: m["paused"] as? Bool ?? false,
+                    interval: m["interval"] as? Double ?? 60, problem: m["problem"] as? String)
+    }
+  }
+
+  /// `--daemons`: the daemons, a line each (id, watching or paused, how often it checks, its title).
+  /// `--daemon pause|resume <id>`: asks the running app to, and waits to see that it has.
+  static func daemon() -> Never {
+    let args = CommandLine.arguments
+    func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+    func fail(_ message: String, _ status: Int32) -> Never {
+      FileHandle.standardError.write(Data((message + "\n").utf8))
+      exit(status)
+    }
+    let folder = value("--storage") ?? storageFolder().path
+    guard let index = AgentIndex(folder: folder) else { fail("No index at \(folder).", 2) }
+    if args.contains("--daemons") {
+      var out = "id\tstate\tinterval\ttitle\n"
+      for d in daemons(index) {
+        out += "\(d.id)\t\(d.paused ? "paused" : "watching")\t\(Int(d.interval))\t\(d.title.replacingOccurrences(of: "\n", with: " "))\n"
+      }
+      FileHandle.standardOutput.write(Data(out.utf8))
+      exit(0)
+    }
+    let usage = "usage: --daemons | --daemon pause <id> | --daemon resume <id>"
+    guard let i = args.firstIndex(of: "--daemon"), i + 2 < args.count, ["pause", "resume"].contains(args[i + 1]) else { fail(usage, 2) }
+    let action = args[i + 1], id = args[i + 2], pausing = action == "pause"
+    guard let before = daemons(index).first(where: { $0.id == id }) else {
+      fail("No daemon with the id \(id). `--daemons` lists them.", 1)
+    }
+    if before.paused == pausing, before.problem == nil || pausing {
+      print("\(before.title): already \(pausing ? "paused" : "watching").")
+      exit(0)
+    }
+    DistributedNotificationCenter.default().postNotificationName(.init(daemonNotification), object: "\(action):\(id)", userInfo: nil, deliverImmediately: true)
+    // The app does it and saves it: seen here when the index says so.
+    for _ in 0..<50 {
+      usleep(100_000)
+      if let now = daemons(index).first(where: { $0.id == id }), now.paused == pausing {
+        print("\(now.title): \(pausing ? "paused. Its check won't run until it's resumed." : "watching again.")")
+        exit(0)
+      }
+    }
+    fail("Opticon didn't \(action) it within 5 seconds: is the app running? Nothing was changed from here.", 1)
   }
 
   /// Seconds since this process was started.

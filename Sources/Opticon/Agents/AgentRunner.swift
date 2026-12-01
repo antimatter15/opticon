@@ -430,6 +430,31 @@ final class AgentRunner: ObservableObject {
     return daemons.first { parts.contains($0.id.string) }
   }
 
+  /// Agents pause and resume daemons with `OpticonQuery --daemon pause|resume <id>`, which asks this, the running
+  /// app (`AgentCommand.daemonNotification`). Listened for from when the app starts.
+  func listenForDaemonCommands() {
+    DistributedNotificationCenter.default().addObserver(forName: .init(AgentCommand.daemonNotification), object: nil, queue: .main) { [weak self] note in
+      guard let command = note.object as? String else { return }
+      MainActor.assumeIsolated { _ = self?.daemonCommand(command) }
+    }
+  }
+
+  /// "pause:<id>" or "resume:<id>": does it, and notes it in the daemon's record. False: no such daemon, or not
+  /// a command.
+  @discardableResult
+  func daemonCommand(_ command: String) -> Bool {
+    let parts = command.split(separator: ":", maxSplits: 1).map(String.init)
+    guard parts.count == 2, ["pause", "resume"].contains(parts[0]),
+      let task = tasks.first(where: { $0.id.string == parts[1] && $0.monitor != nil })
+    else { return false }
+    let pausing = parts[0] == "pause"
+    if task.monitor?.paused != pausing || (!pausing && task.monitor?.problem != nil) {
+      task.note(pausing ? "Paused by an agent's command" : "Resumed by an agent's command")
+      setPaused(pausing, monitor: task)
+    }
+    return true
+  }
+
   /// Opens a monitor's record in Playback (set by the app delegate): one of its notifications was clicked.
   var openMonitor: ((AgentTask) -> Void)?
 
@@ -805,6 +830,9 @@ final class AgentTask: ObservableObject, Identifiable {
     state = .queued
     onChange?()
   }
+
+  /// A line in the record that isn't the agent's doing.
+  func note(_ text: String) { add(.info, text) }
 
   func pauseMonitor(because problem: String?) {
     monitor?.paused = true
@@ -2275,6 +2303,14 @@ enum AgentPrompt {
       as they ask, and say in a sentence that a daemon could do it too and what would differ. If you find one that
       an earlier answer left without being asked for it (a plist in ~/Library/LaunchAgents, a crontab line), say so
       and offer to replace it with a daemon.
+
+      The daemons there already are can be paused and resumed from here, when the user asks ("pause the
+      doomscrolling one", "turn the morning report back on"): `"\(AgentSkill.queryTool)" --daemons` lists them (id,
+      watching or paused, seconds between checks, title), and `"\(AgentSkill.queryTool)" --daemon pause <id>` or
+      `--daemon resume <id>` asks Opticon to; it says what happened. A paused daemon's check doesn't run, and it
+      stays listed in Playback, where the user can resume it. Only pause or resume one the user asked about, and
+      say which you did. You can't change or delete another daemon's script from here (it's changed by telling
+      its own agent, in Playback's daemon list), and writing to the database doesn't do any of this.
 
       For work at a set time, the check script watches the clock: it runs every `interval` seconds as always, does
       nothing until the time has come (and its state file says today's run isn't done), and then either does the
