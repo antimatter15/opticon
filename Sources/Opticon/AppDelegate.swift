@@ -54,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     playback = PlaybackController(recorder: controller.recorder)
     audioCaptions = AudioCaptions()
     audioCaptions.isAllowed = { [weak self] in self?.controller.audioAllowed() ?? false }
+    // (What's said into the microphone is split into lines at what the pointer circled meanwhile.)
+    audioCaptions.pointerPath = { [input = controller.recorder.input] from, to in input.pointerPath(from: from, to: to) }
     audioCaptions.checkPending = { [weak self] in self?.controller.audioCheckPending() ?? false }
     audioCaptions.checkPrivacy = { [weak self] in await self?.controller.checkAudioPrivacy() ?? false }
     audioCaptions.store = { [indexBox, captionWrites] lines in

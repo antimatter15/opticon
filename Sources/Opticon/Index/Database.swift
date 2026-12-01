@@ -2196,6 +2196,24 @@ final class TextDatabase: @unchecked Sendable {
   /// The mouse's input over a stretch (`from`…`to`, Unix times) as `inputBefore` gives it: each frame's, with its
   /// offset in milliseconds from the frame at `segmentPath`/`frameIndex` (on its display). Frames to a little past `to`,
   /// as a frame holds what came before it: the caller keeps the events within the stretch.
+  /// Where the pointer was between two times, as kept with the frames (in a frame's pixels: of the display it was
+  /// mostly on, when there are several), for telling what was pointed at while something was said (`PointedSplit`).
+  func pointerPath(from: TimeInterval, to: TimeInterval) -> [PointedSplit.Sample] {
+    if let reader { return reader.pointerPath(from: from, to: to) }
+    let rows: [(time: Double, display: Int64, json: String)] = onQueue {
+      query("SELECT time, ifnull(display_id, 0), json(input) FROM frames WHERE time BETWEEN ? AND ? AND input IS NOT NULL ORDER BY time",
+            [from, to + 10]) { (double($0, 0), int64($0, 1), string($0, 2) ?? "") }
+    }
+    var byDisplay: [Int64: [PointedSplit.Sample]] = [:]
+    for row in rows {
+      for e in InputRecorder.stored(row.json) where e.kind == .move || e.kind == .drag {
+        let t = row.time + Double(e.ms) / 1000
+        if t >= from, t <= to { byDisplay[row.display, default: []].append(.init(time: t, x: e.x, y: e.y)) }
+      }
+    }
+    return (byDisplay.values.max { $0.count < $1.count } ?? []).sorted { $0.time < $1.time }
+  }
+
   func inputSpan(segmentPath: String, frameIndex: Int, from: TimeInterval, to: TimeInterval) -> [(offset: Int, json: String)] {
     if let reader { return reader.inputSpan(segmentPath: segmentPath, frameIndex: frameIndex, from: from, to: to) }
     return onQueue {

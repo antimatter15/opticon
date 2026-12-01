@@ -482,10 +482,20 @@ final class PlaybackModel: ObservableObject {
     if let known = mergedTranscript { return known }
     var t = transcriptAround(time) ?? Transcripts.Transcript(lines: [])
     if followsLive, let first = t.lines.first?.start { t.lines = captionsWithLive.filter { $0.start >= first } }
-    t.lines = Caption.mergedBySpeaker(t.lines)
+    t.lines = Caption.mergedBySpeaker(t.lines, gestures: gestures(during: t.lines))
     mergedTranscript = t
     return t
   }
+  /// What the pointer circled while the microphone's lines of a transcript were said, when Opticon was the one
+  /// recording it (Start Microphone: talking about what's on the screen), so each thing pointed at keeps a line of
+  /// its own. Nothing otherwise (a call: lines are joined by who's speaking, as ever).
+  private func gestures(during lines: [Caption]) -> [PointedSplit.Gesture] {
+    let said = lines.filter { $0.source == .microphone && ($0.apps ?? []).contains("com.eponymous.opticon") }
+    guard let db = database, let from = said.first?.start, let to = said.map(\.end).max() else { return [] }
+    // (At most the last two hours of it.)
+    return PointedSplit.gestures(in: db.pointerPath(from: max(from, to - 7_200) - 2, to: to + 1))
+  }
+
   /// `transcriptLines`, kept until the captions, the live lines or the moment change: joining lines by
   /// speaker compares voices, and the views ask for the lines every time anything on the model changes
   /// (each step of a drag over lines, for one).
@@ -526,7 +536,10 @@ final class PlaybackModel: ObservableObject {
         // (As beside the transcript: the screen halfway through the line, the mouse over all of it.)
         if let found = await self.preview(at: Self.previewTime(c), maxPixels: 1600, span: c.start...max(c.start, c.end)) {
           let print = Self.fingerprint(found.image)
-          let same = last.map { $0.frameTime == found.frameTime || Self.alike($0.print, print) } ?? false
+          // (The same screen as the line before's, but something else on it pointed at while this was said: shown
+          // again, with this line's trail.)
+          let pointed = Self.pointed(found.trail, from: found.solidFrom, frameSize: found.frameSize)
+          let same = !pointed && (last.map { $0.frameTime == found.frameTime || Self.alike($0.print, print) } ?? false)
           if !same {
             shot = Self.withTrail(found.image, frameSize: found.frameSize, trail: found.trail, solidFrom: found.solidFrom)
             last = (found.frameTime, print)
@@ -558,6 +571,17 @@ final class PlaybackModel: ObservableObject {
       pb.writeObjects(items)
       self.copyingScreenshots = nil
     }
+  }
+
+  /// Whether the pointer did something worth seeing during a line (the trail from `from`, in milliseconds from the
+  /// frame): it moved a twentieth of the frame's diagonal or more, or pressed.
+  nonisolated static func pointed(_ trail: [InputRecorder.StoredEvent], from: Int?, frameSize: CGSize) -> Bool {
+    let during = trail.filter { $0.ms >= (from ?? Int.min) }
+    if during.contains(where: { $0.kind == .down }) { return true }
+    let moves = during.filter { $0.kind == .move || $0.kind == .drag }
+    var path = 0.0
+    for (a, b) in zip(moves, moves.dropFirst()) { path += hypot(b.x - a.x, b.y - a.y) }
+    return path >= 0.05 * hypot(frameSize.width, frameSize.height)
   }
 
   /// A tiny grey picture of a screenshot, to tell whether the next one shows the same.

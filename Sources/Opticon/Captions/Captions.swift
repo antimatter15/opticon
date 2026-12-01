@@ -129,15 +129,33 @@ extension Caption {
   /// Joins consecutive lines into one when they're the same speaker: same source, a short pause
   /// apart, and (when both have a voice embedding) a voice like the group's so far. Lines too short
   /// for an embedding join on timing alone. Each merged line is at most `maxLength` seconds long.
-  static func mergedBySpeaker(_ lines: [Caption]) -> [Caption] {
+  ///
+  /// `gestures`: what the pointer circled meanwhile (`PointedSplit`). Someone talking into the microphone about
+  /// what's on the screen says a minute of lines a breath apart, which joined are one line, with one screenshot
+  /// and every circle on it. So a microphone line said while something was circled is joined only with the lines
+  /// said over that same thing: each thing pointed at keeps its own line (and its own screen, where the screen
+  /// is shown), and what's said before and after it stays out of it.
+  static func mergedBySpeaker(_ lines: [Caption], gestures: [PointedSplit.Gesture] = []) -> [Caption] {
+    func pointed(_ c: Caption) -> [PointedSplit.Gesture] {
+      guard c.source == .microphone, !gestures.isEmpty else { return [] }
+      return gestures.filter { g in
+        let shared = min(g.end, c.end) - max(g.start, c.start)
+        return shared >= 0.4 || shared >= (g.end - g.start) / 2
+      }
+    }
+    var groupPointed: [PointedSplit.Gesture] = []
     let maxLength: TimeInterval = 60
     let minSimilarity: Float = 0.55
     let maxGap: TimeInterval = 1.5
     var out: [Caption] = []
     var voice: [Float]?  // sum of the group's embeddings
     for c in lines {
+      let here = pointed(c)
+      // (Nothing pointed at in either, or the same thing in both.)
+      let samePlace = here.isEmpty && groupPointed.isEmpty
+        || !here.isEmpty && !groupPointed.isEmpty && !here.contains { h in groupPointed.contains { PointedSplit.distinct($0, h) } }
       if var last = out.last, last.source == c.source, c.start - last.end <= maxGap,
-        c.end - last.start <= maxLength,
+        c.end - last.start <= maxLength, samePlace,
         // (Sung lines and said ones stay apart: the note is on the whole line.)
         last.isMusic == c.isMusic,
         // Lines named differently are different people, whatever their voices.
@@ -160,9 +178,11 @@ extension Caption {
         last.embedding = voice.map(SpeakerDiarizer.normalized)
         last.speaker = last.speaker ?? c.speaker
         out[out.count - 1] = last
+        groupPointed += here
       } else {
         out.append(c)
         voice = c.embedding
+        groupPointed = here
       }
     }
     return out
@@ -416,6 +436,9 @@ final class CaptionTranscriber: @unchecked Sendable {
   /// they can't be read: read once, before the first chunk's speakers are matched, so voices heard
   /// before a relaunch keep their numbers.
   var recentCaptions: ((_ from: TimeInterval, _ to: TimeInterval) -> [Caption]?)?
+  /// Where the pointer was in a stretch of time (the microphone's transcriber: someone talking about what they
+  /// point at, `PointedSplit`). Called off the main thread.
+  var pointerPath: (@Sendable (_ from: TimeInterval, _ to: TimeInterval) -> [PointedSplit.Sample])?
   private var seeded = false
   private let queue = DispatchQueue(label: "opticon.captions")
   /// The chunk of audio being collected: from the first sound to the next pause.
@@ -588,7 +611,9 @@ final class CaptionTranscriber: @unchecked Sendable {
         return
       }
       let (words, _) = recognize(buffers, locale, only)
-      let lines = Self.lines(from: words, startingAt: start.timeIntervalSince1970).map { c -> Caption in
+      let origin = start.timeIntervalSince1970
+      let pointer = self?.pointerPath?(origin - 2, origin + (words.last.map { $0.start + $0.duration } ?? 0) + 1) ?? []
+      let lines = Self.lines(from: words, startingAt: origin, pointer: pointer).map { c -> Caption in
         var c = c
         c.source = source
         c.isLive = true
@@ -615,6 +640,7 @@ final class CaptionTranscriber: @unchecked Sendable {
       let origin = start.timeIntervalSince1970
       let (words, engine) = (self.recognitionOverride ?? Self.recognize)(buffers, locale, only)
       var lines: [Caption] = []
+      let pointer = self.pointerPath?(origin - 2, origin + (words.last.map { $0.start + $0.duration } ?? 0) + 1) ?? []
       let analysis = !words.isEmpty && embed ? SpeakerDiarizer.shared.analyze(SpeakerDiarizer.mono16k(buffers)) : nil
       if let analysis {
         let result = SpeakerDiarizer.combine(analysis)
@@ -630,7 +656,7 @@ final class CaptionTranscriber: @unchecked Sendable {
         // speaker before them.)
         let who = words.map { w in result.speaker(from: w.start, to: w.start + w.duration).flatMap { ids[$0] == nil ? nil : $0 } }
         // (A line too short to tell the voice of, "Yeah." or "No.", stays nobody's: shown gray.)
-        lines = Self.lines(from: words, startingAt: origin, speakers: who).map { c in
+        lines = Self.lines(from: words, startingAt: origin, speakers: who, pointer: pointer).map { c in
           var c = c
           if let s = c.speaker {
             c.embedding = result.voices[s]
@@ -639,7 +665,7 @@ final class CaptionTranscriber: @unchecked Sendable {
           return c
         }
       } else {
-        lines = Self.lines(from: words, startingAt: origin)
+        lines = Self.lines(from: words, startingAt: origin, pointer: pointer)
       }
       lines = lines.map { c in
         var c = c
@@ -731,8 +757,12 @@ final class CaptionTranscriber: @unchecked Sendable {
   ///   leaving a tiny fragment. The words after the split carry on into the next line.
   /// - with `speakers` (each word's, where known), a change of speaker ends a line; each line's
   ///   `speaker` is then its words' (a word whose speaker isn't known goes with the one before it).
+  /// - with `pointer` (where the pointer was while this was said), a line also ends between two things pointed at
+  ///   (`PointedSplit`).
   /// Times are offsets into the request, added to `origin`.
-  static func lines(from words: [Word], startingAt origin: TimeInterval, speakers: [Int?]? = nil) -> [Caption] {
+  static func lines(from words: [Word], startingAt origin: TimeInterval, speakers: [Int?]? = nil,
+                    pointer: [PointedSplit.Sample] = []) -> [Caption] {
+    let gestures = PointedSplit.gestures(in: pointer)
     let minPart: Int = 15
     let sentenceLength: Int = 25
     let maxCharacters: Int = 120
@@ -752,7 +782,21 @@ final class CaptionTranscriber: @unchecked Sendable {
     var speakerOf: [Int?] = []   // `current`'s words' speakers
     var lineSpeaker: Int? { speakerOf.first ?? nil }
     func text(_ ws: ArraySlice<Word>) -> String { ws.map(\.text).joined(separator: " ") }
-    func emit(_ ws: ArraySlice<Word>) {
+    func emit(_ all: ArraySlice<Word>) {
+      // (What the pointer circled, one thing and then another, while this was said: a line for each.)
+      if !gestures.isEmpty {
+        let cuts = PointedSplit.cuts(all.map { (text: $0.text, start: origin + $0.start, duration: $0.duration) }, gestures: gestures)
+        var from = all.startIndex
+        for k in cuts {
+          emitOne(all[from...(all.startIndex + k)])
+          from = all.startIndex + k + 1
+        }
+        emitOne(all[from...])
+      } else {
+        emitOne(all)
+      }
+    }
+    func emitOne(_ ws: ArraySlice<Word>) {
       let t = text(ws).trimmingCharacters(in: .whitespaces)
       guard !t.isEmpty, let first = ws.first, let last = ws.last else { return }
       out.append(Caption(start: origin + first.start, end: origin + last.start + last.duration, text: SpokenNumbers.tidy(t),
@@ -870,6 +914,11 @@ final class AudioCaptions {
       transcriber.recentCaptions = storedCaptions
       micTranscriber.recentCaptions = storedCaptions
     }
+  }
+  /// Where the pointer was lately (set by the app): what's said into the microphone is split into lines at what
+  /// was pointed at.
+  var pointerPath: (@Sendable (_ from: TimeInterval, _ to: TimeInterval) -> [PointedSplit.Sample])? {
+    didSet { micTranscriber.pointerPath = pointerPath }
   }
   /// Last problem, for Settings.
   private(set) var lastError: String?

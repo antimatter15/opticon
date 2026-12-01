@@ -27,6 +27,11 @@ struct InputEvent: Sendable, Equatable {
 final class InputRecorder: @unchecked Sendable {
   private let lock = NSLock()
   private var events: [InputEvent] = []
+  /// Where the pointer has been in the last few minutes (moves and drags, as kept for frames: nothing over what
+  /// isn't recorded), for splitting what's said into the microphone at what was pointed at (`PointedSplit`). Not
+  /// taken by frames, and never stored.
+  private var recentPath: [PointedSplit.Sample] = []
+  private static let pathKept: TimeInterval = 300
   private var monitor: Any?
   private var localMonitor: Any?
   private let targetQueue = DispatchQueue(label: "opticon.input.targets", qos: .utility)
@@ -63,11 +68,16 @@ final class InputRecorder: @unchecked Sendable {
     monitor = nil
     if let localMonitor { NSEvent.removeMonitor(localMonitor) }
     localMonitor = nil
-    lock.withLock { events.removeAll() }
+    lock.withLock { events.removeAll(); recentPath.removeAll() }
   }
 
   /// Drops everything buffered (e.g. recording was paused, so none of it belongs to a frame).
-  func discard() { lock.withLock { events.removeAll() } }
+  func discard() { lock.withLock { events.removeAll(); recentPath.removeAll() } }
+
+  /// Where the pointer was between two times (of the last few minutes).
+  func pointerPath(from: TimeInterval, to: TimeInterval) -> [PointedSplit.Sample] {
+    lock.withLock { recentPath.filter { $0.time >= from && $0.time <= to } }
+  }
 
   @MainActor private func record(_ e: NSEvent) {
     // Global events carry screen coordinates (bottom-left origin); flip to the window server's
@@ -109,6 +119,12 @@ final class InputRecorder: @unchecked Sendable {
       }
       events.append(ev)
       if events.count > Self.maxBuffered { events.removeFirst(events.count - Self.maxBuffered) }
+      if ev.kind == .move || ev.kind == .drag {
+        recentPath.append(.init(time: ev.time, x: ev.x, y: ev.y))
+        if recentPath.count > 4_096, let i = recentPath.firstIndex(where: { $0.time >= ev.time - Self.pathKept }), i > 0 {
+          recentPath.removeFirst(i)
+        }
+      }
     }
     if ev.kind == .down { lookUpTarget(of: ev) }
   }
