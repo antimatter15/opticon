@@ -3,6 +3,19 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.19 — 2026-12-01
+
+- **A line for each thing you point at:** talking into the microphone while circling things on screen, each thing
+  circled gets its own transcript line and screenshot, rather than a minute of speech joined into one line with
+  every circle on it. Copying a transcript with its screenshots shows the screen again for a line where the
+  pointer moved or clicked.
+- **Daemons open quickly:** a daemon's record no longer slows Playback down. A command shows as a summary until
+  clicked. A report a daemon posted has a gear that opens the daemon, and an open daemon has a button that shows
+  its folder in the Finder.
+- **Agents can pause and resume daemons** when you ask them about one.
+- **Refined transcripts are on the right day:** a transcript refined days later is listed on the day it was said,
+  not the day it was refined.
+
 ## 0.5.18 — 2026-11-29
 
 - **Scheduled work runs as a daemon:** ask for something on a schedule ("every night go through my day", "each
