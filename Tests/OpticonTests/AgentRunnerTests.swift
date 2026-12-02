@@ -272,12 +272,12 @@ final class AgentRunnerTests: XCTestCase {
     runner.tasks.forEach(runner.remove)
   }
 
-  /// Asks a real agent a question about the real recordings. Opt in: OPTICON_AGENT_E2E=claudeCode|codex|grok|muse
+  /// Asks a real agent a question about the real recordings. Opt in: OPTICON_AGENT_E2E=claudeCode|codex|grok|muse|opencode|antigravity
   /// (and optionally OPTICON_AGENT_PROMPT, and OPTICON_AGENT_SANDBOX=full|ask|none).
   @MainActor
   func testEndToEnd() async throws {
     guard let name = ProcessInfo.processInfo.environment["OPTICON_AGENT_E2E"], let agent = AgentSkill.Agent(rawValue: name)
-    else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode, codex, grok, muse or opencode") }
+    else { throw XCTSkip("set OPTICON_AGENT_E2E=claudeCode, codex, grok, muse, opencode or antigravity") }
     let sandboxBefore = Settings.shared.agentSandbox
     defer { Settings.shared.agentSandbox = sandboxBefore }
     if let level = ProcessInfo.processInfo.environment["OPTICON_AGENT_SANDBOX"].flatMap(Settings.AgentSandbox.init(rawValue:)) {
@@ -772,6 +772,16 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(AgentTask.claudePermissions(.ask), ["--permission-mode", "auto", "--permission-prompt-tool", "stdio", "--input-format", "stream-json"])
     XCTAssertFalse(AgentTask.claudeSettings(.ask).contains("sandbox"))
     XCTAssertEqual(Settings.AgentSandbox.ask.forChecks, .full)
+    // Antigravity print-mode arguments for full/none (ask uses `agy acp`).
+    let agyFull = AgentTask.antigravityArguments(.full, storage: storage, resume: "conv-1", prompt: "hi")
+    XCTAssertTrue(agyFull.contains("--sandbox"))
+    XCTAssertTrue(agyFull.contains("--add-dir") && agyFull.contains(storage.path))
+    XCTAssertTrue(agyFull.contains("-r") && agyFull.contains("conv-1"))
+    XCTAssertTrue(AgentTask.antigravitySettings(.full).contains("proceed-in-sandbox"))
+    XCTAssertTrue(AgentTask.antigravitySettings(.full).contains("mcp(*)"))
+    let agyNone = AgentTask.antigravityArguments(.none, storage: storage, resume: nil, prompt: "hi")
+    XCTAssertTrue(agyNone.contains("--dangerously-skip-permissions"))
+    XCTAssertFalse(agyNone.contains("--sandbox"))
   }
 
   func testDescribesPermissionRequests() {
@@ -785,14 +795,35 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertEqual(mail.title, "Use Gmail: send_email")
     XCTAssertEqual(mail.rule, "mcp__claude_ai_Gmail__send_email")
     XCTAssertEqual(mail.detail, #"{"to":"a@example.com"}"#)
+    // Antigravity ACP permission formatting & routine-action checks.
+    let acpCmd = AgentTask.describeACPPermission(toolCall: [
+      "name": "run_command",
+      "args": ["CommandLine": "curl -sI https://example.com", "BypassSandbox": true],
+    ])
+    XCTAssertEqual(acpCmd.title, "Run a command outside its sandbox")
+    XCTAssertEqual(acpCmd.rule, "Bash:curl")
+    let acpMCP = AgentTask.describeACPPermission(toolCall: [
+      "name": "call_mcp_tool",
+      "args": ["ServerName": "github", "ToolName": "create_issue", "Arguments": ["title": "Bug"]],
+    ])
+    XCTAssertEqual(acpMCP.title, "Use github: create_issue")
+    XCTAssertEqual(acpMCP.rule, "mcp:github:create_issue")
+    XCTAssertEqual(AgentTask.acpOptionID(options: [
+      ["optionId": "allow", "kind": "allow_once"],
+      ["optionId": "deny", "kind": "reject_once"],
+    ], allowed: true), "allow")
+    XCTAssertEqual(AgentTask.acpOptionID(options: [
+      ["optionId": "allow", "kind": "allow_once"],
+      ["optionId": "deny", "kind": "reject_once"],
+    ], allowed: false), "deny")
   }
 
   /// Ask me with a real agent: it asks to go beyond its sandbox, the request is allowed for the task, and it answers.
-  /// Opt in: OPTICON_AGENT_ASK=claudeCode|codex (and optionally OPTICON_AGENT_PROMPT).
+  /// Opt in: OPTICON_AGENT_ASK=claudeCode|codex|antigravity (and optionally OPTICON_AGENT_PROMPT).
   @MainActor
   func testAsksForPermission() async throws {
     guard let name = ProcessInfo.processInfo.environment["OPTICON_AGENT_ASK"], let agent = AgentSkill.Agent(rawValue: name)
-    else { throw XCTSkip("set OPTICON_AGENT_ASK=claudeCode or codex") }
+    else { throw XCTSkip("set OPTICON_AGENT_ASK=claudeCode, codex or antigravity") }
     let runner = AgentRunner.shared
     let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agent-ask-\(UUID())")
     try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -916,5 +947,189 @@ final class DaemonCommandTests: XCTestCase {
     XCTAssertFalse(runner.daemonCommand("pause:2026-11-17-000000"))
     XCTAssertFalse(runner.daemonCommand("delete:2026-11-17-abcdef"))
     XCTAssertEqual(task.monitor?.paused, false)
+  }
+}
+
+@MainActor
+final class AntigravityAgentTests: XCTestCase {
+  func testRoutineACPPermissionClassification() {
+    let work = URL(fileURLWithPath: "/tmp/opticon-work/Agents/task-1")
+    let qt = AgentSkill.queryTool
+    XCTAssertTrue(AgentTask.isRoutineACPPermission(tool: "view_file", input: ["Path": "/Users/x/Movies/Opticon/opticon.sqlite"], workDir: work))
+    XCTAssertTrue(AgentTask.isRoutineACPPermission(tool: "write_file", input: ["Path": work.appendingPathComponent("report.html").path], workDir: work))
+    XCTAssertTrue(AgentTask.isRoutineACPPermission(tool: "write_file", input: ["Path": "check.js"], workDir: work))
+    XCTAssertFalse(AgentTask.isRoutineACPPermission(tool: "write_file", input: ["Path": "/tmp/opticon-work/outside.txt"], workDir: work))
+    XCTAssertFalse(AgentTask.isRoutineACPPermission(tool: "write_file", input: ["Path": "../outside.txt"], workDir: work))
+    XCTAssertTrue(AgentTask.isRoutineACPPermission(tool: "run_command", input: ["CommandLine": "\"\(qt)\" --sql \"SELECT 1\""], workDir: work))
+    XCTAssertFalse(AgentTask.isRoutineACPPermission(tool: "run_command", input: ["CommandLine": "\"\(qt)\" --sql \"SELECT 1\" && curl https://x"], workDir: work))
+    XCTAssertFalse(AgentTask.isRoutineACPPermission(tool: "run_command", input: ["CommandLine": "\"\(qt)\" --daemon pause abc"], workDir: work))
+    XCTAssertFalse(AgentTask.isRoutineACPPermission(tool: "run_command", input: ["CommandLine": "\"\(qt)\" --sql \"SELECT 1\"", "BypassSandbox": true], workDir: work))
+    XCTAssertFalse(AgentTask.isRoutineACPPermission(tool: "run_command", input: ["CommandLine": "curl -sI https://example.com"], workDir: work))
+    XCTAssertFalse(AgentTask.isRoutineACPPermission(tool: "call_mcp_tool", input: ["ServerName": "gmail", "ToolName": "send"], workDir: work))
+  }
+
+  /// Fake `agy` in print mode (`full` sandbox): streams tool/text events, records conversation_id, sets up a
+  /// daemon, and resumes with `-r <conversation_id>` when woken.
+  func testAntigravityPrintModeStreamsAndResumes() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agy-print-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("agy")
+    try #"""
+      #!/bin/sh
+      scratch="$PWD"
+      printf '%s\n' "$*" > "$scratch/args.txt"
+      case " $* " in
+        *" -r conv-99 "*)
+          echo '{"event":"init","conversation_id":"conv-99","init":{"cwd":"'"$scratch"'","permission_mode":"proceed-in-sandbox"}}'
+          rm -f "$scratch/monitor.json"
+          echo '{"event":"result","result":{"conversation_id":"conv-99","status":"SUCCESS","response":"{\"blocks\":[{\"type\":\"notify\",\"title\":\"Alert\",\"text\":\"Resumed cleanly\"}]}"}}' ;;
+        *)
+          echo '{"event":"init","conversation_id":"conv-99","init":{"cwd":"'"$scratch"'","permission_mode":"proceed-in-sandbox"}}'
+          echo '{"event":"step_update","step_update":{"conversation_id":"conv-99","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"echo checking","toolSummary":"Check recordings"}}}}'
+          echo '{"event":"step_update","step_update":{"conversation_id":"conv-99","step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command"}}'
+          printf 'echo triggered\n' > "$scratch/check.sh"
+          echo '{"title":"Watch test","script":"check.sh","interval":60}' > "$scratch/monitor.json"
+          echo '{"event":"step_update","step_update":{"conversation_id":"conv-99","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Watching.\"}]}"}}'
+          echo '{"event":"step_update","step_update":{"conversation_id":"conv-99","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"\n"}}'
+          echo '{"event":"result","result":{"conversation_id":"conv-99","status":"SUCCESS","response":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Watching.\"}]}"}}' ;;
+      esac
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    let before = Settings.shared.agentSandbox
+    Settings.shared.agentSandbox = .full
+    defer { Settings.shared.agentSandbox = before }
+
+    func settle(_ task: AgentTask) async throws {
+      for _ in 0..<200 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+    let task = AgentTask(prompt: "watch my screen", agent: .antigravity, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    try await settle(task)
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    XCTAssertEqual(task.answer?.blocks, [.text("Watching.")])
+    XCTAssertTrue(task.steps.contains { $0.kind == .tool && $0.text.contains("Check recordings") && $0.text.contains("$ echo checking") })
+    XCTAssertEqual(task.monitor?.session, "conv-99")
+    let args = try String(contentsOf: task.folder.appendingPathComponent("args.txt"), encoding: .utf8)
+    XCTAssertTrue(args.contains("--sandbox"))
+    XCTAssertTrue(args.contains("--add-dir"))
+
+    // Waking the daemon resumes the conversation via `-r conv-99`.
+    task.wake(with: "triggered", at: Date())
+    task.start()
+    try await settle(task)
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    XCTAssertEqual(task.wakeAnswer?.blocks, [.notify(title: "Alert", text: "Resumed cleanly")])
+    XCTAssertNil(task.monitor)
+  }
+
+  /// Fake `agy acp` in `Ask me` mode: verifies `initialize`, `session/new` with `_meta.antigravity.systemPrompt.append`,
+  /// routine tool auto-approval, interactive Playback permission approval (`Allow for this task` + cached rule),
+  /// streamed thought/tool/answer handling, and `session/resume` on wake.
+  func testAntigravityACPAsksForPermissionAndResumes() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-agy-acp-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("agy")
+    try #"""
+      #!/usr/bin/env python3
+      import json, os, sys
+      assert sys.argv[1:] == ["acp"], f"unexpected argv: {sys.argv}"
+      scratch = os.getcwd()
+      def send(obj):
+          sys.stdout.write(json.dumps(obj) + "\n")
+          sys.stdout.flush()
+      for raw in sys.stdin:
+          msg = json.loads(raw)
+          m = msg.get("method")
+          rid = msg.get("id")
+          if m == "initialize":
+              send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"_meta": {"antigravity": {"systemPrompt": {"append": True}}}}}})
+          elif m == "session/new":
+              appended = msg["params"].get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append", "")
+              with open(os.path.join(scratch, "appended.txt"), "w") as f:
+                  f.write(appended)
+              send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-sess-7"}})
+          elif m == "session/resume":
+              sid = msg["params"]["sessionId"]
+              with open(os.path.join(scratch, "resumed.txt"), "w") as f:
+                  f.write(sid)
+              send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": sid}})
+          elif m == "session/prompt":
+              sid = msg["params"]["sessionId"]
+              if os.path.exists(os.path.join(scratch, "resumed.txt")):
+                  os.remove(os.path.join(scratch, "monitor.json"))
+                  send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "{\"blocks\":[{\"type\":\"notify\",\"title\":\"Done\",\"text\":\"ACP resumed\"}]}"}}}})
+                  send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                  break
+              # 1) Thought chunk
+              send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Checking example.com"}}}})
+              # 2) Routine read_file permission -> should auto-approve without asking user
+              send({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {
+                  "sessionId": sid,
+                  "toolCall": {"toolCallId": "c1", "name": "view_file", "args": {"Path": "/tmp/a.txt"}},
+                  "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]
+              }})
+              r1 = json.loads(sys.stdin.readline())
+              assert r1["result"]["outcome"]["optionId"] == "allow"
+              # 3) Non-routine curl -> should ask user in Playback
+              send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "c2", "name": "run_command", "args": {"CommandLine": "curl -sI https://example.com", "toolSummary": "Fetch header"}}}})
+              send({"jsonrpc": "2.0", "id": "p2", "method": "session/request_permission", "params": {
+                  "sessionId": sid,
+                  "toolCall": {"toolCallId": "c2", "name": "run_command", "args": {"CommandLine": "curl -sI https://example.com", "BypassSandbox": True}},
+                  "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]
+              }})
+              r2 = json.loads(sys.stdin.readline())
+              assert r2["result"]["outcome"]["optionId"] == "allow"
+              # 4) Second curl -> should auto-approve via allowedRules ("Bash:curl")
+              send({"jsonrpc": "2.0", "id": "p3", "method": "session/request_permission", "params": {
+                  "sessionId": sid,
+                  "toolCall": {"toolCallId": "c3", "name": "run_command", "args": {"CommandLine": "curl -sI https://example.org", "BypassSandbox": True}},
+                  "options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]
+              }})
+              r3 = json.loads(sys.stdin.readline())
+              assert r3["result"]["outcome"]["optionId"] == "allow"
+              # Create daemon so session/resume is tested too
+              with open(os.path.join(scratch, "check.sh"), "w") as f:
+                  f.write("echo hit\n")
+              with open(os.path.join(scratch, "monitor.json"), "w") as f:
+                  f.write('{"title":"ACP Watch","script":"check.sh","interval":60}')
+              send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "{\"blocks\":[{\"type\":\"text\",\"text\":\"HTTP/2 200\"}]}"}}}})
+              send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+              break
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    let before = Settings.shared.agentSandbox
+    Settings.shared.agentSandbox = .ask
+    defer { Settings.shared.agentSandbox = before }
+
+    let task = AgentTask(prompt: "check example.com", agent: .antigravity, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    var asked = 0
+    for _ in 0..<200 where !task.state.isFinished {
+      if let r = task.permissionRequests.first {
+        XCTAssertEqual(r.title, "Run a command outside its sandbox")
+        XCTAssertEqual(r.rule, "Bash:curl")
+        asked += 1
+        task.answer(r.id, .always)
+      }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    XCTAssertEqual(asked, 1, "routine view_file and second curl (allowed for task) should not prompt")
+    XCTAssertEqual(task.answer?.blocks, [.text("HTTP/2 200")])
+    XCTAssertTrue(task.steps.contains { $0.kind == .thinking && $0.text == "Checking example.com" })
+    XCTAssertTrue(task.steps.contains { $0.kind == .tool && $0.text.contains("Fetch header") })
+    XCTAssertEqual(task.monitor?.session, "acp-sess-7")
+    let appended = try String(contentsOf: task.folder.appendingPathComponent("appended.txt"), encoding: .utf8)
+    XCTAssertTrue(appended.contains("Answering from Opticon Playback"))
+
+    // Resume via ACP `session/resume`.
+    task.wake(with: "hit", at: Date())
+    task.start()
+    for _ in 0..<200 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    XCTAssertEqual(task.wakeAnswer?.blocks, [.notify(title: "Done", text: "ACP resumed")])
+    XCTAssertNil(task.monitor)
   }
 }

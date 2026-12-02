@@ -75,6 +75,7 @@ final class AgentSkillTests: XCTestCase {
 
   func testInstallPaths() {
     XCTAssertTrue(AgentSkill.Agent.codex.skillFile.path.hasSuffix("/.agents/skills/opticon/SKILL.md"))
+    XCTAssertTrue(AgentSkill.Agent.antigravity.skillFile.path.hasSuffix("/.agents/skills/opticon/SKILL.md"))
     XCTAssertTrue(AgentSkill.Agent.claudeCode.skillFile.path.hasSuffix("/.claude/skills/opticon/SKILL.md"))
   }
 }

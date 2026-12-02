@@ -1155,10 +1155,12 @@ final class AgentTask: ObservableObject, Identifiable {
     stderrTail = Data()
     lastMessage = ""
     museText = ""
+    antigravityText = ""
+    antigravityThought = ""
     let sandbox = Settings.shared.agentSandbox
-    // (Grok Build and Muse run without anyone to ask: under Ask me, their own judgment decides what goes beyond the routine.)
+    // (Grok Build, Muse and OpenCode run without anyone to ask: under Ask me, their own judgment decides what goes beyond the routine.)
     let instructions = AgentPrompt.instructions(storage: storage, workDir: dir, viewing: viewing, selected: selected, history: historyContext, purpose: purpose,
-                                                sandbox: sandbox, asksUser: agent == .claudeCode || agent == .codex, unread: unread)
+                                                sandbox: sandbox, asksUser: agent == .claudeCode || agent == .codex || agent == .antigravity, unread: unread)
     let p = Process()
     p.executableURL = executable
     p.currentDirectoryURL = dir
@@ -1174,8 +1176,9 @@ final class AgentTask: ObservableObject, Identifiable {
     if agent == .claudeCode, sandbox == .ask || sandbox == .none { env["MCP_CONNECTION_NONBLOCKING"] = "false" }
     p.environment = env
     var stdin: String
-    let asks = sandbox == .ask && (agent == .claudeCode || agent == .codex)
+    let asks = sandbox == .ask && (agent == .claudeCode || agent == .codex || agent == .antigravity)
     codexServer = nil
+    acpServer = nil
     // Grok Build and Muse read the prompt from a file (it can be more than an argument holds), removed once they've ended.
     var promptFile: URL?
     func writePrompt(_ text: String) -> String {
@@ -1253,6 +1256,29 @@ final class AgentTask: ObservableObject, Identifiable {
         env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
       }
       p.environment = env
+    case .antigravity where asks:
+      // Antigravity's ACP stdio server (JSON-RPC on stdin and stdout), which appends Opticon's instructions natively
+      // and sends permission requests for Opticon to approve in Playback.
+      p.arguments = ["acp"]
+      acpServer = ACPServer(instructions: instructions, prompt: wakeMessage ?? request,
+                            resume: wakeMessage != nil ? sessionID : nil, cwd: dir.path)
+      stdin = ""
+    case .antigravity:
+      // Headless print mode (`--output-format stream-json`), with `-r` to resume a woken daemon's conversation.
+      // Very large prompts (e.g. long transcripts) go via a file in the task's scratch folder so `-p` never hits argv limits.
+      let resume = wakeMessage != nil ? sessionID : nil
+      let fullPrompt = resume != nil ? wakeMessage ?? request : wakeMessage.map { task + "\n\n" + $0 } ?? task
+      let promptArg: String
+      if fullPrompt.utf8.count > 120_000 {
+        let f = dir.appendingPathComponent("opticon-prompt-\(UUID().uuidString).txt")
+        try? fullPrompt.write(to: f, atomically: true, encoding: .utf8)
+        promptFile = f
+        promptArg = "Read and follow all instructions in \(f.lastPathComponent)."
+      } else {
+        promptArg = fullPrompt
+      }
+      p.arguments = Self.antigravityArguments(sandbox, storage: storage, resume: resume, prompt: promptArg)
+      stdin = ""
     case .appleLocal:
       return  // (runs in Opticon: runLocal)
     }
@@ -1307,6 +1333,9 @@ final class AgentTask: ObservableObject, Identifiable {
         self.input = input
         inputQueue.async { try? input.write(contentsOf: bytes) }
         if codexServer != nil { codexCall("initialize", ["clientInfo": ["name": "opticon", "title": "Opticon", "version": "1"]]) }
+        if acpServer != nil {
+          acpCall("initialize", ["protocolVersion": 1, "clientInfo": ["name": "opticon", "version": "1"], "clientCapabilities": [String: Any]()])
+        }
       } else {
         self.input = nil
         DispatchQueue.global(qos: .userInitiated).async {
@@ -1470,6 +1499,35 @@ final class AgentTask: ObservableObject, Identifiable {
     }
   }
 
+  /// Antigravity's ephemeral session settings in print mode (`--settings`, never saved).
+  /// In the full sandbox, auto-proceeds inside the OS sandbox while denying MCP and URL/browser tools.
+  nonisolated static func antigravitySettings(_ sandbox: Settings.AgentSandbox) -> String {
+    let settings: [String: Any] = [
+      "toolPermission": "proceed-in-sandbox",
+      "permissions": [
+        "deny": ["mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"],
+      ],
+    ]
+    return String(decoding: try! JSONSerialization.data(withJSONObject: settings, options: .sortedKeys), as: UTF8.self)
+  }
+
+  /// Antigravity's print-mode arguments for `full` and `none` (`ask` uses `agy acp`).
+  /// `--add-dir <storage>` lets sandboxed commands read Opticon's database and recordings.
+  nonisolated static func antigravityArguments(_ sandbox: Settings.AgentSandbox, storage: URL, resume: String?, prompt: String) -> [String] {
+    var args = ["--output-format", "stream-json", "--disable-slash-commands"]
+    if let resume { args += ["-r", resume] }
+    switch sandbox {
+    case .full:
+      args += ["--sandbox", "--add-dir", storage.path, "--settings", antigravitySettings(sandbox)]
+    case .ask:
+      args += ["--mode", "auto"]
+    case .none:
+      args += ["--dangerously-skip-permissions"]
+    }
+    args += ["-p", prompt]
+    return args
+  }
+
   /// Stops it (interrupt); a waiting task just won't start.
   /// `quitting`: Opticon is about to exit, so there's no later moment to insist in: terminate it now.
   func terminate(quitting: Bool = false) {
@@ -1496,6 +1554,7 @@ final class AgentTask: ObservableObject, Identifiable {
       case .grok: state = .failed(m + "\n\nTo sign in to Grok Build, open Terminal and run `grok login`.")
       case .muse: state = .failed(m + "\n\nTo sign in to Muse, open Terminal and run `muse login`.")
       case .opencode: state = .failed(m + "\n\nTo sign in to a model provider in OpenCode, open Terminal and run `opencode auth login`.")
+      case .antigravity: state = .failed(m + "\n\nTo sign in to Antigravity, open Terminal and run `agy` once (or `agy acp --login`).")
       default: break
       }
     }
@@ -1531,7 +1590,8 @@ final class AgentTask: ObservableObject, Identifiable {
   nonisolated static func needsSignIn(_ message: String) -> Bool {
     let m = message.lowercased()
     return m.contains("/login") || m.contains("not logged in") || m.contains("invalid api key")
-      || m.contains("please log in") || m.contains("oauth token")
+      || m.contains("please log in") || m.contains("oauth token") || m.contains("unauthenticated")
+      || m.contains("not authenticated") || m.contains("agy acp --login")
   }
 
   private func add(_ kind: Step.Kind, _ text: String) {
@@ -1558,6 +1618,7 @@ final class AgentTask: ObservableObject, Identifiable {
     case .codex: codexServer != nil ? handleCodexServer(e) : handleCodex(e)
     case .muse: handleMuse(e)
     case .opencode: handleOpenCode(e)
+    case .antigravity: acpServer != nil ? handleACPServer(e) : handleAntigravity(e)
     case .appleLocal: break
     }
   }
@@ -1700,6 +1761,71 @@ final class AgentTask: ObservableObject, Identifiable {
 
   /// Muse's answer so far, as it streams in.
   private var museText = ""
+  /// Antigravity print mode's streamed response and thinking text for the current step.
+  private var antigravityText = ""
+  private var antigravityThought = ""
+
+  /// Antigravity's `--output-format stream-json` events: `init`, `step_update`, and `result`.
+  private func handleAntigravity(_ e: [String: Any]) {
+    if let cid = e["conversation_id"] as? String, !cid.isEmpty { sessionID = cid }
+    switch e["event"] as? String {
+    case "step_update":
+      guard let su = e["step_update"] as? [String: Any] else { return }
+      if let cid = su["conversation_id"] as? String, !cid.isEmpty { sessionID = cid }
+      let stepType = su["step_type"] as? String ?? ""
+      let stepState = su["state"] as? String ?? ""
+      switch stepType {
+      case "tool":
+        guard stepState == "ACTIVE" else { return }
+        if !antigravityThought.isEmpty {
+          add(.thinking, antigravityThought)
+          antigravityThought = ""
+        }
+        let info = su["tool_info"] as? [String: Any] ?? [:]
+        let name = (info["name"] as? String) ?? (su["tool_name"] as? String) ?? "Tool"
+        let params = (info["parameters"] as? [String: Any]) ?? (info["args"] as? [String: Any]) ?? [:]
+        add(.tool, Self.describeTool(name, params))
+      case "thinking", "thought":
+        antigravityThought += (su["text_delta"] as? String) ?? (su["text"] as? String) ?? ""
+        if stepState == "DONE", !antigravityThought.isEmpty {
+          add(.thinking, antigravityThought)
+          antigravityThought = ""
+        }
+      case "agent_response":
+        if !antigravityThought.isEmpty {
+          add(.thinking, antigravityThought)
+          antigravityThought = ""
+        }
+        antigravityText += (su["text_delta"] as? String) ?? ""
+        if stepState == "DONE" {
+          let text = antigravityText
+          antigravityText = ""
+          if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { noteMessage(text) }
+        }
+      default: break
+      }
+    case "result":
+      let r = e["result"] as? [String: Any] ?? [:]
+      if let cid = r["conversation_id"] as? String, !cid.isEmpty { sessionID = cid }
+      if !antigravityThought.isEmpty {
+        add(.thinking, antigravityThought)
+        antigravityThought = ""
+      }
+      if !antigravityText.isEmpty {
+        lastMessage = antigravityText
+        antigravityText = ""
+      }
+      let response = (r["response"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? lastMessage
+      if (r["status"] as? String)?.uppercased() == "SUCCESS" {
+        complete(with: response)
+      } else {
+        let err = (r["error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+          ?? (response.isEmpty ? "Antigravity stopped (\(r["status"] as? String ?? "error"))" : response)
+        finish(.failed(err))
+      }
+    default: break
+    }
+  }
 
   private func complete(with text: String) {
     // Codex answered with a model Opticon picked: use it from now on.
@@ -2039,19 +2165,270 @@ final class AgentTask: ObservableObject, Identifiable {
     }
   }
 
+  // MARK: Antigravity ACP (Ask me)
+
+  /// A conversation with `agy acp` (Agent Client Protocol over JSON-RPC stdio): initialize, start (or resume)
+  /// a session with Opticon's instructions appended natively, run one prompt turn, and surface tool permission
+  /// requests in Playback.
+  private struct ACPServer {
+    var next = 1
+    /// Outgoing JSON-RPC requests waiting for a response: request ID -> method name.
+    var pending: [Int: String] = [:]
+    let instructions: String
+    let prompt: String
+    /// A daemon's session ID to resume via `session/resume`, or nil for a new session.
+    let resume: String?
+    let cwd: String
+    var session: String?
+    var seenTools: Set<String> = []
+    var thoughtBuffer = ""
+    var textBuffer = ""
+  }
+  private var acpServer: ACPServer?
+
+  private func acpCall(_ method: String, _ params: [String: Any]) {
+    guard var server = acpServer else { return }
+    let id = server.next
+    server.next += 1
+    server.pending[id] = method
+    acpServer = server
+    send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+  }
+
+  private func acpReply(_ id: Any, _ result: [String: Any]) {
+    send(["jsonrpc": "2.0", "id": id, "result": result])
+  }
+
+  private func flushACPThought() {
+    guard var server = acpServer, !server.thoughtBuffer.isEmpty else { return }
+    let thought = server.thoughtBuffer
+    server.thoughtBuffer = ""
+    acpServer = server
+    add(.thinking, thought)
+  }
+
+  private func flushACPText() {
+    guard var server = acpServer, !server.textBuffer.isEmpty else { return }
+    let text = server.textBuffer
+    server.textBuffer = ""
+    acpServer = server
+    noteMessage(text)
+  }
+
+  private func handleACPServer(_ e: [String: Any]) {
+    let method = e["method"] as? String
+    if let id = e["id"], let method {
+      return acpServerRequest(id: id, method: method, params: e["params"] as? [String: Any] ?? [:])
+    }
+    if let id = (e["id"] as? NSNumber)?.intValue, let called = acpServer?.pending.removeValue(forKey: id) {
+      if let error = e["error"] as? [String: Any] {
+        let message = error["message"] as? String ?? "Antigravity couldn't \(called)"
+        finish(.failed(message))
+        return
+      }
+      let result = e["result"] as? [String: Any] ?? [:]
+      switch called {
+      case "initialize":
+        if let resume = acpServer?.resume {
+          acpCall("session/resume", [
+            "sessionId": resume,
+            "cwd": acpServer?.cwd ?? "",
+            "mcpServers": [[String: Any]](),
+          ])
+        } else {
+          acpCall("session/new", [
+            "cwd": acpServer?.cwd ?? "",
+            "mcpServers": [[String: Any]](),
+            "_meta": ["antigravity": ["systemPrompt": ["append": acpServer?.instructions ?? ""]]],
+          ])
+        }
+      case "session/new", "session/resume":
+        let sid = (result["sessionId"] as? String) ?? acpServer?.resume
+        guard let sid, !sid.isEmpty else { return finish(.failed("Antigravity didn't start a session.")) }
+        sessionID = sid
+        acpServer?.session = sid
+        acpCall("session/prompt", [
+          "sessionId": sid,
+          "prompt": [["type": "text", "text": acpServer?.prompt ?? ""]],
+        ])
+      case "session/prompt":
+        flushACPThought()
+        flushACPText()
+        closeInput()
+        let stop = result["stopReason"] as? String ?? "end_turn"
+        if stop == "end_turn" || stop == "max_tokens" {
+          complete(with: lastMessage)
+        } else {
+          finish(.failed(lastMessage.isEmpty ? "Antigravity stopped (\(stop))." : lastMessage))
+        }
+      default: break
+      }
+      return
+    }
+    guard method == "session/update",
+          let params = e["params"] as? [String: Any],
+          let update = params["update"] as? [String: Any],
+          let kind = update["sessionUpdate"] as? String
+    else { return }
+    switch kind {
+    case "agent_thought_chunk":
+      if let text = (update["content"] as? [String: Any])?["text"] as? String {
+        acpServer?.thoughtBuffer += text
+      }
+    case "agent_message_chunk":
+      flushACPThought()
+      if let text = (update["content"] as? [String: Any])?["text"] as? String {
+        acpServer?.textBuffer += text
+      }
+    case "tool_call":
+      flushACPThought()
+      flushACPText()
+      let callID = update["toolCallId"] as? String ?? ""
+      if !callID.isEmpty, acpServer?.seenTools.insert(callID).inserted == false { return }
+      let name = update["name"] as? String ?? "Tool"
+      let args = (update["args"] as? [String: Any]) ?? (update["rawInput"] as? [String: Any]) ?? [:]
+      let fallback = (update["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+      let described = Self.describeTool(name, args)
+      add(.tool, described == name ? (fallback ?? name) : described)
+    default: break
+    }
+  }
+
+  /// Antigravity asks Opticon for tool approval via ACP `session/request_permission`.
+  /// Routine read-only Opticon lookups and writes inside the task's scratch folder proceed automatically;
+  /// everything else asks the user in Playback.
+  private func acpServerRequest(id: Any, method: String, params p: [String: Any]) {
+    guard method == "session/request_permission" else {
+      send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Opticon doesn't handle \(method)."]])
+      return
+    }
+    let toolCall = p["toolCall"] as? [String: Any] ?? [:]
+    let options = p["options"] as? [[String: Any]] ?? []
+    let tool = toolCall["name"] as? String ?? "Tool"
+    let args = (toolCall["args"] as? [String: Any]) ?? (toolCall["rawInput"] as? [String: Any]) ?? [:]
+    func respond(_ allowed: Bool) {
+      let optionID = Self.acpOptionID(options: options, allowed: allowed)
+      acpReply(id, ["outcome": ["outcome": "selected", "optionId": optionID]])
+    }
+    if Self.isRoutineACPPermission(tool: tool, input: args, workDir: workDir ?? folder) {
+      respond(true)
+      return
+    }
+    let d = Self.describeACPPermission(toolCall: toolCall)
+    let key = (toolCall["toolCallId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "\(id)"
+    ask(key: key, title: d.title, detail: d.detail, reason: nil, rule: d.rule) { allowed in
+      respond(allowed)
+    }
+  }
+
+  /// Picks the matching ACP permission `optionId` for allow vs deny from the server's offered options.
+  nonisolated static func acpOptionID(options: [[String: Any]], allowed: Bool) -> String {
+    let preferred = allowed ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"]
+    for kind in preferred {
+      if let match = options.first(where: { ($0["kind"] as? String) == kind }),
+         let id = match["optionId"] as? String {
+        return id
+      }
+    }
+    return allowed ? ((options.first?["optionId"] as? String) ?? "allow") : ((options.last?["optionId"] as? String) ?? "deny")
+  }
+
+  /// Whether an ACP permission request is routine and safe to auto-approve under `Ask me`:
+  /// pure read-only inspection tools, writes strictly inside the task's scratch folder, or a single
+  /// unchained read-only `OpticonQuery` command.
+  nonisolated static func isRoutineACPPermission(tool: String, input: [String: Any], workDir: URL) -> Bool {
+    switch tool {
+    case "view_file", "read_file", "list_dir", "find_by_name", "grep_search", "list_resources", "read_resource":
+      return true
+    case "write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "sed_file":
+      guard let raw = (input["Path"] as? String) ?? (input["TargetFile"] as? String) ?? (input["path"] as? String) ?? (input["file_path"] as? String),
+            !raw.isEmpty
+      else { return false }
+      let resolved = (raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : workDir.appendingPathComponent(raw)).standardizedFileURL.resolvingSymlinksInPath().path
+      let base = workDir.standardizedFileURL.resolvingSymlinksInPath().path
+      return resolved == base || resolved.hasPrefix(base + "/")
+    case "run_command":
+      if (input["BypassSandbox"] as? Bool) == true { return false }
+      guard let cmd = (input["CommandLine"] as? String) ?? (input["command"] as? String) else { return false }
+      return isReadOnlyOpticonQueryCommand(cmd)
+    default:
+      return false
+    }
+  }
+
+  /// True when `command` is a single invocation of Opticon's read-only query tool (`OpticonQuery`) with no
+  /// shell chaining, redirection, or command substitution (parallels `claudeSettings(.ask)`'s `Bash(OpticonQuery *)`).
+  nonisolated static func isReadOnlyOpticonQueryCommand(_ command: String) -> Bool {
+    let trimmed = unwrapShell(command.trimmingCharacters(in: .whitespacesAndNewlines))
+    guard !trimmed.isEmpty else { return false }
+    for bad in ["\n", ";", "&&", "||", "|", "`", "$(", ">", "<"] {
+      if trimmed.contains(bad) { return false }
+    }
+    let queryTool = AgentSkill.queryTool
+    let prefixes = [queryTool + " ", "\"\(queryTool)\" ", "'\(queryTool)' "]
+    guard prefixes.contains(where: { trimmed.hasPrefix($0) }) else { return false }
+    // Only `--sql` and `--daemons` are read-only; `--daemon pause|resume` mutates state.
+    return !trimmed.contains(" --daemon ")
+  }
+
+  /// Formats an ACP `toolCall` for Playback's permission prompt card.
+  nonisolated static func describeACPPermission(toolCall: [String: Any]) -> (title: String, detail: String, rule: String) {
+    let tool = toolCall["name"] as? String ?? "Tool"
+    let input = (toolCall["args"] as? [String: Any]) ?? (toolCall["rawInput"] as? [String: Any]) ?? [:]
+    let text = { (keys: String...) -> String in
+      for k in keys { if let s = input[k] as? String, !s.isEmpty { return s } }
+      return ""
+    }
+    switch tool {
+    case "run_command":
+      let command = text("CommandLine", "command")
+      let bypass = (input["BypassSandbox"] as? Bool) == true
+      return (bypass ? "Run a command outside its sandbox" : "Run a command", command, "Bash:" + program(command))
+    case "write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content", "sed_file":
+      let path = text("Path", "TargetFile", "file_path", "path")
+      return ("Change a file", path, tool)
+    case "read_file", "view_file":
+      return ("Read a file", text("Path", "AbsolutePath", "file_path", "path"), tool)
+    case "search_web":
+      return ("Search the web", text("query"), tool)
+    case "read_url_content", "open_browser_url":
+      return ("Fetch a web page", text("Url", "url"), tool)
+    case "call_mcp_tool":
+      let server = text("ServerName", "server")
+      let name = text("ToolName", "tool")
+      let title = server.isEmpty ? "Use MCP: \(name)" : "Use \(server): \(name)"
+      let detail = input["Arguments"].map { json($0) } ?? json(input)
+      return (title, detail, "mcp:\(server):\(name)")
+    default:
+      let title = (toolCall["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? tool
+      return (title, json(input), tool)
+    }
+  }
+
   // MARK: Describing steps
 
   nonisolated static func describeTool(_ name: String, _ input: [String: Any]) -> String {
     switch name {
-    // (Grok Build's shell tool is `run_terminal_command`, and its file reader `read_file`.)
-    case "Bash", "run_terminal_command", "run_terminal_cmd":
-      let cmd = (input["command"] as? String) ?? ""
-      if let d = input["description"] as? String, !d.isEmpty { return d + "\n$ " + cmd }
+    // (Grok Build's shell tool is `run_terminal_command`, Antigravity's is `run_command`.)
+    case "Bash", "run_terminal_command", "run_terminal_cmd", "run_command":
+      let cmd = (input["command"] as? String) ?? (input["CommandLine"] as? String) ?? ""
+      let desc = (input["description"] as? String) ?? (input["toolSummary"] as? String)
+      if let d = desc, !d.isEmpty { return d + "\n$ " + cmd }
       return "$ " + cmd
-    case "Read", "read_file":
-      return "Read " + ((input["file_path"] as? String ?? input["path"] as? String).map { ($0 as NSString).lastPathComponent } ?? "a file")
-    case "Grep", "Glob":
-      return "\(name) \(input["pattern"] as? String ?? "")"
+    case "Read", "read_file", "view_file":
+      let p = (input["file_path"] as? String) ?? (input["path"] as? String) ?? (input["Path"] as? String) ?? (input["AbsolutePath"] as? String)
+      return "Read " + (p.map { ($0 as NSString).lastPathComponent } ?? "a file")
+    case "Write", "write_file", "write_to_file", "Edit", "edit_file", "replace_file_content", "multi_replace_file_content":
+      let p = (input["file_path"] as? String) ?? (input["path"] as? String) ?? (input["Path"] as? String) ?? (input["TargetFile"] as? String)
+      return "Edit " + (p.map { ($0 as NSString).lastPathComponent } ?? "a file")
+    case "Grep", "Glob", "grep_search", "find_by_name":
+      let pat = (input["pattern"] as? String) ?? (input["Pattern"] as? String) ?? (input["Query"] as? String) ?? ""
+      return "\(name) \(pat)"
+    case "search_web":
+      return "Search the web: " + ((input["query"] as? String) ?? "")
+    case "call_mcp_tool":
+      let parts = [input["ServerName"] as? String, input["ToolName"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+      return parts.isEmpty ? name : parts.joined(separator: ": ")
     default:
       return name
     }
@@ -2599,6 +2976,7 @@ extension AgentSkill.Agent {
     case .grok: return "grok"
     case .muse: return "muse"
     case .opencode: return "opencode"
+    case .antigravity: return "agy"
     case .appleLocal: return ""
     }
   }
@@ -2611,6 +2989,7 @@ extension AgentSkill.Agent {
     case .grok: return "Grok"
     case .muse: return "Muse"
     case .opencode: return "OpenCode"
+    case .antigravity: return "Antigravity"
     case .appleLocal: return "Local Apple LLM"
     }
   }
