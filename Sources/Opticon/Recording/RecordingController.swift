@@ -343,6 +343,9 @@ final class RecordingController: ObservableObject {
   private func scheduleResume() {
     resumeTimer?.invalidate()
     resumeTimer = nil
+    // (And the notification 30 s before it ends: set again, or withdrawn, with the pause.)
+    ResumeNotice.extend = { [weak self] minutes in self?.extendPause(minutes: minutes) }
+    ResumeNotice.schedule(until: settings.pauseUntil.flatMap { $0 > Date() ? $0 : nil })
     guard let until = settings.pauseUntil else { return }
     let t = Timer(fire: until, interval: 0, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {

@@ -56,6 +56,14 @@ final class PauseTests: XCTestCase {
     c.resume()
   }
 
+  /// The notice that recording resumes shows 30 s before a timed pause ends; none for one ending sooner than that.
+  func testResumeNoticeTime() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    XCTAssertEqual(ResumeNotice.fireDate(until: now.addingTimeInterval(30 * 60), now: now), now.addingTimeInterval(30 * 60 - 30))
+    XCTAssertNil(ResumeNotice.fireDate(until: now.addingTimeInterval(20), now: now))
+    XCTAssertNil(ResumeNotice.fireDate(until: nil, now: now))
+  }
+
   func testPlaybackDeltaDirections() {
     XCTAssertGreaterThan(playbackDelta(dy: -5, dx: 0, precise: true), 0)   // scroll down → back
     XCTAssertLessThan(playbackDelta(dy: 5, dx: 0, precise: true), 0)       // scroll up → forward

@@ -2643,7 +2643,8 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     let allow = UNNotificationAction(identifier: Self.allowAction, title: "Allow", options: [])
     let deny = UNNotificationAction(identifier: Self.denyAction, title: "Deny", options: [.destructive])
     center.setNotificationCategories([UNNotificationCategory(identifier: Self.permissionCategory, actions: [allow, deny],
-                                                             intentIdentifiers: [], options: [])])
+                                                             intentIdentifiers: [], options: []),
+                                      ResumeNotice.notificationCategory])
   }
 
   static let permissionCategory = "opticon.permission", allowAction = "opticon.allow", denyAction = "opticon.deny"
@@ -2788,7 +2789,10 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
   @MainActor
   static func respond(action: String, info: [String: String]) {
     let runner = AgentRunner.shared
-    if action == allowAction || action == denyAction {
+    if info["resumeSoon"] != nil {
+      // "Recording resumes in 30 seconds": its button pauses longer; clicking it otherwise does nothing more.
+      if action == ResumeNotice.longerAction { ResumeNotice.extend?(ResumeNotice.longerMinutes) }
+    } else if action == allowAction || action == denyAction {
       // Allow or Deny on a permission request: answered as in Playback (once), if it's still waiting.
       if let request = info["request"].flatMap(UUID.init(uuidString:)),
          let task = runner.tasks.first(where: { $0.id.string == info["permission"] }) {
