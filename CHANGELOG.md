@@ -3,6 +3,12 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.21 — 2026-12-02
+
+- **Private windows stay private when a notification arrives:** while a notification came in, Opticon could take a
+  frame with a private browser window or an excluded app on screen, because macOS briefly lays a see-through window
+  over the whole screen. That window no longer counts as hiding what's under it.
+
 ## 0.5.20 — 2026-12-02
 
 - **Antigravity as an agent:** Google's Antigravity (`agy`) can answer questions and run daemons, like Claude Code
