@@ -29,7 +29,7 @@ final class AgentSkillTests: XCTestCase {
       "contexts": ["id", "hash", "app", "bundle_id", "window", "url", "windows_json", "document", "time_zone"],
       "bookmarks": ["id", "segment_id", "time", "x", "y", "w", "h", "kind", "text", "created", "note"],
       "idle_periods": ["segment_id", "start", "end"],
-      "captions": ["id", "start", "end", "text", "source", "embedding", "engine", "speaker", "speaker_name",
+      "captions": ["id", "start", "end", "text", "source", "apps", "embedding", "engine", "speaker", "speaker_name",
                    "speaker_name_source", "original_text", "refine_task"],
       "app_switches": ["time", "app", "bundle_id"],
     ]
