@@ -1089,6 +1089,24 @@ final class AudioCaptions {
     micArchive.waitUntilWritten()
   }
 
+  /// How long after the call's app stops recording Opticon does.
+  static let micReleaseGrace: TimeInterval = 1
+  /// The apps recording from the microphone during a call, watched for stopping.
+  private let recorderWatch = RecordingWatch()
+  /// A look wanted while one is under way: taken when it's done.
+  private var tickWanted = false
+
+  /// A look now (or in a moment), between the ticks: something changed, or is about to be due. Never while one
+  /// is under way (a tick then would count as a check that's stuck, and stop everything): after it instead.
+  private func tickSoon(after delay: TimeInterval = 0) {
+    guard delay <= 0 else {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in MainActor.assumeIsolated { self?.tickSoon() } }
+      return
+    }
+    guard timer != nil else { return }
+    if activityTask == nil { tick() } else { tickWanted = true }
+  }
+
   private func tick() {
     // Privacy pauses stop capture immediately, even while a previous query is slow.
     guard (settings.captureAudio || settings.captureMeetingAudio || micByUser), isAllowed() else {
@@ -1131,6 +1149,10 @@ final class AudioCaptions {
       noteApps(activity)
       noteBluetoothMic(activity)
       tick(activity: activity, privacyAllowed: privacyAllowed)
+      if tickWanted {
+        tickWanted = false
+        tick()
+      }
     }
   }
 
@@ -1335,11 +1357,21 @@ final class AudioCaptions {
       guard mic != nil else { return }
       // With voice processing on, Opticon would be the one keeping the microphone in that mode: stop at once.
       if micMode == .voiceProcessed { return stopMic(keep: true) }
-      if meetingEndedSince == nil { meetingEndedSince = Date() }
-      if let e = meetingEndedSince, Date().timeIntervalSince(e) >= 3 { stopMic(keep: true) }
+      // (A moment's grace, for an app that closes its stream and opens another: a second, looked at again when
+      // it's up, not at the next tick or the one after. It was 3 seconds counted in ticks 2 seconds apart, found out
+      // at a tick: the microphone was let go 4 to 6 seconds after the call's app let go of it, its light on meanwhile.)
+      if meetingEndedSince == nil {
+        meetingEndedSince = Date()
+        tickSoon(after: Self.micReleaseGrace + 0.05)
+      }
+      if let e = meetingEndedSince, Date().timeIntervalSince(e) >= Self.micReleaseGrace { stopMic(keep: true) }
       return
     }
     meetingEndedSince = nil
+    // (Told when one of them stops recording, so it's noticed then and not at the next tick.)
+    recorderWatch.watch(others.map(\.object)) { [weak self] in
+      DispatchQueue.main.async { MainActor.assumeIsolated { self?.tickSoon() } }
+    }
 
     // No audio is arriving (the microphone changed mid-call: headphones connected or gone): start it
     // again the same way, a few times at most. The helper still silent after that: the ordinary way
@@ -1425,6 +1457,7 @@ final class AudioCaptions {
     m.stop()
     mic = nil
     meetingEndedSince = nil
+    recorderWatch.watch([]) {}
     if echoOn.withLock({ $0 }) {
       if keep, let (clean, start) = echo?.drain() { micTranscriber.append(clean, at: start) }
       echoOn.withLock { $0 = false }
@@ -1659,4 +1692,38 @@ final class MicrophoneCapture: @unchecked Sendable {
   static func requestAccess(_ done: @escaping @Sendable (Bool) -> Void) {
     AVCaptureDevice.requestAccess(for: .audio, completionHandler: done)
   }
+}
+
+/// Tells when a process stops (or starts) recording from the microphone: Core Audio's own word on each of the
+/// processes watched (`kAudioProcessPropertyIsRunningInput`), so a call ending is known when it ends.
+final class RecordingWatch: @unchecked Sendable {
+  private let lock = NSLock()
+  private var watched: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+  private let queue = DispatchQueue(label: "opticon.audio.recording-watch", qos: .utility)
+  private static var address: AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
+                               mElement: kAudioObjectPropertyElementMain)
+  }
+
+  /// Watches these processes (Core Audio's objects for them) and no others; `changed` is called, off the main
+  /// thread, when one of them starts or stops recording. The same ones as before: nothing is done.
+  func watch(_ objects: [AudioObjectID], changed: @escaping @Sendable () -> Void) {
+    lock.withLock {
+      let wanted = Set(objects)
+      guard wanted != Set(watched.keys) else { return }
+      var address = Self.address
+      for (object, block) in watched where !wanted.contains(object) {
+        AudioObjectRemovePropertyListenerBlock(object, &address, queue, block)
+        watched[object] = nil
+      }
+      for object in wanted where watched[object] == nil {
+        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+        if AudioObjectAddPropertyListenerBlock(object, &address, queue, block) == noErr { watched[object] = block }
+      }
+    }
+  }
+
+  var count: Int { lock.withLock { watched.count } }
+
+  deinit { watch([]) {} }
 }
