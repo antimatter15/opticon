@@ -238,6 +238,11 @@ struct BookmarksView: View {
     f.dateFormat = "EEE, MMM d · h:mm a"
     return f
   }()
+  /// (Another year's: with the year.)
+  static let yearTimeFormat = TimeFormat.formatter("EEE, MMM d, yyyy · h:mm a")
+
+  /// "Wed, Nov 4 · 2:10 PM", or "Wed, Nov 4, 2025 · 2:10 PM" another year.
+  static func time(_ date: Date) -> String { TimeFormat.pick(date, timeFormat, yearTimeFormat) }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -407,7 +412,7 @@ private struct BookmarkTile: View {
   private var caption: some View {
     let date = Date(timeIntervalSince1970: bookmark.time)
     return VStack(alignment: .leading, spacing: 3) {
-      Text(size.width < 150 ? Self.timeOnly.string(from: date) : BookmarksView.timeFormat.string(from: date))
+      Text(size.width < 150 ? Self.timeOnly.string(from: date) : BookmarksView.time(date))
         .font(.system(size: 11).monospacedDigit())
         .foregroundStyle(.secondary)
         .lineLimit(1)
@@ -430,7 +435,7 @@ private struct BookmarkTile: View {
   }()
 
   private var help: String {
-    let when = BookmarksView.timeFormat.string(from: Date(timeIntervalSince1970: bookmark.time))
+    let when = BookmarksView.time(Date(timeIntervalSince1970: bookmark.time))
     return [[when, bookmark.app].compactMap { $0 }.joined(separator: " · "), bookmark.note].compactMap { $0 }.joined(separator: "\n")
   }
 }

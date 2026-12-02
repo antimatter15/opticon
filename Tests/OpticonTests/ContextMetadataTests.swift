@@ -58,6 +58,19 @@ final class ContextMetadataTests: XCTestCase {
     XCTAssertNil(TimeFormat.elsewhere(noon, zone: nil, here: la))
   }
 
+  func testSearchResultTimesShowAnotherYear() {
+    let cal = Calendar.current
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 13))!
+    let thisYear = cal.date(from: DateComponents(year: 2026, month: 11, day: 4, hour: 14, minute: 10))!
+    let lastYear = cal.date(from: DateComponents(year: 2025, month: 11, day: 4, hour: 14, minute: 10))!
+    XCTAssertEqual(TimeFormat.dayMinutes(thisYear, now: now), TimeFormat.dayMinutes.string(from: thisYear))
+    XCTAssertFalse(TimeFormat.dayMinutes(thisYear, now: now).contains("2026"))
+    XCTAssertTrue(TimeFormat.dayMinutes(lastYear, now: now).contains("2025"))
+    let day = TimeFormat.formatter("EEE, MMM d"), dayYear = TimeFormat.formatter("EEE, MMM d, yyyy")
+    XCTAssertEqual(TimeFormat.pick(thisYear, day, dayYear, now: now), day.string(from: thisYear))
+    XCTAssertEqual(TimeFormat.pick(lastYear, day, dayYear, now: now), dayYear.string(from: lastYear))
+  }
+
   func testAppSwitches() throws {
     let (db, folder) = try tempDB()
     defer { try? FileManager.default.removeItem(at: folder) }

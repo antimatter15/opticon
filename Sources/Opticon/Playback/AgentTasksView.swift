@@ -844,6 +844,7 @@ private struct MomentThumbnail: View {
     f.dateFormat = "MMM d, h:mm:ss a"
     return f
   }()
+  private static let yearTimeFormat = TimeFormat.formatter("MMM d, yyyy, h:mm:ss a")
 
   private var width: CGFloat { wide ? AgentTasksColumn.width - 24 : 168 }
 
@@ -866,7 +867,7 @@ private struct MomentThumbnail: View {
       .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(hovered ? 0.9 : 0), lineWidth: 2))
       HStack(spacing: 4) {
         Image(systemName: region == nil ? "clock" : "crop").font(.system(size: 9))
-        Text(Self.timeFormat.string(from: Date(timeIntervalSince1970: time)))
+        Text(TimeFormat.pick(Date(timeIntervalSince1970: time), Self.timeFormat, Self.yearTimeFormat))
       }
       .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
       if let caption, !caption.isEmpty {

@@ -2455,8 +2455,8 @@ struct AgentAnswer: Equatable {
   /// The answer as text, for the clipboard: text blocks as written (Markdown), moments as their local
   /// time and caption, charts as a titled list.
   var plainText: String {
-    let time = DateFormatter()
-    time.dateFormat = "MMM d, h:mm:ss a"
+    // (With the year for another year's: pasted somewhere, it can't be told otherwise.)
+    let time = TimeFormat.formatter("MMM d, h:mm:ss a"), yearTime = TimeFormat.formatter("MMM d, yyyy, h:mm:ss a")
     func list(_ title: String?, _ unit: String?, _ data: [Datum]) -> String {
       let head = title.map { "\($0)\(unit.map { " (\($0))" } ?? ""):" }
       return ([head].compactMap { $0 } + data.map { "- \($0.label): \(formatChartValue($0.value, unit: unit))" })
@@ -2466,7 +2466,7 @@ struct AgentAnswer: Equatable {
       switch b {
       case .text(let s): return s
       case .moment(let t, let region, let caption):
-        let when = time.string(from: Date(timeIntervalSince1970: t)) + (region == nil ? "" : " (region)")
+        let when = TimeFormat.pick(Date(timeIntervalSince1970: t), time, yearTime) + (region == nil ? "" : " (region)")
         return "- " + when + (caption.map { ": " + $0 } ?? "")
       case .bars(let title, let unit, let data), .pie(let title, let unit, let data):
         return list(title, unit, data)

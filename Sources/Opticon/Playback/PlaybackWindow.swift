@@ -3450,6 +3450,25 @@ enum TimeFormat {
   static let minutes = make("h:mm a")
   /// "Nov 10, 4:02 PM"
   static let dayMinutes = make("MMM d, h:mm a")
+  /// "Nov 10, 2024, 4:02 PM"
+  static let yearDayMinutes = make("MMM d, yyyy, h:mm a")
+
+  /// "Nov 10, 4:02 PM" this year; another year's with its year, "Nov 10, 2024, 4:02 PM".
+  static func dayMinutes(_ date: Date, now: Date = Date()) -> String {
+    pick(date, dayMinutes, yearDayMinutes, now: now)
+  }
+
+  /// `thisYear` for a date this year, `otherYear` (the same with the year) for one from another year.
+  static func pick(_ date: Date, _ thisYear: DateFormatter, _ otherYear: DateFormatter, now: Date = Date()) -> String {
+    (isThisYear(date, now: now) ? thisYear : otherYear).string(from: date)
+  }
+
+  static func isThisYear(_ date: Date, now: Date = Date()) -> Bool {
+    Calendar.current.component(.year, from: date) == Calendar.current.component(.year, from: now)
+  }
+
+  /// A formatter for `format` (a fixed one, as the others here).
+  static func formatter(_ format: String) -> DateFormatter { make(format) }
 
   /// "11:02 PM in Tokyo" ("Wed 11:02 PM in Tokyo" when it was another day there): the time a frame was
   /// captured in the time zone the Mac was set to then, when the clock there read differently from how
@@ -4896,8 +4915,6 @@ struct TranscriptCard: View {
   /// The lines' or summary's height when there are both (the card's most, less its header).
   private static let tabbedHeight: CGFloat = 460
 
-  private static let range = TimeFormat.dayMinutes
-
   var body: some View {
     let terms = TextDatabase.queryTerms(model.query)
     let current = highlighted
@@ -4907,7 +4924,7 @@ struct TranscriptCard: View {
         Text(title ?? "Transcript").font(.headline).lineLimit(1)
           .help(title ?? "")
         if let first = lines.first, let last = lines.last {
-          Text("\(Self.range.string(from: Date(timeIntervalSince1970: first.start))) – \(Self.time.string(from: Date(timeIntervalSince1970: last.end)))")
+          Text("\(TimeFormat.dayMinutes(Date(timeIntervalSince1970: first.start))) – \(Self.time.string(from: Date(timeIntervalSince1970: last.end)))")
             .font(.callout).foregroundStyle(.secondary)
         }
         Spacer()
@@ -5582,7 +5599,6 @@ private struct IndexingIndicator: View {
 private struct HitRow: View {
   let hit: TextDatabase.SearchHit
   let selected: Bool
-  private let timeFormat = TimeFormat.dayMinutes
 
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
@@ -5632,12 +5648,13 @@ private struct HitRow: View {
     .background(selected ? Color.accentColor.opacity(0.35) : Color.clear)
   }
 
-  /// "Nov 4, 2:10 PM", or "Nov 4, 2:10 PM – 2:34 PM" when the match stayed on screen a while.
+  /// "Nov 4, 2:10 PM", or "Nov 4, 2:10 PM – 2:34 PM" when the match stayed on screen a while; with its year when it
+  /// wasn't this year ("Nov 4, 2024, 2:10 PM").
   private var timeLabel: String {
-    let end = timeFormat.string(from: Date(timeIntervalSince1970: hit.time))
+    let end = TimeFormat.dayMinutes(Date(timeIntervalSince1970: hit.time))
     guard hit.time - hit.start >= 60 else { return end }
     let f = TimeFormat.minutes
-    return "\(timeFormat.string(from: Date(timeIntervalSince1970: hit.start))) – \(f.string(from: Date(timeIntervalSince1970: hit.time)))"
+    return "\(TimeFormat.dayMinutes(Date(timeIntervalSince1970: hit.start))) – \(f.string(from: Date(timeIntervalSince1970: hit.time)))"
   }
 
   /// Renders FTS snippet markers [like this] in bold yellow.
@@ -5992,12 +6009,12 @@ private struct DeleteRangeCard: View {
     return t.addingTimeInterval(-seconds)...t.addingTimeInterval(seconds)
   }
 
-  /// "Wed, Nov 4" for the day of the frame on screen.
+  /// "Wed, Nov 4" for the day of the frame on screen ("Wed, Nov 4, 2025" another year's: it's what's deleted).
   private var dayLabel: String {
-    let f = DateFormatter()
-    f.dateFormat = "EEE, MMM d"
-    return f.string(from: model.currentTime ?? Date())
+    TimeFormat.pick(model.currentTime ?? Date(), Self.weekdayFormat, Self.weekdayYearFormat)
   }
+  private static let weekdayFormat = TimeFormat.formatter("EEE, MMM d")
+  private static let weekdayYearFormat = TimeFormat.formatter("EEE, MMM d, yyyy")
 
   private func viewedDay() -> ClosedRange<Date> {
     let cal = Calendar.current
@@ -6823,16 +6840,24 @@ private struct TimeLabels: View {
   private func items(_ win: TimelineWindow) -> [Item] {
     let cal = Calendar.current
     var candidates: [Item] = []
+    // A day's label has its year where the year changes (and on the first, if it isn't this year's), as a calendar does.
+    var lastYear: Int?
+    func dayText(_ day: Date) -> String {
+      let year = cal.component(.year, from: day)
+      defer { lastYear = year }
+      let withYear = lastYear.map { $0 != year } ?? !TimeFormat.isThisYear(day)
+      return (withYear ? Self.dayYearFormat : Self.dayFormat).string(from: day)
+    }
     if win.showsDays {
       for d in win.days() {
         candidates.append(Item(id: "d\(d.day.timeIntervalSince1970)", x: (d.x0 + d.x1) / 2,
-                               text: Self.dayFormat.string(from: d.day), strong: cal.isDateInToday(d.day)))
+                               text: dayText(d.day), strong: cal.isDateInToday(d.day)))
       }
     } else {
       for m in win.midnights() {
         // At the first active time of the new day.
         let firstActive = win.axis.segments.first { $0.end > m }.map { max($0.start, m) } ?? m
-        candidates.append(Item(id: "m\(m)", x: win.x(firstActive) + 30, text: Self.dayFormat.string(from: Date(timeIntervalSince1970: m)), strong: true))
+        candidates.append(Item(id: "m\(m)", x: win.x(firstActive) + 30, text: dayText(Date(timeIntervalSince1970: m)), strong: true))
       }
       for t in win.marks() {
         let d = Date(timeIntervalSince1970: t)
@@ -6850,6 +6875,7 @@ private struct TimeLabels: View {
   private static let hourFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h a"; return f }()
   private static let minuteFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "h:mm"; return f }()
   private static let dayFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "EEE MMM d"; return f }()
+  private static let dayYearFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "EEE MMM d, yyyy"; return f }()
 }
 
 /// 0 below `a`, 1 above `b`, eased in between.

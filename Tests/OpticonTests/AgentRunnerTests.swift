@@ -40,9 +40,10 @@ final class AgentRunnerTests: XCTestCase {
   }
 
   func testPlainTextForClipboard() {
+    // (A moment from another year, 2025: copied with its year.)
     let t = Date(timeIntervalSince1970: 1_762_366_512)
     let f = DateFormatter()
-    f.dateFormat = "MMM d, h:mm:ss a"
+    f.dateFormat = "MMM d, yyyy, h:mm:ss a"
     let a = AgentAnswer(blocks: [
       .text("Mostly **iTerm2**."),
       .moment(time: t.timeIntervalSince1970, region: nil, caption: "The terminal"),
