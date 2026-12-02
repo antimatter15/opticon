@@ -69,10 +69,20 @@ enum ScreenWindows {
     let step: CGFloat = 12
     var out: [Window] = []
     for (i, w) in windows.enumerated() where isReal(w) && include(w) {
-      let front = windows[..<i].filter { $0.layer >= 0 && $0.alpha > 0 && $0.frame.intersects(w.frame) }.map(\.frame)
+      let front = windows[..<i].filter {
+        $0.layer >= 0 && $0.alpha > 0 && $0.frame.intersects(w.frame) && !isOverlay($0, displays: displays)
+      }.map(\.frame)
       if isPartlyVisible(w.frame, coveredBy: front, displays: displays) { out.append(w) }
     }
     return out
+  }
+
+  /// A window above the ordinary ones that spans a whole display: one of the system's overlays, see-through but for
+  /// what it draws on it (Notification Center's while a notification comes in, 0,0 1920×1243 at layer 23; the Dock's
+  /// full-screen one). It covers nothing: counted as covering, a private window under it would seem out of sight and a
+  /// frame be taken, showing it. (An app's own full-screen window is at the ordinary level, 0, and does cover.)
+  static func isOverlay(_ w: Window, displays: [CGRect]) -> Bool {
+    w.layer > 0 && displays.contains { w.frame.insetBy(dx: -1, dy: -1).contains($0) }
   }
 
   /// Samples a grid over `rect`: true if a sample on a display isn't inside any of `covers`.

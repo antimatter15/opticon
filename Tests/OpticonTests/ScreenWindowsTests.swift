@@ -15,6 +15,18 @@ final class ScreenWindowsTests: XCTestCase {
     XCTAssertTrue(ScreenWindows.uncovered(windows, displays: display) { $0.pid == 20 }.isEmpty)
   }
 
+  /// Notification Center puts a see-through window over the whole display as a notification comes in: a private
+  /// window under it is still in sight (frames were taken of it, as if covered).
+  func testFullDisplayOverlayDoesNotCover() {
+    let windows = [w(1, pid: 10, CGRect(x: 0, y: 0, width: 1920, height: 1080), layer: 23),
+                   w(2, pid: 20, CGRect(x: 100, y: 100, width: 800, height: 600))]
+    XCTAssertEqual(ScreenWindows.uncovered(windows, displays: display) { $0.pid == 20 }.map(\.id), [2])
+    // (An app's full-screen window, at the ordinary level, does.)
+    let fullScreen = [w(1, pid: 10, CGRect(x: 0, y: 0, width: 1920, height: 1080)),
+                      w(2, pid: 20, CGRect(x: 100, y: 100, width: 800, height: 600))]
+    XCTAssertTrue(ScreenWindows.uncovered(fullScreen, displays: display) { $0.pid == 20 }.isEmpty)
+  }
+
   func testPartlyVisibleWindowCounts() {
     let windows = [w(1, pid: 10, CGRect(x: 0, y: 0, width: 600, height: 1000)),
                    w(2, pid: 20, CGRect(x: 100, y: 100, width: 800, height: 600))]
