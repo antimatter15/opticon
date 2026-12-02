@@ -776,7 +776,7 @@
     const area = R(wr.minX, wr.minY, wr.width, wr.height - stripHeight);
     const room = s.area;
     const spot = (app, size) => {
-      if (app === 'rover') {
+      if (app === 'clippy') {
         const scale = Math.min(room.width / size[0], room.height / size[1], 1);
         return R(Math.min(room.minX + 24, room.maxX - size[0] * scale), room.maxY - size[1] * scale, size[0] * scale, size[1] * scale);
       }
@@ -797,8 +797,8 @@
       const win = Win({ id, title, center, size: sz(size), content, opacity, scale: scale * (0.94 + 0.06 * opacity) });
       const a = content.args[0];
       // (Winamp draws its own frame, the skin's: no Mac title bar over it.)
-      if (a.case === 'rover' || a.case === 'music') win.bare = true;
-      if (current) { top.push(win); f.front.add(id); } else idle.push({ rank: a.case === 'rover' ? -Infinity : rank, win });
+      if (a.case === 'clippy' || a.case === 'music') win.bare = true;
+      if (current) { top.push(win); f.front.add(id); } else idle.push({ rank: a.case === 'clippy' ? -Infinity : rank, win });
       if (current) cursorTo = pt(center.x + size[0] * scale * 0.42, center.y + size[1] * scale * 0.4);
       if (current && a.case === 'heliocentric' && cursorTo) {
         const rest = cursorTo;

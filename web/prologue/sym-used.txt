@@ -110,7 +110,6 @@ doc.richtext@regular.svg
 doc.text.fill@regular.svg
 doc.text@regular.svg
 doc@regular.svg
-dog.fill@regular.svg
 dollarsign@regular.svg
 dot.radiowaves.left.and.right@regular.svg
 drop.fill@regular.svg
@@ -198,6 +197,8 @@ paintbrush.pointed.fill@regular.svg
 paintbrush.pointed@regular.svg
 paintbrush@regular.svg
 paintpalette@regular.svg
+paperclip@medium.svg
+paperclip@regular.svg
 paperplane.fill@regular.svg
 paperplane@regular.svg
 pause.fill@regular.svg

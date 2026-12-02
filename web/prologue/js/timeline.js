@@ -1347,7 +1347,7 @@
       items.forEach(({ key, art, i, scale, ww, wh, x, y }) => {
         if (x === undefined) return;
         const draw = (t) => P.desktopWindow(P.Win({ id: 'rain-' + key, title: art.title, size: art.size, center: [art.size[0] / 2, art.size[1] / 2],
-          content: { case: 'artifact', args: [art, t, null] }, bare: art.case === 'music' || art.case === 'rover' }), stage);
+          content: { case: 'artifact', args: [art, t, null] }, bare: art.case === 'music' || art.case === 'clippy' }), stage);
         const win = draw(1);
         if (!win) return;
         // Each plays its event over and over as it falls (rainPlay), from its own place in it.

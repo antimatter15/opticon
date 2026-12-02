@@ -9,7 +9,7 @@
     'js/early.js',       // the early universe's scenes; the notes, monitor and chart panels (CosmicPrologue.swift)
     'js/diorama.js',     // the globe (CosmicDiorama.swift, WorldLand.swift, PaleoCoastlines.swift)
     'js/setup.js',       // the Setup Assistant (CosmicSetup.swift)
-    'js/artifacts-a.js', // CosmicArtifacts.swift: PhotosApp … RoverView
+    'js/artifacts-a.js', // CosmicArtifacts.swift: PhotosApp … ClippyView
     'js/artifacts-b.js', // CosmicArtifacts.swift: LedgerApp … WalletApp
     'js/artifacts-c.js', // CosmicArtifacts.swift: FarmGame … EarthBirthView
     'js/artifacts-d.js', // windows written here first: Cinématok, the Mother of all Demos
