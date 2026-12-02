@@ -3,6 +3,16 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.20 — 2026-12-02
+
+- **Antigravity as an agent:** Google's Antigravity (`agy`) can answer questions and run daemons, like Claude Code
+  and Codex. Under "Ask me" it asks before going beyond the routine, and it runs sandboxed under "Full sandbox".
+- **A heads-up before recording resumes:** 30 seconds before a timed pause ends, a notification says so, with a
+  button to pause 30 minutes longer.
+- **Dates from another year say which year:** in search results, bookmarks, an agent's answers (and what's copied
+  from them), a transcript's times, the Delete button for the day you're looking at, and the timeline where the
+  year changes.
+
 ## 0.5.19 — 2026-12-01
 
 - **A line for each thing you point at:** talking into the microphone while circling things on screen, each thing
