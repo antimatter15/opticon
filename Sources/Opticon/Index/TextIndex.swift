@@ -327,9 +327,25 @@ final class TileOCREngine {
   }
 
   static func readingOrder(_ boxes: [TextDatabase.TextBox]) -> [TextDatabase.TextBox] {
-    boxes.sorted {
-      abs($0.rect.minY - $1.rect.minY) > 0.006 ? $0.rect.minY < $1.rect.minY : $0.rect.minX < $1.rect.minX
+    guard boxes.count > 1 else { return boxes }
+    let byY = boxes.sorted {
+      $0.rect.minY != $1.rect.minY ? $0.rect.minY < $1.rect.minY : $0.rect.minX < $1.rect.minX
     }
+    var out: [TextDatabase.TextBox] = []
+    out.reserveCapacity(byY.count)
+    var rowStart = 0
+    while rowStart < byY.count {
+      let anchorY = byY[rowStart].rect.minY
+      var rowEnd = rowStart + 1
+      while rowEnd < byY.count, byY[rowEnd].rect.minY - anchorY <= 0.006 { rowEnd += 1 }
+      if rowEnd - rowStart > 1 {
+        out.append(contentsOf: byY[rowStart..<rowEnd].sorted { $0.rect.minX < $1.rect.minX })
+      } else {
+        out.append(byY[rowStart])
+      }
+      rowStart = rowEnd
+    }
+    return out
   }
 }
 
@@ -744,14 +760,22 @@ final class TextIndexer: @unchecked Sendable {
 extension AVAssetImageGenerator {
   /// The frame at `time`, waited for on this thread (nil if it can't be decoded, or isn't by `deadline`).
   func imageNow(at time: CMTime, deadline: DispatchTime = .distantFuture) -> CGImage? {
-    final class Box: @unchecked Sendable { var image: CGImage? }
+    final class Box: @unchecked Sendable {
+      private let lock = NSLock()
+      private var image: CGImage?
+      func set(_ img: CGImage?) { lock.withLock { image = img } }
+      func get() -> CGImage? { lock.withLock { image } }
+    }
     let done = DispatchSemaphore(value: 0), box = Box()
     generateCGImageAsynchronously(for: time) { image, _, _ in
-      box.image = image
+      box.set(image)
       done.signal()
     }
-    _ = done.wait(timeout: deadline)
-    return box.image
+    if done.wait(timeout: deadline) == .timedOut {
+      cancelAllCGImageGeneration()
+      return nil
+    }
+    return box.get()
   }
 }
 

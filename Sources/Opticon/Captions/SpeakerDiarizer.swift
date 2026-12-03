@@ -65,10 +65,11 @@ final class SpeakerDiarizer: @unchecked Sendable {
 
     /// The speaker heard most between two offsets into the chunk (seconds), if any.
     func speaker(from start: TimeInterval, to end: TimeInterval) -> Int? {
-      guard !voices.isEmpty, !activity.isEmpty else { return nil }
-      var a = Int((start / frameStep).rounded(.down)), b = Int((end / frameStep).rounded(.up))
-      a = max(0, min(a, activity.count - 1))
-      b = max(a + 1, min(b, activity.count))
+      guard !voices.isEmpty, !activity.isEmpty, start.isFinite, end.isFinite else { return nil }
+      let lo = (start / frameStep).rounded(.down), hi = (end / frameStep).rounded(.up)
+      guard lo.isFinite, hi.isFinite else { return nil }
+      let a = max(0, min(Int(max(0, min(lo, Double(activity.count - 1)))), activity.count - 1))
+      let b = max(a + 1, min(Int(max(0, min(hi, Double(activity.count)))), activity.count))
       var total = [Float](repeating: 0, count: voices.count)
       for f in a..<b { for s in voices.indices { total[s] += activity[f][s] } }
       guard let best = total.indices.max(by: { total[$0] < total[$1] }), total[best] > 0 else { return nil }
@@ -298,13 +299,23 @@ final class SpeakerDiarizer: @unchecked Sendable {
     guard let lp = out.featureValue(for: "log_probs")?.multiArrayValue, lp.shape.count == 3,
       lp.shape[1].intValue == Self.frames, lp.shape[2].intValue == Self.powerset.count
     else { throw CocoaError(.coderInvalidValue) }
-    let fs = lp.strides[1].intValue, ks = lp.strides[2].intValue
-    return try withFloats(lp) { p in
-      (0..<Self.frames).map { f in
+    if lp.dataType == .float32 {
+      let fs = lp.strides[1].intValue, ks = lp.strides[2].intValue
+      let p = lp.dataPointer.bindMemory(to: Float.self, capacity: lp.count)
+      return (0..<Self.frames).map { f in
         var best = 0
         for k in 1..<Self.powerset.count where p[f * fs + k * ks] > p[f * fs + best * ks] { best = k }
         return Self.powerset[best]
       }
+    }
+    return (0..<Self.frames).map { f in
+      var best = 0
+      var bestValue = lp[[0, NSNumber(value: f), 0]].floatValue
+      for k in 1..<Self.powerset.count {
+        let v = lp[[0, NSNumber(value: f), NSNumber(value: k)]].floatValue
+        if v > bestValue { best = k; bestValue = v }
+      }
+      return Self.powerset[best]
     }
   }
 
@@ -328,14 +339,11 @@ final class SpeakerDiarizer: @unchecked Sendable {
     frames.indices.filter { frames[$0] }.map { abs($0 - f) }.min() ?? .max
   }
 
-  /// Reads a multiarray's values as Float32 (converting fp16 output if need be).
-  private func withFloats<T>(_ a: MLMultiArray, _ body: (UnsafePointer<Float>) throws -> T) throws -> T {
-    if a.dataType == .float32 {
-      return try body(a.dataPointer.bindMemory(to: Float.self, capacity: a.count))
-    }
-    let count = a.strides[0].intValue * a.shape[0].intValue
-    let copy = (0..<count).map { a[$0].floatValue }
-    return try copy.withUnsafeBufferPointer { try body($0.baseAddress!) }
+  private static func floats(from data: Data) -> [Float] {
+    let n = data.count / MemoryLayout<Float>.size
+    var out = [Float](repeating: 0, count: n)
+    _ = out.withUnsafeMutableBytes { data.copyBytes(to: $0, count: n * MemoryLayout<Float>.size) }
+    return out
   }
 
   private final class LazyFeatures {
@@ -363,7 +371,7 @@ final class SpeakerDiarizer: @unchecked Sendable {
         guard let all = (json as? [String: Any])?["tensors"] as? [String: [String: Any]] else { throw CocoaError(.coderReadCorrupt) }
         return try all.mapValues { t in
           guard let b64 = t["data_base64"] as? String, let d = Data(base64Encoded: b64) else { throw CocoaError(.coderReadCorrupt) }
-          return d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+          return SpeakerDiarizer.floats(from: d)
         }
       }
       let x = try tensors("xvector-transform.json"), p = try tensors("plda-parameters.json")
@@ -451,7 +459,7 @@ final class SpeakerDiarizer: @unchecked Sendable {
 
   static func vector(_ d: Data) -> [Float]? {
     guard d.count == dimensions * 4 || d.count == 256 * 4 else { return nil }
-    return d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    return floats(from: d)
   }
 
   /// Agglomerative clustering, average linkage, until no two groups are more alike than `threshold`;

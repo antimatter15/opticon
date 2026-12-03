@@ -37,7 +37,7 @@ extension TextDatabase {
 
   private func keptAXTextLocked(frameID: Int64) -> [AXTextItem] {
     let items: [AXTextItem]?? = queryOne("SELECT items FROM \(axTable) WHERE frame_id=?", [frameID]) { st in
-      Self.decodeAX(Data(bytes: sqlite3_column_blob(st, 0), count: Int(sqlite3_column_bytes(st, 0))))
+      blob(st, 0).flatMap(Self.decodeAX)
     }
     return (items ?? nil) ?? []
   }

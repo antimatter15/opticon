@@ -69,6 +69,8 @@ enum SecretPatterns {
   /// Street addresses ("1600 Amphitheatre Parkway, Mountain View, CA 94043"), found by the system's
   /// address detector, which knows street, city and postal code layouts.
   private static let addressDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.address.rawValue)
+  /// `NSDataDetector` wraps a non-thread-safe `DDScanner`; serialize matches across encode, OCR, and main threads.
+  private static let addressLock = NSLock()
 
   /// Character ranges of sensitive text of the given kinds in `text`.
   static func ranges(in text: String, kinds: Kinds = .all) -> [Range<String.Index>] {
@@ -104,7 +106,8 @@ enum SecretPatterns {
       }
     }
     if kinds.contains(.pii), let detector = addressDetector {
-      for m in detector.matches(in: text, range: ns) {
+      let matches = addressLock.withLock { detector.matches(in: text, range: ns) }
+      for m in matches {
         guard let r = Range(m.range, in: text), isStreetAddress(m), !out.contains(where: { $0.overlaps(r) }) else { continue }
         out.append(r)
       }
@@ -205,8 +208,19 @@ enum SecretPatterns {
     let rearranged = compact.dropFirst(4) + compact.prefix(4)
     var remainder = 0
     for ch in rearranged {
-      guard let v = ch.wholeNumberValue ?? (ch.isLetter ? Int(ch.asciiValue ?? 0) - 55 : nil) else { return false }
-      for digit in String(v) { remainder = (remainder * 10 + digit.wholeNumberValue!) % 97 }
+      let v: Int
+      if let d = ch.wholeNumberValue, ch.isASCII {
+        v = d
+      } else if let a = ch.asciiValue, (65...90).contains(a) {
+        v = Int(a) - 55
+      } else {
+        return false
+      }
+      if v >= 10 {
+        remainder = (remainder * 100 + v) % 97
+      } else {
+        remainder = (remainder * 10 + v) % 97
+      }
     }
     return remainder == 1
   }

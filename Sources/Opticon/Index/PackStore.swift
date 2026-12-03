@@ -310,7 +310,7 @@ enum PackStore {
     var bytes: [UInt8] = []
 
     mutating func varint(_ v: Int) {
-      var x = UInt64(v)
+      var x = UInt64(max(0, v))
       while x >= 0x80 {
         bytes.append(UInt8(x & 0x7f) | 0x80)
         x >>= 7
@@ -348,12 +348,13 @@ enum PackStore {
   /// Frame times as `Writer(times:)` wrote them.
   static func times(_ bytes: UnsafeBufferPointer<UInt8>, frames: Int) -> [TimeInterval] {
     guard let base = bytes.baseAddress, bytes.count >= 8, frames > 0 else { return [] }
-    var r = Reader(base)
+    var r = Reader(base, count: bytes.count)
     var t = [r.f64()]
-    t.reserveCapacity(frames)
+    t.reserveCapacity(min(frames, bytes.count))
     for _ in 1..<frames {
       guard r.at < bytes.count else { break }
       let z = r.varint64()
+      guard !r.overflow else { break }
       let d = Int64(bitPattern: (z >> 1) ^ (0 &- (z & 1)))
       t.append(Double(bitPattern: UInt64(bitPattern: Int64(bitPattern: t[t.count - 1].bitPattern) &+ d)))
     }
@@ -362,9 +363,14 @@ enum PackStore {
 
   struct Reader {
     let p: UnsafePointer<UInt8>
+    let count: Int
     var at = 0
+    var overflow = false
 
-    init(_ p: UnsafePointer<UInt8>) { self.p = p }
+    init(_ p: UnsafePointer<UInt8>, count: Int) {
+      self.p = p
+      self.count = max(0, count)
+    }
 
     mutating func varint() -> Int { Int(truncatingIfNeeded: varint64()) }
 
@@ -372,6 +378,10 @@ enum PackStore {
       var x: UInt64 = 0
       var shift: UInt64 = 0
       while true {
+        guard at < count, shift < 64 else {
+          overflow = true
+          return 0
+        }
         let b = p[at]
         at += 1
         x |= UInt64(b & 0x7f) << shift
@@ -380,12 +390,30 @@ enum PackStore {
       }
     }
 
+    mutating func slice(_ length: Int) -> UnsafeBufferPointer<UInt8>? {
+      guard !overflow, length >= 0, at >= 0, at <= count - length else {
+        overflow = true
+        return nil
+      }
+      let out = UnsafeBufferPointer(start: p + at, count: length)
+      at += length
+      return out
+    }
+
     mutating func u16() -> UInt16 {
+      guard !overflow, at >= 0, at <= count - 2 else {
+        overflow = true
+        return 0
+      }
       at += 2
       return UInt16(p[at - 2]) | UInt16(p[at - 1]) << 8
     }
 
     mutating func f64() -> Double {
+      guard !overflow, at >= 0, at <= count - 8 else {
+        overflow = true
+        return 0
+      }
       var bits: UInt64 = 0
       for i in 0..<8 { bits |= UInt64(p[at + i]) << UInt64(8 * i) }
       at += 8
@@ -395,14 +423,14 @@ enum PackStore {
 
   static func compress(_ input: [UInt8]) -> [UInt8] {
     guard !input.isEmpty else { return [] }
-    var out = [UInt8](repeating: 0, count: input.count + 4096)
+    var out = [UInt8](repeating: 0, count: input.count + max(4096, input.count / 16))
     let n = compression_encode_buffer(&out, out.count, input, input.count, nil, COMPRESSION_LZFSE)
     out.removeLast(out.count - n)
     return out
   }
 
   static func decompress(_ p: UnsafeRawPointer?, _ count: Int, raw: Int) -> [UInt8] {
-    guard raw > 0, let p else { return [] }
+    guard raw > 0, count > 0, let p else { return [] }
     var out = [UInt8](repeating: 0, count: raw)
     let n = compression_decode_buffer(&out, raw, p.assumingMemoryBound(to: UInt8.self), count, nil, COMPRESSION_LZFSE)
     return n == raw ? out : []
@@ -468,8 +496,8 @@ enum PackStore {
       w.varint(l.sightings.count)
       var previous = 0
       for s in l.sightings {
-        w.varint(s.f0 - previous)
-        w.varint(s.n - 1)
+        w.varint(max(0, s.f0 - previous))
+        w.varint(max(0, s.n - 1))
         previous = s.f0
       }
     }
@@ -627,25 +655,30 @@ enum PackStore {
   static func unpack(_ raw: [UInt8]) -> (lines: [String], sightings: [Sighting]) {
     guard !raw.isEmpty else { return ([], []) }
     return raw.withUnsafeBufferPointer { buf in
-      var r = Reader(buf.baseAddress!)
+      guard let base = buf.baseAddress else { return ([], []) }
+      var r = Reader(base, count: buf.count)
       let n = r.varint()
+      guard !r.overflow, n >= 0, n <= buf.count else { return ([], []) }
       var lines: [String] = []
       lines.reserveCapacity(n)
       for _ in 0..<n {
         let len = r.varint()
-        lines.append(String(decoding: UnsafeBufferPointer(start: buf.baseAddress! + r.at, count: len), as: UTF8.self))
-        r.at += len
+        guard let slice = r.slice(len) else { return ([], []) }
+        lines.append(String(decoding: slice, as: UTF8.self))
       }
       var sightings: [Sighting] = []
       var counts: [Int] = []
       counts.reserveCapacity(n)
       for line in 0..<n {
         let runs = r.varint()
+        guard !r.overflow, runs >= 0, runs <= buf.count else { return ([], []) }
         counts.append(runs)
         var f0 = 0
         for _ in 0..<runs {
-          f0 += r.varint()
-          sightings.append(Sighting(line: line, f0: f0, n: r.varint() + 1, x: 0, y: 0, w: 0, h: 0))
+          let df = r.varint(), dn = r.varint()
+          guard !r.overflow, df >= 0, dn >= 0 else { return ([], []) }
+          f0 += df
+          sightings.append(Sighting(line: line, f0: f0, n: dn + 1, x: 0, y: 0, w: 0, h: 0))
         }
       }
       for field in 0..<4 {
@@ -655,6 +688,7 @@ enum PackStore {
           var previous = previousFirst
           for k in 0..<runs {
             let z = r.varint()
+            guard !r.overflow, i < sightings.count else { return ([], []) }
             let v = previous + (z & 1 == 0 ? z >> 1 : -((z + 1) >> 1))
             previous = v
             if k == 0 { previousFirst = v }
@@ -742,13 +776,16 @@ enum PackStore {
   static func placedBoxes(in raw: [UInt8], at frame: Int) -> [(box: Box, since: Int)] {
     guard !raw.isEmpty else { return [] }
     return raw.withUnsafeBufferPointer { buf in
-      var r = Reader(buf.baseAddress!)
+      guard let base = buf.baseAddress else { return [] }
+      var r = Reader(base, count: buf.count)
       let n = r.varint()
+      guard !r.overflow, n >= 0, n <= buf.count else { return [] }
       var texts = [(at: Int, length: Int)](repeating: (0, 0), count: n)
       for i in 0..<n {
         let len = r.varint()
-        texts[i] = (r.at, len)
-        r.at += len
+        let start = r.at
+        guard r.slice(len) != nil else { return [] }
+        texts[i] = (start, len)
       }
       // Which sightings (by their place in the pack) cover the frame, and how many each line has.
       var counts = [Int](repeating: 0, count: n)
@@ -756,11 +793,14 @@ enum PackStore {
       var ordinal = 0
       for line in 0..<n {
         let runs = r.varint()
+        guard !r.overflow, runs >= 0, runs <= buf.count else { return [] }
         counts[line] = runs
         var f0 = 0
         for _ in 0..<runs {
-          f0 += r.varint()
-          let length = r.varint() + 1
+          let df = r.varint(), dn = r.varint()
+          guard !r.overflow, df >= 0, dn >= 0 else { return [] }
+          f0 += df
+          let length = dn + 1
           if frame >= f0, frame < f0 + length { visible.append((ordinal, line, f0)) }
           ordinal += 1
         }
@@ -775,6 +815,7 @@ enum PackStore {
           var previous = previousFirst
           for k in 0..<runs {
             let z = r.varint()
+            guard !r.overflow else { return [] }
             previous += z & 1 == 0 ? z >> 1 : -((z + 1) >> 1)
             if k == 0 { previousFirst = previous }
             if next < visible.count, visible[next].sighting == i {
@@ -787,7 +828,7 @@ enum PackStore {
       }
       return visible.indices.map { k in
         let t = texts[visible[k].line]
-        return (Box(text: String(decoding: UnsafeBufferPointer(start: buf.baseAddress! + t.at, count: t.length), as: UTF8.self),
+        return (Box(text: String(decoding: UnsafeBufferPointer(start: base + t.at, count: t.length), as: UTF8.self),
                     x: UInt16(truncatingIfNeeded: values[0][k] << 3), y: UInt16(truncatingIfNeeded: values[1][k] << 3),
                     w: UInt16(truncatingIfNeeded: values[2][k] << 3), h: UInt16(truncatingIfNeeded: values[3][k] << 3)), visible[k].since)
       }
@@ -866,21 +907,31 @@ enum PackStore {
   static func decode(boxes raw: [UInt8], against base: [FrameBox]) -> [FrameBox]? {
     guard !raw.isEmpty else { return [] }
     return raw.withUnsafeBufferPointer { buf -> [FrameBox]? in
-      var r = Reader(buf.baseAddress!)
+      guard let ptr = buf.baseAddress else { return nil }
+      var r = Reader(ptr, count: buf.count)
       let n = r.varint()
-      let refs = (0..<n).map { _ in r.varint() }
-      guard refs.allSatisfy({ $0 <= base.count }) else { return nil }
+      guard !r.overflow, n >= 0, n <= buf.count else { return nil }
+      var refs: [Int] = []
+      refs.reserveCapacity(n)
+      for _ in 0..<n {
+        let ref = r.varint()
+        guard !r.overflow, ref >= 0, ref <= base.count else { return nil }
+        refs.append(ref)
+      }
       let fresh = refs.filter { $0 == 0 }.count
       var texts: [String] = []
+      texts.reserveCapacity(fresh)
       for _ in 0..<fresh {
         let len = r.varint()
-        texts.append(String(decoding: UnsafeBufferPointer(start: buf.baseAddress! + r.at, count: len), as: UTF8.self))
-        r.at += len
+        guard let slice = r.slice(len) else { return nil }
+        texts.append(String(decoding: slice, as: UTF8.self))
       }
+      guard r.at <= buf.count - fresh * 32 else { return nil }
       let xs = (0..<fresh).map { _ in r.f64() }
       let ys = (0..<fresh).map { _ in r.f64() }
       let ws = (0..<fresh).map { _ in r.f64() }
       let hs = (0..<fresh).map { _ in r.f64() }
+      guard !r.overflow else { return nil }
       var next = 0
       return refs.map { ref in
         if ref > 0 { return base[ref - 1] }
@@ -894,19 +945,22 @@ enum PackStore {
   static func decode(numbered raw: [UInt8], _ texts: inout Texts) -> [NumberedBox] {
     guard !raw.isEmpty else { return [] }
     return raw.withUnsafeBufferPointer { buf in
-      var r = Reader(buf.baseAddress!)
+      guard let ptr = buf.baseAddress else { return [] }
+      var r = Reader(ptr, count: buf.count)
       let n = r.varint()
+      guard !r.overflow, n >= 0, n <= buf.count / 32 else { return [] }
       var out: [NumberedBox] = []
       out.reserveCapacity(n)
       for _ in 0..<n {
         let length = r.varint()
-        out.append(NumberedBox(text: texts.number(String(decoding: UnsafeBufferPointer(start: buf.baseAddress! + r.at, count: length), as: UTF8.self)), rect: CGRect(left: 0, top: 0, across: 0, down: 0)))
-        r.at += length
+        guard let slice = r.slice(length) else { return [] }
+        out.append(NumberedBox(text: texts.number(String(decoding: slice, as: UTF8.self)), rect: CGRect(left: 0, top: 0, across: 0, down: 0)))
       }
       // (Four columns: every box's left edge, then every top, width and height.)
       let at = r.at
+      guard at <= buf.count - n * 32 else { return [] }
       func value(_ column: Int, _ k: Int) -> Double {
-        var p = Reader(buf.baseAddress!)
+        var p = Reader(ptr, count: buf.count)
         p.at = at + (column * n + k) * 8
         return p.f64()
       }
@@ -919,14 +973,16 @@ enum PackStore {
   static func decode(numbered raw: [UInt8], against base: [NumberedBox], _ texts: inout Texts) -> [NumberedBox]? {
     guard !raw.isEmpty else { return [] }
     return raw.withUnsafeBufferPointer { buf -> [NumberedBox]? in
-      var r = Reader(buf.baseAddress!)
+      guard let ptr = buf.baseAddress else { return nil }
+      var r = Reader(ptr, count: buf.count)
       let n = r.varint()
+      guard !r.overflow, n >= 0, n <= buf.count else { return nil }
       var out: [NumberedBox] = []
       out.reserveCapacity(n)
       var fresh: [Int] = []
       for k in 0..<n {
         let ref = r.varint()
-        guard ref <= base.count else { return nil }
+        guard !r.overflow, ref >= 0, ref <= base.count else { return nil }
         if ref > 0 {
           out.append(base[ref - 1])
         } else {
@@ -936,12 +992,13 @@ enum PackStore {
       }
       for k in fresh {
         let length = r.varint()
-        out[k].text = texts.number(String(decoding: UnsafeBufferPointer(start: buf.baseAddress! + r.at, count: length), as: UTF8.self))
-        r.at += length
+        guard let slice = r.slice(length) else { return nil }
+        out[k].text = texts.number(String(decoding: slice, as: UTF8.self))
       }
       let at = r.at, count = fresh.count
+      guard at <= buf.count - count * 32 else { return nil }
       func value(_ column: Int, _ k: Int) -> Double {
-        var p = Reader(buf.baseAddress!)
+        var p = Reader(ptr, count: buf.count)
         p.at = at + (column * count + k) * 8
         return p.f64()
       }
@@ -953,15 +1010,18 @@ enum PackStore {
   static func decode(boxes raw: [UInt8]) -> [FrameBox] {
     guard !raw.isEmpty else { return [] }
     return raw.withUnsafeBufferPointer { buf in
-      var r = Reader(buf.baseAddress!)
+      guard let ptr = buf.baseAddress else { return [] }
+      var r = Reader(ptr, count: buf.count)
       let n = r.varint()
+      guard !r.overflow, n >= 0, n <= buf.count / 32 else { return [] }
       var texts: [String] = []
       texts.reserveCapacity(n)
       for _ in 0..<n {
         let len = r.varint()
-        texts.append(String(decoding: UnsafeBufferPointer(start: buf.baseAddress! + r.at, count: len), as: UTF8.self))
-        r.at += len
+        guard let slice = r.slice(len) else { return [] }
+        texts.append(String(decoding: slice, as: UTF8.self))
       }
+      guard r.at <= buf.count - n * 32 else { return [] }
       let xs = (0..<n).map { _ in r.f64() }
       let ys = (0..<n).map { _ in r.f64() }
       let ws = (0..<n).map { _ in r.f64() }
@@ -984,14 +1044,18 @@ enum PackStore {
   static func decode(frame raw: [UInt8]) -> [Box] {
     guard !raw.isEmpty else { return [] }
     return raw.withUnsafeBufferPointer { buf in
-      var r = Reader(buf.baseAddress!)
+      guard let ptr = buf.baseAddress else { return [] }
+      var r = Reader(ptr, count: buf.count)
       let n = r.varint()
+      guard !r.overflow, n >= 0, n <= buf.count / 8 else { return [] }
       var texts: [String] = []
+      texts.reserveCapacity(n)
       for _ in 0..<n {
         let len = r.varint()
-        texts.append(String(decoding: UnsafeBufferPointer(start: buf.baseAddress! + r.at, count: len), as: UTF8.self))
-        r.at += len
+        guard let slice = r.slice(len) else { return [] }
+        texts.append(String(decoding: slice, as: UTF8.self))
       }
+      guard r.at <= buf.count - n * 8 else { return [] }
       return texts.map { Box(text: $0, x: r.u16(), y: r.u16(), w: r.u16(), h: r.u16()) }
     }
   }
@@ -1681,24 +1745,34 @@ enum PackStore {
       guard let s = try? prepared("SELECT passages FROM seg_passages WHERE last = ?1") else { return [] }
       sqlite3_bind_int64(s, 1, first + Int64(lines) - 1)
       defer { sqlite3_reset(s) }
-      guard sqlite3_step(s) == SQLITE_ROW, let p = sqlite3_column_blob(s, 0), sqlite3_column_bytes(s, 0) > 0 else { return [] }
+      guard sqlite3_step(s) == SQLITE_ROW, let p = sqlite3_column_blob(s, 0) else { return [] }
+      let byteCount = Int(sqlite3_column_bytes(s, 0))
+      guard byteCount > 0 else { return [] }
       let bytes = p.assumingMemoryBound(to: UInt8.self)
-      var r = Reader(bytes)
+      var r = Reader(bytes, count: byteCount)
       _ = r.varint()
+      let total = r.varint()
+      guard !r.overflow, total >= 0, total <= byteCount else { return [] }
       var out: [(lines: [Int], words: [Int])] = []
       var after = 0
-      for _ in 0..<r.varint() {
-        let start = after + r.varint(), coded = r.varint()
+      for _ in 0..<total {
+        let df = r.varint(), coded = r.varint()
         let count = coded >> 1
+        guard !r.overflow, df >= 0, count >= 0, count <= byteCount else { break }
+        let start = after + df
         var words: [Int] = []
+        words.reserveCapacity(count)
         for _ in 0..<count {
           if coded & 1 == 1 {
             words.append(r.varint())
+            if r.overflow { break }
           } else {
+            guard r.at < byteCount else { r.overflow = true; break }
             words.append(Int(bytes[r.at]))
             r.at += 1
           }
         }
+        guard !r.overflow else { break }
         out.append((Array(start..<(start + count)), words))
         after = start + count
       }
@@ -1843,11 +1917,13 @@ enum PackStore {
         var found = [Bool](repeating: false, count: wanted.count)
         raw.withUnsafeBufferPointer { buf in
           guard let base = buf.baseAddress else { return }
-          var r = Reader(base)
-          for _ in 0..<r.varint() {
+          var r = Reader(base, count: buf.count)
+          let n = r.varint()
+          guard !r.overflow, n >= 0, n <= buf.count else { return }
+          for _ in 0..<n {
             let len = r.varint()
-            PackStore.wordStarts(UnsafeBufferPointer(start: base + r.at, count: len), wanted, found: &found)
-            r.at += len
+            guard let slice = r.slice(len) else { return }
+            PackStore.wordStarts(slice, wanted, found: &found)
           }
         }
         if !found.contains(false) {
@@ -1864,12 +1940,14 @@ enum PackStore {
       sqlite3_bind_int64(s, 1, segment)
       defer { sqlite3_reset(s) }
       guard sqlite3_step(s) == SQLITE_ROW, let p = sqlite3_column_blob(s, 0) else { return [] }
-      var r = Reader(p.assumingMemoryBound(to: UInt8.self))
       let size = Int(sqlite3_column_bytes(s, 0))
+      var r = Reader(p.assumingMemoryBound(to: UInt8.self), count: size)
       var out: [Int64?] = []
       while r.at < size {
         let context = Int64(r.varint()) - 1
-        out.append(contentsOf: [Int64?](repeating: context < 0 ? nil : context, count: r.varint()))
+        let rep = r.varint()
+        guard !r.overflow, rep >= 0, rep <= PackStore.mostFrames else { break }
+        out.append(contentsOf: [Int64?](repeating: context < 0 ? nil : context, count: rep))
       }
       return out
     }
@@ -2133,16 +2211,22 @@ enum PackStore {
 
     /// A frame's boxes from the frame before's and what changed.
     private static func applying(_ change: [UInt8], to before: [Box]) -> [Box] {
-      change.withUnsafeBufferPointer { buf in
-        var r = Reader(buf.baseAddress!)
+      guard !change.isEmpty else { return before }
+      return change.withUnsafeBufferPointer { buf in
+        guard let base = buf.baseAddress else { return before }
+        var r = Reader(base, count: buf.count)
+        let goneCount = r.varint()
+        guard !r.overflow, goneCount >= 0, goneCount <= buf.count else { return before }
         var gone = Set<Int>()
         var at = 0
-        for _ in 0..<r.varint() {
+        for _ in 0..<goneCount {
           at += r.varint()
+          guard !r.overflow else { return before }
           gone.insert(at)
         }
         let raw = r.varint()
-        let rest = PackStore.decompress(buf.baseAddress! + r.at, buf.count - r.at, raw: raw)
+        guard !r.overflow, r.at <= buf.count else { return before }
+        let rest = PackStore.decompress(base + r.at, buf.count - r.at, raw: raw)
         return before.indices.filter { !gone.contains($0) }.map { before[$0] } + PackStore.decode(frame: rest)
       }
     }
@@ -2361,27 +2445,32 @@ enum PackStore {
   static func gathered(in raw: [UInt8], frames: Int, _ g: Gathered) -> Bits? {
     guard !raw.isEmpty else { return nil }
     return raw.withUnsafeBufferPointer { buf in
-      var r = Reader(buf.baseAddress!)
+      guard let base = buf.baseAddress else { return nil }
+      var r = Reader(base, count: buf.count)
       let n = r.varint()
+      guard !r.overflow, n >= 0, n <= buf.count else { return nil }
       var has = [Bool](repeating: false, count: n)
       var any = false
       var last = [Int](repeating: 0, count: g.among.count)
       for line in 0..<n {
         let length = r.varint()
-        if isGathered(UnsafeBufferPointer(start: buf.baseAddress! + r.at, count: length), g, &last) {
+        guard let slice = r.slice(length) else { return nil }
+        if isGathered(slice, g, &last) {
           has[line] = true
           any = true
         }
-        r.at += length
       }
       guard any else { return nil }
       var bits = Bits(frames: frames)
       for line in 0..<n {
         let runs = r.varint()
+        guard !r.overflow, runs >= 0, runs <= buf.count else { return nil }
         var f0 = 0
         for _ in 0..<runs {
-          f0 += r.varint()
-          let length = r.varint() + 1
+          let df = r.varint(), dn = r.varint()
+          guard !r.overflow, df >= 0, dn >= 0 else { return nil }
+          f0 += df
+          let length = dn + 1
           if has[line] { bits.add(f0, length) }
         }
       }
@@ -2420,6 +2509,8 @@ enum PackStore {
     let generation: Int64
 
     private let lock = NSLock()
+    /// Serializes calls that share `connections` so concurrent callers cannot race on `Store` statements.
+    private let workLock = NSRecursiveLock()
     /// Which recording each line of the index is in: read when first asked for.
     private var numbered: Numbering?
     /// Frame times, read a recording at a time when first asked for, and kept (with a connection of their own).
@@ -2499,19 +2590,21 @@ enum PackStore {
     /// job's number and a connection that's its alone meanwhile.
     func perform(_ count: Int, _ body: (Int, Store) -> Void) {
       guard count > 0 else { return }
-      let workers = workers(for: count)
-      if workers.count == 1 {
-        for i in 0..<count { body(i, workers[0]) }
-        return
-      }
-      let next = Counter()
-      withoutActuallyEscaping(body) { body in
-        DispatchQueue.concurrentPerform(iterations: workers.count) { worker in
-          // (One reading of the file for all of a connection's jobs: beginning and ending one for
-          // each statement is what the connections would otherwise wait on each other for.)
-          try? workers[worker].exec("BEGIN")
-          while let i = next.take(below: count) { body(i, workers[worker]) }
-          try? workers[worker].exec("COMMIT")
+      workLock.withLock {
+        let workers = workers(for: count)
+        if workers.count == 1 {
+          for i in 0..<count { body(i, workers[0]) }
+          return
+        }
+        let next = Counter()
+        withoutActuallyEscaping(body) { body in
+          DispatchQueue.concurrentPerform(iterations: workers.count) { worker in
+            // (One reading of the file for all of a connection's jobs: beginning and ending one for
+            // each statement is what the connections would otherwise wait on each other for.)
+            try? workers[worker].exec("BEGIN")
+            while let i = next.take(below: count) { body(i, workers[worker]) }
+            try? workers[worker].exec("COMMIT")
+          }
         }
       }
     }
@@ -2530,36 +2623,38 @@ enum PackStore {
     /// can't read. `among`: only lines numbered from the first of these to the last (a stretch of
     /// recordings).
     func lines(matching expression: String, among: ClosedRange<Int64>? = nil, parts only: [Int64]? = nil) throws -> [Int64] {
-      // (In order of part: a later part's lines have higher numbers.)
-      let parts = (only ?? self.parts).sorted()
-      var results = [Result<[Int64], Failure>](repeating: .success([]), count: parts.count)
-      // A part after another on the one connection, for as long as that's quick (a word few lines
-      // have is answered before more connections could be opened); then the rest on every core.
-      let first = workers(for: 1)[0]
-      let started = DispatchTime.now().uptimeNanoseconds
-      var done = 0
-      while done < parts.count, only == nil || done == 0 {
-        results[done] = Self.lines(inPart: parts[done], matching: expression, among: among, with: first)
-        if case .failure(let failure) = results[done] { throw failure }
-        done += 1
-        if parts.count - done >= 2, DispatchTime.now().uptimeNanoseconds - started > 1_000_000 { break }
-      }
-      if done < parts.count {
-        let from = done
-        let workers = workers(for: parts.count - from)
-        let next = Counter()
-        results.withUnsafeMutableBufferPointer { out in
-          nonisolated(unsafe) let out = out
-          DispatchQueue.concurrentPerform(iterations: workers.count) { worker in
-            while let i = next.take(below: parts.count - from) {
-              out[from + i] = Self.lines(inPart: parts[from + i], matching: expression, among: among, with: workers[worker])
+      try workLock.withLock {
+        // (In order of part: a later part's lines have higher numbers.)
+        let parts = (only ?? self.parts).sorted()
+        var results = [Result<[Int64], Failure>](repeating: .success([]), count: parts.count)
+        // A part after another on the one connection, for as long as that's quick (a word few lines
+        // have is answered before more connections could be opened); then the rest on every core.
+        let first = workers(for: 1)[0]
+        let started = DispatchTime.now().uptimeNanoseconds
+        var done = 0
+        while done < parts.count, only == nil || done == 0 {
+          results[done] = Self.lines(inPart: parts[done], matching: expression, among: among, with: first)
+          if case .failure(let failure) = results[done] { throw failure }
+          done += 1
+          if parts.count - done >= 2, DispatchTime.now().uptimeNanoseconds - started > 1_000_000 { break }
+        }
+        if done < parts.count {
+          let from = done
+          let workers = workers(for: parts.count - from)
+          let next = Counter()
+          results.withUnsafeMutableBufferPointer { out in
+            nonisolated(unsafe) let out = out
+            DispatchQueue.concurrentPerform(iterations: workers.count) { worker in
+              while let i = next.take(below: parts.count - from) {
+                out[from + i] = Self.lines(inPart: parts[from + i], matching: expression, among: among, with: workers[worker])
+              }
             }
           }
         }
+        var all: [Int64] = []
+        for r in results { all += try r.get() }
+        return all
       }
-      var all: [Int64] = []
-      for r in results { all += try r.get() }
-      return all
     }
 
     /// The same of one part of the index, with a connection: its lines' numbers, in order, or what
@@ -2612,28 +2707,30 @@ enum PackStore {
     /// The frames, by recording, where a line matching the FTS5 expression is on screen.
     /// `newest`: called with the newest part's frames as soon as they're known.
     func bits(matching expression: String, newest: (([Int64: Bits]) -> Void)? = nil) -> [Int64: Bits] {
-      var results = [[Int64: Bits]](repeating: [:], count: parts.count)
-      let workers = workers(for: parts.count)
-      let numbering = self.numbering
-      let next = Counter()
-      results.withUnsafeMutableBufferPointer { out in
-        nonisolated(unsafe) let out = out
-        DispatchQueue.concurrentPerform(iterations: workers.count) { worker in
-          try? workers[worker].exec("BEGIN")
-          defer { try? workers[worker].exec("COMMIT") }
-          while let i = next.take(below: parts.count) {
-            let part = parts[i]
-            let store = workers[worker]
-            guard case .success(let lines) = Self.lines(inPart: part, matching: expression, with: store) else { continue }
-            let found = Self.bits(of: lines, numbering, with: store)
-            out[i] = found
-            if i == 0 { newest?(found) }
+      workLock.withLock {
+        var results = [[Int64: Bits]](repeating: [:], count: parts.count)
+        let workers = workers(for: parts.count)
+        let numbering = self.numbering
+        let next = Counter()
+        results.withUnsafeMutableBufferPointer { out in
+          nonisolated(unsafe) let out = out
+          DispatchQueue.concurrentPerform(iterations: workers.count) { worker in
+            try? workers[worker].exec("BEGIN")
+            defer { try? workers[worker].exec("COMMIT") }
+            while let i = next.take(below: parts.count) {
+              let part = parts[i]
+              let store = workers[worker]
+              guard case .success(let lines) = Self.lines(inPart: part, matching: expression, with: store) else { continue }
+              let found = Self.bits(of: lines, numbering, with: store)
+              out[i] = found
+              if i == 0 { newest?(found) }
+            }
           }
         }
+        var all: [Int64: Bits] = [:]
+        for r in results { all.merge(r) { a, _ in a } }
+        return all
       }
-      var all: [Int64: Bits] = [:]
-      for r in results { all.merge(r) { a, _ in a } }
-      return all
     }
 
     /// The frames, by recording, that lines (their numbers, in order) are on screen at: each
@@ -2723,6 +2820,8 @@ enum PackStore {
 
     private final class Counter: @unchecked Sendable {
       private let lock = NSLock()
+    /// Serializes calls that share `connections` so concurrent callers cannot race on `Store` statements.
+    private let workLock = NSRecursiveLock()
       private var n = 0
       func take(below limit: Int) -> Int? {
         lock.withLock {
@@ -2768,7 +2867,7 @@ enum PackStore {
                                            across: sqlite3_column_double($0, 5), down: sqlite3_column_double($0, 6))).packed
       let id = sqlite3_column_int64($0, 0)
       if byLine[id] == nil { byLine[id] = (String(cString: sqlite3_column_text($0, 7)), []) }
-      byLine[id]!.sightings.append(Sighting(line: 0, f0: f0, n: f1 - f0 + 1, x: box.x, y: box.y, w: box.w, h: box.h))
+      byLine[id]!.sightings.append(Sighting(line: 0, f0: f0, n: max(1, f1 - f0 + 1), x: box.x, y: box.y, w: box.w, h: box.h))
     }
     // Lines in the order they first show up (then down the screen).
     var lines = byLine.map { (id: $0.key, text: $0.value.text, sightings: $0.value.sightings.sorted { ($0.f0, $0.y, $0.x) < ($1.f0, $1.y, $1.x) }) }

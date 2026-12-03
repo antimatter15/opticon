@@ -976,7 +976,7 @@ final class PackStoreProbe: XCTestCase {
       }
       // (As `PackStore.unpack` reads it: the lines' text, then each line's runs, then four columns of boxes.)
       let (textEnd, runsEnd): (Int, Int) = bytes.withUnsafeBufferPointer { buf in
-        var r = PackStore.Reader(buf.baseAddress!)
+        var r = PackStore.Reader(buf.baseAddress!, count: buf.count)
         let n = r.varint()
         lines += n
         for _ in 0..<n { r.at += r.varint() }

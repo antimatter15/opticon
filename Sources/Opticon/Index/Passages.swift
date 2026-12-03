@@ -447,6 +447,7 @@ extension PackStore {
       /// What's kept of it; where its passages begin in that and how many there are; where the
       /// next to read is, the line after the last one read, and how many are still to read.
       var base: UnsafePointer<UInt8>?
+      var baseCount = 0
       var begin = 0, total = 0, at = 0, next: Int64 = 0, left = 0
 
       /// Of the passage in hand: where each line ends (in words from its start); which phrases
@@ -524,18 +525,20 @@ extension PackStore {
 
     /// A number as `Writer.varint` writes it.
     @inline(__always)
-    private static func number(_ p: UnsafePointer<UInt8>, _ at: inout Int) -> Int {
+    private static func number(_ p: UnsafePointer<UInt8>, _ at: inout Int, _ limit: Int) -> Int {
+      guard at < limit else { return 0 }
       let b = p[at]
       at += 1
       if b < 0x80 { return Int(b) }
       var x = Int(b & 0x7f), shift = 7
-      while true {
+      while at < limit && shift < 63 {
         let b = p[at]
         at += 1
         x |= Int(b & 0x7f) << shift
         if b < 0x80 { return x }
         shift += 7
       }
+      return x
     }
 
     /// The recording a line is in becomes the one in hand, if it has passages.
@@ -569,16 +572,18 @@ extension PackStore {
       let last = sqlite3_column_int64(statement, 0)
       s.pointee.end = last + 1
       s.pointee.sought = row
-      guard let p = sqlite3_column_blob(statement, 1), sqlite3_column_bytes(statement, 1) > 0 else {
+      let byteCount = Int(sqlite3_column_bytes(statement, 1))
+      guard let p = sqlite3_column_blob(statement, 1), byteCount > 0 else {
         s.pointee.first = last + 1
         return
       }
       let bytes = p.assumingMemoryBound(to: UInt8.self)
       var at = 0
-      let lines = number(bytes, &at)
-      s.pointee.total = number(bytes, &at)
+      let lines = number(bytes, &at, byteCount)
+      s.pointee.total = number(bytes, &at, byteCount)
       s.pointee.first = last - Int64(lines) + 1
       s.pointee.base = bytes
+      s.pointee.baseCount = byteCount
       s.pointee.begin = at
       s.pointee.at = at
       s.pointee.next = s.pointee.first
@@ -591,6 +596,7 @@ extension PackStore {
     private static func find(_ s: UnsafeMutablePointer<State>, _ row: Int64) -> Int {
       if row >= s.pointee.end || row < s.pointee.sought || (s.pointee.base == nil && s.pointee.end == 0) { locate(s, row) }
       guard let base = s.pointee.base, row >= s.pointee.first else { return 0 }
+      let limit = s.pointee.baseCount
       if row < s.pointee.next {
         // (One before the last read: from the recording's first again.)
         s.pointee.at = s.pointee.begin
@@ -599,19 +605,21 @@ extension PackStore {
       }
       var at = s.pointee.at, next = s.pointee.next, left = s.pointee.left
       var count = 0
-      while left > 0 {
+      while left > 0 && at < limit {
         var p = at
-        let start = next + Int64(number(base, &p))
-        let coded = number(base, &p)
+        let start = next + Int64(number(base, &p, limit))
+        let coded = number(base, &p, limit)
         let lines = coded >> 1
         if start > row { break }
         left -= 1
         next = start + Int64(lines)
         if start == row {
+          guard lines >= 0 else { break }
           s.pointee.ends.count = 0
           s.pointee.ends.reserve(lines)
           var before: Int32 = 0
           if coded & 1 == 0 {
+            guard p <= limit - lines else { break }
             for k in 0..<lines {
               before += Int32(base[p + k])
               s.pointee.ends.append(before)
@@ -619,16 +627,25 @@ extension PackStore {
             p += lines
           } else {
             for _ in 0..<lines {
-              before += Int32(number(base, &p))
+              guard p < limit else { break }
+              before += Int32(number(base, &p, limit))
               s.pointee.ends.append(before)
             }
           }
           at = p
-          count = lines
+          count = s.pointee.ends.count
           break
         }
         // (Past it, in a step: its lines' words are a byte each.)
-        if coded & 1 == 0 { p += lines } else { for _ in 0..<lines { _ = number(base, &p) } }
+        if coded & 1 == 0 {
+          guard lines >= 0, p <= limit - lines else { left = 0; break }
+          p += lines
+        } else {
+          for _ in 0..<lines {
+            guard p < limit else { left = 0; break }
+            _ = number(base, &p, limit)
+          }
+        }
         at = p
       }
       s.pointee.at = at

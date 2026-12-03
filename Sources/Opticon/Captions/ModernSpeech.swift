@@ -193,12 +193,15 @@ final class ModernSpeech: @unchecked Sendable {
         let text = piece.trimmingCharacters(in: .whitespacesAndNewlines)
         let range = run.audioTimeRange
         if newWord {
-          let start = range.map { $0.start.seconds } ?? (out.last.map { $0.start + $0.duration } ?? 0)
-          let duration = range.map { $0.duration.seconds } ?? 0
+          let rawStart = range.map { $0.start.seconds }
+          let start = rawStart.flatMap { $0.isFinite ? $0 : nil } ?? (out.last.map { $0.start + $0.duration } ?? 0)
+          let rawDuration = range.map { $0.duration.seconds }
+          let duration = rawDuration.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? 0
           out.append((text: text, start: start, duration: duration))
         } else {
           let last = out[out.count - 1]
-          let end = range.map { ($0.start + $0.duration).seconds } ?? last.start + last.duration
+          let rawEnd = range.map { ($0.start + $0.duration).seconds }
+          let end = rawEnd.flatMap { $0.isFinite ? $0 : nil } ?? (last.start + last.duration)
           out[out.count - 1] = (text: last.text + text, start: last.start, duration: max(last.duration, end - last.start))
         }
         startsWord = piece.last?.isWhitespace == true

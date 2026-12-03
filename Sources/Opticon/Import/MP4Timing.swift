@@ -36,18 +36,25 @@ enum MP4Timing {
     guard pread(fd, &moov, moovSize, off_t(moovAt)) == moovSize else { throw Failure(description: "can't read \(file.lastPathComponent)") }
 
     let layout = try parse(moov, name: file.lastPathComponent)
-    let newScale = fps * layout.frameTicks
-    guard newScale > 0, newScale <= Int(UInt32.max) else { throw Failure(description: "\(file.lastPathComponent): frame rate out of range") }
+    let (newScale, scaleOverflow) = fps.multipliedReportingOverflow(by: layout.frameTicks)
+    guard !scaleOverflow, newScale > 0, newScale <= Int(UInt32.max) else { throw Failure(description: "\(file.lastPathComponent): frame rate out of range") }
     if newScale == layout.mediaScale { return layout.frames }
 
     // Durations in the movie's time scale stretch by old/new (rounded up, so the last frame isn't cut).
-    func stretched(_ ticks: UInt64) -> UInt64 {
-      (ticks * UInt64(layout.mediaScale) + UInt64(newScale) - 1) / UInt64(newScale)
+    func stretched(_ ticks: UInt64) throws -> UInt64 {
+      let scale = UInt64(newScale)
+      let (hi, lo) = ticks.multipliedFullWidth(by: UInt64(layout.mediaScale))
+      let (sumLo, carry) = lo.addingReportingOverflow(scale - 1)
+      let (sumHi, hiOverflow) = hi.addingReportingOverflow(carry ? 1 : 0)
+      guard !hiOverflow, sumHi < scale else {
+        throw Failure(description: "\(file.lastPathComponent): duration out of range")
+      }
+      return scale.dividingFullWidth((high: sumHi, low: sumLo)).quotient
     }
     write(UInt64(newScale), at: layout.mediaScaleAt, bytes: 4, into: &moov)
     for field in layout.movieDurations {
       let old = read(moov, at: field.at, bytes: field.bytes)
-      let new = stretched(old)
+      let new = try stretched(old)
       guard field.bytes == 8 || new <= UInt64(UInt32.max) else { throw Failure(description: "\(file.lastPathComponent): duration out of range") }
       write(new, at: field.at, bytes: field.bytes, into: &moov)
     }
@@ -78,18 +85,19 @@ enum MP4Timing {
   private static func boxes(_ b: [UInt8], in range: Range<Int>) -> [Box] {
     var out: [Box] = []
     var at = range.lowerBound
-    while at + 8 <= range.upperBound {
-      var size = Int(read(b, at: at, bytes: 4))
+    while at <= range.upperBound - 8 {
+      var rawSize = read(b, at: at, bytes: 4)
       let type = String(decoding: b[(at + 4)..<(at + 8)], as: UTF8.self)
       var head = 8
-      if size == 1 {
-        guard at + 16 <= range.upperBound else { break }
-        size = Int(read(b, at: at + 8, bytes: 8))
+      if rawSize == 1 {
+        guard at <= range.upperBound - 16 else { break }
+        rawSize = read(b, at: at + 8, bytes: 8)
         head = 16
-      } else if size == 0 {
-        size = range.upperBound - at
+      } else if rawSize == 0 {
+        rawSize = UInt64(range.upperBound - at)
       }
-      guard size >= head, at + size <= range.upperBound else { break }
+      guard rawSize >= UInt64(head), rawSize <= UInt64(range.upperBound - at) else { break }
+      let size = Int(rawSize)
       out.append(Box(type: type, body: (at + head)..<(at + size)))
       at += size
     }
@@ -106,13 +114,16 @@ enum MP4Timing {
     guard tracks.count == 1, let track = tracks.first else { throw Failure(description: "\(name): expected one track, found \(tracks.count)") }
     guard let mvhd = inside.first(where: { $0.type == "mvhd" }) else { throw Failure(description: "\(name): no movie header") }
     // Version 0 boxes keep times in 32 bits, version 1 in 64: [version+flags 4][created][modified][time scale 4][duration].
-    func duration(of box: Box, timeScaleFirst: Bool) -> (at: Int, bytes: Int) {
+    func duration(of box: Box, timeScaleFirst: Bool) throws -> (at: Int, bytes: Int) {
+      guard box.body.count >= 4 else { throw Failure(description: "\(name): truncated \(box.type)") }
       let wide = moov[box.body.lowerBound] == 1
       // (tkhd has a track ID and 4 reserved bytes where the others have a time scale.)
       let skip = 4 + (wide ? 16 : 8) + (timeScaleFirst ? 4 : 8)
-      return (box.body.lowerBound + skip, wide ? 8 : 4)
+      let width = wide ? 8 : 4
+      guard box.body.count >= skip + width else { throw Failure(description: "\(name): truncated \(box.type)") }
+      return (box.body.lowerBound + skip, width)
     }
-    let movieDuration = duration(of: mvhd, timeScaleFirst: true)
+    let movieDuration = try duration(of: mvhd, timeScaleFirst: true)
     layout.movieDurations.append(movieDuration)
     let movieScale = Int(read(moov, at: movieDuration.at - 4, bytes: 4))
 
@@ -121,21 +132,25 @@ enum MP4Timing {
     let trackBoxes = boxes(moov, in: track.body)
     guard let tkhd = trackBoxes.first(where: { $0.type == "tkhd" }), let mdia = trackBoxes.first(where: { $0.type == "mdia" })
     else { throw Failure(description: "\(name): incomplete track") }
-    layout.movieDurations.append(duration(of: tkhd, timeScaleFirst: false))
+    layout.movieDurations.append(try duration(of: tkhd, timeScaleFirst: false))
     if let edts = trackBoxes.first(where: { $0.type == "edts" }),
       let elst = boxes(moov, in: edts.body).first(where: { $0.type == "elst" }) {
       // [version+flags 4][count 4] then per edit: [duration][media time][rate 4], 32 or 64 bits wide.
+      guard elst.body.count >= 8 else { throw Failure(description: "\(name): bad edit list") }
       let wide = moov[elst.body.lowerBound] == 1
       let count = Int(read(moov, at: elst.body.lowerBound + 4, bytes: 4))
       let entry = wide ? 20 : 12
-      guard elst.body.lowerBound + 8 + count * entry <= elst.body.upperBound else { throw Failure(description: "\(name): bad edit list") }
+      let (needed, mulOverflow) = count.multipliedReportingOverflow(by: entry)
+      guard !mulOverflow, needed <= elst.body.count - 8 else { throw Failure(description: "\(name): bad edit list") }
       for i in 0..<count {
         let at = elst.body.lowerBound + 8 + i * entry
         layout.movieDurations.append((at, wide ? 8 : 4))
         // An edit that plays nothing for a while (media time -1) would put every later frame off its place.
         let from = read(moov, at: at + (wide ? 8 : 4), bytes: wide ? 8 : 4)
         guard from != (wide ? UInt64.max : UInt64(UInt32.max)) else { throw Failure(description: "\(name): a gap in its edit list isn't supported") }
-        shown = (shown ?? 0) + read(moov, at: at, bytes: wide ? 8 : 4)
+        let (sum, addOverflow) = (shown ?? 0).addingReportingOverflow(read(moov, at: at, bytes: wide ? 8 : 4))
+        guard !addOverflow else { throw Failure(description: "\(name): edit list duration overflow") }
+        shown = sum
       }
     }
 
@@ -145,29 +160,39 @@ enum MP4Timing {
     else { throw Failure(description: "\(name): incomplete track") }
     guard hdlr.body.count >= 12, String(decoding: moov[(hdlr.body.lowerBound + 8)..<(hdlr.body.lowerBound + 12)], as: UTF8.self) == "vide"
     else { throw Failure(description: "\(name): not a video track") }
-    layout.mediaScaleAt = mdhd.body.lowerBound + 4 + (moov[mdhd.body.lowerBound] == 1 ? 16 : 8)
+    guard mdhd.body.count >= 4 else { throw Failure(description: "\(name): truncated mdhd") }
+    let mdhdOffset = 4 + (moov[mdhd.body.lowerBound] == 1 ? 16 : 8)
+    guard mdhd.body.count >= mdhdOffset + 4 else { throw Failure(description: "\(name): truncated mdhd") }
+    layout.mediaScaleAt = mdhd.body.lowerBound + mdhdOffset
     layout.mediaScale = Int(read(moov, at: layout.mediaScaleAt, bytes: 4))
 
     guard let stbl = boxes(moov, in: minf.body).first(where: { $0.type == "stbl" }),
       let stts = boxes(moov, in: stbl.body).first(where: { $0.type == "stts" })
     else { throw Failure(description: "\(name): no frame timing") }
     // [version+flags 4][count 4] then runs of [frames 4][ticks each 4].
+    guard stts.body.count >= 8 else { throw Failure(description: "\(name): no frames") }
     let runs = Int(read(moov, at: stts.body.lowerBound + 4, bytes: 4))
-    guard runs > 0, stts.body.lowerBound + 8 + runs * 8 <= stts.body.upperBound else { throw Failure(description: "\(name): no frames") }
+    let (runsBytes, runsOverflow) = runs.multipliedReportingOverflow(by: 8)
+    guard runs > 0, !runsOverflow, runsBytes <= stts.body.count - 8 else { throw Failure(description: "\(name): no frames") }
     var lengths: [Int: Int] = [:]  // ticks → how many frames last that long
     var held = 0
     for i in 0..<runs {
       let at = stts.body.lowerBound + 8 + i * 8
       let frames = Int(read(moov, at: at, bytes: 4)), ticks = Int(read(moov, at: at + 4, bytes: 4))
-      lengths[ticks, default: 0] += frames
-      held += frames
+      let (newHeld, heldOverflow) = held.addingReportingOverflow(frames)
+      let (newLen, lenOverflow) = lengths[ticks, default: 0].addingReportingOverflow(frames)
+      guard !heldOverflow, !lenOverflow else { throw Failure(description: "\(name): frame count overflow") }
+      lengths[ticks] = newLen
+      held = newHeld
     }
     layout.frameTicks = lengths.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key ?? 0
     guard layout.frameTicks > 0, layout.mediaScale > 0, movieScale > 0 else { throw Failure(description: "\(name): bad frame timing") }
     if let shown {
       // What's played, in the track's ticks, is so many frames (to the nearest: scales rarely divide evenly).
       let ticks = Double(shown) * Double(layout.mediaScale) / Double(movieScale)
-      layout.frames = min(held, Int((ticks / Double(layout.frameTicks)).rounded()))
+      let estimated = (ticks / Double(layout.frameTicks)).rounded()
+      guard estimated.isFinite, estimated >= 0 else { throw Failure(description: "\(name): bad frame timing") }
+      layout.frames = estimated >= Double(held) ? held : Int(estimated)
     } else {
       guard lengths.count == 1 else { throw Failure(description: "\(name): frames of different lengths") }
       layout.frames = held
@@ -179,10 +204,20 @@ enum MP4Timing {
   private static func topLevelBox(_ type: String, in fd: Int32, size fileSize: Int) -> (at: Int, size: Int)? {
     var at = 0
     var head = [UInt8](repeating: 0, count: 16)
-    while at + 8 <= fileSize, pread(fd, &head, 16, off_t(at)) >= 8 {
-      var size = Int(read(head, at: 0, bytes: 4))
-      if size == 1 { size = Int(read(head, at: 8, bytes: 8)) } else if size == 0 { size = fileSize - at }
-      guard size >= 8, at + size <= fileSize else { return nil }
+    while at <= fileSize - 8 {
+      let got = pread(fd, &head, 16, off_t(at))
+      guard got >= 8 else { return nil }
+      var rawSize = read(head, at: 0, bytes: 4)
+      var minSize: UInt64 = 8
+      if rawSize == 1 {
+        guard got == 16 else { return nil }
+        rawSize = read(head, at: 8, bytes: 8)
+        minSize = 16
+      } else if rawSize == 0 {
+        rawSize = UInt64(fileSize - at)
+      }
+      guard rawSize >= minSize, rawSize <= UInt64(fileSize - at) else { return nil }
+      let size = Int(rawSize)
       if String(decoding: head[4..<8], as: UTF8.self) == type { return (at, size) }
       at += size
     }

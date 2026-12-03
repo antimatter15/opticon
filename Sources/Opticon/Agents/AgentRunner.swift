@@ -2933,10 +2933,12 @@ struct AgentAnswer: Equatable {
   }
 
   private static func num(_ v: Any?) -> Double? {
-    if let d = v as? Double { return d }
-    if let n = v as? NSNumber { return n.doubleValue }
-    if let s = v as? String { return Double(s) }
-    return nil
+    let raw: Double?
+    if let d = v as? Double { raw = d }
+    else if let n = v as? NSNumber { raw = n.doubleValue }
+    else if let s = v as? String { raw = Double(s) }
+    else { raw = nil }
+    return raw.flatMap { $0.isFinite ? $0 : nil }
   }
 
   /// Unix seconds, or a local "yyyy-MM-dd HH:mm[:ss]" / ISO 8601 string.

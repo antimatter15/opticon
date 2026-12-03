@@ -105,9 +105,9 @@ final class AgentIndex {
     store = try? PackStore.Store(adopting: db, path: path, create: false)
     // (Sealed by a newer build than this, or in a version it no longer reads: not misread.)
     unreadable = store?.unreadable
-    sqlite3_create_module_v2(db, "screen_text", &ScreenTextTable.module, Unmanaged.passUnretained(self).toOpaque(), nil)
+    sqlite3_create_module_v2(db, "screen_text", ScreenTextTable.module, Unmanaged.passUnretained(self).toOpaque(), nil)
     // `frames`: asked of the two tables frames are in by what a statement says of the rows it wants.
-    if sqlite3_create_module_v2(db, "opticon_frames", &FramesTable.module, nil, nil) == SQLITE_OK {
+    if sqlite3_create_module_v2(db, "opticon_frames", FramesTable.module, nil, nil) == SQLITE_OK {
       sqlite3_exec(db, "CREATE VIRTUAL TABLE temp.frames USING opticon_frames", nil, nil, nil)
     }
   }
@@ -455,19 +455,20 @@ enum AgentCommand {
   }
 
   static func sql() -> Never {
+    signal(SIGPIPE, SIG_IGN)
     let args = CommandLine.arguments
     func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
     // (OPTICON_SQL_TIMES=1: how long since the process began, at each step, on standard error.)
     let timed = ProcessInfo.processInfo.environment["OPTICON_SQL_TIMES"] != nil
     func mark(_ what: String) {
-      if timed { FileHandle.standardError.write(Data(String(format: "%7.2f ms  %@\n", sinceLaunch() * 1000, what).utf8)) }
+      if timed { try? FileHandle.standardError.write(contentsOf: Data(String(format: "%7.2f ms  %@\n", sinceLaunch() * 1000, what).utf8)) }
     }
     mark("started")
     if args.contains("--daemons") || args.contains("--daemon") { daemon() }
     if timed { AgentIndex.mark = mark }
     let folder = value("--storage") ?? storageFolder().path
     guard let statement = value("--sql"), let index = AgentIndex(folder: folder) else {
-      FileHandle.standardError.write(Data("usage: --sql \"SELECT …\" [--storage <folder>] [--max-rows <n>] (no index at \(folder)?)\n".utf8))
+      try? FileHandle.standardError.write(contentsOf: Data("usage: --sql \"SELECT …\" [--storage <folder>] [--max-rows <n>] (no index at \(folder)?)\n".utf8))
       exit(2)
     }
     mark("the index open")
@@ -477,11 +478,11 @@ enum AgentCommand {
       func clean(_ s: String?) -> String { (s ?? "").replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: "⏎") }
       var out = answer.columns.joined(separator: "\t") + "\n"
       for row in answer.rows { out += row.map(clean).joined(separator: "\t") + "\n" }
-      FileHandle.standardOutput.write(Data(out.utf8))
-      if answer.more { FileHandle.standardError.write(Data("(more rows not shown: add LIMIT/OFFSET or raise --max-rows)\n".utf8)) }
+      try? FileHandle.standardOutput.write(contentsOf: Data(out.utf8))
+      if answer.more { try? FileHandle.standardError.write(contentsOf: Data("(more rows not shown: add LIMIT/OFFSET or raise --max-rows)\n".utf8)) }
       exit(0)
     } catch {
-      FileHandle.standardError.write(Data("\(error)\n".utf8))
+      try? FileHandle.standardError.write(contentsOf: Data("\(error)\n".utf8))
       exit(1)
     }
   }
@@ -510,10 +511,11 @@ enum AgentCommand {
   /// `--daemons`: the daemons, a line each (id, watching or paused, how often it checks, its title).
   /// `--daemon pause|resume <id>`: asks the running app to, and waits to see that it has.
   static func daemon() -> Never {
+    signal(SIGPIPE, SIG_IGN)
     let args = CommandLine.arguments
     func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
     func fail(_ message: String, _ status: Int32) -> Never {
-      FileHandle.standardError.write(Data((message + "\n").utf8))
+      try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
       exit(status)
     }
     let folder = value("--storage") ?? storageFolder().path
@@ -523,7 +525,7 @@ enum AgentCommand {
       for d in daemons(index) {
         out += "\(d.id)\t\(d.paused ? "paused" : "watching")\t\(Int(d.interval))\t\(d.title.replacingOccurrences(of: "\n", with: " "))\n"
       }
-      FileHandle.standardOutput.write(Data(out.utf8))
+      try? FileHandle.standardOutput.write(contentsOf: Data(out.utf8))
       exit(0)
     }
     let usage = "usage: --daemons | --daemon pause <id> | --daemon resume <id>"

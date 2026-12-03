@@ -42,7 +42,7 @@ enum PointedSplit {
   static func gestures(in samples: [Sample]) -> [Gesture] {
     var runs: [[Sample]] = []
     for s in samples {
-      if let last = runs.last?.last, s.time - last.time <= rest { runs[runs.count - 1].append(s) } else { runs.append([s]) }
+      if let last = runs.last?.last, s.time >= last.time, s.time - last.time <= rest { runs[runs.count - 1].append(s) } else { runs.append([s]) }
     }
     return runs.flatMap(places).compactMap(gesture)
   }
@@ -59,6 +59,7 @@ enum PointedSplit {
       ys.append(run[j].y)
       t += 0.05
     }
+    guard !xs.isEmpty else { return nil }
     func median(_ v: [Double]) -> Double { let s = v.sorted(); return s[s.count / 2] }
     let mx = median(xs), my = median(ys)
     let distances = zip(xs, ys).map { hypot($0 - mx, $1 - my) }.sorted()

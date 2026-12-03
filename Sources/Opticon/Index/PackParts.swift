@@ -28,24 +28,30 @@ extension PackStore {
     init(_ bytes: [UInt8]) {
       guard !bytes.isEmpty else { return }
       bytes.withUnsafeBufferPointer { buf in
-        var r = Reader(buf.baseAddress!)
+        guard let base = buf.baseAddress else { return }
+        var r = Reader(base, count: buf.count)
         let n = r.varint()
+        guard !r.overflow, n >= 0, n <= buf.count else { return }
         lines.reserveCapacity(n)
         for _ in 0..<n {
           let length = r.varint()
-          lines.append(Array(UnsafeBufferPointer(rebasing: buf[r.at..<(r.at + length)])))
-          r.at += length
+          guard let slice = r.slice(length) else { lines = []; return }
+          lines.append(Array(slice))
         }
         counts.reserveCapacity(n)
         for _ in 0..<n {
           let k = r.varint()
+          guard !r.overflow, k >= 0, k <= buf.count else { lines = []; counts = []; runs = []; return }
           counts.append(k)
           var f = 0
           for _ in 0..<k {
-            f += r.varint()
-            runs.append((f, r.varint() + 1))
+            let df = r.varint(), dn = r.varint()
+            guard !r.overflow, df >= 0, dn >= 0 else { lines = []; counts = []; runs = []; return }
+            f += df
+            runs.append((f, dn + 1))
           }
         }
+        guard r.at <= buf.count else { lines = []; counts = []; runs = []; return }
         boxes = Array(UnsafeBufferPointer(rebasing: buf[r.at...]))
       }
     }
@@ -127,13 +133,15 @@ extension PackStore {
   /// (`Parts.boxes`) and how many sightings each line has.
   static func boxes(_ bytes: [UInt8], counts: [Int]) -> [(x: UInt16, y: UInt16, w: UInt16, h: UInt16)] {
     let total = counts.reduce(0, +)
+    guard total > 0 else { return [] }
     var out = [(x: UInt16, y: UInt16, w: UInt16, h: UInt16)](repeating: (0, 0, 0, 0), count: total)
-    guard total > 0, !bytes.isEmpty else { return out }
+    guard !bytes.isEmpty else { return out }
     // (Through pointers: this is read for every sighting of a recording, four times over.)
     out.withUnsafeMutableBufferPointer { out in
       bytes.withUnsafeBufferPointer { buf in
+        guard let base = buf.baseAddress else { return }
         counts.withUnsafeBufferPointer { counts in
-          var r = Reader(buf.baseAddress!)
+          var r = Reader(base, count: buf.count)
           let end = buf.count
           for field in 0..<4 {
             var i = 0
@@ -141,8 +149,9 @@ extension PackStore {
             for runs in counts {
               var previous = previousFirst
               for k in 0..<runs {
-                guard r.at < end else { return }
+                guard r.at < end, i < total else { return }
                 let z = r.varint()
+                guard !r.overflow else { return }
                 previous += z & 1 == 0 ? z >> 1 : -((z + 1) >> 1)
                 if k == 0 { previousFirst = previous }
                 let step = UInt16(truncatingIfNeeded: previous << 3)
@@ -174,9 +183,10 @@ extension PackStore {
   /// What `kept` was given. Nil if it doesn't unpack to the length it says.
   static func plain(_ kept: UnsafeRawBufferPointer) -> [UInt8]? {
     guard let base = kept.baseAddress, kept.count > 0 else { return nil }
-    var r = Reader(base.assumingMemoryBound(to: UInt8.self))
+    var r = Reader(base.assumingMemoryBound(to: UInt8.self), count: kept.count)
     let size = r.varint()
     let left = kept.count - r.at
+    guard !r.overflow, size >= 0, left >= 0 else { return nil }
     if left == size { return Array(UnsafeRawBufferPointer(start: base + r.at, count: left)) }
     let plain = decompress(base + r.at, left, raw: size)
     return plain.count == size ? plain : nil
@@ -296,19 +306,29 @@ extension PackStore {
         var lines = 0
         var offsets: [Int32] = [], before: [Int32] = []
         bytes.withUnsafeBufferPointer { buf in
-          var r = Reader(buf.baseAddress!)
-          lines = r.varint()
-          let entries = (lines + Runs.step - 1) / Runs.step
+          guard let base = buf.baseAddress else { return }
+          var r = Reader(base, count: buf.count)
+          let n = r.varint()
+          let entries = (n + Runs.step - 1) / Runs.step
+          guard !r.overflow, n >= 0, entries >= 0, entries <= buf.count else { return }
           offsets.reserveCapacity(entries)
           before.reserveCapacity(entries)
           var offset = 0, sightings = 0
           for _ in 0..<entries {
-            offset += r.varint()
-            sightings += r.varint()
+            let doff = r.varint(), ds = r.varint()
+            guard !r.overflow, doff >= 0, ds >= 0 else { offsets = []; before = []; return }
+            offset += doff
+            sightings += ds
+            guard offset <= buf.count else { offsets = []; before = []; return }
             offsets.append(Int32(offset))
             before.append(Int32(sightings))
           }
-          for i in offsets.indices { offsets[i] += Int32(r.at) }
+          for i in offsets.indices {
+            let shifted = Int(offsets[i]) + r.at
+            guard shifted <= buf.count else { offsets = []; before = []; return }
+            offsets[i] = Int32(shifted)
+          }
+          lines = n
         }
         self.lines = lines
         self.offsets = offsets
@@ -317,15 +337,18 @@ extension PackStore {
 
       /// A line's runs, and which sighting of the recording (counted in the order of lines) its first is.
       func runs(of line: Int, _ each: (_ f0: Int, _ n: Int) -> Void) -> (first: Int, count: Int) {
-        guard line >= 0, line < lines else { return (0, 0) }
+        let block = line / Runs.step
+        guard line >= 0, line < lines, offsets.indices.contains(block) else { return (0, 0) }
         return bytes.withUnsafeBufferPointer { buf in
-          var r = Reader(buf.baseAddress!)
-          r.at = Int(offsets[line / Runs.step])
-          var first = Int(before[line / Runs.step])
+          guard let base = buf.baseAddress else { return (0, 0) }
+          var r = Reader(base, count: buf.count)
+          r.at = Int(offsets[block])
+          var first = Int(before[block])
           var explicit = r.at, count = 0
-          for i in (line / Runs.step * Runs.step)...line {
+          for i in (block * Runs.step)...line {
             let here = r.at
             let k = r.varint()
+            guard !r.overflow else { return (0, 0) }
             if k > 0 {
               explicit = here
               count = k - 1
@@ -333,6 +356,7 @@ extension PackStore {
                 for _ in 0..<count {
                   _ = r.varint()
                   _ = r.varint()
+                  if r.overflow { return (0, 0) }
                 }
               }
             }
@@ -342,8 +366,10 @@ extension PackStore {
           _ = r.varint()
           var f = 0
           for _ in 0..<count {
-            f += r.varint()
-            each(f, r.varint() + 1)
+            let df = r.varint(), dn = r.varint()
+            guard !r.overflow, df >= 0, dn >= 0 else { break }
+            f += df
+            each(f, dn + 1)
           }
           return (first, count)
         }
@@ -352,9 +378,10 @@ extension PackStore {
       /// The runs of several lines, given in order (each once): one pass over the blocks they're
       /// in. `sighting`: which sighting of the recording it is, counted in the order of lines.
       func runs(ofSorted wanted: some Sequence<Int>, _ each: (_ line: Int, _ sighting: Int, _ f0: Int, _ n: Int) -> Void) {
-        guard lines > 0 else { return }
+        guard lines > 0, !offsets.isEmpty else { return }
         bytes.withUnsafeBufferPointer { buf in
-          var r = Reader(buf.baseAddress!)
+          guard let base = buf.baseAddress else { return }
+          var r = Reader(base, count: buf.count)
           var block = -1
           var next = 0          // the line `r` is about to read
           var passed = 0        // sightings of the lines before `next`
@@ -362,6 +389,7 @@ extension PackStore {
           for line in wanted where line >= 0 && line < lines {
             if line / Runs.step != block || line < next {
               block = line / Runs.step
+              guard offsets.indices.contains(block) else { return }
               r.at = Int(offsets[block])
               next = block * Runs.step
               passed = Int(before[block])
@@ -370,24 +398,28 @@ extension PackStore {
             while next <= line {
               let here = r.at
               let k = r.varint()
+              guard !r.overflow else { return }
               if k > 0 {
                 explicit = here
                 count = k - 1
                 for _ in 0..<count {
                   _ = r.varint()
                   _ = r.varint()
+                  if r.overflow { return }
                 }
               }
               passed += count
               next += 1
             }
-            var again = Reader(buf.baseAddress!)
+            var again = Reader(base, count: buf.count)
             again.at = explicit
             _ = again.varint()
             var f = 0
             for k in 0..<count {
-              f += again.varint()
-              each(line, passed - count + k, f, again.varint() + 1)
+              let df = again.varint(), dn = again.varint()
+              guard !again.overflow, df >= 0, dn >= 0 else { return }
+              f += df
+              each(line, passed - count + k, f, dn + 1)
             }
           }
         }
@@ -395,18 +427,21 @@ extension PackStore {
 
       /// Every line's runs, in order: `counts[i]` of them for line i.
       func all() -> (counts: [Int], runs: [(f0: Int, n: Int)]) {
-        guard lines > 0 else { return ([], []) }
+        guard lines > 0, !offsets.isEmpty else { return ([], []) }
         var counts = [Int](repeating: 0, count: lines)
         var runs: [(f0: Int, n: Int)] = []
         runs.reserveCapacity(bytes.count / 2)
         let lines = self.lines, first = Int(offsets[0])
         bytes.withUnsafeBufferPointer { buf in
-          var r = Reader(buf.baseAddress!)
+          guard let base = buf.baseAddress else { return }
+          var r = Reader(base, count: buf.count)
           r.at = first
           var from = 0
           for i in 0..<lines {
             let k = r.varint()
+            guard !r.overflow else { break }
             if k == 0 {
+              guard i > 0 else { break }
               // (One at a time: a slice of the array itself would have it copied whole to be added to.)
               counts[i] = counts[i - 1]
               for j in 0..<counts[i] { runs.append(runs[from + j]) }
@@ -416,8 +451,10 @@ extension PackStore {
               from = runs.count
               var f = 0
               for _ in 0..<(k - 1) {
-                f += r.varint()
-                runs.append((f, r.varint() + 1))
+                let df = r.varint(), dn = r.varint()
+                guard !r.overflow, df >= 0, dn >= 0 else { return }
+                f += df
+                runs.append((f, dn + 1))
               }
             }
           }
@@ -504,19 +541,28 @@ extension PackStore {
       init?(_ kept: UnsafeRawBufferPointer) {
         guard let plain = PackStore.plain(kept), !plain.isEmpty else { return nil }
         var starts: [Int32] = []
-        plain.withUnsafeBufferPointer { buf in
-          var p = Reader(buf.baseAddress!)
+        let ok: Bool = plain.withUnsafeBufferPointer { buf in
+          guard let base = buf.baseAddress else { return false }
+          var p = Reader(base, count: buf.count)
           let n = p.varint()
+          guard !p.overflow, n >= 0, n <= buf.count else { return false }
           starts.reserveCapacity(n + 1)
           var lengths = [Int](repeating: 0, count: n)
-          for i in 0..<n { lengths[i] = p.varint() }
+          for i in 0..<n {
+            let len = p.varint()
+            guard !p.overflow, len >= 0, len <= buf.count else { return false }
+            lengths[i] = len
+          }
           var at = p.at
           for i in 0..<n {
+            guard at <= buf.count - lengths[i] else { return false }
             starts.append(Int32(at))
             at += lengths[i]
           }
           starts.append(Int32(at))
+          return true
         }
+        guard ok else { return nil }
         self.plain = plain
         self.starts = starts
       }

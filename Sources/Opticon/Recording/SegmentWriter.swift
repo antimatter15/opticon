@@ -58,6 +58,7 @@ final class SegmentWriter {
   private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
   init?(url: URL, width: Int, height: Int, quality: Double = 0.6, keyframeInterval: Int = SegmentFormat.keyframeInterval) {
+    guard width > 0, height > 0 else { return nil }
     // Apple Silicon encoders accept a quality target; Intel ones only a bitrate.
     let qualityMode: [String: Any] = [AVVideoQualityKey: quality, AVVideoMaxKeyFrameIntervalKey: keyframeInterval]
     let bitrateMode: [String: Any] = [

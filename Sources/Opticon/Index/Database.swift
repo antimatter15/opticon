@@ -243,6 +243,7 @@ final class TextDatabase: @unchecked Sendable {
     queue = DispatchQueue(label: "opticon.db.read", qos: .userInitiated)
     guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
       sqlite3_close_v2(db)
+      db = nil
       return nil
     }
     sqlite3_busy_timeout(db, 3000)

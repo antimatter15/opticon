@@ -22,7 +22,7 @@ struct OpticonLink: Equatable {
     guard target == "playback" || target.isEmpty else { return nil }
     var q: [String: String] = [:]
     for item in c.queryItems ?? [] { if let v = item.value { q[item.name.lowercased()] = v } }
-    guard let raw = q["t"] ?? q["time"], let time = AgentAnswer.time(Double(raw) ?? raw as Any) else { return nil }
+    guard let raw = q["t"] ?? q["time"], let time = AgentAnswer.time(Double(raw) ?? raw as Any), time.isFinite else { return nil }
     var parts: [Double]?
     if let crop = q["crop"] {
       parts = crop.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -30,7 +30,7 @@ struct OpticonLink: Equatable {
       parts = [x, y, w, h].compactMap(Double.init)
     }
     var region: CGRect?
-    if let p = parts, p.count == 4 {
+    if let p = parts, p.count == 4, p.allSatisfy(\.isFinite) {
       let r = CGRect(x: p[0], y: p[1], width: p[2], height: p[3]).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
       if !r.isNull, r.width > 0.002, r.height > 0.002 { region = r }
     }

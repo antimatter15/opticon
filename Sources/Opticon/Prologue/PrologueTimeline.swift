@@ -167,7 +167,7 @@ struct PrologueTimeline: View {
     return ZStack(alignment: .topLeading) {
       Canvas { ctx, sz in
         let chapters = CosmicPrologue.chapters
-        for (i, c) in chapters.enumerated() where !c.isGap {
+        for (i, c) in chapters.enumerated() where !c.isGap && CosmicPrologue.starts.indices.contains(i) {
           let x0 = x(CosmicPrologue.starts[i], p, w), x1 = x(CosmicPrologue.starts[i] + c.length, p, w)
           guard x1 > 0, x0 < w else { continue }
           // Where a run of chapters begins or ends (the very start, either side of the gap) its corners are
@@ -186,7 +186,7 @@ struct PrologueTimeline: View {
                    with: .color(model.frames.isEmpty ? Color.white.opacity(0.12) : Color.white.opacity(0.35)))
         }
         // Ticks at each chapter's start, and smaller ones at each event.
-        for (i, c) in CosmicPrologue.chapters.enumerated() {
+        for (i, c) in CosmicPrologue.chapters.enumerated() where CosmicPrologue.starts.indices.contains(i) {
           var at = CosmicPrologue.starts[i]
           let tx = x(at, p, w)
           if tx > -2 && tx < w + 2 { ctx.fill(Path(CGRect(x: tx, y: 0, width: 1, height: 9)), with: .color(Color.white.opacity(0.35))) }
@@ -214,7 +214,7 @@ struct PrologueTimeline: View {
         .offset(x: w / 2 - 1.5, y: 2)
         .allowsHitTesting(false)
       // The tooltip: centered over the hovered point (or the playhead), kept on screen, its pointer touching the bar.
-      let index = hovered >= CosmicPrologue.end ? nil : hi
+      let index = hovered >= CosmicPrologue.end || !CosmicPrologue.chapters.indices.contains(hi) ? nil : hi
       let tipW = ceil((tooltipTitle(index) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width) + 33
       let tipX = max(0, min(hx - tipW / 2, w - tipW))
       tooltip(index)
@@ -258,13 +258,15 @@ struct PrologueTimeline: View {
   }
 
   private func tooltipTitle(_ index: Int?) -> String {
-    index.map { CosmicPrologue.chapters[$0].title } ?? (model.frames.isEmpty ? "Nothing recorded yet" : "Your recordings")
+    index.flatMap { CosmicPrologue.chapters.indices.contains($0) ? CosmicPrologue.chapters[$0].title : nil }
+      ?? (model.frames.isEmpty ? "Nothing recorded yet" : "Your recordings")
   }
 
   @ViewBuilder
   private func tooltip(_ index: Int?) -> some View {
     let title = tooltipTitle(index)
-    let color = index.map { CosmicPrologue.chapters[$0].color } ?? Color.white.opacity(0.6)
+    let color = index.flatMap { CosmicPrologue.chapters.indices.contains($0) ? CosmicPrologue.chapters[$0].color : nil }
+      ?? Color.white.opacity(0.6)
     HStack(spacing: 6) {
       RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 9, height: 9)
       Text(title).font(.system(size: 12, weight: .semibold)).fixedSize()

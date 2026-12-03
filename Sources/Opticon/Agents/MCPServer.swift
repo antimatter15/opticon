@@ -13,6 +13,7 @@ enum MCPServer {
 
   /// Runs until stdin closes, then exits. Nothing but protocol messages goes to stdout.
   static func run() -> Never {
+    signal(SIGPIPE, SIG_IGN)
     let server = Server(storage: storageFolder())
     while let line = readLine(strippingNewline: true) {
       guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
@@ -41,7 +42,7 @@ enum MCPServer {
   private static func send(_ message: [String: Any]) {
     guard var data = try? JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes]) else { return }
     data.append(0x0A)
-    FileHandle.standardOutput.write(data)
+    try? FileHandle.standardOutput.write(contentsOf: data)
   }
 
   // MARK: - Requests
@@ -225,10 +226,13 @@ enum MCPServer {
         request.overlay = f
       }
       defer { if let overlayFile { try? FileManager.default.removeItem(at: overlayFile) } }
-      let outcome = MainActor.assumeIsolated {
-        _ = NSApplication.shared
-        return FrameCommand.picture(found, for: request)
+      let runOnMain: () -> FrameCommand.Outcome<(image: CGImage, lines: [String])> = {
+        MainActor.assumeIsolated {
+          _ = NSApplication.shared
+          return FrameCommand.picture(found, for: request)
+        }
       }
+      let outcome = Thread.isMainThread ? runOnMain() : DispatchQueue.main.sync(execute: runOnMain)
       let img: CGImage, lines: [String]
       switch outcome {
       case .ok(let p): (img, lines) = p

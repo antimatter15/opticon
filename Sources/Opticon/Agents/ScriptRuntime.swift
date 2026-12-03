@@ -14,6 +14,7 @@ import JavaScriptCore
 /// only inside its folder (the OS enforces it; this doesn't check).
 enum ScriptRuntime {
   static func commandLine() -> Never {
+    signal(SIGPIPE, SIG_IGN)
     var args = Array(CommandLine.arguments.dropFirst())
     args.removeAll { $0 == "--js" }
     let usage = "usage: Opticon --js SCRIPT.js [ARGS…]   or   Opticon --js -e \"CODE\" [ARGS…]"
@@ -32,7 +33,7 @@ enum ScriptRuntime {
   }
 
   static func fail(_ message: String, _ status: Int32) -> Never {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
     exit(status)
   }
 
@@ -41,8 +42,8 @@ enum ScriptRuntime {
   static func run(_ code: String, name: String, arguments: [String] = [],
                   environment: [String: String] = ProcessInfo.processInfo.environment,
                   directory: String = FileManager.default.currentDirectoryPath,
-                  output: @escaping (String) -> Void = { FileHandle.standardOutput.write(Data($0.utf8)) },
-                  errors: @escaping (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }) -> Int32 {
+                  output: @escaping (String) -> Void = { try? FileHandle.standardOutput.write(contentsOf: Data($0.utf8)) },
+                  errors: @escaping (String) -> Void = { try? FileHandle.standardError.write(contentsOf: Data($0.utf8)) }) -> Int32 {
     let host = Host(name: name, arguments: arguments, environment: environment, directory: directory, output: output, errors: errors)
     return host.run(code)
   }
@@ -229,8 +230,14 @@ enum ScriptRuntime {
         group.enter(); DispatchQueue.global().async { e = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
         do { try p.run() } catch { return ["stdout": "", "stderr": "can't run: \(error.localizedDescription)", "status": 127] }
         if let input {
-          inp.fileHandleForWriting.write(Data(input.utf8))
-          try? inp.fileHandleForWriting.close()
+          signal(SIGPIPE, SIG_IGN)
+          let bytes = Data(input.utf8)
+          group.enter()
+          DispatchQueue.global().async {
+            try? inp.fileHandleForWriting.write(contentsOf: bytes)
+            try? inp.fileHandleForWriting.close()
+            group.leave()
+          }
         }
         p.waitUntilExit()
         group.wait()
@@ -328,10 +335,14 @@ enum ScriptRuntime {
       guard let found = FrameCommand.load(request, storage: storage, db: db) else {
         raise("opticon.frame: no recorded frame could be read near that time"); return nil
       }
-      let outcome = MainActor.assumeIsolated { () -> FrameCommand.Outcome<String> in
-        _ = NSApplication.shared  // (for drawing the trail)
-        return FrameCommand.save(found, for: request, folder: URL(fileURLWithPath: directory, isDirectory: true))
+      let folder = URL(fileURLWithPath: directory, isDirectory: true)
+      let runOnMain: () -> FrameCommand.Outcome<String> = {
+        MainActor.assumeIsolated {
+          _ = NSApplication.shared  // (for drawing the trail)
+          return FrameCommand.save(found, for: request, folder: folder)
+        }
       }
+      let outcome = Thread.isMainThread ? runOnMain() : DispatchQueue.main.sync(execute: runOnMain)
       switch outcome {
       case .failed(let why): raise(why.replacingOccurrences(of: "opticon-frame:", with: "opticon.frame:")); return nil
       case .ok(let text):

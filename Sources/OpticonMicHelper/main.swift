@@ -24,6 +24,10 @@ do {
 input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
 
 let format = input.outputFormat(forBus: 0)
+guard format.sampleRate > 0, format.channelCount > 0 else {
+  FileHandle.standardError.write("invalid microphone format: \(format.sampleRate) Hz, \(format.channelCount) ch\n".data(using: .utf8)!)
+  exit(3)
+}
 let out = FileHandle.standardOutput
 let writing = DispatchQueue(label: "opticon.michelper.write")
 
@@ -39,7 +43,15 @@ input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, when in
   withUnsafeBytes(of: &count) { frame.append(contentsOf: $0) }
   withUnsafeBytes(of: &rate) { frame.append(contentsOf: $0) }
   withUnsafeBytes(of: &time) { frame.append(contentsOf: $0) }
-  frame.append(UnsafeBufferPointer(start: channels[0], count: Int(count)))
+  if buffer.format.isInterleaved && buffer.format.channelCount > 1 {
+    let stride = Int(buffer.format.channelCount)
+    let src = channels[0]
+    var mono = [Float](repeating: 0, count: Int(count))
+    for i in 0..<Int(count) { mono[i] = src[i * stride] }
+    mono.withUnsafeBufferPointer { frame.append($0) }
+  } else {
+    frame.append(UnsafeBufferPointer(start: channels[0], count: Int(count)))
+  }
   writing.async {
     // Opticon went away mid-write: nothing left to do.
     do { try out.write(contentsOf: frame) } catch { exit(0) }

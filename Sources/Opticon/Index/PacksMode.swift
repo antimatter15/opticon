@@ -106,6 +106,7 @@ extension TextDatabase {
   /// A reader's connection takes up `.packs` (its file says so, or its writer has just moved it). On the queue.
   func becomePacks() {
     if !hasRecent { hasRecent = attachRecent() }
+    packSearch = nil
     storeMode = .packs
     usePacksViews()
   }

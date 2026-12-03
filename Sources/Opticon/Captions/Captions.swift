@@ -849,13 +849,18 @@ final class CaptionTranscriber: @unchecked Sendable {
 
   static func rms(_ b: AVAudioPCMBuffer) -> Float {
     guard let data = b.floatChannelData, b.frameLength > 0 else { return 0 }
-    let n = Int(b.frameLength)
+    let n = Int(b.frameLength), channels = max(1, Int(b.format.channelCount))
     var sum: Float = 0
-    for ch in 0..<Int(b.format.channelCount) {
-      let p = data[ch]
-      for i in 0..<n { sum += p[i] * p[i] }
+    if b.format.isInterleaved {
+      let p = data[0], total = n * channels
+      for i in 0..<total { sum += p[i] * p[i] }
+    } else {
+      for ch in 0..<channels {
+        let p = data[ch]
+        for i in 0..<n { sum += p[i] * p[i] }
+      }
     }
-    return (sum / Float(n * Int(max(1, b.format.channelCount)))).squareRoot()
+    return (sum / Float(n * channels)).squareRoot()
   }
 }
 
@@ -1665,6 +1670,7 @@ final class MicrophoneCapture: @unchecked Sendable {
                             to format: AVAudioFormat) -> AVAudioPCMBuffer? {
     let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
     let channels = Int(asbd.mChannelsPerFrame)
+    guard channels > 0, Int(format.channelCount) >= channels else { return nil }
     let interleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
     guard let first = list.first, let data = first.mData, first.mDataByteSize > 0 else { return nil }
     let frames = Int(first.mDataByteSize) / (MemoryLayout<Float>.size * (interleaved ? channels : 1))
@@ -1673,15 +1679,19 @@ final class MicrophoneCapture: @unchecked Sendable {
     else { return nil }
     out.frameLength = AVAudioFrameCount(frames)
     if interleaved {
+      guard first.mNumberChannels == UInt32(channels),
+        Int(first.mDataByteSize) >= frames * channels * MemoryLayout<Float>.size
+      else { return nil }
       let src = data.assumingMemoryBound(to: Float.self)
       for c in 0..<channels {
         let d = dst[c]
         for f in 0..<frames { d[f] = src[f * channels + c] }
       }
     } else {
+      let needed = UInt32(frames * MemoryLayout<Float>.size)
       guard list.count >= channels else { return nil }
       for c in 0..<channels {
-        guard let from = list[c].mData else { return nil }
+        guard let from = list[c].mData, list[c].mDataByteSize >= needed else { return nil }
         memcpy(dst[c], from, frames * MemoryLayout<Float>.size)
       }
     }

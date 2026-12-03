@@ -729,7 +729,10 @@ struct MarkdownText: View {
       }
       piece.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: piece.length))
       out.append(piece)
-      if n < blocks.count - 1 { out.append(NSAttributedString(string: "\n", attributes: piece.attributes(at: max(0, piece.length - 1), effectiveRange: nil))) }
+      if n < blocks.count - 1 {
+        let attrs = piece.length > 0 ? piece.attributes(at: piece.length - 1, effectiveRange: nil) : [.paragraphStyle: style]
+        out.append(NSAttributedString(string: "\n", attributes: attrs))
+      }
     }
     let result = NSAttributedString(attributedString: out)
     rendered.setObject(result, forKey: source as NSString, cost: source.utf16.count * 2 + result.length * 32)
@@ -950,7 +953,13 @@ private struct AnswerPieChart: View {
   let data: [AgentAnswer.Datum]
   let colors: [Color]
 
-  private var total: Double { max(data.reduce(0) { $0 + max(0, $1.value) }, .ulpOfOne) }
+  private var total: Double { max(data.reduce(0) { $0 + ($1.value.isFinite ? max(0, $1.value) : 0) }, .ulpOfOne) }
+
+  private func percent(_ value: Double) -> Int {
+    guard value.isFinite, value > 0 else { return 0 }
+    let pct = value / total * 100
+    return pct.isFinite ? Int(pct.rounded()) : 0
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -969,7 +978,7 @@ private struct AnswerPieChart: View {
               Circle().fill(colors[i]).frame(width: 8, height: 8)
               Text(d.label).font(.system(size: 11)).lineLimit(1)
               Spacer(minLength: 4)
-              Text("\(formatChartValue(d.value, unit: unit)) · \(Int((max(0, d.value) / total * 100).rounded()))%")
+              Text("\(formatChartValue(d.value, unit: unit)) · \(percent(d.value))%")
                 .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
             }
           }

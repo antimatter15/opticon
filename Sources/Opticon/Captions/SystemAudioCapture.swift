@@ -182,10 +182,12 @@ final class SystemAudioCapture: @unchecked Sendable {
     var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                           mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr else { return nil }
-    var uid: CFString = "" as CFString
-    size = UInt32(MemoryLayout<CFString>.size)
+    var uid: Unmanaged<CFString>?
+    size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
     addr.mSelector = kAudioDevicePropertyDeviceUID
-    guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &uid) == noErr else { return nil }
+    guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &uid) == noErr,
+      let uid = uid?.takeRetainedValue()
+    else { return nil }
     return uid as String
   }
 }
@@ -261,11 +263,13 @@ enum AudioActivity {
     if let owner = responsible?(process.pid), owner > 0,
       let id = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier
     { return id }
-    var id: CFString = "" as CFString
-    var size = UInt32(MemoryLayout<CFString>.size)
+    var id: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
     var addr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
                                           mElement: kAudioObjectPropertyElementMain)
-    guard AudioObjectGetPropertyData(process.object, &addr, 0, nil, &size, &id) == noErr else { return nil }
+    guard AudioObjectGetPropertyData(process.object, &addr, 0, nil, &size, &id) == noErr,
+      let id = id?.takeRetainedValue()
+    else { return nil }
     let s = id as String
     return s.isEmpty ? nil : s
   }
@@ -319,11 +323,14 @@ enum AudioActivity {
   }
 
   static func uid(of device: AudioObjectID) -> String? {
-    var uid: CFString = "" as CFString
-    var size = UInt32(MemoryLayout<CFString>.size)
+    var uid: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
     var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal,
                                           mElement: kAudioObjectPropertyElementMain)
-    return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &uid) == noErr ? uid as String : nil
+    guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &uid) == noErr,
+      let uid = uid?.takeRetainedValue()
+    else { return nil }
+    return uid as String
   }
 
   /// The device with this unique ID, if it's connected.
@@ -374,10 +381,12 @@ enum AudioActivity {
     guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr,
       dev != kAudioObjectUnknown
     else { return nil }
-    var uid: CFString = "" as CFString
-    size = UInt32(MemoryLayout<CFString>.size)
+    var uid: Unmanaged<CFString>?
+    size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
     addr.mSelector = kAudioDevicePropertyDeviceUID
-    guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &uid) == noErr else { return nil }
+    guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &uid) == noErr,
+      let uid = uid?.takeRetainedValue()
+    else { return nil }
     var transport: UInt32 = 0
     size = UInt32(MemoryLayout<UInt32>.size)
     addr.mSelector = kAudioDevicePropertyTransportType

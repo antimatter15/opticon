@@ -642,7 +642,8 @@ enum ScreenTextTable {
   static let ascending: Int32 = 16, descending: Int32 = 32, readsText: Int32 = 64, readsBoxes: Int32 = 128, readsTimes: Int32 = 256
   static let fromStart: Int32 = 512, toEnd: Int32 = 1024
 
-  static var module: sqlite3_module = {
+  static let module: UnsafePointer<sqlite3_module> = {
+    let ptr = UnsafeMutablePointer<sqlite3_module>.allocate(capacity: 1)
     var m = sqlite3_module()
     m.iVersion = 0
     m.xConnect = { db, aux, _, _, table, _ in
@@ -775,7 +776,8 @@ enum ScreenTextTable {
       rowid?.pointee = r.rows[r.at].segment << 32 | Int64(r.rows[r.at].sighting)
       return SQLITE_OK
     }
-    return m
+    ptr.initialize(to: m)
+    return UnsafePointer(ptr)
   }()
 
   struct VTab {

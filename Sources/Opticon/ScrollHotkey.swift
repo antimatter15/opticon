@@ -28,13 +28,16 @@ final class ScrollHotkey {
     set { context.capturesPinch = newValue }
   }
 
-  private var source: CFRunLoopSource?
   private var monitor: Any?
   private let context = TapContext()
 
   static var hasAccessibility: Bool { AXIsProcessTrusted() }
 
   init() { context.owner = self }
+
+  deinit {
+    context.tearDown()
+  }
 
   func start() {
     stop()
@@ -51,28 +54,27 @@ final class ScrollHotkey {
   }
 
   func stop() {
-    if let tap = context.tap { CGEvent.tapEnable(tap: tap, enable: false) }
-    if let source { CFRunLoopRemoveSource(Self.tapRunLoop, source, .commonModes) }
-    context.tap = nil
-    context.followingGesture = false
-    source = nil
+    context.tearDown()
     if let monitor { NSEvent.removeMonitor(monitor) }
     monitor = nil
   }
 
   private func installTap() -> Bool {
     let mask = CGEventMask(1 << CGEventType.scrollWheel.rawValue) | CGEventMask(1 << gestureEventType)
-    let info = Unmanaged.passUnretained(context).toOpaque()
+    let retained = Unmanaged.passRetained(context)
     guard let tap = CGEvent.tapCreate(
       tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-      eventsOfInterest: mask, callback: scrollTapCallback, userInfo: info)
-    else { return false }
+      eventsOfInterest: mask, callback: scrollTapCallback, userInfo: retained.toOpaque())
+    else {
+      retained.release()
+      return false
+    }
     let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    context.tap = tap
-    CFRunLoopAddSource(Self.tapRunLoop, src, .commonModes)
-    CFRunLoopWakeUp(Self.tapRunLoop)
+    let runLoop = Self.tapRunLoop
+    context.install(tap: tap, source: src, runLoop: runLoop, retained: retained)
+    CFRunLoopAddSource(runLoop, src, .commonModes)
+    CFRunLoopWakeUp(runLoop)
     CGEvent.tapEnable(tap: tap, enable: true)
-    self.source = src
     return true
   }
 
@@ -110,6 +112,9 @@ final class ScrollHotkey {
 private final class TapContext: @unchecked Sendable {
   private let lock = NSLock()
   private var _tap: CFMachPort?
+  private var _source: CFRunLoopSource?
+  private var _runLoop: CFRunLoop?
+  private var _retained: Unmanaged<TapContext>?
   private var _followingGesture = false
   /// Only touched on the main thread.
   weak var owner: ScrollHotkey?
@@ -128,6 +133,46 @@ private final class TapContext: @unchecked Sendable {
     get { lock.withLock { _followingGesture } }
     set { lock.withLock { _followingGesture = newValue } }
   }
+
+  func install(tap: CFMachPort, source: CFRunLoopSource?, runLoop: CFRunLoop, retained: Unmanaged<TapContext>) {
+    lock.withLock {
+      _tap = tap
+      _source = source
+      _runLoop = runLoop
+      _retained = retained
+    }
+  }
+
+  /// Disables, invalidates, and removes the tap; releases the callback's retained reference on the
+  /// tap's run loop so no in-flight callback can ever dereference a freed `TapContext`.
+  func tearDown() {
+    let (tap, source, runLoop, retained): (CFMachPort?, CFRunLoopSource?, CFRunLoop?, Unmanaged<TapContext>?) = lock.withLock {
+      let result = (_tap, _source, _runLoop, _retained)
+      _tap = nil
+      _source = nil
+      _runLoop = nil
+      _retained = nil
+      _followingGesture = false
+      return result
+    }
+    if let tap {
+      CGEvent.tapEnable(tap: tap, enable: false)
+      CFMachPortInvalidate(tap)
+    }
+    if let source, let runLoop {
+      CFRunLoopRemoveSource(runLoop, source, .commonModes)
+    }
+    if let retained {
+      if let runLoop {
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
+          retained.release()
+        }
+        CFRunLoopWakeUp(runLoop)
+      } else {
+        retained.release()
+      }
+    }
+  }
 }
 
 /// Trackpad gestures (pinch, rotate…) as the event tap sees them; `CGEventType` has no name for it.
@@ -140,8 +185,11 @@ private func scrollTapCallback(
   let pass = Unmanaged.passUnretained(event)
   guard let userInfo else { return pass }
   let context = Unmanaged<TapContext>.fromOpaque(userInfo).takeUnretainedValue()
-  if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+  if type == .tapDisabledByTimeout {
     if let tap = context.tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    return pass
+  }
+  if type == .tapDisabledByUserInput {
     return pass
   }
   if type.rawValue == gestureEventType {

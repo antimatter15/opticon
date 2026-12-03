@@ -1545,6 +1545,7 @@ final class PlaybackModel: ObservableObject {
   private var historyContext: (position: Double, description: String)? {
     guard let p = prologue else { return nil }
     let (i, _) = CosmicPrologue.locate(min(p, CosmicPrologue.end - 0.001))
+    guard CosmicPrologue.chapters.indices.contains(i) else { return nil }
     let chapter = CosmicPrologue.chapters[i]
     var text = "\(CosmicPrologue.yearText(at: p, epochDate: Date())), in the chapter “\(chapter.title)”"
     if !chapter.events.isEmpty {
@@ -1673,10 +1674,11 @@ final class PlaybackModel: ObservableObject {
     } else {
       let ref = frames[index(nearest: time)]
       guard segments.indices.contains(ref.segment) else { return nil }
-      var image = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
+      let seg = segments[ref.segment]
+      var image = await thumbnailDecoder.image(segment: seg, index: ref.index)
       if image == nil {
-        thumbnailDecoder.forget(segments[ref.segment].url)
-        image = await thumbnailDecoder.image(segment: segments[ref.segment], index: ref.index)
+        thumbnailDecoder.forget(seg.url)
+        image = await thumbnailDecoder.image(segment: seg, index: ref.index)
       }
       decoded = image
     }
@@ -2287,6 +2289,10 @@ final class PlaybackModel: ObservableObject {
       b = a
     }
     let refs = [frames[a], frames[b]]
+    let targets: [(segment: Segment, index: Int, time: TimeInterval)] = refs.compactMap { f in
+      guard segments.indices.contains(f.segment) else { return nil }
+      return (segments[f.segment], f.index, f.time)
+    }
     // Times right away; pictures once the range stops changing for a moment (dragging).
     let shown = self[keyPath: edges]
     self[keyPath: edges] = refs.enumerated().map { i, f in (f.time, shown.indices.contains(i) ? shown[i].image : nil) }
@@ -2294,11 +2300,9 @@ final class PlaybackModel: ObservableObject {
       try? await Task.sleep(nanoseconds: 60_000_000)
       guard let self, !Task.isCancelled else { return }
       var out: RangeEdges = []
-      for f in refs {
-        // (The list can have been replaced, by a delete, since the range was picked.)
-        guard self.segments.indices.contains(f.segment) else { return }
-        let img = await self.decoder.image(segment: self.segments[f.segment], index: f.index)
-        out.append((f.time, img))
+      for t in targets {
+        let img = await self.decoder.image(segment: t.segment, index: t.index)
+        out.append((t.time, img))
       }
       if !Task.isCancelled { self[keyPath: edges] = out }
     }
@@ -3158,9 +3162,9 @@ final class PlaybackController: NSObject, NSWindowDelegate {
       if initialScroll != 0 { model?.scroll(delta: initialScroll, precise: true) }
       return
     }
-    onVisibilityChange(true)
     let mouse = NSEvent.mouseLocation
-    let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main!
+    guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first else { return }
+    onVisibilityChange(true)
     Self.openOn = screen
 
     let model = PlaybackModel()

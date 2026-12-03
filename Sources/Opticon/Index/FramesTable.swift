@@ -91,7 +91,8 @@ enum FramesTable {
     return Unmanaged<Reading>.fromOpaque(c.pointee.reading).takeUnretainedValue()
   }
 
-  static var module: sqlite3_module = {
+  static let module: UnsafePointer<sqlite3_module> = {
+    let ptr = UnsafeMutablePointer<sqlite3_module>.allocate(capacity: 1)
     var m = sqlite3_module()
     m.iVersion = 0
     let connect: @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?, Int32, UnsafePointer<UnsafePointer<CChar>?>?,
@@ -209,6 +210,7 @@ enum FramesTable {
       rowid?.pointee = sqlite3_column_int64(s, 0)
       return SQLITE_OK
     }
-    return m
+    ptr.initialize(to: m)
+    return UnsafePointer(ptr)
   }()
 }

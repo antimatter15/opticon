@@ -292,6 +292,7 @@ final class ScreenRecorder {
       }
 
       let size = outputSize(for: display)
+      guard size.width > 0, size.height > 0 else { return }
       let config = SCStreamConfiguration()
       config.width = size.width
       config.height = size.height

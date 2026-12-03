@@ -103,7 +103,10 @@ final class MenuBarCallout {
     // (Measured before it's told not to size itself: after, its fitting size is zero.)
     let size = host.fittingSize
     host.sizingOptions = []
-    let screen = icon.flatMap { f in NSScreen.screens.first { $0.frame.intersects(f) } } ?? NSScreen.main ?? NSScreen.screens[0]
+    guard let screen = icon.flatMap({ f in NSScreen.screens.first { $0.frame.intersects(f) } }) ?? NSScreen.main ?? NSScreen.screens.first else {
+      panel.orderOut(nil)
+      return
+    }
     let top = icon?.minY ?? (screen.frame.maxY - max(screen.safeAreaInsets.top, NSStatusBar.system.thickness) - 6)
     // Its arrow under the icon (the bubble kept on the screen); without one, under the middle of the menu bar.
     let midX = icon?.midX ?? screen.frame.midX
