@@ -3,6 +3,13 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.22 — 2026-12-03
+
+- **Fewer crashes on unexpected data:** Opticon now refuses, or reads safely, things that could crash it before.
+  These include an agent's answer with an empty link or an impossible time, an `opticon://` link like that, a
+  corrupt or cut-short text pack, malformed or zero-sized recordings, odd audio from the microphone or a call, and
+  an agent script whose output has closed.
+
 ## 0.5.21 — 2026-12-02
 
 - **Private windows stay private when a notification arrives:** while a notification came in, Opticon could take a
