@@ -38,4 +38,46 @@ final class MarkdownTextTests: XCTestCase {
     ])
     XCTAssertEqual(MarkdownText.blocks("-not a list\n#hashtag"), [.paragraph("-not a list\n#hashtag")])
   }
+
+  func testTables() {
+    let md = """
+      Your slice:
+
+      | Cap | Your share | If $12M |
+      |---|:---:|--:|
+      | $80M (about the last round) | 1.25% | **$150K** |
+      | $40M | ~2.5% | ~$300K | extra |
+      | `a|b` | x \\| y |
+      After it.
+      """
+    XCTAssertEqual(MarkdownText.blocks(md), [
+      .paragraph("Your slice:"),
+      .table(header: ["Cap", "Your share", "If $12M"], alignments: [.left, .center, .right], rows: [
+        ["$80M (about the last round)", "1.25%", "**$150K**"],
+        ["$40M", "~2.5%", "~$300K"],
+        ["`a|b`", "x | y", ""],
+      ]),
+      .paragraph("After it."),
+    ])
+    let text = MarkdownText.attributed(md)
+    XCTAssertTrue(text.string.contains("$150K"))
+    XCTAssertFalse(text.string.contains("|---"))
+    // Its cells are in a table; the paragraph after isn't.
+    let cell = (text.string as NSString).range(of: "1.25%").location
+    let style = text.attribute(.paragraphStyle, at: cell, effectiveRange: nil) as? NSParagraphStyle
+    XCTAssertTrue(style?.textBlocks.first is NSTextTableBlock)
+    let after = (text.string as NSString).range(of: "After it.").location
+    XCTAssertEqual((text.attribute(.paragraphStyle, at: after, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.count, 0)
+    // A table last of all.
+    XCTAssertTrue(MarkdownText.attributed("a | b\n--|--\n1 | 2").string.hasSuffix("2"))
+  }
+
+  /// A lone "~" means about; "~~" strikes through.
+  func testTildes() {
+    let text = MarkdownText.attributed("~$300K to ~$1.25M, ~~gone~~, `~x~`")
+    XCTAssertEqual(text.string, "~$300K to ~$1.25M, gone, ~x~")
+    let struck = (text.string as NSString).range(of: "gone").location
+    XCTAssertNotNil(text.attribute(.strikethroughStyle, at: struck, effectiveRange: nil))
+    XCTAssertNil(text.attribute(.strikethroughStyle, at: 2, effectiveRange: nil))
+  }
 }

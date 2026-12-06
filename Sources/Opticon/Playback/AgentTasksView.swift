@@ -620,12 +620,29 @@ struct AgentAnswerView: View {
   }
 
   static func markdown(_ s: String) -> AttributedString {
-    (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+    (try? AttributedString(markdown: loneTildesEscaped(s), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(s)
+  }
+
+  /// `s` with each single "~" escaped: "~$300K to ~$1.25M" means about, not struck through (which takes "~~"). Left as
+  /// is in `code`.
+  static func loneTildesEscaped(_ s: String) -> String {
+    guard s.contains("~") else { return s }
+    let chars = Array(s)
+    var out = "", inCode = false
+    for (i, c) in chars.enumerated() {
+      if c == "`" { inCode.toggle() }
+      if c == "~", !inCode, (i == 0 || chars[i - 1] != "~" && chars[i - 1] != "\\"), i + 1 == chars.count || chars[i + 1] != "~" {
+        out += "\\~"
+      } else {
+        out.append(c)
+      }
+    }
+    return out
   }
 }
 
-/// An answer's Markdown: paragraphs, bullet and numbered lists (nested by indent), and headings, with
+/// An answer's Markdown: paragraphs, bullet and numbered lists (nested by indent), headings and tables, with
 /// inline styling (bold, italics, `code`, links) inside each.
 struct MarkdownText: View {
   let source: String
@@ -641,10 +658,43 @@ struct MarkdownText: View {
     case heading(String, level: Int)
     /// One list item: its marker ("•" or "3."), how deep it's nested, and its text.
     case item(marker: String, depth: Int, text: String)
+    /// A table: its header's cells, each column's alignment, and its rows' cells (as many as the header's).
+    case table(header: [String], alignments: [NSTextAlignment], rows: [[String]])
+  }
+
+  /// A table row's cells: "| a | b |" or "a | b" split at each "|" not escaped ("\|") or in `code`.
+  static func cells(_ line: String) -> [String] {
+    var t = Substring(line.trimmingCharacters(in: .whitespaces))
+    if t.hasPrefix("|") { t = t.dropFirst() }
+    if t.hasSuffix("|"), !t.hasSuffix("\\|") { t = t.dropLast() }
+    var out: [String] = [], cell = "", inCode = false, escaped = false
+    for c in t {
+      if escaped { cell.append(c == "|" ? "|" : "\\\(c)"); escaped = false; continue }
+      if c == "\\" { escaped = true; continue }
+      if c == "`" { inCode.toggle() }
+      if c == "|", !inCode { out.append(cell.trimmingCharacters(in: .whitespaces)); cell = ""; continue }
+      cell.append(c)
+    }
+    if escaped { cell.append("\\") }
+    out.append(cell.trimmingCharacters(in: .whitespaces))
+    return out
+  }
+
+  /// The alignments a table's line under its header gives ("|---|:--:|--:|"), or nil if it isn't one.
+  static func alignments(_ line: String) -> [NSTextAlignment]? {
+    guard line.contains("-") else { return nil }
+    var out: [NSTextAlignment] = []
+    for c in cells(line) {
+      let dashes = c.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+      guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
+      out.append(c.hasPrefix(":") && c.hasSuffix(":") ? .center : c.hasSuffix(":") ? .right : .left)
+    }
+    return out
   }
 
   /// Splits Markdown into blocks: a list item per "- ", "* ", "+ " or "1. " line (continuation lines join
-  /// it), headings for "#" lines, paragraphs between blank lines.
+  /// it), headings for "#" lines, a table for a line with "|" over a line of dashes ("|---|---|") and the lines
+  /// with "|" after it, paragraphs between blank lines.
   static func blocks(_ s: String) -> [Block] {
     var out: [Block] = []
     var para: [String] = []
@@ -652,7 +702,27 @@ struct MarkdownText: View {
       if !para.isEmpty { out.append(.paragraph(para.joined(separator: "\n"))) }
       para = []
     }
-    for raw in s.components(separatedBy: "\n") {
+    let lines = s.components(separatedBy: "\n")
+    var i = 0
+    while i < lines.count {
+      let raw = lines[i]
+      i += 1
+      if raw.contains("|"), i < lines.count, let aligns = alignments(lines[i]) {
+        let header = cells(raw)
+        if header.count == aligns.count {
+          endParagraph()
+          i += 1
+          var rows: [[String]] = []
+          while i < lines.count, lines[i].contains("|"), !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
+            // (Cut or filled out to the header's width.)
+            let r = cells(lines[i])
+            rows.append(Array((r + Array(repeating: "", count: max(0, header.count - r.count))).prefix(header.count)))
+            i += 1
+          }
+          out.append(.table(header: header, alignments: aligns, rows: rows))
+          continue
+        }
+      }
       let indent = raw.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
       let line = raw.trimmingCharacters(in: .whitespaces)
       if line.isEmpty { endParagraph(); continue }
@@ -710,13 +780,19 @@ struct MarkdownText: View {
     for (n, block) in blocks.enumerated() {
       let style = NSMutableParagraphStyle()
       style.paragraphSpacing = n == blocks.count - 1 ? 0 : 6
+      // (After a table, as far below it as paragraphs are apart.)
+      if n > 0, case .table = blocks[n - 1] { style.paragraphSpacingBefore = 6 }
       let piece: NSMutableAttributedString
       switch block {
       case .paragraph(let t):
         piece = inline(t, size: 13, weight: .regular)
       case .heading(let t, let level):
         piece = inline(t, size: level <= 1 ? 15 : level == 2 ? 14 : 13, weight: .semibold)
-        style.paragraphSpacingBefore = n == 0 ? 0 : 2
+        style.paragraphSpacingBefore = max(style.paragraphSpacingBefore, n == 0 ? 0 : 2)
+      case .table(let header, let aligns, let rows):
+        out.append(table(header: header, alignments: aligns, rows: rows, last: n == blocks.count - 1, inline: inline))
+        // (It ends with its last cell's line break, unless it's last: the next block starts after it.)
+        continue
       case .item(let marker, let depth, let t):
         let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         let width = max(10, ceil((marker as NSString).size(withAttributes: [.font: font]).width))
@@ -737,6 +813,41 @@ struct MarkdownText: View {
     let result = NSAttributedString(attributedString: out)
     rendered.setObject(result, forKey: source as NSString, cost: source.utf16.count * 2 + result.length * 32)
     return result
+  }
+
+  /// A table, as text in a grid of cells with lines between them; the header's bold on a shaded row. Each cell is a
+  /// paragraph ending in a line break (but the last if the table is the last of the text).
+  private static func table(header: [String], alignments: [NSTextAlignment], rows: [[String]], last: Bool,
+                            inline: (String, CGFloat, NSFont.Weight) -> NSMutableAttributedString) -> NSAttributedString {
+    let table = NSTextTable()
+    table.numberOfColumns = header.count
+    table.collapsesBorders = true
+    table.hidesEmptyCells = false
+    table.setContentWidth(100, type: .percentageValueType)
+    let out = NSMutableAttributedString()
+    let all = [header] + rows
+    for (r, row) in all.enumerated() {
+      for (c, text) in row.enumerated() {
+        let block = NSTextTableBlock(table: table, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
+        block.setWidth(0.5, type: .absoluteValueType, for: .border)
+        block.setBorderColor(NSColor.separatorColor)
+        block.setWidth(3, type: .absoluteValueType, for: .padding, edge: .minY)
+        block.setWidth(3, type: .absoluteValueType, for: .padding, edge: .maxY)
+        block.setWidth(6, type: .absoluteValueType, for: .padding, edge: .minX)
+        block.setWidth(6, type: .absoluteValueType, for: .padding, edge: .maxX)
+        if r == 0 { block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06) }
+        let style = NSMutableParagraphStyle()
+        style.textBlocks = [block]
+        style.alignment = alignments[c]
+        let cell = inline(text, 12, r == 0 ? .semibold : .regular)
+        if !(last && r == all.count - 1 && c == row.count - 1) {
+          cell.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
+        }
+        cell.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: cell.length))
+        out.append(cell)
+      }
+    }
+    return out
   }
 
   var body: some View {
