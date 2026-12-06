@@ -3,6 +3,17 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.23 — 2026-12-05
+
+- **A steady capture dot:** the small blue dot next to the clock stays lit while Opticon records, so the clock no
+  longer shifts a few pixels with every frame. A small helper process keeps it lit cheaply, without the large
+  screen-recording icon, and lets it go out in Low Power Mode.
+- **Pause in Low Power Mode:** a new setting under Battery stops all recording (screen, microphone and sound) while
+  Low Power Mode is on. The menu bar shows it as paused, and recording resumes when Low Power Mode is off. It's off by
+  default.
+- **Tables in agents' answers:** Markdown tables appear as real tables, with a bold header row, aligned columns and
+  text that wraps within each cell. A single `~` now means "about" (~$300K) rather than starting strikethrough.
+
 ## 0.5.22 — 2026-12-03
 
 - **Fewer crashes on unexpected data:** Opticon now refuses, or reads safely, things that could crash it before.
