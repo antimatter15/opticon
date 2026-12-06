@@ -239,6 +239,11 @@ final class Settings: ObservableObject {
     didSet { defaults.set(batteryReading.rawValue, forKey: "batteryReading") }
   }
 
+  /// Nothing is recorded in Low Power Mode (screen, microphone, sound): paused until it's off. Off by default.
+  @Published var pauseInLowPowerMode: Bool {
+    didSet { defaults.set(pauseInLowPowerMode, forKey: "pauseInLowPowerMode") }
+  }
+
   /// Correct OCR with the text apps expose through Accessibility.
   @Published var useAccessibilityText: Bool {
     didSet { defaults.set(useAccessibilityText, forKey: "useAccessibilityText") }
@@ -295,6 +300,7 @@ final class Settings: ObservableObject {
     pauseForIncognito = defaults.object(forKey: "pauseForIncognito") as? Bool ?? true
     ocrEnabled = defaults.object(forKey: "ocrEnabled") as? Bool ?? true
     batteryReading = defaults.string(forKey: "batteryReading").flatMap(BatteryReading.init) ?? .wait
+    pauseInLowPowerMode = defaults.bool(forKey: "pauseInLowPowerMode")
     // ("internet", a level there used to be: Ask me, which reaches the internet with the user's OK.)
     agentSandbox = defaults.string(forKey: "agentSandbox").flatMap(AgentSandbox.init) ?? .ask
     useAccessibilityText = defaults.object(forKey: "useAccessibilityText") as? Bool ?? true

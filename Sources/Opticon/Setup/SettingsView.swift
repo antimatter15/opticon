@@ -101,6 +101,11 @@ struct SettingsView: View {
     }
     Section("Battery") {
       BatteryOptimizationSlider(settings: settings)
+      VStack(alignment: .leading, spacing: 2) {
+        Toggle("Pause recording in Low Power Mode", isOn: $settings.pauseInLowPowerMode)
+        Text("Nothing is recorded (screen, microphone or sound) while Low Power Mode is on; recording resumes when it's off.")
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
     }
     Section("General") {
       Toggle("Open at login", isOn: Binding(

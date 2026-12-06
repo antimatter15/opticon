@@ -17,6 +17,7 @@ final class RecordingController: ObservableObject {
     case pausedFinderPermission   // can't ask Finder which folders are open
     case pausedFinderUnresponsive
     case pausedSystem           // asleep, locked, screensaver
+    case pausedLowPower         // Low Power Mode is on, and set to pause recording
     case pausedPlayback           // Playback is open
     case pausedDiskFull           // under 1 GB free where the recordings go
     case needsScreenPermission
@@ -36,6 +37,7 @@ final class RecordingController: ObservableObject {
       case .pausedFinderPermission: return "Paused — can't check Finder for excluded folders"
       case .pausedFinderUnresponsive: return "Paused — Finder isn't responding"
       case .pausedSystem: return "Paused — Mac asleep or locked"
+      case .pausedLowPower: return "Paused — Low Power Mode"
       case .pausedPlayback: return "Screenshots paused — Playback is open"
       case .pausedDiskFull: return "Paused — disk almost full"
       case .needsScreenPermission: return "Screen Recording permission needed"
@@ -150,6 +152,10 @@ final class RecordingController: ObservableObject {
       }
     }.store(in: &bag)
     settings.$onboardingComplete.dropFirst().sink { [weak self] _ in self?.updateSoon() }.store(in: &bag)
+    settings.$pauseInLowPowerMode.dropFirst().sink { [weak self] _ in self?.updateSoon() }.store(in: &bag)
+    NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.update() }
+    }
     settings.$pauseForIncognito.dropFirst().sink { [weak self] on in
       guard let self else { return }
       on ? self.incognito.start() : self.incognito.stop()
@@ -243,7 +249,7 @@ final class RecordingController: ObservableObject {
   /// covered, minimized or on another Space doesn't pause them, as it doesn't pause the screen (the user's choice:
   /// one rule for both, though its sound, unlike its picture, can't be left out of what's captured).
   func audioAllowed() -> Bool {
-    guard settings.onboardingComplete, !isUserPaused, !systemPaused, !diskFull, !maintenanceActive else { return false }
+    guard settings.onboardingComplete, !isUserPaused, !systemPaused, !lowPowerPaused, !diskFull, !maintenanceActive else { return false }
     if settings.pauseForIncognito {
       incognito.refresh()
       // (As for the screen: not while windows are being checked, or a browser can't be asked.)
@@ -262,6 +268,7 @@ final class RecordingController: ObservableObject {
     guard settings.onboardingComplete else { return "Opticon isn't set up yet" }
     if isUserPaused { return "Recording is paused" }
     if systemPaused { return "The screen is locked or asleep" }
+    if lowPowerPaused { return "Low Power Mode is on" }
     if diskFull { return "The disk is full" }
     if maintenanceActive { return "Opticon is busy with the recordings" }
     if settings.pauseForIncognito {
@@ -384,6 +391,8 @@ final class RecordingController: ObservableObject {
       newState = .pausedPlayback
     } else if systemPaused {
       newState = .pausedSystem
+    } else if lowPowerPaused {
+      newState = .pausedLowPower
     } else if diskFull {
       newState = .pausedDiskFull
     } else if settings.pauseForIncognito && incognito.privateWindowVisible(in: windows) {
@@ -420,6 +429,11 @@ final class RecordingController: ObservableObject {
       saveProblem = nil
     }
     refreshProblem()
+  }
+
+  /// Low Power Mode is on, and recording is set to pause for it: no screen, microphone or sound until it's off.
+  private var lowPowerPaused: Bool {
+    settings.pauseInLowPowerMode && ProcessInfo.processInfo.isLowPowerModeEnabled
   }
 
   /// The disk the recordings go to has under 1 GB free: nothing more is recorded until there's room

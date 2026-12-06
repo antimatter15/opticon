@@ -67,7 +67,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     switch state {
     // (The microphone on from the menu: its own icon, so a right click on the icon shows what it did.)
     case .recording: symbol = controller.problem != nil ? "exclamationmark.circle" : actions.microphoneOn ? "mic.circle" : "record.circle"
-    case .pausedByUser, .pausedSystem, .pausedPlayback: symbol = "pause.circle"
+    case .pausedByUser, .pausedSystem, .pausedLowPower, .pausedPlayback: symbol = "pause.circle"
     case .pausedIncognito, .pausedFolder, .pausedExcluded: symbol = "eye.slash.circle"
     case .pausedChromePermission, .pausedChromeUnresponsive, .pausedFinderPermission, .pausedFinderUnresponsive,
       .needsScreenPermission, .notSetUp, .pausedDiskFull:

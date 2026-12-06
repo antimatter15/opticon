@@ -87,6 +87,8 @@ final class ScreenRecorder {
     latestFront.withLock { $0 }.flatMap { Date().timeIntervalSince($0.at) < 30 ? $0.context : nil }
   }
   private let photosGuard = PhotosGuard()
+  /// Keeps the menu bar's capture indicator lit between frames.
+  private let indicator = IndicatorHelper()
   private let websiteGuard = WebsiteGuard()
 
   let sink = SegmentSink()
@@ -120,6 +122,7 @@ final class ScreenRecorder {
     captureGeneration += 1
     captureInFlight = false
     input.stop()
+    indicator.stop()
     timer?.invalidate()
     timer = nil
     finishSegment()
@@ -167,6 +170,7 @@ final class ScreenRecorder {
     }
     guard gate(nil) else {
       // Paused (private window, locked screen…): what the mouse does now belongs to no frame.
+      indicator.stop()
       input.discard()
       inputTakenUpTo = Date().timeIntervalSince1970
       return
@@ -273,6 +277,7 @@ final class ScreenRecorder {
       }
       onExclusion(reason)
       if reason != nil {
+        indicator.stop()
         input.discard()
         inputTakenUpTo = Date().timeIntervalSince1970
         return
@@ -363,6 +368,7 @@ final class ScreenRecorder {
       let folder = settings.storageFolder
       sink.append(image, capturedAt: capturedAt, folder: folder, context: context, axText: snapshot?.text ?? [],
                   input: inputJSON, display: DisplayInfo(display.displayID))
+      indicator.keep(interval: settings.captureInterval)
       onError(nil)
     } catch {
       guard generation == captureGeneration else { return }

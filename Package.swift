@@ -32,6 +32,8 @@ let package = Package(
     .executableTarget(name: "OpticonQuery", path: "Sources/OpticonQuery"),
     // The microphone with voice processing, in its own process (see its main.swift for why).
     .executableTarget(name: "OpticonMicHelper", path: "Sources/OpticonMicHelper"),
+    // Keeps the menu bar's capture indicator lit between frames, in its own process (see its main.swift for why).
+    .executableTarget(name: "OpticonIndicatorHelper", path: "Sources/OpticonIndicatorHelper"),
     .testTarget(name: "OpticonTests", dependencies: ["Opticon"], path: "Tests/OpticonTests"),
   ]
 )
