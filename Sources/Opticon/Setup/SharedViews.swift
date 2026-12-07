@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import SwiftUI
 
 /// Polls permission state once a second while a setup/settings window is open.
@@ -379,6 +380,63 @@ struct CaptionsToggle: View {
 
 /// "Caption meeting audio": the microphone, transcribed only while another app is recording from it
 /// (a call). Turning it on asks for Microphone and Speech Recognition access.
+/// The default microphone (Settings › Audio): the one captioned when there's no calling app's microphone to follow
+/// (started from the menu). During a call the calling app's microphone is always followed. The first choice (none
+/// chosen) follows the Mac's input (the built-in microphone instead while that's AirPods'), shown by the name of the
+/// one it would use now ("MacBook Air Microphone"). One chosen but not connected stays listed (as not connected),
+/// and the first is used meanwhile.
+struct MicrophonePicker: View {
+  @ObservedObject var settings: Settings
+  @StateObject private var devices = MicrophoneList()
+
+  var body: some View {
+    Picker(selection: Binding(get: { settings.microphone }, set: { uid in
+      settings.microphone = uid
+      settings.microphoneName = devices.list.first { $0.uid == uid }?.name ?? ""
+    })) {
+      Text(devices.list.first { $0.uid == devices.automatic }?.name ?? "Mac's Input").tag("")
+      // (The one the first choice uses isn't listed again, unless it's the one chosen.)
+      ForEach(devices.list.filter { $0.uid != devices.automatic || $0.uid == settings.microphone }, id: \.uid) { Text($0.name).tag($0.uid) }
+      if !settings.microphone.isEmpty, !devices.list.contains(where: { $0.uid == settings.microphone }) {
+        Text("\(settings.microphoneName.isEmpty ? "Microphone" : settings.microphoneName) (not connected)").tag(settings.microphone)
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Default microphone")
+        Text("Used when the microphone is turned on from the menu. Calls use the call's microphone.")
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+}
+
+/// The connected microphones and the one used when none is chosen, kept up to date as microphones come and go and
+/// the Mac's input changes.
+@MainActor final class MicrophoneList: ObservableObject {
+  @Published private(set) var list: [(uid: String, name: String, isBuiltIn: Bool)] = AudioActivity.microphoneList()
+  @Published private(set) var automatic: String? = AudioActivity.automaticMicrophone()
+  private var listener: AudioObjectPropertyListenerBlock?
+  private static let watched = [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice].map {
+    AudioObjectPropertyAddress(mSelector: $0, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+  }
+  private static let queue = DispatchQueue(label: "opticon.microphone.list", qos: .utility)
+
+  init() {
+    let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+      let list = AudioActivity.microphoneList(), automatic = AudioActivity.automaticMicrophone()
+      DispatchQueue.main.async { self?.list = list; self?.automatic = automatic }
+    }
+    listener = block
+    for var a in Self.watched { AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, Self.queue, block) }
+  }
+
+  deinit {
+    guard let listener else { return }
+    for var a in Self.watched { AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, Self.queue, listener) }
+  }
+}
+
 struct MeetingCaptionsToggle: View {
   @ObservedObject var settings: Settings
   @State private var note: String?

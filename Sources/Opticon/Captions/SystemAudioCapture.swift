@@ -274,6 +274,10 @@ enum AudioActivity {
     return s.isEmpty ? nil : s
   }
 
+  /// The microphone recorded when none is chosen or followed (its unique ID): the Mac's input, or the built-in one
+  /// while that's a Bluetooth headset's. Nil if there's none.
+  static func automaticMicrophone() -> String? { preferredMicrophone() ?? defaultInput()?.uid }
+
   /// The built-in microphone while the default input is a Bluetooth one (AirPods), else nil (the default itself).
   static func preferredMicrophone() -> String? {
     var dev = AudioDeviceID(0)
@@ -290,8 +294,39 @@ enum AudioActivity {
     return devices.first { transport(of: $0) == kAudioDeviceTransportTypeBuiltIn && inputChannels(of: $0) > 0 }.flatMap(uid(of:))
   }
 
-  /// The built-in microphone's unique ID, whatever the default (for tests).
-  static func builtInMicrophoneForTesting() -> String? {
+  /// The connected microphones (unique ID, name), for choosing one in Settings: those with input channels, Opticon's
+  /// own and other hidden aggregate devices left out.
+  static func microphoneList() -> [(uid: String, name: String, isBuiltIn: Bool)] {
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size) == noErr else { return [] }
+    var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devices) == noErr else { return [] }
+    return devices.filter { inputChannels(of: $0) > 0 && !isHidden($0) }.compactMap { d in
+      uid(of: d).map { ($0, name(of: d) ?? $0, transport(of: d) == kAudioDeviceTransportTypeBuiltIn) }
+    }
+  }
+
+  private static func name(of device: AudioObjectID) -> String? {
+    var name: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &name) == noErr, let name = name?.takeRetainedValue() else { return nil }
+    return name as String
+  }
+
+  private static func isHidden(_ device: AudioObjectID) -> Bool {
+    var hidden: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyIsHidden, mScope: kAudioObjectPropertyScopeGlobal,
+                                          mElement: kAudioObjectPropertyElementMain)
+    return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &hidden) == noErr && hidden != 0
+  }
+
+  /// The built-in microphone's unique ID, whatever the default; nil on a Mac without one.
+  static func builtInMicrophone() -> String? {
     var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
                                           mElement: kAudioObjectPropertyElementMain)
     var size: UInt32 = 0

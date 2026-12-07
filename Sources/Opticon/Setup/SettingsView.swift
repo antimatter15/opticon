@@ -183,13 +183,9 @@ struct SettingsView: View {
     Section {
       if #available(macOS 14.2, *) { CaptionsToggle(settings: settings) }
       MeetingCaptionsToggle(settings: settings)
+      MicrophonePicker(settings: settings)
     } header: {
       Text("Captions")
-    } footer: {
-      // One line either way, so turning Keep raw audio on or off (below) changes the words, not the layout.
-      Text(settings.keepRawAudio ? "The audio is kept too: Keep raw audio is on." : "The audio itself isn't kept, only the transcript.")
-        .font(.caption).foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
     Section("Speech recognition") {
       CaptionEnginesView()

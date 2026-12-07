@@ -41,7 +41,7 @@ final class MicrophoneCaptureTests: XCTestCase {
 
   /// The built-in microphone's format is one the capture reads (32-bit float), so it can be recorded directly.
   func testBuiltInMicrophoneFormatIsReadable() throws {
-    guard let uid = AudioActivity.builtInMicrophoneForTesting(), let device = AudioActivity.device(uid: uid) else {
+    guard let uid = AudioActivity.builtInMicrophone(), let device = AudioActivity.device(uid: uid) else {
       throw XCTSkip("no built-in microphone")
     }
     let f = try XCTUnwrap(MicrophoneCapture.inputFormat(of: device))

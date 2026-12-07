@@ -148,6 +148,16 @@ final class Settings: ObservableObject {
     didSet { defaults.set(captureMeetingAudio, forKey: "captureMeetingAudio") }
   }
 
+  /// The default microphone, by unique ID: recorded when there's no calling app's microphone to follow ("" =
+  /// the Mac's input, or the built-in one while that's a Bluetooth headset's). Its name too, to
+  /// show it while it isn't connected.
+  @Published var microphone: String {
+    didSet { defaults.set(microphone, forKey: "microphone") }
+  }
+  @Published var microphoneName: String {
+    didSet { defaults.set(microphoneName, forKey: "microphoneName") }
+  }
+
   /// Offer suggested questions for the agent above Playback's search bar ("Summarize my day", …).
   @Published var suggestedActions: Bool {
     didSet { defaults.set(suggestedActions, forKey: "suggestedActions") }
@@ -294,6 +304,8 @@ final class Settings: ObservableObject {
     captureAudio = defaults.bool(forKey: "captureAudio")  // off by default
     captureMeetingAudio = defaults.bool(forKey: "captureMeetingAudio")  // off by default
     keepRawAudio = defaults.bool(forKey: "keepRawAudio")  // off by default
+    microphone = defaults.string(forKey: "microphone") ?? ""
+    microphoneName = defaults.string(forKey: "microphoneName") ?? ""
     captionLanguage = defaults.string(forKey: CaptionLanguage.key) ?? ""
     suggestedActions = defaults.object(forKey: "suggestedActions") as? Bool ?? true
     redactPII = defaults.bool(forKey: "redactPII")  // off by default

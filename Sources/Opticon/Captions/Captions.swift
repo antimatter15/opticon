@@ -1320,6 +1320,9 @@ final class AudioCaptions {
       stopMic(keep: false)
       return
     }
+    // The default microphone chosen in Settings, while it's connected (else as if none was): recorded when there's no
+    // other app's microphone to follow. A calling app's microphone is always followed.
+    let chosen = settings.microphone.isEmpty || AudioActivity.device(uid: settings.microphone) == nil ? nil : settings.microphone
     let own = ProcessInfo.processInfo.processIdentifier
     let helper = (mic as? VoiceProcessedMicrophone)?.pid
     let everyone = activity.recording
@@ -1348,9 +1351,10 @@ final class AudioCaptions {
       }
       // The built-in microphone, not AirPods' (that would drop them into their call mode), unless they're not
       // connected (then the default): followed as they come and go.
-      let preferred = activity.preferredMicrophone
+      // (Or the default microphone chosen in Settings.)
+      let preferred = chosen ?? activity.preferredMicrophone
       if let m = mic as? MicrophoneCapture, m.deviceUID != preferred {
-        stopMic(keep: true, reason: "switching to \(preferred == nil ? "the default microphone" : "the built-in microphone")")
+        stopMic(keep: true, reason: "switching to \(chosen != nil ? "the default microphone chosen in Settings" : preferred == nil ? "the default microphone" : "the built-in microphone")")
       }
       if mic == nil { startMic(.plain, recorders: ["started from the menu"], device: preferred) }
       return
@@ -1403,8 +1407,9 @@ final class AudioCaptions {
     // microphone while headphones are the default). Recording the default instead would miss what it hears, and
     // switch Bluetooth headphones into their call mode. (Voice processing goes with the default, as the call does.)
     // (Not known: as with nothing to follow, the built-in microphone rather than AirPods'.)
+    // (Not known: the default microphone chosen in Settings, if any.)
     let followed = Self.followedMicrophone(others.map { activity.microphones[$0.pid] ?? [] }, default: input?.uid)
-      ?? activity.preferredMicrophone
+      ?? chosen ?? activity.preferredMicrophone
     // (Given even when it's the default: with none given, a Bluetooth default isn't recorded.)
     let device = mode == .plain ? followed : nil
     if mic != nil, mode != micMode {
