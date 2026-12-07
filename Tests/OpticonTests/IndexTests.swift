@@ -79,6 +79,28 @@ final class IndexTests: XCTestCase {
     XCTAssertEqual(text.components(separatedBy: "\n"), ["First line of the note", "Second line follows here"], text)
   }
 
+  /// A long line with no spaces (a recovery code), white on black, with the box drawn tight around it: read as the
+  /// box was, Vision found nothing at all, and Copy Text was empty.
+  func testSelectionTextReadsATightlyBoxedCode() throws {
+    let code = "yeoazedl-ebndcdpv-bqzzhvhm-nmrukbtd-cgpqkzyj-cklffqwk-swzxtkze-oeiwefqr"
+    let w = 1668, h = 1080
+    let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8,
+                                             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                             bytesPerRow: 0, bitsPerPixel: 0))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor(white: 0.08, alpha: 1).setFill()
+    NSRect(x: 0, y: 0, width: w, height: h).fill()
+    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 26), .foregroundColor: NSColor.white]
+    let size = (code as NSString).size(withAttributes: attrs)
+    (code as NSString).draw(at: NSPoint(x: 330, y: 500), withAttributes: attrs)
+    NSGraphicsContext.restoreGraphicsState()
+    let image = try XCTUnwrap(rep.cgImage)
+    let box = CGRect(x: 322 / Double(w), y: (Double(h) - 500 - size.height - 4) / Double(h),
+                     width: (size.width + 16) / Double(w), height: (size.height + 8) / Double(h))
+    XCTAssertEqual(SelectionText.read(image, region: box), code)
+  }
+
   @MainActor
   func testSelectionImageCropsAtFullResolution() async throws {
     let folder = tempFolder()

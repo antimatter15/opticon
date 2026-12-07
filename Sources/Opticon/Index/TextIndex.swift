@@ -979,19 +979,61 @@ enum MatchWords {
 enum SelectionText {
   /// OCRs `region` (normalized, top-left) of `image` and returns its text in reading order,
   /// one line per row of text.
+  ///
+  /// Vision's accurate reader sometimes drops a whole line, depending on the exact crop: a box drawn tight around a
+  /// long line with no spaces (a recovery code: words joined by hyphens) read as nothing at all, and the same box a
+  /// few pixels different read it whole. So it's read twice, as selected and enlarged 2×, keeping the one with more
+  /// lines; if neither finds anything, again with a margin around the box (keeping only the text centred inside it).
   static func read(_ image: CGImage, region: CGRect) -> String {
+    let r = TileOCREngine.clampToUnit(region)
+    let W = CGFloat(image.width), H = CGFloat(image.height)
+    let box = CGRect(x: r.minX * W, y: r.minY * H, width: r.width * W, height: r.height * H)
+    guard box.width >= 1, box.height >= 1 else { return "" }
+    // (Enlarging a big region adds time and nothing else.)
+    let zoom: CGFloat = max(box.width, box.height) <= 2000 ? 2 : 1
+    let tries: [(margin: CGFloat, zoom: CGFloat)] = (zoom == 1 ? [(0, 1)] : [(0, 1), (0, zoom)]) + [(0.25, zoom), (0.5, zoom)]
+    var best = ""
+    for (margin, zoom) in tries {
+      if margin > 0, !best.isEmpty { break }
+      let text = read(image, box: box, margin: margin * box.height, zoom: zoom)
+      // (More lines read wins; otherwise the first: the enlarged reading sometimes adds a stray letter at the end.)
+      if lines(text) > lines(best) { best = text }
+    }
+    return best
+  }
+
+  private static func lines(_ text: String) -> Int { text.isEmpty ? 0 : text.split(separator: "\n").count }
+
+  /// One reading of `box` (pixels, top-left) of `image`, cropped with `margin` pixels around it and scaled by `zoom`.
+  private static func read(_ image: CGImage, box: CGRect, margin: CGFloat, zoom: CGFloat) -> String {
+    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    let area = box.insetBy(dx: -margin, dy: -margin).intersection(bounds).integral
+    guard var crop = image.cropping(to: area) else { return "" }
+    if zoom != 1 {
+      let w = Int(CGFloat(crop.width) * zoom), h = Int(CGFloat(crop.height) * zoom)
+      guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+      else { return "" }
+      ctx.interpolationQuality = .high
+      ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+      guard let scaled = ctx.makeImage() else { return "" }
+      crop = scaled
+    }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = true  // it's going on the clipboard: favor clean text over speed
-    let r = TileOCREngine.clampToUnit(region)
-    guard r.width > 0, r.height > 0 else { return "" }
-    request.regionOfInterest = CGRect(x: r.minX, y: 1 - r.maxY, width: r.width, height: r.height)
-    guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil else { return "" }
+    guard (try? VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])) != nil else { return "" }
+    // The selection within the crop, normalized, top-left.
+    let inside = CGRect(x: (box.minX - area.minX) / area.width, y: (box.minY - area.minY) / area.height,
+                        width: box.width / area.width, height: box.height / area.height)
     let items = (request.results ?? []).compactMap { obs -> (text: String, box: CGRect)? in
       guard let t = obs.topCandidates(1).first?.string else { return nil }
-      // Bottom-left origin within the region → top-left.
+      // Bottom-left origin → top-left.
       let b = obs.boundingBox
-      return (t, CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
+      let r = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+      // (With a margin, only what's centred in the selection.)
+      guard margin == 0 || inside.contains(CGPoint(x: r.midX, y: r.midY)) else { return nil }
+      return (t, r)
     }
     // Group observations into rows (overlapping vertically), then left to right.
     var rows: [[(text: String, box: CGRect)]] = []
