@@ -3,6 +3,26 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.24 — 2026-12-09
+
+- **Follow-up questions:** an agent's answer has an "Ask a follow-up…" box at the bottom. The agent picks up where it
+  left off, and its answer appears under your question in the same card, with the whole conversation in one scroll
+  view. A report a follow-up makes stays available after a restart.
+- **Daemons keep up with Opticon:** when an update changes Opticon's instructions to agents, each daemon is told what
+  changed before its next check, and updates itself to match (its check script, its reports, their PDFs).
+- **Report PDFs on Letter pages:** a report's PDF is now split into US Letter pages, as a browser prints it, instead
+  of one very long page.
+- **Quiet speech is captioned:** speaking softly or whispering into a quiet microphone is now transcribed. Before,
+  it was taken for silence.
+- **Choose the default microphone:** a new setting under Audio picks the microphone used when you turn it on from
+  the menu. During a call, Opticon still listens to the microphone the call uses. A transcript line's preview now
+  shows which microphone recorded it.
+- **Search for one-line queries only:** once what you type wraps onto a second line, it's treated as a question:
+  search results go away, and ↑/↓ move between lines.
+- **Smoother answer cards:** folding an answer card no longer bounces twice.
+- **Copy Text on long unbroken lines:** copying a tight selection around a long line with no spaces (a recovery code,
+  words joined by hyphens) no longer comes back empty.
+
 ## 0.5.23 — 2026-12-05
 
 - **A steady capture dot:** the small blue dot next to the clock stays lit while Opticon records, so the clock no
