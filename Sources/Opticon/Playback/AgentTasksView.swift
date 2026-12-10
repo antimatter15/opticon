@@ -95,7 +95,6 @@ struct AgentTasksColumn: View {
   @ObservedObject var runner: AgentRunner
   @ObservedObject var model: PlaybackModel
   static let width: CGFloat = 380
-  @State private var contentHeight: CGFloat = 0
   /// The whole column folded away into a pill (the caret above it); kept across launches. (A @State, saved by hand:
   /// a change to an @AppStorage value doesn't carry the animation it was made with.)
   @State private var folded = UserDefaults.standard.bool(forKey: Self.foldedKey)
@@ -143,12 +142,14 @@ struct AgentTasksColumn: View {
           AgentTaskSlot(task: task, model: model) { withAnimation(AgentTaskCard.spring) { runner.remove(task) } }
         }
       }
-      .measuringHeight { contentHeight = $0 }
     }
     .defaultScrollAnchor(.bottom)
-    .frame(width: Self.width, height: min(maxHeight, max(contentHeight, 1)), alignment: .bottom)
-    // The column's height is measured after its cards change; follow them with the same spring.
-    .animation(AgentTaskCard.spring, value: contentHeight)
+    // As tall as its cards, up to the limit: sized with them in the same pass, so when a card folds the column moves
+    // with it. (It was measured after the cards changed and then followed them with a spring of its own, a frame late:
+    // the cards moved, then the column, a double bounce.)
+    .frame(width: Self.width)
+    .frame(maxHeight: maxHeight, alignment: .bottom)
+    .fixedSize(horizontal: false, vertical: true)
   }
 
   /// The caret above the cards: folds them away.
@@ -265,6 +266,9 @@ struct AgentTaskCard: View {
   /// Just copied: the copy button shows a checkmark for a moment.
   @State private var copied = false
   @State private var handCursor = false
+  /// A follow-up being typed under the answer.
+  @State private var reply = ""
+  @FocusState private var replying: Bool
 
   /// For collapsing and expanding (and the column following along).
   static let spring = Animation.spring(response: 0.36, dampingFraction: 0.88)
@@ -276,14 +280,26 @@ struct AgentTaskCard: View {
         PermissionRequestsView(task: task).padding(.top, 10)
       }
       switch task.state {
-      case .queued:
+      // (With follow-ups, the conversation stays while the next answer comes: below.)
+      case .queued where task.followUps.isEmpty:
         Text("Waiting for the task before it…").font(.system(size: 12)).foregroundStyle(.secondary)
           .padding(.top, 8)
-      case .running:
+      case .running where task.followUps.isEmpty:
         progress.padding(.top, 8)
-      case .done:
+      case .done, .queued, .running:
+        // (Folded away while a follow-up is answered: what it's doing still shows.)
+        if task.collapsed, task.isFollowUp, task.state == .running { progress.padding(.top, 8) }
         if let answer = task.answer {
-          reveal(!task.collapsed) { AgentAnswerView(answer: answer, model: model) }
+          reveal(!task.collapsed) {
+            VStack(alignment: .leading, spacing: 10) {
+              if task.followUps.isEmpty {
+                AgentAnswerView(answer: answer, model: model)
+              } else {
+                conversation(answer)
+              }
+              if task.canFollowUp { replyField }
+            }
+          }
         }
       case .failed(let message):
         reveal(!task.collapsed) {
@@ -304,12 +320,12 @@ struct AgentTaskCard: View {
     .contentShape(RoundedRectangle(cornerRadius: 12))
     .onTapGesture {
       if opensTranscript { return openTranscript() }
-      guard task.collapsed, task.state.isFinished, task.state != .cancelled else { return }
+      guard task.collapsed, collapsible else { return }
       withAnimation(Self.spring) { task.collapsed = false }
     }
     .onHover { inside in
       // Pointing hand over a collapsed card; always popped on the way out (it may have expanded since).
-      if inside, !handCursor, opensTranscript || (task.collapsed && task.state.isFinished && task.state != .cancelled) {
+      if inside, !handCursor, opensTranscript || (task.collapsed && collapsible) {
         NSCursor.pointingHand.push()
         handCursor = true
       } else if !inside, handCursor {
@@ -323,11 +339,96 @@ struct AgentTaskCard: View {
         handCursor = false
       }
     }
-    .help(opensTranscript ? "Open the transcript" : task.collapsed && task.state == .done ? "Show the answer" : "")
+    .help(opensTranscript ? "Open the transcript" : task.collapsed && collapsible ? "Show the answer" : "")
     .background(AgentCardBackground())
     // (Links: a lighter blue than the system's, which is hard to read on the dark card.)
     .tint(Color(red: 0.55, green: 0.78, blue: 1))
     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(task.state == .running ? 0.18 : 0.08)))
+  }
+
+  /// The answer and the follow-ups under it, in one scroll view (not one each). A new question, and its answer
+  /// when it comes, are scrolled to the top.
+  private func conversation(_ answer: AgentAnswer) -> some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 10) {
+          AgentAnswerView(answer: answer, model: model, scrolls: false)
+          followUpThread
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      // (As tall as it is, up to the limit, sized in the same pass as the card: see AgentTasksColumn.)
+      .frame(maxHeight: Self.conversationHeight)
+      .fixedSize(horizontal: false, vertical: true)
+      .onAppear { proxy.scrollTo(Self.followUpID(task.followUps.count - 1), anchor: .top) }
+      .onChange(of: task.followUps.count) { _, n in
+        withAnimation { proxy.scrollTo(Self.followUpID(n - 1), anchor: .top) }
+      }
+      .onChange(of: task.followUps.last?.answer ?? task.followUps.last?.failure) { _, _ in
+        withAnimation { proxy.scrollTo(Self.followUpID(task.followUps.count - 1), anchor: .top) }
+      }
+    }
+  }
+
+  private static let conversationHeight: CGFloat = 560
+  private static func followUpID(_ i: Int) -> String { "follow-up-\(i)" }
+
+  /// The follow-ups asked under the answer, each with its answer (or, for the last, the agent working on it).
+  @ViewBuilder private var followUpThread: some View {
+    ForEach(Array(task.followUps.enumerated()), id: \.offset) { i, f in
+      VStack(alignment: .leading, spacing: 8) {
+        Divider().opacity(0.5)
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+          Text(f.question).font(.system(size: 13, weight: .semibold)).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let answer = task.followUpAnswer(i) {
+          AgentAnswerView(answer: answer, model: model, scrolls: false)
+        } else if let failure = f.failure {
+          Text(failure).font(.system(size: 12)).foregroundStyle(failure == "Stopped." ? Color.secondary : Color.red.opacity(0.9))
+            .lineLimit(8).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if i == task.followUps.count - 1 {
+          if task.state == .queued {
+            Text("Waiting for the task before it…").font(.system(size: 12)).foregroundStyle(.secondary)
+          } else {
+            progress
+          }
+        }
+      }
+      .id(Self.followUpID(i))
+    }
+  }
+
+  /// Under the answer: a follow-up question, sent to the same agent, which picks up where it left off.
+  private var replyField: some View {
+    let empty = reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    return HStack(alignment: .bottom, spacing: 8) {
+      TextField("Ask a follow-up…", text: $reply, axis: .vertical)
+        .textFieldStyle(.plain).font(.system(size: 13))
+        .lineLimit(1...6)
+        .focused($replying)
+        .onSubmit(sendReply)
+      Button(action: sendReply) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)) }
+        .buttonStyle(.plain)
+        .foregroundStyle(empty ? Color.secondary : Color.accentColor)
+        .disabled(empty)
+        .help("Send to \(task.agent.name)")
+    }
+    .padding(.horizontal, 10).padding(.vertical, 7)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(replying ? 0.2 : 0.08)))
+  }
+
+  private func sendReply() {
+    guard AgentRunner.shared.followUp(task, reply, storage: model.folder) else { return }
+    reply = ""
+  }
+
+  /// It has an answer to fold away: finished, or answering a follow-up (the answers before it are there).
+  private var collapsible: Bool {
+    (task.state.isFinished && task.state != .cancelled && !opensTranscript) || (task.isFollowUp && !task.state.isFinished)
   }
 
   /// A finished Refine Transcript task: a click opens its transcript (its answer is the summary there),
@@ -364,20 +465,25 @@ struct AgentTaskCard: View {
           .contentShape(Rectangle())
           .onTapGesture { opensTranscript ? openTranscript() : toggle() }
       }
-      if let answer = task.answer, task.state == .done {
-        iconButton(copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
+      if let answer = task.latestAnswer, task.state == .done {
+        iconButton(copied ? "checkmark" : "doc.on.doc", help: task.followUps.isEmpty ? "Copy the answer" : "Copy the last answer") {
           NSPasteboard.general.clearContents()
           NSPasteboard.general.setString(answer.plainText, forType: .string)
           withAnimation(.easeOut(duration: 0.15)) { copied = true }
           DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { copied = false } }
         }
       }
-      if task.state.isFinished && task.state != .cancelled && !opensTranscript {
+      if collapsible {
         // One chevron that turns over (down = collapse, up = expand).
         iconButton("chevron.down", rotation: task.collapsed ? 180 : 0,
                    help: task.collapsed ? "Show the answer" : "Collapse") { toggle() }
       }
-      iconButton("xmark", help: task.state.isFinished ? "Dismiss" : "Stop") { remove() }
+      // (Stopping a follow-up stops just that: the answers before it stay.)
+      if task.isFollowUp && !task.state.isFinished {
+        iconButton("stop.fill", help: "Stop the follow-up") { AgentRunner.shared.stopFollowUp(task) }
+      } else {
+        iconButton("xmark", help: task.state.isFinished ? "Dismiss" : "Stop") { remove() }
+      }
     }
   }
 
@@ -399,7 +505,7 @@ struct AgentTaskCard: View {
 
   private func toggle() {
     withAnimation(Self.spring) {
-      if task.state == .running { task.showsSteps.toggle() } else if task.state.isFinished { task.collapsed.toggle() }
+      if collapsible { task.collapsed.toggle() } else if task.state == .running { task.showsSteps.toggle() }
     }
   }
 
@@ -529,6 +635,8 @@ struct AgentAnswerView: View {
   @ObservedObject var model: PlaybackModel
   /// Taller answers scroll.
   var maxHeight: CGFloat = 460
+  /// False: it doesn't scroll by itself (it's in a scroll view with others: a conversation).
+  var scrolls = true
   @State private var contentHeight: CGFloat = 0
 
   /// Blocks, with runs of moments grouped into one row of thumbnails.
@@ -562,8 +670,18 @@ struct AgentAnswerView: View {
     return out
   }
 
-  var body: some View {
-    ScrollView {
+  @ViewBuilder var body: some View {
+    if scrolls {
+      ScrollView {
+        content.measuringHeight { contentHeight = $0 }
+      }
+      .frame(height: min(maxHeight, max(contentHeight, 1)))
+    } else {
+      content
+    }
+  }
+
+  private var content: some View {
       VStack(alignment: .leading, spacing: 10) {
         ForEach(groups) { g in
           switch g {
@@ -581,9 +699,6 @@ struct AgentAnswerView: View {
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .measuringHeight { contentHeight = $0 }
-    }
-    .frame(height: min(maxHeight, max(contentHeight, 1)))
   }
 
   @ViewBuilder private func blockView(_ b: AgentAnswer.Block) -> some View {
@@ -1390,6 +1505,9 @@ struct ReportRow: View {
   static func open(_ url: URL, model: PlaybackModel) {
     if let link = OpticonLink.parse(url) {
       model.show(moment: link.time, region: link.region)
+    } else if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) {
+      // (Its page is gone: Playback stays, rather than closing on nothing.)
+      NSSound.beep()
     } else {
       model.dismiss?()
       NSWorkspace.shared.open(url)

@@ -308,6 +308,9 @@ enum AudioActivity {
     }
   }
 
+  /// A connected device's name, by its unique ID.
+  static func name(uid: String) -> String? { device(uid: uid).flatMap(name(of:)) }
+
   private static func name(of device: AudioObjectID) -> String? {
     var name: Unmanaged<CFString>?
     var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)

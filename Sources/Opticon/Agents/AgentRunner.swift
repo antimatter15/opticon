@@ -236,6 +236,9 @@ final class AgentRunner: ObservableObject {
       // answers/steps merely because the app opened (JSON key order is not a meaningful change).
       if !["done", "failed", "cancelled"].contains(record.state) { changes.append(task.record) }
     }
+    // (Where they are: a follow-up's answer can name a page in a task's folder, which is in the storage folder.)
+    let storage = db.url.deletingLastPathComponent()
+    for task in saved { task.place(storage: storage) }
     saved.forEach(wire)
     tasks.insert(contentsOf: saved, at: 0)
     db.saveAgentTasks(changes)
@@ -252,8 +255,8 @@ final class AgentRunner: ObservableObject {
   /// crash): at launch nothing is running, so only the monitors' folders have a reason to be there.
   func removeStrayFolders(storage: URL) {
     let agents = AgentPrompt.agentsFolder(storage: storage)
-    // (Monitors' scripts, and the pages of tasks that became reports.)
-    let kept = Set(tasks.filter { $0.monitor != nil || $0.report != nil }.map { $0.id.string })
+    // (Monitors' scripts, the pages of tasks that became reports, and pages follow-ups' answers link to.)
+    let kept = Set(tasks.filter { $0.monitor != nil || $0.report != nil || $0.keepsFolder }.map { $0.id.string })
       .union(reportFolders(storage: storage))
     let busy = Set(tasks.filter { !$0.state.isFinished }.map { $0.id.string })
     for name in (try? FileManager.default.contentsOfDirectory(atPath: agents.path)) ?? []
@@ -355,6 +358,12 @@ final class AgentRunner: ObservableObject {
       else { continue }
       let path = shellPath ?? Self.loginShellPath()
       task.equip(executable: exe, storage: storage, path: path)
+      // Opticon's instructions have changed since the daemon last saw them (a new version of Opticon, another sandbox
+      // level): it's told what changed and upgrades itself first. Its check runs at the next interval.
+      if task.upgradeIfInstructionsChanged(at: now) {
+        startNext()
+        continue
+      }
       let folder = task.folder, script = folder.appendingPathComponent(m.script)
       checking.insert(task.id)
       let cancellation = libraryCancellation
@@ -402,6 +411,17 @@ final class AgentRunner: ObservableObject {
     guard !text.isEmpty, task.monitor != nil, task.state.isFinished, let exe = available[task.agent] ?? task.knownExecutable else { return false }
     task.equip(executable: exe, storage: given ?? Settings.shared.storageFolder, path: shellPath ?? Self.loginShellPath())
     task.instruct(text, at: Date())
+    startNext()
+    return true
+  }
+
+  /// A follow-up question to an answer (typed under it): the agent's session is resumed with it, and its answer goes
+  /// under the question, in the same card.
+  func followUp(_ task: AgentTask, _ question: String, storage given: URL? = nil) -> Bool {
+    let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, task.canFollowUp, let exe = available[task.agent] ?? task.knownExecutable else { return false }
+    task.equip(executable: exe, storage: given ?? Settings.shared.storageFolder, path: shellPath ?? Self.loginShellPath())
+    task.followUp(text, at: Date())
     startNext()
     return true
   }
@@ -544,6 +564,13 @@ final class AgentRunner: ObservableObject {
     startNext()
   }
 
+  /// Stops a follow-up that's running or waiting (the answers before it stay).
+  func stopFollowUp(_ task: AgentTask) {
+    guard task.isFollowUp else { return }
+    task.terminate()
+    startNext()
+  }
+
   /// Questions running or waiting their turn (the menu bar shows them).
   @Published private(set) var activeTasks: [AgentTask] = []
 
@@ -662,6 +689,13 @@ final class AgentTask: ObservableObject, Identifiable {
   /// that needs waking).
   private var equipped = true
   var knownExecutable: URL? { equipped ? executable : nil }
+  /// A task restored after a relaunch: where the recordings are (its folder is in there), before it's given an agent
+  /// to run with again. Follow-ups' answers are read again from there (the pages they link to are in its folder).
+  func place(storage: URL) {
+    guard !equipped else { return }
+    self.storage = storage
+    parsedFollowUps = [:]
+  }
   func equip(executable: URL, storage: URL, path: String) {
     self.executable = executable
     self.storage = storage
@@ -689,11 +723,16 @@ final class AgentTask: ObservableObject, Identifiable {
     if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { prompt = title }
   }
 
-  /// Whether its folder holds something to keep: a monitor's script, or the page a report opens.
-  private var keepsFolder: Bool {
+  /// Whether its folder holds something to keep: a monitor's script, or the page a report opens (the task's own, or
+  /// one a follow-up's answer links to).
+  var keepsFolder: Bool {
     if monitor != nil { return true }
-    guard let report, report.isFileURL else { return false }
-    return report.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
+    let base = folder.standardizedFileURL.path + "/"
+    func inFolder(_ url: URL) -> Bool { url.isFileURL && url.standardizedFileURL.path.hasPrefix(base) }
+    if let report, inFolder(report) { return true }
+    return followUps.indices.contains { i in
+      followUpAnswer(i)?.blocks.contains { if case .report(_, _, let url) = $0 { return inFolder(url) } else { return false } } ?? false
+    }
   }
 
   init(report title: String, text: String, url: URL, agent: AgentSkill.Agent, time: Date, source: String? = nil) {
@@ -746,6 +785,77 @@ final class AgentTask: ObservableObject, Identifiable {
     finished = task.finished ?? Date()
     state = .done
     collapsed = true
+  }
+
+  // MARK: Follow-ups
+
+  /// A question the user asked about the answer (typed under it), and what the agent said to it.
+  struct FollowUp: Codable, Equatable {
+    var question: String
+    var asked: TimeInterval
+    /// The agent's answer (JSON blocks, like `answer`); nil while it's working on it, or when it couldn't (`failure`).
+    var answer: String?
+    var failure: String?
+  }
+  @Published private(set) var followUps: [FollowUp] = []
+  /// The run under way answers the last follow-up.
+  private(set) var isFollowUp = false
+  /// A follow-up for an agent whose session can't be resumed: asked afresh, with the conversation so far.
+  private var followUpRequest: String?
+  private var parsedFollowUps: [Int: AgentAnswer] = [:]
+
+  /// Whether a follow-up can be asked: an answered question (not a daemon, report, transcript or Opticon's own task).
+  var canFollowUp: Bool { state == .done && answer != nil && monitor == nil && report == nil && transcript == nil && purpose == nil }
+
+  /// The answer to the follow-up at `i`, read once.
+  func followUpAnswer(_ i: Int) -> AgentAnswer? {
+    if let a = parsedFollowUps[i] { return a }
+    guard followUps.indices.contains(i), let raw = followUps[i].answer else { return nil }
+    let a = AgentAnswer.parse(raw, folder: folder)
+    parsedFollowUps[i] = a
+    return a
+  }
+
+  /// What the agent said last: the latest follow-up's answer, else the answer.
+  var latestAnswer: AgentAnswer? {
+    for i in followUps.indices.reversed() { if let a = followUpAnswer(i) { return a } }
+    return answer
+  }
+
+  /// The user's follow-up: the session is resumed with it (or, for an agent that can't resume one, the question is
+  /// asked again with the conversation so far), and the answer goes under it.
+  func followUp(_ question: String, at time: Date) {
+    guard canFollowUp else { return }
+    let earlier = conversation
+    followUps.append(FollowUp(question: question, asked: time.timeIntervalSince1970))
+    isFollowUp = true
+    if sessionID != nil, agent != .muse, agent != .appleLocal {
+      wakeMessage = """
+        [Opticon] The user has a follow-up about your answer, typed under it in Playback:
+
+        \(question)
+
+        Answer it as before: in the JSON format, with the same kinds of blocks.
+        """
+      followUpRequest = nil
+    } else {
+      wakeMessage = nil
+      followUpRequest = request + "\n\n# Earlier in this conversation\n\n" + earlier
+        + "\n\n# The user's follow-up question (answer this)\n\n" + question
+    }
+    add(.text, "You: " + question)
+    state = .queued
+    onChange?()
+  }
+
+  /// The answer and the follow-ups so far, as text (for an agent that can't resume its session).
+  private var conversation: String {
+    var parts = ["Your answer:\n" + (answer?.plainText ?? "")]
+    for (i, f) in followUps.enumerated() {
+      parts.append("The user's follow-up: " + f.question)
+      parts.append("Your answer:\n" + (followUpAnswer(i)?.plainText ?? f.failure.map { "(couldn't answer: \($0))" } ?? ""))
+    }
+    return parts.joined(separator: "\n\n")
   }
 
   // MARK: Monitor
@@ -831,6 +941,103 @@ final class AgentTask: ObservableObject, Identifiable {
     onChange?()
   }
 
+  // MARK: Upgrades
+
+  /// The instructions the daemon was set up under, or last upgraded to (without the clock), in its folder: compared
+  /// with the current ones before its checks.
+  var instructionsSeenFile: URL { folder.appendingPathComponent(".opticon-instructions-seen.md") }
+  /// The current instructions in full, for the agent to read when it's asked to upgrade.
+  var instructionsFile: URL { folder.appendingPathComponent("opticon-instructions.md") }
+  /// What the upgrade under way is to: written as seen when it's done.
+  private var upgradingTo: String?
+  /// The instructions last found to match what the daemon has seen (not read from its file again until they change).
+  private var instructionsChecked: String?
+
+  /// Opticon's instructions to this task's agent as they stand, without the clock (only what changes with a new version
+  /// of Opticon or its settings).
+  func currentInstructions() -> String {
+    AgentPrompt.instructions(storage: storage, workDir: folder, viewing: nil, purpose: purpose, sandbox: Settings.shared.agentSandbox,
+                             asksUser: agent == .claudeCode || agent == .codex || agent == .antigravity, now: nil)
+  }
+
+  /// Notes the instructions as what the daemon has seen (set up under them, or upgraded to them).
+  private func noteInstructionsSeen(_ text: String) {
+    try? text.write(to: instructionsSeenFile, atomically: true, encoding: .utf8)
+    try? FileManager.default.removeItem(at: instructionsFile)
+    instructionsChecked = text
+  }
+
+  /// If Opticon's instructions changed since this daemon last saw them, resumes it with what changed, to upgrade
+  /// itself for compatibility (its check script, monitor.json, its reports). True if it was asked to.
+  @discardableResult
+  func upgradeIfInstructionsChanged(at time: Date) -> Bool {
+    guard monitor != nil, state.isFinished, equipped else { return false }
+    let current = currentInstructions()
+    guard current != instructionsChecked else { return false }
+    let seen = try? String(contentsOf: instructionsSeenFile, encoding: .utf8)
+    guard seen != current else {
+      instructionsChecked = current
+      return false
+    }
+    try? current.write(to: instructionsFile, atomically: true, encoding: .utf8)
+    let changes: String
+    if let seen {
+      let diff = Self.diff(seen, current)
+      changes = """
+        What changed since this daemon was set up or last upgraded (a unified diff: lines starting with - were \
+        removed, + added):
+
+        ```diff
+        \(diff.count > 40_000 ? String(diff.prefix(40_000)) + "\n… (cut short: read the whole of them in the file below)" : diff)
+        ```
+        """
+    } else {
+      changes = "This daemon was set up before Opticon kept a copy of the instructions it was given, so what changed can't "
+        + "be shown: read them as they are now, and compare them with how this daemon works."
+    }
+    wakeMessage = """
+      [Opticon] Opticon has been updated, and its instructions to you (the instructions this daemon was set up under) \
+      have changed. \(changes)
+
+      The current instructions, in full, are in `\(instructionsFile.lastPathComponent)` in your folder.
+
+      Upgrade this daemon for compatibility with them: check its script, `monitor.json`, the reports or notifications it \
+      makes (their layout, their PDFs) and anything else the changes touch, and update what they call for. Keep what \
+      the user asked for, and change nothing the changes don't concern. If you change the script, run it once to check \
+      it, and undo anything that test run recorded. Answer in the JSON format with a text block saying briefly what you \
+      changed (or that nothing needed to change). No notify block.
+      """
+    isWake = true
+    wakeAnswer = nil
+    upgradingTo = current
+    add(.info, "Opticon's instructions changed: asked \(agent.name) to upgrade this daemon")
+    state = .queued
+    onChange?()
+    return true
+  }
+
+  /// `old` to `new` as a unified diff (two lines of context).
+  nonisolated static func diff(_ old: String, _ new: String) -> String {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-diff-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let a = dir.appendingPathComponent("before.md"), b = dir.appendingPathComponent("now.md")
+    guard (try? old.write(to: a, atomically: true, encoding: .utf8)) != nil,
+      (try? new.write(to: b, atomically: true, encoding: .utf8)) != nil
+    else { return "" }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/diff")
+    p.arguments = ["-U2", "--label", "before", "--label", "now", a.path, b.path]
+    p.currentDirectoryURL = dir
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return "" }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(decoding: data, as: UTF8.self)
+  }
+
   /// A line in the record that isn't the agent's doing.
   func note(_ text: String) { add(.info, text) }
 
@@ -902,7 +1109,12 @@ final class AgentTask: ObservableObject, Identifiable {
     m.failures = 0
     // (What the user allowed for the task that set it up, it keeps.)
     if !allowedRules.isEmpty { m.allowed = Array(Set(m.allowed ?? []).union(allowedRules)).sorted() }
-    if monitor == nil { add(.info, "Watching: checks every \(Int(m.interval / 60)) min") }
+    if monitor == nil {
+      add(.info, "Watching: checks every \(Int(m.interval / 60)) min")
+      // The instructions it was set up under: told what changes in them later (`upgradeIfInstructionsChanged`).
+      monitor = m
+      noteInstructionsSeen(currentInstructions())
+    }
     monitor = m
   }
 
@@ -983,7 +1195,8 @@ final class AgentTask: ObservableObject, Identifiable {
                  started: started?.timeIntervalSince1970, finished: finished?.timeIntervalSince1970,
                  state: stateName, answer: saved, steps: stepJSON, collapsed: collapsed, prologue: prologue, transcript: transcript,
                  monitor: monitor.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) },
-                 report: report?.absoluteString, source: source)
+                 report: report?.absoluteString, source: source, session: sessionID,
+                 followUps: followUps.isEmpty ? nil : (try? JSONEncoder().encode(followUps)).flatMap { String(data: $0, encoding: .utf8) })
   }
 
   /// A task saved before; one that was still running or waiting when Opticon quit comes back stopped.
@@ -1008,7 +1221,8 @@ final class AgentTask: ObservableObject, Identifiable {
     report = r.report.flatMap(URL.init(string:))
     source = r.source
     monitor = r.monitor.flatMap { try? JSONDecoder().decode(Monitor.self, from: Data($0.utf8)) }
-    sessionID = monitor?.session
+    sessionID = monitor?.session ?? r.session
+    followUps = r.followUps.flatMap { try? JSONDecoder().decode([FollowUp].self, from: Data($0.utf8)) } ?? []
     let list = r.steps.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Any]] } ?? []
     steps = list.compactMap { d in
       guard let text = d["text"] as? String else { return nil }
@@ -1094,7 +1308,7 @@ final class AgentTask: ObservableObject, Identifiable {
     #if canImport(FoundationModels)
     add(.info, "Started \(agent.name)")
     onChange?()
-    let question = request, storage = storage, viewing = viewing, selected = selected, history = historyContext, unread = unread
+    let question = followUpRequest ?? request, storage = storage, viewing = viewing, selected = selected, history = historyContext, unread = unread
     localRun = Task { [weak self] in
       do {
         let json = try await LocalAgent.answer(question, storage: storage, viewing: viewing, selected: selected, history: history,
@@ -1148,6 +1362,8 @@ final class AgentTask: ObservableObject, Identifiable {
   /// Starts the agent's process (again, with another model, if the first wasn't available).
   private func launch(model: String?) {
     guard let dir = workDir else { return }
+    // (A follow-up to an agent that can't resume its session: the conversation so far, and the new question.)
+    let request = followUpRequest ?? self.request
     generation += 1
     let gen = generation
     self.model = model
@@ -1580,6 +1796,20 @@ final class AgentTask: ObservableObject, Identifiable {
       monitor?.failures += 1
       if (monitor?.failures ?? 0) >= 3 { pauseMonitor(because: "Paused: \(agent.name) failed three times in a row (\(why.prefix(120))).") }
     }
+    // An upgrade that went through: the daemon has now seen these instructions. (One that didn't is asked again.)
+    if let to = upgradingTo {
+      if s == .done, monitor != nil { noteInstructionsSeen(to) }
+      upgradingTo = nil
+    }
+    // A follow-up that failed or was stopped: said under its question, the answers before it still there.
+    if isFollowUp {
+      if let last = followUps.indices.last, followUps[last].answer == nil {
+        if case .failed(let why) = state { followUps[last].failure = why } else if state == .cancelled { followUps[last].failure = "Stopped." }
+      }
+      state = .done
+      isFollowUp = false
+      followUpRequest = nil
+    }
     wakeMessage = nil
     // (A report's page stays too, until the task is dismissed.)
     if !keepsFolder, let workDir { try? FileManager.default.removeItem(at: workDir) }
@@ -1832,6 +2062,14 @@ final class AgentTask: ObservableObject, Identifiable {
     if agent == .codex, let model, !unavailableModels.isEmpty { CodexModels.saved = model }
     // (A report named by file name is a file in the task's folder.)
     let parsed = AgentAnswer.parse(text, folder: folder)
+    if isFollowUp {
+      if let last = followUps.indices.last {
+        followUps[last].answer = text
+        parsedFollowUps[last] = parsed
+      }
+      finish(.done)
+      return
+    }
     if wakeMessage != nil {
       // A woken monitor mostly has nothing to show: what it said before stays, unless it says something now.
       wakeAnswer = parsed
@@ -2539,16 +2777,16 @@ enum AgentPrompt {
     return note
   }
 
+  /// `now`: nil leaves the clock out (a daemon's record of the instructions it was given, to compare with later ones).
   static func instructions(storage: URL, workDir: URL, viewing: Date?, selected: Selected = .init(), history: String? = nil, purpose: String? = nil,
-                           sandbox: Settings.AgentSandbox = .full, asksUser: Bool = true, unread: Unread? = nil) -> String {
-    let now = Date()
+                           sandbox: Settings.AgentSandbox = .full, asksUser: Bool = true, unread: Unread? = nil, now: Date? = Date()) -> String {
     let local = DateFormatter()
     local.dateFormat = "EEEE, yyyy-MM-dd HH:mm:ss"
     let tz = TimeZone.current
-    var context = """
+    var context = now.map { now in """
       The current local time is \(local.string(from: now)) (\(tz.identifier), UTC\(tz.secondsFromGMT() >= 0 ? "+" : "")\(tz.secondsFromGMT() / 3600)); \
       Unix time \(Int(now.timeIntervalSince1970)).
-      """
+      """ } ?? ""
     if let history {
       context += "\nIn Playback the user is looking at Opticon's illustrated history of everything before their first recording "
         + "(not a recording of their screen): \(history). \"This\", \"here\" or \"now\" in the question may mean that moment; "
@@ -2606,13 +2844,16 @@ enum AgentPrompt {
       sums it up in a sentence or two.
 
       Every report also gets a PDF version, which you make and the page links to (near the top, e.g.
-      `<a href="report.pdf">PDF</a>`: the page's own name with `.pdf`, in the same folder). Make the page print well
-      (no fixed-height scrolling areas, sensible widths, colors that work on white), then run
+      `<a href="report.pdf">PDF</a>`: the page's own name with `.pdf`, in the same folder). It's printed on US Letter
+      pages (half-inch margins, about 7.5 inches of width), so make the page print well: no fixed-height scrolling
+      areas, widths that fit the page (wide tables and images shrink to it), colors that work on white, and
+      `break-inside: avoid` on tables' rows, figures and cards so the page breaks don't cut them in two (`@media print`
+      for anything that should differ on paper). Then run
 
           opticon-pdf report.html
 
       in the page's folder (the command is on your PATH, and on a check script's; also `$OPTICON_PDF`). It has
-      Opticon print the page to `report.pdf` (one tall page; give another name as a second argument), waits for it
+      Opticon print the page to `report.pdf` (give another name as a second argument), waits for it
       and prints the PDF's path, or fails with a message. It works whatever your sandbox, and is the
       simplest way; if you're able to make the PDF some other way that suits the report better (LaTeX, say), that's
       fine too, as long as the page links to it. Run it after the page is final (run it again if you change the page), and check it succeeded before
@@ -3048,8 +3289,13 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     switch task.state {
     case .done:
       // (It set up a monitor: say so, not "answered".)
-      content.title = task.monitor != nil ? "Created Daemon" : task.report != nil ? "Report ready" : "\(task.agent.name) answered"
-      content.body = task.answer.map(Self.summary) ?? ""
+      if let last = task.followUps.last, last.answer == nil, let failure = last.failure {
+        content.title = "\(task.agent.name) couldn't answer"
+        content.body = failure
+      } else {
+        content.title = task.monitor != nil ? "Created Daemon" : task.report != nil ? "Report ready" : "\(task.agent.name) answered"
+        content.body = task.latestAnswer.map(Self.summary) ?? ""
+      }
     case .failed(let message):
       content.title = "\(task.agent.name) couldn't answer"
       content.body = message

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import PDFKit
 import XCTest
 @testable import Opticon
 
@@ -669,6 +670,150 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: task.folder.path), "nothing left to keep its folder for")
   }
 
+  /// A daemon keeps the instructions it was set up under; when Opticon's change, it's resumed with what changed, to
+  /// upgrade itself, and the new ones are noted once it has.
+  func testADaemonIsToldWhenTheInstructionsChange() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-upgrade-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("codex")
+    try #"""
+      #!/bin/sh
+      input=$(cat)
+      home=$(dirname "$0")
+      case " $* " in
+        *" resume thread-9 "*)
+          echo "$input" > "$home/upgrade.txt"
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Nothing needed to change.\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+        *)
+          echo '{"type":"thread.started","thread_id":"thread-9"}'
+          printf 'exit 0\n' > "$PWD/check.sh"
+          echo '{"title":"Evening report","script":"check.sh","interval":300}' > "$PWD/monitor.json"
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Watching\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+      esac
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    func settle(_ task: AgentTask) async throws {
+      for _ in 0..<300 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+    let task = AgentTask(prompt: "every evening, a report of my follow-ups", agent: .codex, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    try await settle(task)
+    XCTAssertNotNil(task.monitor)
+    // Set up under the current instructions (without the clock: a second later they're the same).
+    let seen = try String(contentsOf: task.instructionsSeenFile, encoding: .utf8)
+    XCTAssertEqual(seen, task.currentInstructions())
+    try await Task.sleep(nanoseconds: 1_100_000_000)
+    XCTAssertFalse(task.upgradeIfInstructionsChanged(at: Date()), "nothing changed")
+
+    // As if it had been set up under an older version of them, and Opticon was then updated (relaunched).
+    let older = seen.replacingOccurrences(of: "Every report also gets a PDF version", with: "Some reports get a PDF version")
+    XCTAssertNotEqual(older, seen)
+    try older.write(to: task.instructionsSeenFile, atomically: true, encoding: .utf8)
+    let daemon = try XCTUnwrap(AgentTask(restoring: task.record))
+    daemon.equip(executable: fake, storage: dir, path: "/usr/bin:/bin")
+    XCTAssertTrue(daemon.upgradeIfInstructionsChanged(at: Date()))
+    XCTAssertEqual(daemon.state, .queued)
+    daemon.start()
+    try await settle(daemon)
+    XCTAssertEqual(daemon.state, .done, "\(daemon.state)")
+    let message = try String(contentsOf: dir.appendingPathComponent("upgrade.txt"), encoding: .utf8)
+    XCTAssertTrue(message.contains("-Some reports get a PDF version") && message.contains("+Every report also gets a PDF version"), message)
+    XCTAssertTrue(message.contains("Upgrade this daemon for compatibility"))
+    XCTAssertNotNil(daemon.monitor, "still watching")
+    XCTAssertEqual(try String(contentsOf: daemon.instructionsSeenFile, encoding: .utf8), daemon.currentInstructions(), "noted as seen")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: daemon.instructionsFile.path), "the full copy is tidied away")
+    XCTAssertFalse(daemon.upgradeIfInstructionsChanged(at: Date()), "not asked again")
+  }
+
+  /// A follow-up typed under an answer resumes the agent's thread, and its answer goes under it; saved and restored,
+  /// the conversation and the thread stay. One that fails says so under its question, the answers before it intact.
+  func testAFollowUpResumesTheSessionUnderTheAnswer() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-follow-up-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("codex")
+    try #"""
+      #!/bin/sh
+      input=$(cat)
+      home=$(dirname "$0")
+      case " $* " in
+        *" resume thread-7 "*)
+          echo "$input" > "$home/resumed.txt"
+          if [ -f "$home/fail" ]; then echo "rate limited" >&2; exit 1; fi
+          if [ -f "$home/report" ]; then
+            echo '<h1>Tracker</h1>' > "$PWD/tracker.html"
+            echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Made it a report.\"},{\"type\":\"report\",\"title\":\"Things to track\",\"file\":\"tracker.html\"}]}"}}'
+            echo '{"type":"turn.completed"}'; exit 0
+          fi
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"It shipped Dec 8.\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+        *)
+          echo '{"type":"thread.started","thread_id":"thread-7"}'
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Three orders are on their way.\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+      esac
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    func settle(_ task: AgentTask) async throws {
+      for _ in 0..<300 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+    let task = AgentTask(prompt: "what's in transit?", agent: .codex, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    try await settle(task)
+    XCTAssertTrue(task.canFollowUp)
+
+    task.followUp("when did the JLCPCB one ship?", at: Date())
+    XCTAssertEqual(task.state, .queued)
+    task.start()
+    try await settle(task)
+    XCTAssertEqual(task.state, .done, "\(task.state)")
+    let resumed = try String(contentsOf: dir.appendingPathComponent("resumed.txt"), encoding: .utf8)
+    XCTAssertTrue(resumed.contains("when did the JLCPCB one ship?"), "the thread is resumed with the question")
+    XCTAssertEqual(task.answer?.blocks, [.text("Three orders are on their way.")], "the first answer stays")
+    XCTAssertEqual(task.followUpAnswer(0)?.blocks, [.text("It shipped Dec 8.")])
+    XCTAssertEqual(task.latestAnswer?.blocks, [.text("It shipped Dec 8.")])
+
+    // Saved and restored: the conversation, and the thread to resume.
+    let restored = try XCTUnwrap(AgentTask(restoring: task.record))
+    XCTAssertEqual(restored.followUps.map(\.question), ["when did the JLCPCB one ship?"])
+    XCTAssertEqual(restored.followUpAnswer(0)?.blocks, [.text("It shipped Dec 8.")])
+    XCTAssertEqual(task.record.session, "thread-7")
+
+    // One that fails: said under its question; the card is still answered, and can be asked again.
+    FileManager.default.createFile(atPath: dir.appendingPathComponent("fail").path, contents: nil)
+    task.followUp("and the Tiny Tapeout one?", at: Date())
+    task.start()
+    try await settle(task)
+    XCTAssertEqual(task.state, .done)
+    XCTAssertNil(task.followUps.last?.answer)
+    XCTAssertTrue(task.followUps.last?.failure?.contains("rate limited") ?? false, "\(String(describing: task.followUps.last))")
+    XCTAssertEqual(task.followUpAnswer(0)?.blocks, [.text("It shipped Dec 8.")])
+    XCTAssertTrue(task.canFollowUp)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: task.folder.path), "nothing to keep its scratch folder for")
+
+    // One that answers with a page it wrote: the page stays (its folder isn't cleared when the run ends).
+    try FileManager.default.removeItem(at: dir.appendingPathComponent("fail"))
+    FileManager.default.createFile(atPath: dir.appendingPathComponent("report").path, contents: nil)
+    task.followUp("make it into a report", at: Date())
+    task.start()
+    try await settle(task)
+    guard case .report(_, _, let page)? = task.followUpAnswer(2)?.blocks.last else { return XCTFail("\(String(describing: task.followUps.last))") }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: page.path), "the report's page is still there to open")
+    XCTAssertNil(task.report, "the task itself is still an answer, not a report")
+
+    // After a relaunch: the link still finds the page, and the folder is kept (not tidied away as a stray).
+    let relaunched = try XCTUnwrap(AgentTask(restoring: task.record))
+    relaunched.place(storage: dir)
+    guard case .report(_, _, let again)? = relaunched.followUpAnswer(2)?.blocks.last else {
+      return XCTFail("\(String(describing: relaunched.followUpAnswer(2)))")
+    }
+    XCTAssertEqual(again.standardizedFileURL, page.standardizedFileURL)
+    XCTAssertTrue(relaunched.keepsFolder)
+  }
+
   /// A task whose answer names a page it wrote becomes a report: clicking it opens the page, and its folder
   /// stays until the task is dismissed.
   func testATaskBecomesAReport() async throws {
@@ -744,6 +889,27 @@ final class CodexModelFallbackTests: XCTestCase {
     // Nothing left behind but the page and its PDF.
     let left = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
     XCTAssertEqual(left, ["check.sh", "today.html", "today.pdf"])
+  }
+
+  /// A long report prints on US Letter pages, as many as it takes, its text kept (not one tall page).
+  @MainActor
+  func testAReportPrintsOnLetterPages() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-pdf-pages-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let rows = (1...150).map { "<tr><td>Item \($0)</td><td>Shipped, tracking 1Z\($0)</td></tr>" }.joined()
+    let page = dir.appendingPathComponent("report.html"), pdf = dir.appendingPathComponent("report.pdf")
+    try "<html><body><h1>Things to track</h1><table>\(rows)</table><p>The end of the report.</p></body></html>"
+      .write(to: page, atomically: true, encoding: .utf8)
+    let ok = await withCheckedContinuation { c in ReportPDF.render(page: page, to: pdf) { c.resume(returning: $0) } }
+    XCTAssertTrue(ok)
+    let doc = try XCTUnwrap(PDFDocument(url: pdf))
+    XCTAssertGreaterThan(doc.pageCount, 1, "split into pages")
+    let box = try XCTUnwrap(doc.page(at: 0)).bounds(for: .mediaBox)
+    XCTAssertEqual(box.width, 612, accuracy: 1)
+    XCTAssertEqual(box.height, 792, accuracy: 1)
+    let text = doc.string ?? ""
+    XCTAssertTrue(text.contains("Things to track") && text.contains("Item 150") && text.contains("The end of the report."), "all of it")
   }
 
   /// The sandbox level (Settings › Agents) sets how far agents and their monitors' checks reach.

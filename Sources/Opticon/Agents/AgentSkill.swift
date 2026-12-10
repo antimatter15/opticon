@@ -417,10 +417,12 @@ enum AgentSkill {
              original_text TEXT,   -- what speech recognition heard, when an agent has since cleaned up `text`
                                    -- (Refine Transcript); NULL otherwise. `text` is always the version to use
              refine_task TEXT,     -- the agent task that refined it (agent_tasks.id; its answer summarizes it)
-             apps TEXT)            -- the apps it came from, comma-separated bundle IDs: for 'system', the apps
+             apps TEXT,            -- the apps it came from, comma-separated bundle IDs: for 'system', the apps
                                    -- playing audio then (output open: not necessarily audible, so possibly several);
                                    -- for 'microphone', the apps recording it (com.eponymous.opticon alone: Opticon
                                    -- recording by itself, from Start Microphone). NULL = unknown (and older lines)
+             microphone TEXT)      -- for 'microphone', the name of the microphone recorded ("MacBook Air
+                                   -- Microphone", "AirPods Pro"); NULL for 'system' and older lines
     captions_fts(text)                                -- FTS5 over captions (rowid = captions.id)
     meetings(id INTEGER PRIMARY KEY,  -- named transcripts, set by Refine Transcript (a call, a video, an interview)
              start REAL,           -- Unix seconds; its captions are those whose middle is between start and end
@@ -453,7 +455,10 @@ enum AgentSkill {
                 monitor TEXT,      -- a monitor (a task that keeps watching for something): JSON with its check
                                    -- script, interval and state; NULL for ordinary tasks
                 report TEXT,       -- a report a monitor posted (prompt is its title): the URL it opens; else NULL
-                source TEXT)       -- a report a monitor posted: that monitor's id; else NULL
+                source TEXT,       -- a report a monitor posted: that monitor's id; else NULL
+                session TEXT,      -- the agent's session or thread id (resumed for a follow-up)
+                follow_ups TEXT)   -- JSON [{"question":"…","asked":…,"answer":"<JSON blocks, like answer>","failure":"…"}]:
+                                   -- questions the user asked under the answer, in order; NULL if none
     ```
 
     Text isn't stored per frame: a line seen on 300 consecutive frames is one `line_spans` row covering

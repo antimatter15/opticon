@@ -25,12 +25,12 @@ final class AgentSkillTests: XCTestCase {
                  "win_x", "win_y", "win_w", "win_h", "display_id"],
       "displays": ["id", "uuid", "cg_id", "name"],
       "agent_tasks": ["id", "prompt", "agent", "asked", "started", "finished", "state", "answer", "steps",
-                      "collapsed", "prologue", "transcript", "monitor", "report", "source"],
+                      "collapsed", "prologue", "transcript", "monitor", "report", "source", "session", "follow_ups"],
       "contexts": ["id", "hash", "app", "bundle_id", "window", "url", "windows_json", "document", "time_zone"],
       "bookmarks": ["id", "segment_id", "time", "x", "y", "w", "h", "kind", "text", "created", "note"],
       "idle_periods": ["segment_id", "start", "end"],
       "captions": ["id", "start", "end", "text", "source", "apps", "embedding", "engine", "speaker", "speaker_name",
-                   "speaker_name_source", "original_text", "refine_task"],
+                   "speaker_name_source", "original_text", "refine_task", "microphone"],
       "app_switches": ["time", "app", "bundle_id"],
     ]
     // The text on screen: in tables of its own, or (in packs) made as rows when asked for.

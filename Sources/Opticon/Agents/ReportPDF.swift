@@ -2,12 +2,17 @@ import AppKit
 import CoreServices
 import WebKit
 
-/// Prints an HTML page to PDF with WebKit (`WKWebView.createPDF`): one tall page, laid out as a browser
-/// would at `width` points. For reports: agents and check scripts ask for it with the `opticon-pdf`
-/// command (`PDFRequests`), since a browser engine can't run inside their sandboxes.
+/// Prints an HTML page to PDF with WebKit, as a browser's Print › Save as PDF does: on US Letter pages with
+/// half-inch margins, laid out for print (the page's print CSS applies, and page breaks fall between lines, not
+/// through them). For reports: agents and check scripts ask for it with the `opticon-pdf` command
+/// (`PDFRequests`), since a browser engine can't run inside their sandboxes.
 @MainActor
 final class ReportPDF: NSObject, WKNavigationDelegate {
+  /// The width the page is loaded at, before it's laid out for the paper.
   static let width: CGFloat = 900
+  /// US Letter, in points, and the margin all round.
+  static let paper = CGSize(width: 612, height: 792)
+  static let margin: CGFloat = 36
   private static var working: [URL: ReportPDF] = [:]
 
   /// Renders `page` to `pdf` (replacing it); `completion` gets whether it was written.
@@ -23,6 +28,8 @@ final class ReportPDF: NSObject, WKNavigationDelegate {
   private let page: URL, pdf: URL
   private let completion: (Bool) -> Void
   private let web: WKWebView
+  /// Printing needs the web view in a window: one never shown.
+  private let window: NSWindow
   private var done = false
 
   private init(page: URL, pdf: URL, internet: Bool, completion: @escaping (Bool) -> Void) {
@@ -32,7 +39,13 @@ final class ReportPDF: NSObject, WKNavigationDelegate {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.defaultWebpagePreferences.allowsContentJavaScript = internet
+    // (Backgrounds and colored table rows print, as they look on screen.)
+    if #available(macOS 13.3, *) { config.preferences.shouldPrintBackgrounds = true }
     web = WKWebView(frame: CGRect(x: 0, y: 0, width: Self.width, height: 1200), configuration: config)
+    window = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: Self.width, height: 1200), styleMask: .borderless,
+                      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = web
     super.init()
     web.navigationDelegate = self
     // (A page that never finishes loading doesn't keep this around for ever.)
@@ -61,24 +74,37 @@ final class ReportPDF: NSObject, WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    // As tall as the whole page, so nothing is cut off.
-    webView.evaluateJavaScript("Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)") { [weak self] height, _ in
+    guard !done else { return }
+    // Printed to a file, on Letter pages, the page laid out to their width (no print panel, no progress).
+    let info = NSPrintInfo(dictionary: [:])
+    info.paperSize = Self.paper
+    info.topMargin = Self.margin
+    info.bottomMargin = Self.margin
+    info.leftMargin = Self.margin
+    info.rightMargin = Self.margin
+    info.orientation = .portrait
+    info.horizontalPagination = .fit
+    info.verticalPagination = .automatic
+    info.isHorizontallyCentered = false
+    info.isVerticallyCentered = false
+    info.jobDisposition = .save
+    try? FileManager.default.removeItem(at: pdf)
+    info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = pdf
+    let op = webView.printOperation(with: info)
+    op.showsPrintPanel = false
+    op.showsProgressPanel = false
+    // (WebKit's printing view has no size of its own: given the web view's, or it prints blank pages.)
+    op.view?.frame = webView.bounds
+    // (Run for the window, not `run()`: run synchronously, WebKit's print view hasn't laid the page out and prints blank.)
+    op.runModal(for: window, delegate: self, didRun: #selector(printed(_:success:contextInfo:)), contextInfo: nil)
+  }
+
+  /// (AppKit calls this on a thread of the print operation's: back to the main one, where the window is.)
+  @objc nonisolated private func printed(_ op: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+    DispatchQueue.main.async { [weak self] in
       MainActor.assumeIsolated {
-        guard let self, !self.done else { return }
-        let h = max(400, min(CGFloat((height as? NSNumber)?.doubleValue ?? 1200), 100_000))
-        let config = WKPDFConfiguration()
-        config.rect = CGRect(x: 0, y: 0, width: Self.width, height: h)
-        self.web.frame = config.rect ?? self.web.frame
-        self.web.createPDF(configuration: config) { [weak self] result in
-          MainActor.assumeIsolated {
-            guard let self, !self.done else { return }
-            if case .success(let data) = result, (try? data.write(to: self.pdf, options: .atomic)) != nil {
-              self.finish(true)
-            } else {
-              self.finish(false)
-            }
-          }
-        }
+        guard let self else { return }
+        self.finish(success && ((try? self.pdf.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0)
       }
     }
   }
@@ -90,6 +116,8 @@ final class ReportPDF: NSObject, WKNavigationDelegate {
     guard !done else { return }
     done = true
     web.stopLoading()
+    window.contentView = nil
+    window.close()
     Self.working[pdf] = nil
     completion(ok)
   }

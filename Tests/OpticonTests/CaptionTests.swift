@@ -58,6 +58,14 @@ final class CaptionTests: XCTestCase {
     XCTAssertGreaterThan(0.1, CaptionTranscriber.speechThreshold(noiseFloor: fine))
   }
 
+  func testQuietMicrophoneSpeechCountsAsSound() {
+    // Whispering into a quiet microphone (DJI Mic 3): about 0.001 over a room at 0.0004.
+    let floor: Float = 0.0004
+    XCTAssertGreaterThanOrEqual(0.0012, CaptionTranscriber.speechThreshold(noiseFloor: floor, source: .microphone))
+    XCTAssertLessThan(0.0005, CaptionTranscriber.speechThreshold(noiseFloor: floor, source: .microphone), "the room itself")
+    XCTAssertLessThan(0.0012, CaptionTranscriber.speechThreshold(noiseFloor: floor, source: .system), "unchanged for the Mac's sound")
+  }
+
   /// With room noise on the microphone (above the fixed silence level), pauses still end a chunk.
   func testNoisyMicrophoneStillFindsPauses() throws {
     let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false))

@@ -83,6 +83,11 @@ final class PlaybackModel: ObservableObject {
       if prologue != nil { refreshPrologueHighlights() }
     }
   }
+  /// What's typed has wrapped onto a second line (or has one of its own): it's a question, not a search. No results
+  /// then, and ↑/↓ move between its lines.
+  @Published var queryWraps = false {
+    didSet { if queryWraps != oldValue { scheduleSearch() } }
+  }
   @Published private(set) var hits: [TextDatabase.SearchHit] = []
   /// When the query was on screen, for the timeline.
   @Published private(set) var matchRanges: [ClosedRange<TimeInterval>] = []
@@ -456,6 +461,8 @@ final class PlaybackModel: ObservableObject {
     /// Where the line came from: the microphone or what the Mac played, and the apps (bundle IDs; nil: unknown).
     var source: Caption.Source = .system
     var apps: [String]? = nil
+    /// The microphone's name, for a line from it (nil: unknown, or what the Mac played).
+    var microphone: String? = nil
   }
   @Published var linePreview: LinePreview?
   @Published var transcriptSelection: Set<String> = [] {
@@ -1396,8 +1403,8 @@ final class PlaybackModel: ObservableObject {
     // Single letters match nearly everything: wait for something more specific.
     // The two are searched apart: in the history before your recordings, only the history (by the history's
     // own page, which has all of it in memory); in the recordings, only the recordings.
-    guard !q.isEmpty, TextDatabase.isSearchable(q), prologue == nil, let db = database else {
-      let inHistory = prologue != nil && TextDatabase.isSearchable(q)
+    guard !q.isEmpty, !queryWraps, TextDatabase.isSearchable(q), prologue == nil, let db = database else {
+      let inHistory = prologue != nil && !queryWraps && TextDatabase.isSearchable(q)
       if !inHistory { hits = [] }  // (in the history, the last results stay up until the new ones are in)
       matchRanges = []
       makeRoom(forMatches: [], in: .zero)
@@ -4985,8 +4992,8 @@ struct TranscriptCard: View {
                     GeometryReader { g in
                       let y = g.frame(in: .global).midY
                       Color.clear
-                        .onAppear { model.linePreview = .init(time: c.start, end: c.end, y: y, source: c.source, apps: c.apps) }
-                        .onChange(of: y) { _, y in model.linePreview = .init(time: c.start, end: c.end, y: y, source: c.source, apps: c.apps) }
+                        .onAppear { model.linePreview = .init(time: c.start, end: c.end, y: y, source: c.source, apps: c.apps, microphone: c.microphone) }
+                        .onChange(of: y) { _, y in model.linePreview = .init(time: c.start, end: c.end, y: y, source: c.source, apps: c.apps, microphone: c.microphone) }
                         .onDisappear { if model.linePreview?.time == c.start { model.linePreview = nil } }
                     }
                   }
@@ -5403,6 +5410,8 @@ struct SearchPanel: View {
   @FocusState private var focused: Bool
   /// The agent menu is open: the suggestion pills (drawn over the bar, where it opens) step aside.
   @State private var pickingAgent = false
+  /// One line of the field's text (its 15-point system font): taller than one and a half of these, it has wrapped.
+  private static let lineHeight = NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: 15))
 
 
   /// Matching moments, above the field; the newest is next to it.
@@ -5469,12 +5478,19 @@ struct SearchPanel: View {
           .font(.system(size: 15))
           .focused($focused)
           .onSubmit { model.submitSearchOrAsk() }
-          // ↑/↓ are for moving through search results only, never through frames.
+          // Wrapped onto more lines, it's a question: no search results, and ↑/↓ move between its lines.
+          .measuringHeight { h in
+            let wraps = h > Self.lineHeight * 1.5
+            if model.queryWraps != wraps { model.queryWraps = wraps }
+          }
+          // ↑/↓ are for moving through search results only, never through frames (and, wrapped, through its lines).
           .onKeyPress(.upArrow) {
+            guard !model.queryWraps else { return .ignored }
             model.nextHit()
             return .handled
           }
           .onKeyPress(.downArrow) {
+            guard !model.queryWraps else { return .ignored }
             model.nextHit(backwards: true)
             return .handled
           }

@@ -36,6 +36,9 @@ struct Caption: Sendable, Equatable, Identifiable {
   /// microphone, the apps recording from it then (other than Opticon; Opticon alone when it was recording by itself,
   /// from Start Microphone). Nil when unknown (lines from before this was kept).
   var apps: [String]? = nil
+  /// For the microphone, the name of the one it was recorded from ("MacBook Air Microphone"). Nil for what the Mac
+  /// played, and when unknown (lines from before this was kept).
+  var microphone: String? = nil
   /// The database rows this line is (several when lines are shown merged); empty before it's stored.
   var rowIDs: [Int64] = []
   /// Still being said: what's been heard of it so far, shown in an open transcript and never stored
@@ -169,6 +172,7 @@ extension Caption {
         last.text += " " + c.text
         last.rowIDs += c.rowIDs
         if let more = c.apps { last.apps = (last.apps ?? []) + more.filter { !(last.apps ?? []).contains($0) } }
+        last.microphone = last.microphone ?? c.microphone
         last.refineTask = last.refineTask ?? c.refineTask
         if last.speakerName == nil || (last.speakerNameSource == .agent && c.speakerNameSource == .user) {
           last.speakerName = c.speakerName ?? last.speakerName
@@ -460,11 +464,18 @@ final class CaptionTranscriber: @unchecked Sendable {
   static let maxRequest: TimeInterval = 20
   /// …or at this length regardless. Short chunks keep captions coming during non-stop talking.
   static let hardMaxRequest: TimeInterval = 30
-  /// RMS below this always counts as silence (float samples, −1…1).
+  /// RMS below this always counts as silence (float samples, −1…1): for what the Mac plays…
   static let silenceLevel: Float = 0.004
+  /// …and for the microphone, much lower: speaking softly or whispering into a quiet microphone (a DJI Mic 3 over
+  /// Bluetooth) stays around 0.001 over a room's 0.0004, and at 0.004 was all taken for silence, never transcribed.
+  /// Measured on 21 hours of kept microphone audio: 29% more chunks recognized, the new ones mostly noise, which
+  /// gave about 2 lines an hour of made-up text ("So.", "uh", "."), and about 3 lines an hour of real speech.
+  static let microphoneSilenceLevel: Float = 0.0006
 
   /// The level that counts as sound, given the background noise level.
-  static func speechThreshold(noiseFloor: Float) -> Float { max(silenceLevel, noiseFloor * 2.5) }
+  static func speechThreshold(noiseFloor: Float, source: Caption.Source = .system) -> Float {
+    max(source == .microphone ? microphoneSilenceLevel : silenceLevel, noiseFloor * 2.5)
+  }
 
   /// The background level after hearing `seconds` of audio at `level`: it falls to a quieter level
   /// quickly (half the way every 0.1 s) and rises to a louder one slowly (0.5% of the way every 0.1 s).
@@ -531,7 +542,7 @@ final class CaptionTranscriber: @unchecked Sendable {
       noiseFloor = Self.noiseFloor(noiseFloor, level: level, seconds: seconds)
       // Sound means clearly above the background, not just above digital silence: a room's hum would
       // otherwise never count as a pause, and a chunk would never end.
-      let loud = level >= Self.speechThreshold(noiseFloor: noiseFloor)
+      let loud = level >= Self.speechThreshold(noiseFloor: noiseFloor, source: source)
       statsLock.withLock {
         _stats.buffers += 1
         _stats.loudest = max(_stats.loudest, level)
@@ -1030,10 +1041,14 @@ final class AudioCaptions {
 
   /// `lines` with the apps they came from: those noted at the checks during each (or, for a short one between
   /// checks, at the nearest one), playing for what the Mac played, recording for the microphone.
+  /// Also, for the microphone, the name of the one recorded then.
   private func withApps(_ lines: [Caption]) -> [Caption] {
     lines.map { line in
-      guard line.apps == nil else { return line }
       var c = line
+      if c.source == .microphone, c.microphone == nil {
+        c.microphone = micDevices.last { $0.time <= c.start + 0.5 }?.name ?? micDevices.first?.name
+      }
+      guard c.apps == nil else { return c }
       let mid = (c.start + c.end) / 2
       var during = appHistory.filter { $0.time >= c.start - 1 && $0.time <= c.end + 1 }
       if during.isEmpty, let nearest = appHistory.min(by: { abs($0.time - mid) < abs($1.time - mid) }),
@@ -1048,6 +1063,9 @@ final class AudioCaptions {
       return c
     }
   }
+
+  /// The microphones recorded (their names) and when each started, for the last ten minutes.
+  private var micDevices: [(time: TimeInterval, name: String?)] = []
 
   /// Stretches of sound, held and checked the same way as captions.
   private var heldSounds: [SoundSpan] = []
@@ -1448,6 +1466,11 @@ final class AudioCaptions {
       mic = m
       micMode = mode
       micStartFailureNoted = false
+      // (Voice processing records the Mac's input; the ordinary way, the one given, or with none, the one it picks.)
+      let uid = mode == .voiceProcessed ? AudioActivity.defaultInput()?.uid : device ?? AudioActivity.automaticMicrophone()
+      micDevices.append((Date().timeIntervalSince1970, uid.flatMap(AudioActivity.name(uid:))))
+      // (Ten minutes back: the one in use then is kept, for a line that began before the ones after it.)
+      while micDevices.count > 1, Date().timeIntervalSince1970 - micDevices[1].time > 600 { micDevices.removeFirst() }
       note("mic started (\(mode == .voiceProcessed ? "voice processing" : "plain")\(device.map { ", \($0)" } ?? ""); recording: \(recorders))")
     } catch {
       echoOn.withLock { $0 = false }

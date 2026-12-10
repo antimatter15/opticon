@@ -409,7 +409,8 @@ final class TextDatabase: @unchecked Sendable {
         speaker_name_source TEXT,  -- 'user' (named in the transcript: ground truth) or 'agent' (Refine Transcript)
         original_text TEXT,    -- what speech recognition heard, kept when an agent refined `text` (else NULL)
         refine_task TEXT,      -- the agent task (agent_tasks.id) that refined it
-        apps TEXT              -- the apps it came from, bundle IDs, comma-separated (NULL = unknown)
+        apps TEXT,             -- the apps it came from, bundle IDs, comma-separated (NULL = unknown)
+        microphone TEXT        -- for 'microphone', the name of the one recorded (NULL = unknown, or system audio)
       );
       CREATE INDEX IF NOT EXISTS captions_start ON captions(start);
       CREATE VIRTUAL TABLE IF NOT EXISTS captions_fts USING fts5(
@@ -493,11 +494,15 @@ final class TextDatabase: @unchecked Sendable {
       && addColumnIfMissing("agent_tasks", "source", "TEXT")
       // A report a monitor posted (not a question): the URL it opens (a file, a web page, an opticon:// moment).
       && addColumnIfMissing("agent_tasks", "report", "TEXT")
+      // A task's agent session (to resume for a follow-up), and the follow-ups asked under its answer.
+      && addColumnIfMissing("agent_tasks", "session", "TEXT") && addColumnIfMissing("agent_tasks", "follow_ups", "TEXT")
       // The display the frame was captured from (displays.id); NULL for frames from before this was kept.
       && addColumnIfMissing("frames", "display_id", "INTEGER REFERENCES displays(id)")
       && addCaptionEngine()
       // The apps a line of speech came from (playing it, or recording the microphone); NULL for older lines.
       && addColumnIfMissing("captions", "apps", "TEXT")
+      // The name of the microphone a line was recorded from; NULL for system audio and older lines.
+      && addColumnIfMissing("captions", "microphone", "TEXT")
       && addSegmentDisplay()
       // (A summary of the timeline, by five minutes, briefly kept: its triggers and tables go.)
       && exec("""
@@ -2627,9 +2632,9 @@ final class TextDatabase: @unchecked Sendable {
     onQueue {
       exec("BEGIN")
       for c in lines {
-        run("INSERT INTO captions(start, end, text, source, embedding, engine, speaker, apps) VALUES (?,?,?,?,?,?,?,?)",
+        run("INSERT INTO captions(start, end, text, source, embedding, engine, speaker, apps, microphone) VALUES (?,?,?,?,?,?,?,?,?)",
             [c.start, c.end, c.text, c.source.rawValue, c.embedding.map(SpeakerDiarizer.data), c.engine?.rawValue, c.speaker,
-             c.apps.flatMap { $0.isEmpty ? nil : $0.joined(separator: ",") }])
+             c.apps.flatMap { $0.isEmpty ? nil : $0.joined(separator: ",") }, c.microphone])
       }
       exec("COMMIT")
     }
@@ -2640,7 +2645,8 @@ final class TextDatabase: @unchecked Sendable {
     if let reader { return reader.captions(from: from, to: to) }
     return onQueue {
       query("""
-        SELECT start, end, text, source, embedding, engine, speaker, id, speaker_name, speaker_name_source, original_text, refine_task, apps
+        SELECT start, end, text, source, embedding, engine, speaker, id, speaker_name, speaker_name_source, original_text, refine_task, apps,
+          microphone
         FROM captions WHERE end >= ? AND start <= ? ORDER BY start
         """, [from, to]) {
         // (Lines stored before numbers were tidied read as they would be now.)
@@ -2651,7 +2657,8 @@ final class TextDatabase: @unchecked Sendable {
                 speaker: optionalInt($0, 6),
                 speakerName: string($0, 8), speakerNameSource: string($0, 9).flatMap(Caption.NameSource.init),
                 originalText: string($0, 10), refineTask: string($0, 11),
-                apps: string($0, 12).map { $0.split(separator: ",").map(String.init) }, rowIDs: [sqlite3_column_int64($0, 7)])
+                apps: string($0, 12).map { $0.split(separator: ",").map(String.init) }, microphone: string($0, 13),
+                rowIDs: [sqlite3_column_int64($0, 7)])
       }
     }
   }
@@ -2945,6 +2952,10 @@ final class TextDatabase: @unchecked Sendable {
     var report: String? = nil
     /// A report a monitor posted: that monitor's task ID.
     var source: String? = nil
+    /// The agent's session or thread, to resume for a follow-up.
+    var session: String? = nil
+    /// The user's follow-up questions and the answers to them: `AgentTask.FollowUp`s as JSON.
+    var followUps: String? = nil
   }
 
   func saveAgentTask(_ r: AgentTaskRecord) {
@@ -2963,9 +2974,11 @@ final class TextDatabase: @unchecked Sendable {
 
   private func saveAgentTaskLocked(_ r: AgentTaskRecord) {
     run("""
-      INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report, source)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-      """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor, r.report, r.source])
+      INSERT OR REPLACE INTO agent_tasks(id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report, source,
+        session, follow_ups)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      """, [r.id, r.prompt, r.agent, r.asked, r.started, r.finished, r.state, r.answer, r.steps, r.collapsed ? 1 : 0, r.prologue, r.transcript, r.monitor, r.report, r.source,
+            r.session, r.followUps])
   }
 
   func deleteAgentTask(id: String) {
@@ -2975,7 +2988,11 @@ final class TextDatabase: @unchecked Sendable {
   /// Every saved task, oldest first.
   func agentTasks() -> [AgentTaskRecord] {
     onQueue {
-      query("SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report, source FROM agent_tasks ORDER BY asked", []) {
+      query("""
+        SELECT id, prompt, agent, asked, started, finished, state, answer, steps, collapsed, prologue, transcript, monitor, report, source,
+          session, follow_ups
+        FROM agent_tasks ORDER BY asked
+        """, []) {
         AgentTaskRecord(id: string($0, 0) ?? "", prompt: string($0, 1) ?? "", agent: string($0, 2) ?? "",
                         asked: double($0, 3),
                         started: optionalDouble($0, 4),
@@ -2986,7 +3003,9 @@ final class TextDatabase: @unchecked Sendable {
                         transcript: optionalDouble($0, 11),
                         monitor: string($0, 12),
                         report: string($0, 13),
-                        source: string($0, 14))
+                        source: string($0, 14),
+                        session: string($0, 15),
+                        followUps: string($0, 16))
       }
     }
   }

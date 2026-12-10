@@ -86,12 +86,13 @@ final class TranscriptWindowController: NSObject, NSWindowDelegate {
     // (One view, given the new moment: shown at once, its picture filled in when it's read.)
     if let host = panel.contentView as? NSHostingView<LinePreviewView> {
       // (Not for the same line growing as it's said: the preview stays as it was while it's looked at.)
-      if host.rootView.time != line.time || host.rootView.apps != line.apps {
-        host.rootView = LinePreviewView(model: model, time: line.time, end: line.end, source: line.source, apps: line.apps)
+      if host.rootView.time != line.time || host.rootView.apps != line.apps || host.rootView.microphone != line.microphone {
+        host.rootView = LinePreviewView(model: model, time: line.time, end: line.end, source: line.source, apps: line.apps,
+                                        microphone: line.microphone)
       }
     } else {
       panel.contentView = NSHostingView(rootView: LinePreviewView(model: model, time: line.time, end: line.end,
-                                                                  source: line.source, apps: line.apps))
+                                                                  source: line.source, apps: line.apps, microphone: line.microphone))
     }
     let size = LinePreviewView.size
     // The line's middle, on the screen. SwiftUI's y is from the top of the window's content; the content view
@@ -148,6 +149,8 @@ struct LinePreviewView: View {
   /// Where the line came from (shown over the picture): the microphone or what the Mac played, and the apps.
   var source: Caption.Source = .system
   var apps: [String]? = nil
+  /// The microphone's name, for a line from it (shown at the right of the footer).
+  var microphone: String? = nil
   static let size = CGSize(width: 340, height: 236)
   /// The screen shown: halfway through the line.
   private var shown: TimeInterval { PlaybackModel.previewTime(Caption(start: time, end: end, text: "")) }
@@ -162,8 +165,8 @@ struct LinePreviewView: View {
   @State private var imageTime: TimeInterval?
   @State private var looked = false
 
-  /// When the line was said, and where from (its apps); with the hint, "Click to open in Playback".
-  private func footer(hint: Bool) -> some View {
+  /// When the line was said, and where from (its apps); with `device`, the microphone it was recorded from.
+  private func footer(device: Bool) -> some View {
     HStack(spacing: 6) {
       Text(Date(timeIntervalSince1970: time), format: .dateTime.hour().minute().second())
         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
@@ -173,7 +176,9 @@ struct LinePreviewView: View {
       }
       if let apps, !apps.isEmpty { LineAppsBadge(source: source, apps: apps) }
       Spacer(minLength: 0)
-      if hint { Text("Click to open in Playback").font(.system(size: 11)).foregroundStyle(.secondary) }
+      if device, source == .microphone, let microphone {
+        Text(microphone).font(.system(size: 11)).foregroundStyle(.secondary).truncationMode(.middle)
+      }
     }
     .lineLimit(1)
   }
@@ -200,10 +205,10 @@ struct LinePreviewView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      // (Below the picture, not over it; the hint goes when there isn't room for both.)
+      // (Below the picture, not over it; the microphone's name goes when there isn't room for it.)
       ViewThatFits(in: .horizontal) {
-        footer(hint: true)
-        footer(hint: false)
+        footer(device: true)
+        footer(device: false)
       }
     }
     .padding(8)
