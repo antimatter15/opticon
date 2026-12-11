@@ -1236,7 +1236,13 @@ final class AudioCaptions {
           stopCapture(keep: false, reason: "an excluded app started")
         } else if c.outputChanged {
           // (Headphones connected or gone.)
+          systemRate = nil
           stopCapture(keep: true, reason: "output device changed")
+        } else if let rate = c.rateChanged {
+          // The audio arrives at another rate than the tap said (Bluetooth headphones whose microphone is in use):
+          // start again, taking it at the rate it really comes at.
+          systemRate = rate
+          stopCapture(keep: true, reason: "audio at \(Int(rate)) Hz, not \(Int(c.sampleRate ?? 0))")
         } else if c.needsRestart, Date().timeIntervalSince(stallRestartedAt) > 60 {
           // Nothing is arriving. (At most once a minute: if a capture is simply given nothing while
           // what's playing is silent, starting another every few seconds wouldn't help.)
@@ -1251,6 +1257,9 @@ final class AudioCaptions {
     }
   }
 
+  /// The rate the Mac's audio was last measured at, when the tap said another (until the output device changes).
+  private var systemRate: Double?
+
   @available(macOS 14.2, *)
   private func startCapture(excluding excluded: Set<pid_t>) {
     let c = SystemAudioCapture()
@@ -1263,7 +1272,7 @@ final class AudioCaptions {
       archive.append(buffer, at: time)
     }
     do {
-      try c.start(excludingPIDs: excluded)
+      try c.start(excludingPIDs: excluded, rate: systemRate)
       capture = c
       note("system started")
       lastError = nil

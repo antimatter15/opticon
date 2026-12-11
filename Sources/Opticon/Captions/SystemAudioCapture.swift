@@ -31,6 +31,15 @@ final class SystemAudioCapture: @unchecked Sendable {
   /// capture gets nothing more, or audio in a format it doesn't expect.
   var outputChanged: Bool { isRunning && Self.defaultOutputUID() != outputUID }
 
+  /// The rate the audio really arrives at, measured, when it isn't the one the tap said at the start (Bluetooth
+  /// headphones go to 16 kHz while their microphone is in use, and a device can switch between 44.1 and 48 kHz):
+  /// the audio would be taken for faster or slower than it is (garbled captions, the archive cut every fraction of a
+  /// second). Start another capture at this rate.
+  var rateChanged: Double? { lock.withLock { meter.detected } }
+  /// The rate the audio is taken to be at.
+  var sampleRate: Double? { lock.withLock { format?.sampleRate } }
+  private var meter = RateMeter(rate: 0)
+
   /// The output device changed, or no audio has arrived for a while: stop this capture and start another.
   var needsRestart: Bool {
     isRunning && (outputChanged || Date().timeIntervalSince(lock.withLock { lastBuffer }) > 6)
@@ -43,8 +52,9 @@ final class SystemAudioCapture: @unchecked Sendable {
 
   enum CaptureError: Error { case tap(OSStatus), aggregate(OSStatus), format, start(OSStatus) }
 
-  /// Starts capturing everything except the processes with these PIDs (Opticon is always left out).
-  func start(excludingPIDs: Set<pid_t>) throws {
+  /// Starts capturing everything except the processes with these PIDs (Opticon is always left out). `rate`: the
+  /// rate the audio was measured at by the capture before this one (`rateChanged`), if the tap says otherwise.
+  func start(excludingPIDs: Set<pid_t>, rate: Double? = nil) throws {
     guard !isRunning else { return }
     var exclude = excludingPIDs
     exclude.insert(ProcessInfo.processInfo.processIdentifier)
@@ -85,14 +95,21 @@ final class SystemAudioCapture: @unchecked Sendable {
     var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
     var addr = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal,
                                           mElement: kAudioObjectPropertyElementMain)
-    guard AudioObjectGetPropertyData(tap, &addr, 0, nil, &size, &asbd) == noErr,
-      let fmt = AVAudioFormat(streamDescription: &asbd)
-    else {
+    guard AudioObjectGetPropertyData(tap, &addr, 0, nil, &size, &asbd) == noErr else {
+      stop()
+      throw CaptureError.format
+    }
+    if let rate, rate > 0, abs(rate - asbd.mSampleRate) > 1 {
+      NSLog("Opticon: the audio tap says \(Int(asbd.mSampleRate)) Hz, but its audio was measured at \(Int(rate)) Hz")
+      asbd.mSampleRate = rate
+    }
+    guard let fmt = AVAudioFormat(streamDescription: &asbd) else {
       stop()
       throw CaptureError.format
     }
     lock.withLock {
       format = fmt
+      meter = RateMeter(rate: fmt.sampleRate)
       lastBuffer = Date()
     }
 
@@ -106,6 +123,7 @@ final class SystemAudioCapture: @unchecked Sendable {
         self.lastBuffer = Date()
         // Host time of the first sample → wall clock.
         let host = inputTime.pointee.mHostTime
+        if host > 0 { self.meter.add(frames: Int(copy.frameLength), at: Double(host) * Self.hostTicksToSeconds) }
         let ageSeconds = host > 0
           ? Double(Int64(mach_absolute_time()) - Int64(host)) * Self.hostTicksToSeconds : 0
         self.onBuffer?(copy, Date().addingTimeInterval(-ageSeconds))
@@ -189,6 +207,54 @@ final class SystemAudioCapture: @unchecked Sendable {
       let uid = uid?.takeRetainedValue()
     else { return nil }
     return uid as String
+  }
+}
+
+/// The rate audio really arrives at: frames received over the time they took, against the rate it's taken to be at.
+/// A different (standard) rate, the same over two stretches of a couple of seconds in a row, is `detected`.
+struct RateMeter {
+  let rate: Double
+  private(set) var detected: Double?
+  private var windowStart: Double?
+  private var windowFrames = 0
+  private var last: Double?
+  private var candidate: Double?
+
+  static let window: TimeInterval = 2
+  static let standard: [Double] = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000]
+
+  init(rate: Double) { self.rate = rate }
+
+  /// A buffer of `frames` whose first sample was at `time` (host clock, seconds).
+  mutating func add(frames: Int, at time: Double) {
+    // A gap (the device stalled, or nothing was delivered) isn't a rate: start measuring again.
+    if let last, time - last > 0.5 || time < last { windowStart = nil }
+    last = time
+    guard let start = windowStart else {
+      windowStart = time
+      windowFrames = frames
+      return
+    }
+    let elapsed = time - start
+    guard elapsed >= Self.window else {
+      windowFrames += frames
+      return
+    }
+    // (Frames from the window's first buffer up to this one's first sample, over the time between them.)
+    let measured = Double(windowFrames) / elapsed
+    windowStart = time
+    windowFrames = frames
+    guard let nearest = Self.standard.min(by: { abs($0 - measured) < abs($1 - measured) }),
+      abs(nearest - measured) / nearest < 0.02
+    else { candidate = nil; return }
+    if abs(nearest - rate) < 1 {
+      candidate = nil
+      detected = nil
+    } else if candidate == nearest {
+      detected = nearest
+    } else {
+      candidate = nearest
+    }
   }
 }
 

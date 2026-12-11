@@ -411,3 +411,38 @@ final class CaptionMergeTests: XCTestCase {
     XCTAssertEqual(merged.map(\.text).joined(separator: " "), lines.map(\.text).joined(separator: " "))
   }
 }
+
+/// The Mac's audio is measured as it arrives: Bluetooth headphones at 16 kHz while the tap says 48 kHz were taken
+/// for audio three times too fast (garbled captions, the archive cut every 0.38 s).
+final class RateMeterTests: XCTestCase {
+  /// 10 ms buffers of `rate` audio, in real time, for `seconds`, from `start`.
+  private func feed(_ m: inout RateMeter, rate: Double, seconds: Double, from start: Double = 100) {
+    let frames = Int(rate / 100)
+    for i in 0..<Int(seconds * 100) { m.add(frames: frames, at: start + Double(i) / 100) }
+  }
+
+  func testAudioAtTheExpectedRateIsLeftAlone() {
+    var m = RateMeter(rate: 48000)
+    feed(&m, rate: 48000, seconds: 10)
+    XCTAssertNil(m.detected)
+  }
+
+  func testAudioAtAnotherRateIsDetected() {
+    var m = RateMeter(rate: 48000)
+    feed(&m, rate: 16000, seconds: 2.5)
+    XCTAssertNil(m.detected, "one stretch isn't enough")
+    m = RateMeter(rate: 48000)
+    feed(&m, rate: 16000, seconds: 6)
+    XCTAssertEqual(m.detected, 16000)
+    m = RateMeter(rate: 48000)
+    feed(&m, rate: 44100, seconds: 6)
+    XCTAssertEqual(m.detected, 44100)
+  }
+
+  func testGapsAreNotARate() {
+    var m = RateMeter(rate: 48000)
+    // A second of audio, then nothing for two seconds, over and over: not a lower rate.
+    for k in 0..<6 { feed(&m, rate: 48000, seconds: 1, from: 100 + Double(k) * 3) }
+    XCTAssertNil(m.detected)
+  }
+}
