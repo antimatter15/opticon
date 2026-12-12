@@ -97,6 +97,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
     // Clicking "Claude Code answered" opens Playback, where the answer is.
     AgentRunner.shared.openPlayback = { [weak self] in self?.playback.show() }
     AgentRunner.shared.openMonitor = { [weak self] task in self?.playback.show(monitor: task) }
+    AgentRunner.shared.openReport = { url in ReportWindowController.shared.show(url) }
+    ReportWindowController.shared.openMoment = { [weak self] time, region in self?.playback.show(moment: time, region: region) }
+    ReportWindowController.shared.openMonitor = { [weak self] task in self?.playback.show(monitor: task) }
     AgentRunner.shared.setUpNotifications()
     AgentRunner.shared.listenForDaemonCommands()
     playback.deleteRange = { [weak self] range, coarse, stop, progress in
@@ -423,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, AppActions, NSWindowDe
       guard let self else { return }
       let mine = [self.settingsWindow, self.onboardingWindow, self.bookmarksWindow].contains { $0?.isVisible == true }
       if !mine { self.perms.stopPolling() }
-      if !mine && !TranscriptWindowController.shared.isOpen { NSApp.setActivationPolicy(.accessory) }
+      if !mine && !TranscriptWindowController.shared.isOpen && !ReportWindowController.shared.isOpen { NSApp.setActivationPolicy(.accessory) }
     }
   }
 

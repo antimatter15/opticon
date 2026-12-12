@@ -728,6 +728,56 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertFalse(daemon.upgradeIfInstructionsChanged(at: Date()), "not asked again")
   }
 
+  /// A task that became a report takes what's typed under its page in the report viewer: its session is resumed, told
+  /// which page the user is looking at and to change it in place.
+  func testAReportIsRevisedFromTheViewer() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-revise-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("codex")
+    try #"""
+      #!/bin/sh
+      input=$(cat)
+      home=$(dirname "$0")
+      case " $* " in
+        *" resume thread-3 "*)
+          echo "$input" > "$home/asked.txt"
+          echo '<h1>Week, shorter</h1>' > "$PWD/report.html"
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Cut it to one page.\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+        *)
+          echo '{"type":"thread.started","thread_id":"thread-3"}'
+          echo '<h1>Week</h1>' > "$PWD/report.html"
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"report\",\"title\":\"My week\",\"url\":\"report.html\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+      esac
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    func settle(_ task: AgentTask) async throws {
+      for _ in 0..<300 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+    let task = AgentTask(prompt: "a report of my week", agent: .codex, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    try await settle(task)
+    let page = try XCTUnwrap(task.report)
+    XCTAssertTrue(ReportShown.views(page))
+    XCTAssertTrue(task.canFollowUp, "its own report can be asked about")
+
+    task.followUp("make it shorter", about: page, at: Date())
+    task.start()
+    try await settle(task)
+    XCTAssertEqual(task.state, .done)
+    let asked = try String(contentsOf: dir.appendingPathComponent("asked.txt"), encoding: .utf8)
+    XCTAssertTrue(asked.contains("make it shorter") && asked.contains(page.path) && asked.contains("in place"), asked)
+    XCTAssertEqual(task.followUpAnswer(0)?.plainText, "Cut it to one page.")
+    XCTAssertEqual(task.report, page, "still the report it was")
+    XCTAssertEqual(try String(contentsOf: page, encoding: .utf8), "<h1>Week, shorter</h1>\n")
+
+    // A report a daemon posted isn't asked itself (its daemon is).
+    let posted = AgentTask(report: "Evening", text: "3 things", url: page, agent: .codex, time: Date(), source: "2026-01-01-aaaaaa")
+    XCTAssertFalse(posted.canFollowUp)
+  }
+
   /// A follow-up typed under an answer resumes the agent's thread, and its answer goes under it; saved and restored,
   /// the conversation and the thread stay. One that fails says so under its question, the answers before it intact.
   func testAFollowUpResumesTheSessionUnderTheAnswer() async throws {

@@ -408,9 +408,10 @@ struct AgentTaskCard: View {
       TextField("Ask a follow-up…", text: $reply, axis: .vertical)
         .textFieldStyle(.plain).font(.system(size: 13))
         .lineLimit(1...6)
+        .frame(minHeight: 20)
         .focused($replying)
         .onSubmit(sendReply)
-      Button(action: sendReply) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)) }
+      Button(action: sendReply) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)).frame(height: 20) }
         .buttonStyle(.plain)
         .foregroundStyle(empty ? Color.secondary : Color.accentColor)
         .disabled(empty)
@@ -1383,11 +1384,24 @@ private struct SuggestedDaemonRow: View {
 /// A monitor, as it's listed (in the Monitors list, and among the agent tasks by the search bar): what
 /// it watches for, how it's doing, and buttons to pause or resume and to remove it. A click anywhere
 /// else on it opens its record.
+extension View {
+  /// Asks before a daemon is removed: its check stops for good, and its script and state go with it.
+  func confirmRemoving(_ task: AgentTask, isPresented: Binding<Bool>, remove: @escaping () -> Void) -> some View {
+    confirmationDialog("Remove “\(task.monitor?.title ?? task.prompt)”?", isPresented: isPresented) {
+      Button("Remove Daemon", role: .destructive, action: remove)
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("It stops watching, and its check script and what it has kept are deleted. This can't be undone.")
+    }
+  }
+}
+
 struct MonitorRow: View {
   @ObservedObject var task: AgentTask
   let runner: AgentRunner
   let open: () -> Void
   @State private var hovered = false
+  @State private var confirmingRemove = false
 
   var body: some View {
     let m = task.monitor
@@ -1406,8 +1420,9 @@ struct MonitorRow: View {
       Self.button(paused ? "play.fill" : "pause.fill", paused ? "Resume watching" : "Pause (the check stops running)") {
         runner.setPaused(!paused, monitor: task)
       }
-      Self.button("trash", "Remove this daemon") { runner.remove(task) }
+      Self.button("trash", "Remove this daemon") { confirmingRemove = true }
     }
+    .confirmRemoving(task, isPresented: $confirmingRemove) { runner.remove(task) }
     .padding(10)
     .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hovered ? 0.06 : 0)))
     .contentShape(Rectangle())
@@ -1419,7 +1434,8 @@ struct MonitorRow: View {
   static func button(_ symbol: String, _ help: String, _ action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).frame(width: 22, height: 22)
-        .background(Circle().fill(Color.white.opacity(0.1))).contentShape(Circle())
+        // (White on Playback's dark cards; dark in a light window, the report viewer's.)
+        .background(Circle().fill(Color.primary.opacity(0.1))).contentShape(Circle())
     }
     .buttonStyle(.plain).foregroundStyle(.secondary).help(help)
   }
@@ -1508,6 +1524,11 @@ struct ReportRow: View {
     } else if url.isFileURL, !FileManager.default.fileExists(atPath: url.path) {
       // (Its page is gone: Playback stays, rather than closing on nothing.)
       NSSound.beep()
+    } else if ReportShown.views(url) {
+      // A report's page: in the report viewer, a window of its own, with Playback (which covers the screen) out of
+      // the way.
+      model.dismiss?()
+      if let open = AgentRunner.shared.openReport { open(url) } else { NSWorkspace.shared.open(url) }
     } else {
       model.dismiss?()
       NSWorkspace.shared.open(url)
@@ -1523,6 +1544,7 @@ struct MonitorRecordCard: View {
   @ObservedObject private var runner = AgentRunner.shared
   /// What the user is typing to its agent (to change what it watches for or how it behaves).
   @State private var guidance = ""
+  @State private var confirmingRemove = false
   @FocusState private var typing: Bool
   /// Every check that has run, oldest first.
   @State private var checks: [MonitorLog.Entry] = []
@@ -1569,10 +1591,11 @@ struct MonitorRecordCard: View {
           MonitorRow.button(paused ? "play.fill" : "pause.fill", paused ? "Resume watching" : "Pause (the check stops running)") {
             runner.setPaused(!paused, monitor: task)
           }
-          MonitorRow.button("trash", "Remove this daemon") {
-            model.monitorShown = nil
-            runner.remove(task)
-          }
+          MonitorRow.button("trash", "Remove this daemon") { confirmingRemove = true }
+            .confirmRemoving(task, isPresented: $confirmingRemove) {
+              model.monitorShown = nil
+              runner.remove(task)
+            }
         }
         Button { model.monitorShown = nil } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)) }
           .buttonStyle(.plain).help("Close (Esc)").padding(.top, 4)
@@ -1639,18 +1662,21 @@ struct MonitorRecordCard: View {
   private var guidanceField: some View {
     let busy = task.state == .running || task.state == .queued
     let unavailable = runner.available[task.agent] == nil
-    return HStack(spacing: 8) {
-      Image(systemName: "sparkles").font(.system(size: 12)).foregroundStyle(.secondary)
+    // (The field grows with what's typed, up to six lines; Return sends.)
+    return HStack(alignment: .bottom, spacing: 8) {
+      Image(systemName: "sparkles").font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 20)
       TextField(busy ? "\(task.agent.name) is working on it…" : unavailable ? "\(task.agent.name) isn't available"
-                : "Tell \(task.agent.name) what to change (the limit, the wording, what to watch for)…", text: $guidance)
+                : "Tell \(task.agent.name) what to change (the limit, the wording, what to watch for)…", text: $guidance, axis: .vertical)
         .textFieldStyle(.plain).font(.system(size: 13))
+        .lineLimit(1...6)
+        .frame(minHeight: 20)
         .focused($typing)
         .disabled(busy || unavailable)
         .onSubmit(send)
       if busy {
         ProgressView().controlSize(.small)
       } else {
-        Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)) }
+        Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)).frame(height: 20) }
           .buttonStyle(.plain)
           .foregroundStyle(guidance.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary : Color.accentColor)
           .disabled(guidance.trimmingCharacters(in: .whitespaces).isEmpty || unavailable)

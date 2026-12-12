@@ -426,6 +426,34 @@ final class AgentRunner: ObservableObject {
     return true
   }
 
+  /// The task to ask about a report's page (to change it, or about what's in it): the one whose folder it's in (the
+  /// daemon that posted it, or the task that wrote it), if it's still listed.
+  func author(ofReport url: URL, storage given: URL? = nil) -> AgentTask? {
+    let storage = given ?? database?.url.deletingLastPathComponent() ?? Settings.shared.storageFolder
+    guard let name = Self.agentFolderName(of: url, storage: storage) else { return nil }
+    return tasks.first { $0.id.string == name }
+  }
+
+  /// What the user typed under a report in the report viewer: its author's session is resumed with it (a daemon's, or
+  /// as a follow-up to the task that wrote it). False if it can't be asked now (no author, busy, its agent gone).
+  @discardableResult
+  func revise(report url: URL, _ request: String, storage given: URL? = nil) -> Bool {
+    let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
+    let storage = given ?? Settings.shared.storageFolder
+    guard !text.isEmpty, let task = author(ofReport: url, storage: given), task.state.isFinished,
+      let exe = available[task.agent] ?? task.knownExecutable
+    else { return false }
+    task.equip(executable: exe, storage: storage, path: shellPath ?? Self.loginShellPath())
+    if task.monitor != nil {
+      task.revise(report: url, text, at: Date())
+    } else {
+      guard task.canFollowUp else { return false }
+      task.followUp(text, about: url, at: Date())
+    }
+    startNext()
+    return true
+  }
+
   /// A report from a monitor: something to open (an HTML file it wrote, a web page, a moment in Playback).
   /// It's listed among the tasks in Playback on its day, until dismissed; and announced by a notification
   /// if Playback is closed right now (not later).
@@ -477,6 +505,8 @@ final class AgentRunner: ObservableObject {
 
   /// Opens a monitor's record in Playback (set by the app delegate): one of its notifications was clicked.
   var openMonitor: ((AgentTask) -> Void)?
+  /// Opens Playback with a report's page in the report viewer (a notification about it was clicked).
+  var openReport: ((URL) -> Void)?
 
   func setPaused(_ paused: Bool, monitor task: AgentTask) {
     if paused { task.pauseMonitor(because: nil) } else { task.resumeMonitor() }
@@ -804,8 +834,16 @@ final class AgentTask: ObservableObject, Identifiable {
   private var followUpRequest: String?
   private var parsedFollowUps: [Int: AgentAnswer] = [:]
 
-  /// Whether a follow-up can be asked: an answered question (not a daemon, report, transcript or Opticon's own task).
-  var canFollowUp: Bool { state == .done && answer != nil && monitor == nil && report == nil && transcript == nil && purpose == nil }
+  /// Whether a follow-up can be asked: an answered question (not a daemon, a report a daemon posted, a transcript or
+  /// Opticon's own task). A task that became a report takes them from the report viewer.
+  var canFollowUp: Bool {
+    state == .done && answer != nil && monitor == nil && (report == nil || madeItsReport) && transcript == nil && purpose == nil
+  }
+  /// The report is this task's own doing: a page it wrote in its folder (not one a daemon posted).
+  private var madeItsReport: Bool {
+    guard source == nil, let report, report.isFileURL else { return false }
+    return report.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
+  }
 
   /// The answer to the follow-up at `i`, read once.
   func followUpAnswer(_ i: Int) -> AgentAnswer? {
@@ -824,16 +862,18 @@ final class AgentTask: ObservableObject, Identifiable {
 
   /// The user's follow-up: the session is resumed with it (or, for an agent that can't resume one, the question is
   /// asked again with the conversation so far), and the answer goes under it.
-  func followUp(_ question: String, at time: Date) {
+  /// `report`: a page of this task's that the user is looking at in the report viewer, and typed the question under.
+  func followUp(_ question: String, about report: URL? = nil, at time: Date) {
     guard canFollowUp else { return }
     let earlier = conversation
     followUps.append(FollowUp(question: question, asked: time.timeIntervalSince1970))
     isFollowUp = true
+    let viewing = report.map(Self.viewingNote) ?? ""
     if sessionID != nil, agent != .muse, agent != .appleLocal {
       wakeMessage = """
-        [Opticon] The user has a follow-up about your answer, typed under it in Playback:
+        [Opticon] The user has a follow-up about your answer, typed under \(report == nil ? "it in Playback" : "the report in Opticon's report viewer"):
 
-        \(question)
+        \(question)\(viewing)
 
         Answer it as before: in the JSON format, with the same kinds of blocks.
         """
@@ -841,7 +881,7 @@ final class AgentTask: ObservableObject, Identifiable {
     } else {
       wakeMessage = nil
       followUpRequest = request + "\n\n# Earlier in this conversation\n\n" + earlier
-        + "\n\n# The user's follow-up question (answer this)\n\n" + question
+        + "\n\n# The user's follow-up question (answer this)\n\n" + question + viewing
     }
     add(.text, "You: " + question)
     state = .queued
@@ -937,6 +977,40 @@ final class AgentTask: ObservableObject, Identifiable {
     isWake = true
     wakeAnswer = nil
     add(.text, "You: " + guidance)
+    state = .queued
+    onChange?()
+  }
+
+  /// What an agent is told about the report the user is looking at (in the report viewer) when they ask for a change.
+  nonisolated static func viewingNote(_ report: URL) -> String {
+    """
+
+
+    (They're looking at the report `\(report.lastPathComponent)`, at `\(report.path)`, in Opticon's report viewer, and \
+    typed this under it. If it asks for a change to the report, change that page in place: the same file, under the \
+    same name, so the viewer shows the change (it reloads the page when the file changes). Then make its PDF again \
+    with `opticon-pdf`. Say briefly what you changed in a text block; a report block for a page that's already \
+    listed isn't needed.)
+    """
+  }
+
+  /// The user's request about a report this daemon made, typed under it in the report viewer: its agent is resumed
+  /// with it, to change the page (and, if that's what's asked, how it makes them from now on).
+  func revise(report: URL, _ request: String, at time: Date) {
+    guard monitor != nil, state.isFinished else { return }
+    wakeMessage = """
+      [Opticon monitor] The user is looking at a report this daemon made, and has typed this under it:
+
+      \(request)\(Self.viewingNote(report))
+
+      If what they ask is about this one report, change only it. If it's about how the reports should be from now on \
+      (what they cover, their layout), change this one and also the script or how you write them, as the monitor \
+      instructions say (run the script once to check it, and undo anything that test run recorded). Answer in the JSON \
+      format with a text block saying briefly what you changed. No notify block.
+      """
+    isWake = true
+    wakeAnswer = nil
+    add(.text, "You (about \(report.lastPathComponent)): " + request)
     state = .queued
     onChange?()
   }
@@ -3428,8 +3502,9 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
     } else if action == UNNotificationDismissActionIdentifier {
       // (Closed: nothing.)
     } else if let url = info["url"].flatMap(URL.init(string:)) {
-      // Where the notification points: a report file, a web page, a moment in Playback (opticon://).
-      NSWorkspace.shared.open(url)
+      // Where the notification points: a report's page (in the report viewer), a web page, a moment in Playback
+      // (opticon://).
+      if ReportShown.views(url), let open = runner.openReport { open(url) } else { NSWorkspace.shared.open(url) }
     } else if let task = runner.tasks.first(where: { $0.id.string == info["monitor"] && $0.monitor != nil }), let open = runner.openMonitor {
       open(task)  // the monitor's record
     } else {
