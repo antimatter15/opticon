@@ -34,6 +34,11 @@ final class ReportViewerProbe: XCTestCase {
     let web = try XCTUnwrap(webs(host).first)
     print("PROBE web frame", web.frame, "title", web.title ?? "-", "url", web.url?.lastPathComponent ?? "-")
     XCTAssertEqual(web.url?.lastPathComponent, "report.html")
+    // The page's `opticon` reaches the viewer: state kept in the task's folder.
+    let kept = try await web.callAsyncJavaScript("await opticon.state.set('probe', [1, 2]); return JSON.stringify(await opticon.state.all())", contentWorld: .page) as? String
+    print("PROBE state", kept ?? "-")
+    XCTAssertEqual(kept, #"{"probe":[1,2]}"#)
+    XCTAssertEqual(ReportBridge.stateValue("probe", in: task.folder), "[1,2]")
     // The pointer over a link to a moment: the screen then, in a panel by the link.
     let hovered = try await web.evaluateJavaScript("(() => { const a = document.querySelector('a[href^=\"opticon:\"]'); if (!a) return null; a.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return a.href })()") as? String
     if let hovered {

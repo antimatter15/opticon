@@ -98,7 +98,8 @@ enum ScriptRuntime {
       // The script is the body of an async function (so `await` works at its top level), on its first line so
       // line numbers stay the same.
       lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
-      let wrapped = "(async () => {" + code + "\n})().then(() => __done(null), e => __done(e));"
+      // (What it returns is kept for whoever asked for it: see `__finish`.)
+      let wrapped = "(async () => {" + code + "\n})().then(__finish).then(() => __done(null), e => __done(e));"
       context.setObject({ [weak self] (e: JSValue) in
         guard let self, !e.isNull, !e.isUndefined else { return }
         if e.forProperty("message")?.toString() == ScriptRuntime.exitMarker { return }
@@ -571,8 +572,15 @@ enum ScriptRuntime {
     };
 
     const one = s => String(s).replace(/\s*\n\s*/g, ' ').trim();
+    // Run for a report's page (its `opticon.run` in the report viewer): what the page passed is `opticon.input`,
+    // and what the script returns goes back to it, as JSON in the file Opticon named.
+    let input, inputRead = false;
+    G.__finish = v => { const f = __env.OPTICON_RESULT;
+      if (f) __write(f, JSON.stringify(v === undefined ? null : v) ?? 'null', false, false); };
     const opticon = {
       storage: __storage,
+      get input() { if (!inputRead) { inputRead = true; const s = __env.OPTICON_INPUT; input = s == null ? undefined : JSON.parse(s); }
+                    return input; },
       sql: (statement, params = [], o = {}) => {
         if (!Array.isArray(params)) params = [params];
         const r = __sql(String(statement), params.map(p => p instanceof Date ? p.getTime() / 1000 : p ?? null), o.maxRows ?? 10000);

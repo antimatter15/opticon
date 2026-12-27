@@ -856,6 +856,9 @@ enum AgentSkill {
       `require('child_process')` (execSync, spawnSync), `require('os')`, `fetch` (and `fetchSync`), `sleep(ms)`,
       and `exec(command[, input])` → `{stdout, stderr, status}` without throwing. No packages, no `import`.
     - An error prints `script.js:LINE: …` and ends it with status 1; `process.exit(n)` ends it with n.
+    - Run by a button in a report's page (the page's `opticon.run` and `opticon.runFile` in the report viewer):
+      `opticon.input` is what the page passed (undefined otherwise), and what the script returns (`return {…}` at its
+      top level, anything JSON) goes back to the page.
 
     A daemon's check in JavaScript:
     ```js

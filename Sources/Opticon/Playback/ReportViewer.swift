@@ -193,6 +193,9 @@ struct ReportViewerCard: View {
   /// Counts the page's changes: the web view loads it again at each.
   @State private var version = 0
   @State private var makingPDF = false
+  /// Something was asked of its author from here, in this viewing (typed under it, or by the page): what comes of it
+  /// is shown under the page.
+  @State private var asked = false
 
   /// The report's name: its task's (as listed), else the page's own title, else the file's.
   private var name: String {
@@ -207,11 +210,18 @@ struct ReportViewerCard: View {
       Divider()
       ReportWebView(url: url, folder: folder, version: version, online: Settings.shared.agentSandbox != .full,
                     onTitle: { title = $0 }, onLink: follow,
-                    onMoment: { moment, link, window in controller.preview(moment: moment, link: link, in: window) })
+                    onMoment: { moment, link, window in controller.preview(moment: moment, link: link, in: window) },
+                    home: home,
+                    // What the page asks its author (its `opticon.ask`): as if typed under it.
+                    onAsk: { [url] prompt in
+                      guard runner.revise(report: url, prompt) else { return false }
+                      asked = true
+                      return true
+                    })
         .background(Color(nsColor: .textBackgroundColor))
       Divider()
       if let author {
-        ReportReplyBar(task: author, url: url)
+        ReportReplyBar(task: author, url: url, asked: $asked)
       } else {
         Text("The task that made this report is no longer listed, so it can't be asked for changes.")
           .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -300,9 +310,12 @@ struct ReportViewerCard: View {
 
   /// What the page may read: its task's whole folder (a page in a folder of its own can use what's beside that
   /// folder), else the folder it's in.
-  private var folder: URL {
+  private var folder: URL { home ?? url.deletingLastPathComponent() }
+
+  /// The page's task's folder, if it's in one: where what the page runs is run, and its state kept.
+  private var home: URL? {
     let storage = runner.database?.url.deletingLastPathComponent() ?? Settings.shared.storageFolder
-    guard let name = AgentRunner.agentFolderName(of: url, storage: storage) else { return url.deletingLastPathComponent() }
+    guard let name = AgentRunner.agentFolderName(of: url, storage: storage) else { return nil }
     return AgentPrompt.agentsFolder(storage: storage).appendingPathComponent(name)
   }
 
@@ -329,7 +342,7 @@ private struct ReportReplyBar: View {
   @ObservedObject private var runner = AgentRunner.shared
   @State private var text = ""
   /// Asked from here, in this viewing: what comes of it is shown.
-  @State private var asked = false
+  @Binding var asked: Bool
   @FocusState private var typing: Bool
 
   private var busy: Bool { task.state == .running || task.state == .queued }
@@ -415,9 +428,10 @@ private struct ReportReplyBar: View {
   }
 }
 
-/// A report's page in a web view. Scripts run (a report can be interactive); what it loads from the internet is
-/// blocked unless agents may use the internet themselves (as when its PDF is made). Links don't navigate it: they're
-/// handed to `onLink` (a moment in the recordings, another page, a site).
+/// A report's page in a web view. Scripts run (a report can be interactive), and have `window.opticon` to ask the
+/// page's author, run scripts in its folder and keep state there (see ReportBridge); what it loads from the internet
+/// is blocked unless agents may use the internet themselves (as when its PDF is made). Links don't navigate it:
+/// they're handed to `onLink` (a moment in the recordings, another page, a site).
 struct ReportWebView: NSViewRepresentable {
   let url: URL
   /// The folder the page may read from.
@@ -428,6 +442,10 @@ struct ReportWebView: NSViewRepresentable {
   let onLink: (URL) -> Void
   /// The pointer is over a link to a moment in the recordings (where the link is on the screen), or has left it (nil).
   var onMoment: (TimeInterval?, CGRect, NSWindow?) -> Void = { _, _, _ in }
+  /// The page's task's folder (nil: it isn't in one, and its `opticon.run` and `opticon.state` are refused).
+  var home: URL? = nil
+  /// The page asks its author something (false: it can't be asked).
+  var onAsk: @MainActor (String) -> Bool = { _ in false }
 
   /// Tells of the pointer coming over a link to a moment, and leaving it (or the page scrolling under it).
   private static let hover = #"""
@@ -455,6 +473,8 @@ struct ReportWebView: NSViewRepresentable {
     config.websiteDataStore = .nonPersistent()
     config.userContentController.addUserScript(WKUserScript(source: Self.hover, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     config.userContentController.add(context.coordinator, name: "opticonMoment")
+    config.userContentController.addUserScript(WKUserScript(source: ReportBridge.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "opticon")
     let web = WKWebView(frame: .zero, configuration: config)
     web.navigationDelegate = context.coordinator
     web.uiDelegate = context.coordinator
@@ -471,12 +491,49 @@ struct ReportWebView: NSViewRepresentable {
     if before.url != url || before.online != online {
       c.load(in: web)
     } else if before.version != version {
-      web.reload()
+      c.reload(web)
     }
   }
 
   @MainActor
-  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+    /// A call from the page's `opticon` (the page itself only, not a frame of something else in it).
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+      guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true else {
+        return replyHandler(nil, "opticon: only the report's own page can call this")
+      }
+      let runner = AgentRunner.shared
+      let setting = ReportBridge.Setting(
+        home: view.home, storage: runner.database?.url.deletingLastPathComponent() ?? Settings.shared.storageFolder,
+        path: runner.scriptPath, sandbox: Settings.shared.agentSandbox.forChecks, ask: view.onAsk)
+      ReportBridge.answer(message.body, setting: setting) { result in
+        switch result {
+        case .success(let json): replyHandler(json, nil)
+        case .failure(let why): replyHandler(nil, why.message)
+        }
+      }
+    }
+
+    /// Where the page was scrolled to when it was loaded again (its file changed): put back there once it's loaded.
+    private var scrolled: [Double]?
+
+    /// The page again, where it was: what a button in it did (or its author) has changed its file.
+    func reload(_ web: WKWebView) {
+      web.evaluateJavaScript("[window.scrollX, window.scrollY]") { [weak self, weak web] value, _ in
+        MainActor.assumeIsolated {
+          self?.scrolled = value as? [Double]
+          web?.reload()
+        }
+      }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      guard let at = scrolled, at.count == 2 else { return }
+      scrolled = nil
+      webView.evaluateJavaScript("window.scrollTo(\(at[0]), \(at[1]))")
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
       guard let web = message.webView else { return }
       guard let over = message.body as? [String: Any], let href = over["href"] as? String, let link = URL(string: href),
@@ -506,6 +563,7 @@ struct ReportWebView: NSViewRepresentable {
 
     func load(in web: WKWebView) {
       let page = view.url, folder = view.folder
+      scrolled = nil
       let open = { [weak web] in _ = web?.loadFileURL(page, allowingReadAccessTo: folder) }
       let rules = web.configuration.userContentController
       rules.removeAllContentRuleLists()

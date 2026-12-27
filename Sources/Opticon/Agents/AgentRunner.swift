@@ -20,6 +20,8 @@ final class AgentRunner: ObservableObject {
 
   /// The user's shell PATH (apps launched from the Dock get a minimal one), as last found.
   private var shellPath: String?
+  /// The PATH scripts run with (a daemon's checks, and what a report's page runs).
+  var scriptPath: String { shellPath ?? Self.loginShellPath() }
   private var detecting = false
 
   var availableAgents: [AgentSkill.Agent] { AgentSkill.Agent.allCases.filter { available[$0] != nil } }
@@ -2983,6 +2985,37 @@ enum AgentPrompt {
       The task is then shown as a report: clicking it opens the page, and the page and your folder are kept until the
       user dismisses it.
 
+      ### A page that does things: `window.opticon`
+
+      The user reads a report in Opticon's report viewer, where the page's own JavaScript runs and has
+      `window.opticon`, so a page can have buttons that act: "Mark done" on a row of things to follow up, "Snooze",
+      "Look into this". Every call returns a promise:
+
+      - `opticon.run(code, input)`: runs JavaScript on Opticon's runtime (the skill's "Scripts in JavaScript": `code`
+        is the body of an async function, with `opticon.sql`, `state`, `fs` and the rest) in your folder, and resolves
+        with what it returns (anything JSON); `input` (anything JSON) is `opticon.input` in it. `opticon.runFile(
+        "actions.js", input)`: the same for a script file in your folder, which is the better place for more than a
+        line or two (and a daemon's `check.js` can be that file: it does the action when `opticon.input` is there). It
+        runs as a check does (\(sandbox.forChecks == .full ? "sandboxed: no network, writing only in your folder" : "without a sandbox")), has 60 seconds, one at a time in the order
+        asked, and a failure rejects the promise with the error.
+      - `opticon.state.get(key, fallback)`, `.set(key, value)`, `.delete(key)`, `.all()`: the same `state.json` in
+        your folder that scripts' `state` reads and writes. Keep there what the user did in the page (what's done,
+        what's snoozed until when), so the next check and the next report know.
+      - `opticon.ask(prompt)`: resumes you with the prompt, as if the user had typed it under the report (only once
+        they've clicked or typed in the page). For what needs your judgment; for anything a script can do, use `run`.
+
+      Make the files the source of truth: the script that writes the page reads `state.json` and writes the whole
+      page from it, and a button records what the user did and runs that script again. For example, for a row with
+      "Mark done": `onclick="opticon.runFile('check.js', {done: 'item-id'})"`, and `check.js` begins with
+      `if (opticon.input?.done) { state.set('done', [...state.get('done', []), opticon.input.done]); writePage(); return; }`
+      where `writePage()` puts that row under Finished. The viewer shows the page again by itself when its file
+      changes, scrolled where it was (so don't write the page on load, only in answer to the user). Make the page's
+      PDF again too if the change matters on paper.
+
+      `window.opticon` is only there in the viewer: not in a browser, and not when the PDF is printed. The viewer
+      puts the class `opticon-viewer` on `<html>`: hide what needs it otherwise (`.act { display: none }
+      html.opticon-viewer .act { display: inline-block }`), so the page still reads right as a static page.
+
       ## Tutorials and guides: annotated screenshots
 
       When the user asks for a tutorial, guide, walkthrough or how-to (how something was done, or how to do it, step
@@ -3793,8 +3826,10 @@ enum MonitorScript {
       """
   }
 
+  /// `extra`: more for its environment (what a report's page passed an action, and where its answer goes).
   static func run(script: URL, folder: URL, storage: URL, path: String, timeout: TimeInterval = 60,
-                  sandbox: Settings.AgentSandbox = .full, cancelled: () -> Bool = { false }) -> Result {
+                  sandbox: Settings.AgentSandbox = .full, extra: [String: String] = [:],
+                  cancelled: () -> Bool = { false }) -> Result {
     let p = Process()
     // (A .js script runs on Opticon's own JavaScript, `Opticon --js`: nothing to install.)
     let interpreter = script.pathExtension == "py" ? ["/usr/bin/env", "python3"]
@@ -3814,6 +3849,7 @@ enum MonitorScript {
                // (Opticon's query tool: `"$OPTICON" --sql "…"` reads the index as the app does.)
                "OPTICON": AgentSkill.queryTool]
     if let tz = ProcessInfo.processInfo.environment["TZ"] { env["TZ"] = tz }
+    env.merge(extra) { _, new in new }
     p.environment = env
     let out = Pipe(), err = Pipe()
     p.standardOutput = out
