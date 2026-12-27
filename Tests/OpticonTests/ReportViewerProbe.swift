@@ -34,6 +34,21 @@ final class ReportViewerProbe: XCTestCase {
     let web = try XCTUnwrap(webs(host).first)
     print("PROBE web frame", web.frame, "title", web.title ?? "-", "url", web.url?.lastPathComponent ?? "-")
     XCTAssertEqual(web.url?.lastPathComponent, "report.html")
+    // The pointer over a link to a moment: the screen then, in a panel by the link.
+    let hovered = try await web.evaluateJavaScript("(() => { const a = document.querySelector('a[href^=\"opticon:\"]'); if (!a) return null; a.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return a.href })()") as? String
+    if let hovered {
+      try await Task.sleep(nanoseconds: 1_200_000_000)
+      let panel = window.childWindows?.first
+      print("PROBE hovered", hovered, "panel", panel?.frame ?? .zero, "window", window.frame)
+      XCTAssertEqual(panel?.isVisible, true)
+      if let out = env["OPTICON_REPORT_OUT"], let view = panel?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(out)/moment.png"))
+      }
+      _ = try? await web.evaluateJavaScript("document.dispatchEvent(new MouseEvent('mouseleave'))")
+      try await Task.sleep(nanoseconds: 300_000_000)
+      XCTAssertNotEqual(panel?.isVisible, true)
+    }
     if let out = env["OPTICON_REPORT_OUT"] {
       let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
       host.cacheDisplay(in: host.bounds, to: rep)

@@ -53,6 +53,81 @@ final class ReportWindowController: NSObject, NSWindowDelegate {
 
   var isOpen: Bool { windows.values.contains { $0.isVisible } }
 
+  /// The screen at a moment a link in a report leads to, while the pointer is over the link: in a panel by the link,
+  /// as beside a transcript's line (the frame, with the mouse's trail before it).
+  private var preview: NSPanel?
+  private var previewModel: PlaybackModel?
+  private var previewing: DispatchWorkItem?
+
+  /// Where a preview of `size` goes for a link (all in the screen's coordinates, y up): on the side of the link
+  /// that's towards the nearer edge of its window when the link is in the outer third of it (so it's over the
+  /// window's edge and what's outside, not the report), else under the link; whichever of those doesn't fit on the
+  /// screen gives way to the next (under, over, the other side), and the place taken is kept on the screen.
+  nonisolated static func place(_ size: CGSize, by link: CGRect, in window: CGRect, on screen: CGRect) -> CGPoint {
+    let gap: CGFloat = 8
+    let room = screen.insetBy(dx: gap, dy: gap)
+    let beside = { (x: CGFloat) in CGRect(x: x, y: link.midY - size.height / 2, width: size.width, height: size.height) }
+    let across = { (y: CGFloat) in CGRect(x: link.midX - size.width / 2, y: y, width: size.width, height: size.height) }
+    let right = beside(link.maxX + gap), left = beside(link.minX - gap - size.width)
+    let under = across(link.minY - gap - size.height), over = across(link.maxY + gap)
+    let third = window.width / 3
+    var order = [under, over]
+    if link.midX > window.maxX - third { order = [right, under, over, left] }
+    else if link.midX < window.minX + third { order = [left, under, over, right] }
+    // (Along the link, it can slide to stay on the screen; away from it, it has to fit.)
+    func fits(_ r: CGRect) -> Bool {
+      r.minX == right.minX || r.minX == left.minX ? r.minX >= room.minX && r.maxX <= room.maxX : r.minY >= room.minY && r.maxY <= room.maxY
+    }
+    let chosen = order.first(where: fits) ?? under
+    return CGPoint(x: min(max(chosen.minX, room.minX), max(room.minX, room.maxX - size.width)),
+                   y: min(max(chosen.minY, room.minY), max(room.minY, room.maxY - size.height)))
+  }
+
+  /// `link`: where the link is on the screen. Nil: the pointer has left it.
+  func preview(moment: TimeInterval?, link: CGRect, in window: NSWindow?) {
+    previewing?.cancel()
+    guard let moment, let window, let database = AgentRunner.shared.database else {
+      preview?.orderOut(nil)
+      return
+    }
+    // (Not for a pointer only passing over on its way somewhere.)
+    let work = DispatchWorkItem { [weak self, weak window] in
+      guard let self, let window, window.isVisible else { return }
+      let model = self.previewModel ?? {
+        let m = PlaybackModel()
+        m.openMoment = { [weak self] time, region in self?.openMoment?(time, region) }
+        self.previewModel = m
+        return m
+      }()
+      model.database = database
+      let panel = self.preview ?? {
+        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        p.ignoresMouseEvents = true
+        self.preview = p
+        return p
+      }()
+      // (A moment's link is to an instant: the view shows the frame half a second into a line that long.)
+      let view = LinePreviewView(model: model, time: moment - 0.5, end: moment - 0.5, apps: nil)
+      if let host = panel.contentView as? NSHostingView<LinePreviewView> { host.rootView = view } else { panel.contentView = NSHostingView(rootView: view) }
+      let size = LinePreviewView.size
+      let visible = window.screen?.visibleFrame ?? .infinite
+      let origin = Self.place(size, by: link, in: window.frame, on: window.screen?.visibleFrame ?? .infinite)
+      let (x, y) = (origin.x, origin.y)
+      panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+      if panel.parent !== window {
+        panel.parent?.removeChildWindow(panel)
+        window.addChildWindow(panel, ordered: .above)
+      }
+      panel.orderFront(nil)
+    }
+    previewing = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + (preview?.isVisible == true ? 0.05 : 0.3), execute: work)
+  }
+
   func show(_ url: URL) {
     let url = url.standardizedFileURL
     let window = windows[url] ?? make(url)
@@ -92,6 +167,8 @@ final class ReportWindowController: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     guard let window = notification.object as? NSWindow else { return }
+    previewing?.cancel()
+    if let preview, preview.parent === window { window.removeChildWindow(preview); preview.orderOut(nil) }
     windows = windows.filter { $0.value !== window }
     window.contentViewController = nil
     // Back to a menu bar app, unless another window is still open.
@@ -129,7 +206,8 @@ struct ReportViewerCard: View {
       header(author: author)
       Divider()
       ReportWebView(url: url, folder: folder, version: version, online: Settings.shared.agentSandbox != .full,
-                    onTitle: { title = $0 }, onLink: follow)
+                    onTitle: { title = $0 }, onLink: follow,
+                    onMoment: { moment, link, window in controller.preview(moment: moment, link: link, in: window) })
         .background(Color(nsColor: .textBackgroundColor))
       Divider()
       if let author {
@@ -233,6 +311,7 @@ struct ReportViewerCard: View {
   /// app.
   private func follow(_ link: URL) {
     if let moment = OpticonLink.parse(link) {
+      controller.preview(moment: nil, link: .zero, in: nil)
       controller.openMoment?(moment.time, moment.region)
     } else if ReportShown.views(link) {
       title = ""
@@ -254,6 +333,7 @@ private struct ReportReplyBar: View {
   @FocusState private var typing: Bool
 
   private var busy: Bool { task.state == .running || task.state == .queued }
+  private var waiting: [AgentRunner.WaitingRequest] { runner.waitingRequests[task.id.string] ?? [] }
 
   /// What its agent said to the last thing asked.
   private var said: String? {
@@ -276,29 +356,53 @@ private struct ReportReplyBar: View {
             Button("Stop") { runner.stopFollowUp(task) }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary)
           }
         }
-      } else if asked, let said, !said.isEmpty {
-        ScrollView {
-          Text(AgentAnswerView.markdown(said)).font(.system(size: 12.5)).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      if !busy, asked, let said, !said.isEmpty {
+        HStack(alignment: .top, spacing: 8) {
+          ScrollView {
+            Text(AgentAnswerView.markdown(said)).font(.system(size: 12.5)).textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 96).fixedSize(horizontal: false, vertical: true)
+          // Put away once read (the next thing asked brings the next answer).
+          Button { asked = false } label: {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+              .frame(width: 18, height: 18).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .help("Hide this reply")
         }
-        .frame(maxHeight: 96).fixedSize(horizontal: false, vertical: true)
+      }
+      // What's been asked meanwhile, sent one after another as it finishes (each can be taken back until then).
+      ForEach(waiting) { request in
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "clock").font(.system(size: 11)).foregroundStyle(.tertiary).frame(height: 16)
+          Text(request.text).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Button { runner.withdraw(request, from: task) } label: {
+            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+              .frame(width: 18, height: 16).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .help("Don't send this")
+        }
       }
       HStack(alignment: .bottom, spacing: 8) {
         Image(systemName: "sparkles").font(.system(size: 12)).foregroundStyle(.secondary).frame(height: 20)
-        TextField(busy ? "\(task.agent.name) is working on it…" : unavailable ? "\(task.agent.name) isn't available"
+        TextField(busy ? "Ask something else: it's sent when \(task.agent.name) is done with this…" : unavailable ? "\(task.agent.name) isn't available"
                   : "Ask \(task.agent.name) about this report, or say what to change…", text: $text, axis: .vertical)
           .textFieldStyle(.plain).font(.system(size: 13))
           .lineLimit(1...5)
           // (One line sits level with the icon and the button beside it; more lines grow up from there.)
           .frame(minHeight: 20)
           .focused($typing)
-          .disabled(busy || unavailable)
+          .disabled(unavailable)
           .onSubmit(send)
         Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)).frame(height: 20) }
           .buttonStyle(.plain)
-          .foregroundStyle(empty || busy ? Color.secondary : Color.accentColor)
-          .disabled(empty || busy || unavailable)
-          .help("Send to \(task.agent.name)")
+          .foregroundStyle(empty ? Color.secondary : Color.accentColor)
+          .disabled(empty || unavailable)
+          .help(busy ? "Send when \(task.agent.name) is done with this" : "Send to \(task.agent.name)")
       }
     }
     .padding(.horizontal, 16).padding(.vertical, 10)
@@ -322,12 +426,35 @@ struct ReportWebView: NSViewRepresentable {
   let online: Bool
   let onTitle: (String) -> Void
   let onLink: (URL) -> Void
+  /// The pointer is over a link to a moment in the recordings (where the link is on the screen), or has left it (nil).
+  var onMoment: (TimeInterval?, CGRect, NSWindow?) -> Void = { _, _, _ in }
+
+  /// Tells of the pointer coming over a link to a moment, and leaving it (or the page scrolling under it).
+  private static let hover = #"""
+    (() => {
+      let over = null
+      const tell = a => {
+        const r = a ? a.getBoundingClientRect() : null
+        webkit.messageHandlers.opticonMoment.postMessage(a ? { href: a.href, x: r.left, y: r.top, w: r.width, h: r.height } : null)
+      }
+      document.addEventListener('mouseover', e => {
+        const a = e.target && e.target.closest ? e.target.closest('a[href^="opticon:"]') : null
+        if (a !== over) { over = a; tell(a) }
+      }, true)
+      const gone = () => { if (over) { over = null; tell(null) } }
+      document.addEventListener('mouseleave', gone)
+      window.addEventListener('scroll', gone, true)
+      window.addEventListener('pagehide', gone)
+    })()
+    """#
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
   func makeNSView(context: Context) -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
+    config.userContentController.addUserScript(WKUserScript(source: Self.hover, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    config.userContentController.add(context.coordinator, name: "opticonMoment")
     let web = WKWebView(frame: .zero, configuration: config)
     web.navigationDelegate = context.coordinator
     web.uiDelegate = context.coordinator
@@ -349,7 +476,20 @@ struct ReportWebView: NSViewRepresentable {
   }
 
   @MainActor
-  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+      guard let web = message.webView else { return }
+      guard let over = message.body as? [String: Any], let href = over["href"] as? String, let link = URL(string: href),
+        let moment = OpticonLink.parse(link), let window = web.window,
+        let x = over["x"] as? Double, let y = over["y"] as? Double, let w = over["w"] as? Double, let h = over["h"] as? Double
+      else { return view.onMoment(nil, .zero, web.window) }
+      // The link's box in the page (from its top left, in the page's points) to the screen's.
+      let zoom = web.magnification
+      var box = CGRect(x: x * zoom, y: y * zoom, width: w * zoom, height: h * zoom)
+      if !web.isFlipped { box.origin.y = web.bounds.height - box.maxY }
+      view.onMoment(moment.time, window.convertToScreen(web.convert(box, to: nil)), window)
+    }
+
     var view: ReportWebView
     private var titleWatch: NSKeyValueObservation?
     init(_ view: ReportWebView) { self.view = view }

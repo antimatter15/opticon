@@ -12,6 +12,8 @@ struct AgentAskButton: View {
   @Binding var picking: Bool
   let ask: () -> Void
   @State private var hovered = false
+  /// Where a click doesn't close the agent menu: the button and the menu.
+  @State private var inside = ClickRegions()
 
   var body: some View {
     if let agent = runner.activeAgent {
@@ -42,14 +44,21 @@ struct AgentAskButton: View {
         .fill(dimmed ? Color.white.opacity(hovered ? 0.16 : 0.1) : Color.accentColor.opacity(hovered ? 0.55 : 0.4)))
       .foregroundStyle(dimmed ? .secondary : .primary)
       .onHover { hovered = $0 }
+      .background(ClickRegion(regions: inside))
       .overlay(alignment: .bottomTrailing) {
         if picking {
           picker
+            .background(ClickRegion(regions: inside))
             .fixedSize()
             .alignmentGuide(.bottom) { d in d[.top] - 8 }  // above the bar
             .transition(.opacity)
         }
       }
+      // As a menu: a click anywhere else closes it (and does nothing more), and so does Escape.
+      .onChange(of: picking) { _, open in
+        if open { inside.watch { picking = false } } else { inside.stop() }
+      }
+      .onDisappear { inside.stop() }
     }
   }
 
@@ -87,6 +96,64 @@ struct AgentAskButton: View {
         .onHover { hovered = $0 }
     }
   }
+}
+
+/// The views a click is inside of, and a watch for one outside them all (or Escape) while a menu drawn in SwiftUI is
+/// open: what an NSMenu does for itself.
+@MainActor
+final class ClickRegions {
+  private let views = NSHashTable<NSView>.weakObjects()
+  private var monitor: Any?
+
+  func add(_ view: NSView) { views.add(view) }
+
+  /// Whether a mouse-down is in one of the views.
+  func contains(_ event: NSEvent) -> Bool {
+    views.allObjects.contains { view in
+      view.window != nil && view.window === event.window
+        && view.bounds.contains(view.convert(event.locationInWindow, from: nil))
+    }
+  }
+
+  /// `dismiss` at the next mouse-down outside the views, or Escape. In the views' own window the click (or the key)
+  /// goes no further; in another window it does what it would.
+  func watch(_ dismiss: @escaping () -> Void) {
+    stop()
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
+      guard let self else { return event }
+      if event.type == .keyDown {
+        guard event.keyCode == 53 else { return event }
+        dismiss()
+        return nil
+      }
+      if self.contains(event) { return event }
+      let own = self.views.allObjects.contains { $0.window != nil && $0.window === event.window }
+      dismiss()
+      return own ? nil : event
+    }
+  }
+
+  func stop() {
+    if let monitor { NSEvent.removeMonitor(monitor) }
+    monitor = nil
+  }
+}
+
+/// Behind a view: marks its frame as inside (see ClickRegions). It takes no clicks itself.
+struct ClickRegion: NSViewRepresentable {
+  let regions: ClickRegions
+
+  final class Passthrough: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  }
+
+  func makeNSView(context: Context) -> NSView {
+    let view = Passthrough()
+    regions.add(view)
+    return view
+  }
+
+  func updateNSView(_ view: NSView, context: Context) { regions.add(view) }
 }
 
 /// The agent tasks, stacked upward from the search bar's bottom edge, to its right: progress while they

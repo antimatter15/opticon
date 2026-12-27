@@ -288,8 +288,15 @@ final class AgentRunner: ObservableObject {
     removedWhileRestoring.removeAll()
     tasks.forEach { $0.onChange = nil; $0.terminate() }
     tasks.removeAll()
+    waitingRequests.removeAll()
     database = db
     if let db { installSavedTasks(db.agentTasks(), db: db) }
+  }
+
+  /// A task made by a test, listed as one asked here would be.
+  func adoptForTesting(_ task: AgentTask) {
+    wire(task)
+    tasks.append(task)
   }
 
   private func save(_ task: AgentTask) { database?.saveAgentTask(task.record) }
@@ -301,7 +308,10 @@ final class AgentRunner: ObservableObject {
       self?.objectWillChange.send()  // (a task may have become a monitor, or stopped being one)
     }
     task.onFinish = { [weak self, weak task] in
-      if let task { self?.ended(task) }
+      if let task {
+        self?.ended(task)
+        self?.sendWaiting(to: task)
+      }
       self?.startNext()
     }
   }
@@ -434,24 +444,60 @@ final class AgentRunner: ObservableObject {
     return tasks.first { $0.id.string == name }
   }
 
+  /// Something asked under a report while its author was busy: sent when it's done with what it's doing.
+  struct WaitingRequest: Identifiable, Equatable {
+    let id = UUID()
+    let report: URL
+    let text: String
+    var storage: URL?
+  }
+
+  /// What's waiting to be asked of each task (by its id), in the order asked. (Not kept over a relaunch.)
+  @Published private(set) var waitingRequests: [String: [WaitingRequest]] = [:]
+
+  /// Takes back something asked that hasn't been sent yet.
+  func withdraw(_ request: WaitingRequest, from task: AgentTask) {
+    waitingRequests[task.id.string]?.removeAll { $0.id == request.id }
+  }
+
   /// What the user typed under a report in the report viewer: its author's session is resumed with it (a daemon's, or
-  /// as a follow-up to the task that wrote it). False if it can't be asked now (no author, busy, its agent gone).
+  /// as a follow-up to the task that wrote it), now, or if it's busy, after what it's doing and what's waiting before
+  /// this. False if it can't be asked (no author, its agent gone).
   @discardableResult
   func revise(report url: URL, _ request: String, storage given: URL? = nil) -> Bool {
     let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
-    let storage = given ?? Settings.shared.storageFolder
-    guard !text.isEmpty, let task = author(ofReport: url, storage: given), task.state.isFinished,
-      let exe = available[task.agent] ?? task.knownExecutable
+    guard !text.isEmpty, let task = author(ofReport: url, storage: given), available[task.agent] ?? task.knownExecutable != nil
     else { return false }
+    let asked = WaitingRequest(report: url, text: text, storage: given)
+    if !task.state.isFinished || waitingRequests[task.id.string]?.isEmpty == false {
+      waitingRequests[task.id.string, default: []].append(asked)
+      return true
+    }
+    return send(asked, to: task)
+  }
+
+  private func send(_ asked: WaitingRequest, to task: AgentTask) -> Bool {
+    let storage = asked.storage ?? Settings.shared.storageFolder
+    guard task.state.isFinished, let exe = available[task.agent] ?? task.knownExecutable else { return false }
     task.equip(executable: exe, storage: storage, path: shellPath ?? Self.loginShellPath())
     if task.monitor != nil {
-      task.revise(report: url, text, at: Date())
+      task.revise(report: asked.report, asked.text, at: Date())
     } else {
       guard task.canFollowUp else { return false }
-      task.followUp(text, about: url, at: Date())
+      task.followUp(asked.text, about: asked.report, at: Date())
     }
     startNext()
     return true
+  }
+
+  /// The next thing waiting to be asked of a task that has just finished (one that can't be asked is let go, and
+  /// the one after it tried).
+  private func sendWaiting(to task: AgentTask) {
+    while task.state.isFinished, var waiting = waitingRequests[task.id.string], !waiting.isEmpty {
+      let next = waiting.removeFirst()
+      waitingRequests[task.id.string] = waiting.isEmpty ? nil : waiting
+      if send(next, to: task) { return }
+    }
   }
 
   /// A report from a monitor: something to open (an HTML file it wrote, a web page, a moment in Playback).
@@ -583,6 +629,7 @@ final class AgentRunner: ObservableObject {
     // told where that is first.)
     let storage = database?.url.deletingLastPathComponent() ?? Settings.shared.storageFolder
     tasks.removeAll { $0 === task }
+    waitingRequests[task.id.string] = nil
     // (Not while reports it posted are still listed: their pages are in its folder. It goes with the last of them.)
     if !reportFolders(storage: storage).contains(task.id.string) { task.removeFolder(storage: storage) }
     if let home = Self.agentFolderName(of: task.report, storage: storage), home != task.id.string,

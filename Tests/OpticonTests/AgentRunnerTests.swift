@@ -778,6 +778,77 @@ final class CodexModelFallbackTests: XCTestCase {
     XCTAssertFalse(posted.canFollowUp)
   }
 
+  /// The preview of a moment goes beside a link near its window's edge (outside the report), under one in the middle,
+  /// and wherever it would be cut off by the screen, somewhere it isn't.
+  func testAMomentsPreviewIsPlacedByItsLink() {
+    let size = CGSize(width: 340, height: 236), screen = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+    let window = CGRect(x: 300, y: 100, width: 900, height: 800)
+    func place(_ link: CGRect, _ w: CGRect = window) -> CGPoint { ReportWindowController.place(size, by: link, in: w, on: screen) }
+    // Near the right edge: to its right, level with it.
+    XCTAssertEqual(place(CGRect(x: 1100, y: 500, width: 60, height: 16)), CGPoint(x: 1168, y: 390))
+    // Near the left edge: to its left; under it where the screen has no room at the left.
+    XCTAssertEqual(place(CGRect(x: 420, y: 500, width: 60, height: 16)), CGPoint(x: 72, y: 390))
+    XCTAssertEqual(place(CGRect(x: 320, y: 500, width: 60, height: 16)), CGPoint(x: 180, y: 256))
+    // In the middle: under it; at the bottom of the screen, over it.
+    XCTAssertEqual(place(CGRect(x: 700, y: 500, width: 60, height: 16)), CGPoint(x: 560, y: 256))
+    XCTAssertEqual(place(CGRect(x: 700, y: 120, width: 60, height: 16)), CGPoint(x: 560, y: 144))
+    // Near the right edge of a window at the screen's right: no room there, so under, kept on the screen.
+    let atRight = CGRect(x: 700, y: 100, width: 900, height: 800)
+    XCTAssertEqual(place(CGRect(x: 1500, y: 500, width: 60, height: 16), atRight), CGPoint(x: 1252, y: 256))
+  }
+
+  /// Things asked under a report while its author is busy wait their turn: each is sent when the one before is done,
+  /// in the order asked, and one taken back meanwhile isn't sent.
+  @MainActor func testRequestsUnderAReportWaitTheirTurn() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("opticon-queue-\(UUID())").resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fake = dir.appendingPathComponent("codex")
+    try #"""
+      #!/bin/sh
+      input=$(cat)
+      home=$(dirname "$0")
+      case " $* " in
+        *" resume thread-4 "*)
+          sleep 0.4
+          echo "$input" | grep -o 'request [a-z]*' >> "$home/asked.txt"
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"text\",\"text\":\"Done.\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+        *)
+          echo '{"type":"thread.started","thread_id":"thread-4"}'
+          echo '<h1>Week</h1>' > "$PWD/report.html"
+          echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"blocks\":[{\"type\":\"report\",\"title\":\"My week\",\"url\":\"report.html\"}]}"}}'
+          echo '{"type":"turn.completed"}' ;;
+      esac
+      """#.write(to: fake, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    let task = AgentTask(prompt: "a report of my week", agent: .codex, executable: fake, storage: dir, viewing: nil, path: "/usr/bin:/bin")
+    task.start()
+    for _ in 0..<300 where !task.state.isFinished { try await Task.sleep(nanoseconds: 50_000_000) }
+    let page = try XCTUnwrap(task.report)
+    let runner = AgentRunner.shared
+    runner.attachForTesting(nil)
+    defer { runner.attachForTesting(nil) }
+    runner.adoptForTesting(task)
+
+    XCTAssertTrue(runner.revise(report: page, "request one", storage: dir))
+    XCTAssertFalse(task.state.isFinished, "the first is sent at once")
+    XCTAssertTrue(runner.revise(report: page, "request two", storage: dir))
+    XCTAssertTrue(runner.revise(report: page, "request three", storage: dir))
+    XCTAssertTrue(runner.revise(report: page, "request four", storage: dir))
+    let waiting = try XCTUnwrap(runner.waitingRequests[task.id.string])
+    XCTAssertEqual(waiting.map(\.text), ["request two", "request three", "request four"])
+    runner.withdraw(waiting[1], from: task)
+
+    for _ in 0..<400 where !(task.state.isFinished && runner.waitingRequests[task.id.string] == nil) {
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTAssertEqual(task.state, .done)
+    let asked = try String(contentsOf: dir.appendingPathComponent("asked.txt"), encoding: .utf8)
+    XCTAssertEqual(asked.split(separator: "\n").map(String.init), ["request one", "request two", "request four"])
+    XCTAssertEqual(task.followUps.count, 3)
+  }
+
   /// A follow-up typed under an answer resumes the agent's thread, and its answer goes under it; saved and restored,
   /// the conversation and the thread stay. One that fails says so under its question, the answers before it intact.
   func testAFollowUpResumesTheSessionUnderTheAnswer() async throws {
