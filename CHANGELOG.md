@@ -3,6 +3,27 @@
 All notable changes to Opticon. Versions follow `CFBundleShortVersionString`; every build also gets a
 timestamp build number (`CFBundleVersion`).
 
+## 0.5.25 — 2026-12-27
+
+- **A report viewer of its own:** reports open in a window of Opticon's, not the browser, with buttons for the file,
+  its PDF and the browser, and a field under the page to ask the agent that made it about it or for a change. The
+  page is shown again when it changes.
+- **Ask while it's busy:** something asked under a report while its agent is working waits its turn, listed above
+  the field, and is sent when the agent is done. Each can be taken back until then.
+- **See the moment a link leads to:** pointing at a link to a moment in a report shows the screen then, beside the
+  link.
+- **Reports with buttons:** a report's page can act in the viewer: a daemon's page can have a "Mark done" or
+  "Snooze" button that records what you did and writes the page again, or one that asks its agent to look into
+  something. What a button runs is kept in as the daemon's checks are (no network, writing only in its own folder),
+  and daemons learn of this before their next check.
+- **A confirmation before a daemon is removed.**
+- **Captions when the sound's rate changes:** when the Mac's output changed rate under a running capture (Bluetooth
+  headphones going to 16 kHz while their microphone is in use, 44.1 against 48 kHz), captions came out garbled and
+  the audio archive filled with thousands of tiny files. Opticon now measures the rate the audio arrives at and
+  follows it.
+- **The agent menu closes on a click outside it:** the menu by "Ask Claude" in the search bar stayed open until an
+  agent was picked. A click anywhere else, or Escape, now closes it.
+
 ## 0.5.24 — 2026-12-09
 
 - **Follow-up questions:** an agent's answer has an "Ask a follow-up…" box at the bottom. The agent picks up where it
